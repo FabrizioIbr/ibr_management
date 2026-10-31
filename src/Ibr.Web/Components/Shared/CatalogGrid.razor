@@ -25,8 +25,19 @@
             <Template Context="row">
                 <div class="ibr-cell-primary">
                     @{ var title = CatalogUiText.Display(row[CatalogSchema.TitleKey] as string); }
-                    <Avatar Name="@title" />
-                    <span class="ibr-cell-primary__name" title="@title">@title</span>
+                    <Avatar Name="@(Subtitle(row) ?? title)" />
+                    @if (SubtitleKey is null)
+                    {
+                        <span class="ibr-cell-primary__name" title="@title">@title</span>
+                    }
+                    else
+                    {
+                        var subtitle = Subtitle(row);
+                        <div class="ibr-cell-primary__text">
+                            <span class="ibr-cell-primary__name" title="@title">@title</span>
+                            <span class="ibr-cell-primary__sub @(subtitle is null ? "is-empty" : null)" title="@subtitle">@(subtitle ?? SubtitleEmptyText)</span>
+                        </div>
+                    }
                 </div>
             </Template>
         </RadzenDataGridColumn>
@@ -81,6 +92,17 @@
         3 => "120px",
         _ => "88px"
     };
+
+    private FieldSchema? SubtitleColumn => Schema.SubtitleField is { } name ? Schema.Fields.FirstOrDefault(column => column.Name == name) : null;
+
+    private string? SubtitleKey => SubtitleColumn?.DisplayKey;
+
+    private string SubtitleEmptyText => $"Sin {SubtitleColumn?.Label.ToLowerInvariant()}";
+
+    private string? Subtitle(CatalogRow row) =>
+        SubtitleKey is { } key && row.TryGetValue(key, out var value) && CatalogUiText.Display(value?.ToString()) is { Length: > 0 } text
+            ? text
+            : null;
 
     private static readonly int[] PageSizes = [20, 50, 100];
     private int pageSize = 20;

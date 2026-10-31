@@ -78,6 +78,9 @@ internal sealed class CatalogDefinition<TEntity> : CatalogDefinition where TEnti
 
     public string? RowLinkText { get; init; }
 
+    /// <summary>Campo cuyo texto se muestra bajo el título en la columna principal (ej. el empleado vinculado a un usuario).</summary>
+    public string? SubtitleField { get; init; }
+
     public override Type EntityType => typeof(TEntity);
 
     /// <summary>Campo de la entidad. Con <paramref name="options"/> se edita como lista fija (<see cref="FieldKind.Choice"/>).</summary>
@@ -88,17 +91,17 @@ internal sealed class CatalogDefinition<TEntity> : CatalogDefinition where TEnti
     }
 
     /// <summary>Relación N:N (skip navigation de EF) editada como selección múltiple.</summary>
-    public CatalogDefinition<TEntity> Many(string navigation, string label, bool grid = true)
+    public CatalogDefinition<TEntity> Many(string navigation, string label, bool grid = true, string? section = null)
     {
-        _fields.Add(new FieldDeclaration(navigation, label, FieldKind.MultiLookup, grid, Form: true, IsMany: true));
+        _fields.Add(new FieldDeclaration(navigation, label, FieldKind.MultiLookup, grid, Form: true, IsMany: true, Section: section));
         return this;
     }
 
     /// <summary>Campo virtual de contraseña: obligatorio al crear, opcional al editar.</summary>
-    public CatalogDefinition<TEntity> Password(string label, Action<TEntity, string, IServiceProvider> apply)
+    public CatalogDefinition<TEntity> Password(string label, Action<TEntity, string, IServiceProvider> apply, string? section = null)
     {
         _applyPassword = apply;
-        _fields.Add(new FieldDeclaration(PasswordField, label, FieldKind.Password, Grid: false, Form: true, IsMany: false));
+        _fields.Add(new FieldDeclaration(PasswordField, label, FieldKind.Password, Grid: false, Form: true, IsMany: false, Section: section));
         return this;
     }
 
@@ -306,7 +309,7 @@ internal sealed class CatalogDefinition<TEntity> : CatalogDefinition where TEnti
             if (declaration.Kind == FieldKind.Password)
             {
                 fields.Add(new FieldSchema(declaration.Name, declaration.Label, FieldKind.Password, typeof(string),
-                    ShowInGrid: false, RequiredOnCreate: true));
+                    ShowInGrid: false, RequiredOnCreate: true, Section: declaration.Section));
                 continue;
             }
 
@@ -315,7 +318,7 @@ internal sealed class CatalogDefinition<TEntity> : CatalogDefinition where TEnti
                 _ = entityType.FindSkipNavigation(declaration.Name)
                     ?? throw new InvalidOperationException($"{typeof(TEntity).Name}.{declaration.Name} no es una relación N:N configurada en EF.");
                 fields.Add(new FieldSchema(declaration.Name, declaration.Label, FieldKind.MultiLookup, typeof(List<object>),
-                    ShowInGrid: declaration.Grid, ShowInForm: declaration.Form));
+                    ShowInGrid: declaration.Grid, ShowInForm: declaration.Form, Section: declaration.Section));
                 continue;
             }
 
@@ -335,8 +338,13 @@ internal sealed class CatalogDefinition<TEntity> : CatalogDefinition where TEnti
                 ReferenceSlug: referenceSlug, Section: declaration.Section, HideWhenActive: declaration.HideWhenActive));
         }
 
+        if (SubtitleField is { } subtitle && fields.All(field => field.Name != subtitle))
+        {
+            throw new InvalidOperationException($"{Slug}: SubtitleField «{subtitle}» debe declararse con .Field(...).");
+        }
+
         return new CatalogSchema(Slug, Label, Singular, Icon, Group, Description, keyProperty.Name, TitleLabel, StatusField, fields, Feminine, CanDelete,
-            GroupField, GroupOrder, GroupEmptyLabel, RowLinkText, RowLinkIcon, RowLinkHref);
+            GroupField, GroupOrder, GroupEmptyLabel, RowLinkText, RowLinkIcon, RowLinkHref, SubtitleField);
     }
 
     private static string? Validate(CatalogSchema schema, IDictionary<string, object?> values, bool isNew)

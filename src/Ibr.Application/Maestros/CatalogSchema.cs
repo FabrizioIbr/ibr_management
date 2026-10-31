@@ -81,7 +81,9 @@ public sealed record CatalogSchema(
     /// <summary>Icono Material del botón adicional de fila.</summary>
     string? RowLinkIcon = null,
     /// <summary>Ruta del botón adicional; <c>{key}</c> se reemplaza por la clave del registro.</summary>
-    string? RowLinkHref = null)
+    string? RowLinkHref = null,
+    /// <summary>Campo (su texto legible) que se muestra bajo el título en la columna principal del grid.</summary>
+    string? SubtitleField = null)
 {
     /// <summary>Clave del texto principal (nombre legible) de cada registro.</summary>
     public const string TitleKey = "__title";

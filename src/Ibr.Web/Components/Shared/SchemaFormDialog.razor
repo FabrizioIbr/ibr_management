@@ -8,38 +8,37 @@
         <RadzenAlert AlertStyle="AlertStyle.Danger" Variant="Variant.Flat" Shade="Shade.Lighter" AllowClose="false" class="ibr-form__alert">@error</RadzenAlert>
     }
 
-    <div class="ibr-form__grid">
-        @foreach (var field in Schema.Fields.Where(field => field.ShowInForm && !(field.IsKey && !IsNew)))
-        {
-            var required = field.Required || field.RequiredOnCreate && IsNew;
-            <div class="ibr-field @(IsWide(field) ? "ibr-field--wide" : null)">
-                @if (field.Kind == FieldKind.Boolean)
+    @if (!IsNew)
+    {
+        var title = Values.TryGetValue(CatalogSchema.TitleKey, out var rawTitle) ? rawTitle?.ToString() : null;
+        <div class="ibr-form__record">
+            <Avatar Name="@title" />
+            <div class="ibr-form__record-text">
+                <strong title="@title">@(title ?? Schema.Singular)</strong>
+                <span>@Schema.Label</span>
+            </div>
+            @if (Schema.StatusField is { } status)
+            {
+                <StatusBadge Status="@(IsOn(status) ? "Activo" : "Inactivo")" />
+            }
+        </div>
+    }
+
+    @foreach (var block in Sections)
+    {
+        <section class="ibr-form__section">
+            @if (block.Label is not null)
+            {
+                <h3 class="ibr-form__section-title">@block.Label</h3>
+            }
+            <div class="ibr-form__grid">
+                @foreach (var field in block.Fields)
                 {
-                    <label class="ibr-field__switch">
-                        <RadzenSwitch Name="@field.Name" Value="@(Values.TryGetValue(field.Name, out var on) && on is true)" ValueChanged="@((bool value) => Values[field.Name] = value)" />
-                        <span>@field.Label</span>
-                    </label>
-                }
-                else
-                {
-                    <label class="ibr-field__label" for="@field.Name">@field.Label@if (required) {<span class="ibr-field__required" aria-hidden="true"> *</span>}</label>
-                    @RenderInput(field)
-                    @if (required)
-                    {
-                        <RadzenRequiredValidator Component="@field.Name" Text="@($"{field.Label} es obligatorio.")" Popup="false" />
-                    }
-                    @if (field.Kind == FieldKind.Email)
-                    {
-                        <RadzenEmailValidator Component="@field.Name" Text="Ingresa un correo válido." Popup="false" />
-                    }
-                    @if (Hint(field) is { } hint)
-                    {
-                        <small class="ibr-field__hint">@hint</small>
-                    }
+                    @RenderField(field)
                 }
             </div>
-        }
-    </div>
+        </section>
+    }
 
     <div class="ibr-form__footer">
         <RadzenButton Text="Cancelar" ButtonStyle="ButtonStyle.Base" Variant="Variant.Outlined" Click="@(() => DialogService.Close(false))" Disabled="@saving" />
@@ -73,6 +72,59 @@
         {
             error = result.Error;
         }
+    }
+
+    private IEnumerable<FieldSchema> FormFields => Schema.Fields.Where(column => column.ShowInForm && !(column.IsKey && !IsNew));
+
+    // Campos agrupados por Section (en orden de aparición). Sin secciones declaradas se pinta un solo bloque sin título.
+    private IReadOnlyList<(string? Label, List<FieldSchema> Fields)> Sections
+    {
+        get
+        {
+            var fields = FormFields.ToList();
+            if (fields.All(column => column.Section is null)) return [(null, fields)];
+
+            return fields
+                .GroupBy(column => column.Section ?? "General")
+                .Select(group => ((string?)group.Key, group.ToList()))
+                .ToList();
+        }
+    }
+
+    private bool IsOn(string name) => Values.TryGetValue(name, out var value) && value is true;
+
+    private RenderFragment RenderField(FieldSchema field)
+    {
+        var required = field.Required || field.RequiredOnCreate && IsNew;
+        if (field.Kind == FieldKind.Boolean)
+        {
+            var on = IsOn(field.Name);
+            var stateText = field.Name == Schema.StatusField ? on ? "Activo" : "Inactivo" : on ? "Sí" : "No";
+            return @<div class="ibr-field ibr-field--wide">
+                <div class="ibr-field__toggle @(on ? "is-on" : null)">
+                    <RadzenSwitch Name="@field.Name" Value="@on" ValueChanged="@((bool value) => Values[field.Name] = value)" />
+                    <RadzenLabel Text="@field.Label" Component="@field.Name" class="ibr-field__toggle-label" />
+                    <span class="ibr-field__toggle-state">@stateText</span>
+                </div>
+            </div>;
+        }
+
+        return @<div class="ibr-field @(IsWide(field) ? "ibr-field--wide" : null)">
+            <label class="ibr-field__label" for="@field.Name">@field.Label@if (required) {<span class="ibr-field__required" aria-hidden="true"> *</span>}</label>
+            @RenderInput(field)
+            @if (required)
+            {
+                <RadzenRequiredValidator Component="@field.Name" Text="@($"{field.Label} es obligatorio.")" Popup="false" />
+            }
+            @if (field.Kind == FieldKind.Email)
+            {
+                <RadzenEmailValidator Component="@field.Name" Text="Ingresa un correo válido." Popup="false" />
+            }
+            @if (Hint(field) is { } hint)
+            {
+                <small class="ibr-field__hint">@hint</small>
+            }
+        </div>;
     }
 
     private RenderFragment RenderInput(FieldSchema field) => field.Kind switch
@@ -123,7 +175,8 @@
 
     private string? Hint(FieldSchema field) => field.Kind switch
     {
-        FieldKind.Password when !IsNew => null,
+        FieldKind.Password when !IsNew => "Solo completa este campo si quieres cambiar la contraseña.",
+        FieldKind.Lookup when field.ReferenceSlug is not null && Options(field).Count > 0 => $"{Options(field).Count} opciones · escribe para filtrar.",
         FieldKind.Text or FieldKind.Email or FieldKind.LongText when field.MaxLength is { } max => $"Máximo {max} caracteres.",
         _ => null
     };

@@ -97,17 +97,20 @@ internal static class MaestrosCatalogRegistry
             Slug = "usuarios-app", Label = "Usuarios de la aplicación", Singular = "usuario", Icon = "group", Group = "Seguridad",
             Description = "Cuentas enlazadas a empleados y sus roles de acceso.",
             Display = user => user.EmailCorporativo ?? user.Email,
+            TitleLabel = "Usuario",
+            StatusField = nameof(AppUser.IsActive),
+            SubtitleField = nameof(AppUser.EmployeeId),
             CanDelete = false
         }
-            .Field(nameof(AppUser.EmailCorporativo), "Correo corporativo", FieldKind.Email, grid: false)
-            .Field(nameof(AppUser.Email), "Correo Buk", FieldKind.Email)
-            .Field(nameof(AppUser.EmployeeId), "Empleado")
-            .Field(nameof(AppUser.AppRole), "Rol de aplicación")
-            .Many(nameof(AppUser.Roles), "Roles")
-            .Field(nameof(AppUser.IsActive), "Activo")
+            .Field(nameof(AppUser.EmailCorporativo), "Correo corporativo", FieldKind.Email, grid: false, section: "Cuenta")
+            .Field(nameof(AppUser.Email), "Correo Buk", FieldKind.Email, section: "Cuenta")
             .Password("Contraseña", (appUser, password, services) =>
                 appUser.PasswordHash = services.GetRequiredService<IPasswordHasher<User>>().HashPassword(
-                    new User { UserId = appUser.UserId, Email = appUser.EmailCorporativo ?? appUser.Email }, password)),
+                    new User { UserId = appUser.UserId, Email = appUser.EmailCorporativo ?? appUser.Email }, password), section: "Cuenta")
+            .Field(nameof(AppUser.EmployeeId), "Empleado", grid: false, section: "Empleado vinculado")
+            .Field(nameof(AppUser.AppRole), "Rol de aplicación", section: "Acceso")
+            .Many(nameof(AppUser.Roles), "Roles", section: "Acceso")
+            .Field(nameof(AppUser.IsActive), "Activo", section: "Acceso"),
 
         new CatalogDefinition<Area>
         {

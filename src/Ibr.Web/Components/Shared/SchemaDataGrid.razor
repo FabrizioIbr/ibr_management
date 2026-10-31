@@ -314,7 +314,8 @@
     }
 
     private IEnumerable<string> SearchableKeys => Schema.Fields
-        .Where(column => (column.ShowInGrid || column.Name == Schema.GroupField) && column.Kind is not (FieldKind.Boolean or FieldKind.Password))
+        .Where(column => (column.ShowInGrid || column.Name == Schema.GroupField || column.Name == Schema.SubtitleField)
+                         && column.Kind is not (FieldKind.Boolean or FieldKind.Password))
         .Select(column => column.DisplayKey)
         .Prepend(CatalogSchema.TitleKey);
 

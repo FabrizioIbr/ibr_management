@@ -125,9 +125,11 @@ Listo: `/admin/departamentos` muestra grid, KPIs y formulario, y aparece en el s
 | Miembro | Para qué |
 |---|---|
 | `.Field(prop, label, kind?, grid, form, options?, section?, hideWhenActive?)` | Campo escalar. El tipo se infiere de EF; `kind` solo para forzar (`FieldKind.Email`, `FieldKind.Date`, `FieldKind.LongText`). Una FK se vuelve desplegable automáticamente. Con `options: [...]` es una lista fija (`FieldKind.Choice`) y se valida al guardar. `section` agrupa el campo con subtítulo en el modal de detalle; `hideWhenActive: true` lo oculta cuando el registro está activo (ej. fecha de cese). |
-| `.Many(navegación, label)` | Relación N:N (skip navigation de EF) → selección múltiple con chips. |
-| `.Password(label, (entidad, texto, services) => …)` | Campo virtual de contraseña: obligatorio al crear, opcional al editar. Nunca muestres el hash. |
-| `StatusField` | Propiedad `bool` de activo/inactivo. |
+| `.Many(navegación, label, section?)` | Relación N:N (skip navigation de EF) → selección múltiple con chips. |
+| `.Password(label, (entidad, texto, services) => …, section?)` | Campo virtual de contraseña: obligatorio al crear, opcional al editar. Nunca muestres el hash. |
+| `section` (en `.Field`/`.Many`/`.Password`) | Agrupa los campos con subtítulo en el **formulario popup** y en el modal de detalle. |
+| `StatusField` | Propiedad `bool` / `bool?` de activo/inactivo: badge en el grid, KPIs y estado en la cabecera del popup. |
+| `SubtitleField` | Campo cuyo texto se ve bajo el título en la columna principal (ej. el empleado de un usuario). Se incluye en el buscador aunque tenga `grid: false`. |
 | `GroupField` / `GroupOrder` / `GroupEmptyLabel` | Agrupa el listado en secciones desplegables por el valor de un campo de texto (ej. Cargos por `RoleFamilyName`). `GroupOrder` define el orden de las secciones (se comparan sin tildes ni mayúsculas); los registros sin valor van al final en `GroupEmptyLabel`. El modal muestra ese valor como badge en la cabecera y el panel de filtros lo incluye aunque `grid: false`. |
 | `SoftDeleteField` | Propiedad `DateTime?` de borrado lógico: eliminar solo la marca y el listado la excluye. |
 | `TitleLabel` | Encabezado de la columna principal (por defecto "Nombre"). |
