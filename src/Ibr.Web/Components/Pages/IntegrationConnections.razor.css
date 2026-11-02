@@ -1,0 +1,31 @@
+/* Aviso de secretos sin configurar */
+.ibr-secret-alert {
+    display: flex;
+    align-items: flex-start;
+    gap: 1rem;
+    margin-bottom: 1.25rem;
+    border-left: 4px solid var(--ibr-danger);
+}
+
+.ibr-secret-alert__icon {
+    display: grid;
+    place-items: center;
+    width: 38px;
+    height: 38px;
+    border-radius: 50%;
+    background: var(--ibr-danger-soft);
+    color: var(--ibr-danger);
+    flex: 0 0 auto;
+}
+
+.ibr-secret-alert__icon ::deep .rz-icon { font-size: 1.3rem; }
+
+.ibr-secret-alert__text { display: grid; gap: .3rem; min-width: 0; }
+.ibr-secret-alert__text strong { color: var(--ibr-text); font-size: .92rem; font-weight: 750; }
+.ibr-secret-alert__text > span { color: var(--ibr-text-muted); font-size: .82rem; line-height: 1.5; }
+.ibr-secret-alert code { padding: .05rem .3rem; border-radius: 4px; background: var(--ibr-bg); font-size: .78rem; }
+
+.ibr-secret-list { list-style: none; margin: .5rem 0 0; padding: 0; display: grid; gap: .4rem; }
+.ibr-secret-list li { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; font-size: .84rem; }
+.ibr-secret-list strong { color: var(--ibr-text); font-weight: 650; }
+.ibr-secret-list code { color: var(--ibr-text-muted); overflow-wrap: anywhere; }

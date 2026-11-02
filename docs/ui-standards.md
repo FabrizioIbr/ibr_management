@@ -27,7 +27,7 @@
 | Inicio de portal | `Components/Pages/PortalHome.razor` | Página genérica `/portal/{PortalId}`: secciones del portal como accesos, agrupadas por `SectionGroup`, con buscador si hay más de 6. |
 | Icono | `Components/Shared/IconView.razor` | Pinta un icono guardado en BD: nombre Material (`work`) o código SVG (p. ej. Tabler). El SVG se valida (`SvgIcon`); si no es seguro se usa un icono de respaldo. |
 | Encabezado | `Components/Shared/PageHeader.razor` | `Eyebrow`, `Title`, `Subtitle`, slot `Actions`. |
-| KPI | `Components/Shared/StatCard.razor` | `Label`, `Value`, `Icon`, `Tone` (`success` / `muted`). |
+| KPI | `Components/Shared/StatCard.razor` | `Label`, `Value`, `Icon`, `Tone` (`success` / `warning` / `danger` / `muted`; vacío = azul de marca). |
 | **Grid estándar** | `Components/Shared/SchemaDataGrid.razor` | Tarjeta + buscador + panel flotante de filtros (multi-selección y rangos de fecha) + agrupación acordeón (`GroupField`) + paginación + acciones editar/eliminar y enlace extra por fila (`RowLinkHref`, ej. Portales → "Gestionar secciones"). |
 | Vista maestra–detalle | `Components/Pages/PortalSections.razor` | `/admin/secciones` (ruta literal, sustituye al grid genérico): lista de portales a la izquierda, solo sus secciones a la derecha; "+ Nueva sección en {portal}" ya trae el portal preseleccionado. Único catálogo con vista propia; los demás siguen en `MasterData`. |
 | **Formulario popup** | `Components/Shared/SchemaFormDialog.razor` + `SchemaForm.cs` | Campos generados desde el schema, validación, errores del servidor, botón con estado "Guardando…". |

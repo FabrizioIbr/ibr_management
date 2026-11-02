@@ -1,0 +1,35 @@
+namespace Ibr.Application.Integrations;
+
+/// <summary>Lo que un job recibe al ejecutarse: la conexión y el endpoint que lo dispararon.</summary>
+public sealed record IntegrationJobContext(
+    int ConnectionId,
+    int EndpointId,
+    string Provider,
+    string Code,
+    string Path,
+    int PageSize,
+    string? SettingsJson);
+
+/// <summary>Conteos de una ejecución, tal como se guardan en <c>IntegrationRuns</c>.</summary>
+public sealed record IntegrationJobResult(
+    int Fetched = 0,
+    int Inserted = 0,
+    int Updated = 0,
+    int Unchanged = 0,
+    int Missing = 0);
+
+/// <summary>
+/// Trabajo de sincronización de un endpoint. Se resuelve por <see cref="Provider"/> + <see cref="Code"/>,
+/// que son los valores de la fila de <c>IntegrationEndpoints</c>: así un proveedor nuevo
+/// (Drive, Gmail) se suma registrando su job, sin tocar el planificador ni el runner.
+/// </summary>
+public interface IIntegrationJob
+{
+    /// <summary>Debe coincidir con <c>IntegrationConnections.Provider</c>.</summary>
+    string Provider { get; }
+
+    /// <summary>Debe coincidir con <c>IntegrationEndpoints.Code</c>.</summary>
+    string Code { get; }
+
+    Task<IntegrationJobResult> RunAsync(IntegrationJobContext context, CancellationToken cancellationToken);
+}

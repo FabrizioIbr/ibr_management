@@ -3,8 +3,10 @@
 @attribute [Authorize]
 @using System.Globalization
 @using System.Text
+@using Ibr.Application.Time
 @using Ibr.Application.Vacations
 @inject IVacationTeamService TeamService
+@inject TimeProvider Clock
 @inject IJSRuntime JS
 @inject NotificationService NotificationService
 @inject DialogService DialogService
@@ -428,8 +430,11 @@
 
     private int MonthAlerts(VacationMatrizMonthDto month) => MatrixRows.Count(row => HasAlert(row, month));
 
-    private static bool IsCurrent(VacationMatrizMonthDto month) =>
-        month.Year == DateTime.Today.Year && month.Month == DateTime.Today.Month;
+    private bool IsCurrent(VacationMatrizMonthDto month)
+    {
+        var today = Clock.PeruToday();
+        return month.Year == today.Year && month.Month == today.Month;
+    }
 
     private string? RowClass(VacationMatrizRowDto row)
     {
@@ -439,9 +444,9 @@
         return classes.Count == 0 ? null : string.Join(' ', classes);
     }
 
-    private static (string Text, string Tone) ExpiresIn(DateOnly date)
+    private (string Text, string Tone) ExpiresIn(DateOnly date)
     {
-        var days = date.DayNumber - DateOnly.FromDateTime(DateTime.Today).DayNumber;
+        var days = date.DayNumber - Clock.PeruToday().DayNumber;
         return days switch
         {
             < 0 => ($"Venció hace {-days} d", "danger"),
@@ -454,7 +459,7 @@
 
     private async Task OpenPlanAsync(VacationMatrizRowDto row, VacationMatrizMonthDto month)
     {
-        var today = DateOnly.FromDateTime(DateTime.Today);
+        var today = Clock.PeruToday();
         var (monthStart, _) = MonthRange(month);
         var saved = await DialogService.OpenAsync<VacationPlanDialog>(
             $"Planificar vacaciones · {row.FullName}",

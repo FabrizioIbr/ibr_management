@@ -1,0 +1,214 @@
+@* Conexiones de integración: el grid genérico del catálogo más el estado del secreto de cada una.
+   La ruta literal tiene prioridad sobre /admin/{Slug}. Aquí nunca se muestra el valor de un secreto:
+   solo el nombre de su clave de configuración y si tiene valor. *@
+@page "/admin/conexiones"
+@layout PortalLayout
+@attribute [Authorize]
+@using Ibr.Application.Integrations
+@using Ibr.Application.Maestros
+@using Ibr.Application.Portals
+@using Ibr.Domain.Entities
+@inject IMaestrosService MaestrosService
+@inject IConnectionSecretResolver Secrets
+@inject IIntegrationConnectionTester Tester
+@inject IIntegrationConnectionHooks Hooks
+@inject IWebHostEnvironment Environment
+@inject DialogService DialogService
+@inject NotificationService NotificationService
+
+@if (schema is null)
+{
+    <PageTitle>Conexiones</PageTitle>
+    <PageHeader Title="Conexiones" Subtitle="Catálogo no disponible." />
+}
+else
+{
+    <PageTitle>@($"{schema.Label} · {(Portal?.Name ?? "Gestión Maestros")}")</PageTitle>
+
+    <nav class="ibr-breadcrumb" aria-label="Ruta">
+        <a href="@(Portal?.Href ?? "/dashboard")">@(Portal?.Name ?? "Portales")</a><RadzenIcon Icon="chevron_right" /><span>@schema.Group</span><RadzenIcon Icon="chevron_right" /><span>@schema.Label</span>
+    </nav>
+
+    <PageHeader Title="@schema.Label" Subtitle="@schema.Description">
+        <Actions>
+            <RadzenButton Text="@schema.NewText" Icon="add" ButtonStyle="ButtonStyle.Primary" Click="@(() => OpenFormAsync(null))" Disabled="@loading" />
+        </Actions>
+    </PageHeader>
+
+    <div class="ibr-stats">
+        <StatCard Label="Habilitadas" Value="@Count(enabled)" Icon="check_circle" Tone="success" />
+        <StatCard Label="Con secreto configurado" Value="@Count(withSecret)" Icon="key" Tone="@(withSecret == records.Count ? "success" : null)" />
+        <StatCard Label="Secreto no configurado" Value="@Count(records.Count - withSecret)" Icon="key_off"
+                  Tone="@(records.Count - withSecret > 0 ? "danger" : "success")" />
+    </div>
+
+    @if (Missing.Count > 0)
+    {
+        <div class="ibr-card ibr-secret-alert">
+            <span class="ibr-secret-alert__icon"><RadzenIcon Icon="key_off" /></span>
+            <div class="ibr-secret-alert__text">
+                <strong>@Missing.Count @(Missing.Count == 1 ? "conexión" : "conexiones") con el secreto no configurado</strong>
+                <span>
+                    La conexión queda guardada, pero no podrá ejecutarse hasta que su clave tenga valor.
+                    Guárdalo con <code>dotnet user-secrets set "&lt;clave&gt;" "&lt;valor&gt;" --project src/Ibr.Web/Ibr.Web.csproj</code>.
+                </span>
+                <ul class="ibr-secret-list">
+                    @foreach (var item in Missing)
+                    {
+                        <li>
+                            <span class="ibr-badge ibr-badge--danger">Secreto no configurado</span>
+                            <strong>@item.Name</strong>
+                            <code>@item.Key</code>
+                        </li>
+                    }
+                </ul>
+            </div>
+        </div>
+    }
+
+    @if (Environment.IsDevelopment() && records.Count > 0)
+    {
+        <div class="ibr-toolbar-row">
+            <RadzenDropDown TValue="int" Data="@Choices" TextProperty="@nameof(ConnectionChoice.Name)" ValueProperty="@nameof(ConnectionChoice.Id)"
+                            @bind-Value="selectedId" AllowFiltering="true" FilterCaseSensitivity="FilterCaseSensitivity.CaseInsensitive"
+                            Placeholder="Elegir conexión…" class="ibr-portal-picker" aria-label="Conexión a probar" />
+            <RadzenButton Text="Probar conexión" Icon="network_check" ButtonStyle="ButtonStyle.Base" Variant="Variant.Outlined"
+                          Click="@TestAsync" IsBusy="@testing" BusyText="Probando…" Disabled="@(testing || selectedId == 0)" />
+        </div>
+    }
+
+    <SchemaDataGrid Schema="@schema" Records="@records" Loading="@loading" Lookups="@lookups"
+                    OnEdit="@OpenFormAsync" OnDetails="@OpenDetailAsync" OnDelete="@DeleteAsync" />
+}
+
+@code {
+    private const string Slug = "conexiones";
+
+    [CascadingParameter] private PortalDto? Portal { get; set; }
+
+    private sealed record ConnectionChoice(int Id, string Name);
+
+    private sealed record MissingSecret(string Name, string Key);
+
+    private CatalogSchema? schema;
+    private IReadOnlyList<CatalogRow> records = [];
+    private IReadOnlyDictionary<string, IReadOnlyList<LookupOption>>? lookups;
+    private IReadOnlyDictionary<int, ConnectionSecretStatus> statuses = new Dictionary<int, ConnectionSecretStatus>();
+    private bool loading = true;
+    private bool testing;
+    private int selectedId;
+    private int enabled;
+    private int withSecret;
+
+    protected override async Task OnInitializedAsync()
+    {
+        schema = MaestrosService.FindCatalog(Slug);
+        if (schema is not null) await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        loading = true;
+        records = await MaestrosService.GetRecordsAsync(Slug);
+        lookups = await MaestrosService.GetLookupsAsync(Slug);
+        statuses = await Secrets.GetAllStatusesAsync();
+
+        enabled = records.Count(row => row[nameof(IntegrationConnection.IsEnabled)] is true);
+        withSecret = records.Count(row => KeyOf(row) is { } id && statuses.GetValueOrDefault(id)?.IsConfigured == true);
+        if (selectedId == 0) selectedId = records.Count > 0 ? KeyOf(records[0]) ?? 0 : 0;
+        loading = false;
+    }
+
+    private IReadOnlyList<MissingSecret> Missing => records
+        .Select(row => (Row: row, Id: KeyOf(row)))
+        .Where(item => item.Id is { } id && statuses.GetValueOrDefault(id) is { IsConfigured: false })
+        .Select(item => new MissingSecret(
+            item.Row[CatalogSchema.TitleKey]?.ToString() ?? $"#{item.Id}",
+            statuses[item.Id!.Value].ConfigurationKey))
+        .ToList();
+
+    private IReadOnlyList<ConnectionChoice> Choices => records
+        .Select(row => new ConnectionChoice(KeyOf(row) ?? 0, row[CatalogSchema.TitleKey]?.ToString() ?? "—"))
+        .Where(choice => choice.Id > 0)
+        .ToList();
+
+    private int? KeyOf(CatalogRow row) =>
+        row.TryGetValue(schema!.KeyField, out var value) && value is not null ? Convert.ToInt32(value) : null;
+
+    private string Count(int value) => loading ? "—" : value.ToString();
+
+    private async Task TestAsync()
+    {
+        if (selectedId == 0) return;
+
+        testing = true;
+        try
+        {
+            // El resultado solo trae si la clave tiene valor, el código HTTP y un mensaje: nunca el token.
+            var result = await Tester.TestAsync(selectedId);
+            NotificationService.Notify(
+                result.Ok ? NotificationSeverity.Success : NotificationSeverity.Warning,
+                result.Ok ? "Conexión correcta" : result.SecretFound ? "El proveedor respondió con error" : "Falta el secreto",
+                result.Message,
+                duration: 8000);
+        }
+        finally
+        {
+            testing = false;
+        }
+    }
+
+    private async Task OpenFormAsync(CatalogRow? record)
+    {
+        var formLookups = await MaestrosService.GetLookupsAsync(Slug);
+        var saved = await SchemaForm.OpenAsync(DialogService, schema!, record, formLookups,
+            values => MaestrosService.SaveAsync(Slug, values));
+
+        if (!saved) return;
+
+        // Registra el header de la conexión como sensible y olvida su access token: los secretos pueden haber cambiado.
+        await Hooks.OnConnectionSavedAsync(record is null ? null : KeyOf(record));
+
+        NotificationService.Notify(NotificationSeverity.Success, record is null ? schema!.CreatedText : "Cambios guardados");
+        await LoadAsync();
+
+        // Guardar nunca bloquea por un secreto ausente: se avisa después, sin impedir el registro.
+        var pending = Missing.FirstOrDefault();
+        if (record is null && pending is not null)
+        {
+            NotificationService.Notify(NotificationSeverity.Warning, "Secreto no configurado",
+                $"Configura la clave «{pending.Key}» para que la conexión pueda ejecutarse.", duration: 10000);
+        }
+    }
+
+    private async Task DeleteAsync(CatalogRow record)
+    {
+        var confirmed = await DialogService.Confirm(
+            $"Se eliminará «{record[CatalogSchema.TitleKey]}». Sus endpoints y su historial quedarían huérfanos.",
+            $"Eliminar {schema!.Singular}",
+            new ConfirmOptions { OkButtonText = "Eliminar", CancelButtonText = "Cancelar", CssClass = "ibr-dialog" });
+        if (confirmed != true) return;
+
+        var result = await MaestrosService.DeleteAsync(Slug, record[schema.KeyField]!);
+        if (result.Succeeded)
+        {
+            NotificationService.Notify(NotificationSeverity.Success, "Conexión eliminada");
+            await LoadAsync();
+        }
+        else
+        {
+            NotificationService.Notify(NotificationSeverity.Error, "No se pudo eliminar", result.Error ?? string.Empty);
+        }
+    }
+
+    private Task OpenDetailAsync(CatalogRow record) =>
+        DialogService.OpenAsync<SchemaDetailDialog>(
+            $"Detalle de {schema!.Singular}",
+            new Dictionary<string, object?>
+            {
+                [nameof(SchemaDetailDialog.Schema)] = schema,
+                [nameof(SchemaDetailDialog.Record)] = record,
+                [nameof(SchemaDetailDialog.OnEdit)] = EventCallback.Factory.Create<CatalogRow>(this, OpenFormAsync)
+            },
+            new DialogOptions { Width = "min(760px, 94vw)", Resizable = true, Draggable = true, CssClass = "ibr-dialog ibr-dialog--detail" });
+}

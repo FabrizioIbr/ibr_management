@@ -41,7 +41,7 @@ public sealed class BukSyncServiceTests : IAsyncLifetime
     {
         var service = CreateService();
 
-        var result = await service.SyncAsync();
+        var result = await service.SyncAsync(connectionId: 1);
 
         Assert.Equal(3, result.Areas);
         Assert.Equal(2, result.Cargos);
@@ -71,13 +71,13 @@ public sealed class BukSyncServiceTests : IAsyncLifetime
     public async Task SyncAsync_is_idempotent_and_updates_existing_rows()
     {
         var service = CreateService();
-        await service.SyncAsync();
+        await service.SyncAsync(connectionId: 1);
 
         _client.Areas[1].Name = "Gerencia Nueva";
         _client.Cargos[0].Name = "Desarrollador Senior";
         _client.Employees[0].FullName = "Boris Abad Actualizado";
 
-        var second = await service.SyncAsync();
+        var second = await service.SyncAsync(connectionId: 1);
 
         Assert.Equal(3, second.Areas);
         Assert.Equal(2, second.Cargos);
@@ -94,35 +94,22 @@ public sealed class BukSyncServiceTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task SyncAsync_uses_token_given_for_this_call_when_no_configured_token()
+    public async Task SyncAsync_passes_the_connection_of_the_endpoint_to_the_api_client()
     {
-        var service = CreateService(configuredToken: null);
+        var service = CreateService();
 
-        await service.SyncAsync("token-de-la-ui");
+        await service.SyncAsync(connectionId: 42);
 
-        Assert.Equal("token-de-la-ui", _client.ReceivedToken);
+        // El cliente nunca ve un token: recibe la conexión y la fábrica resuelve su credencial.
+        Assert.Equal(42, _client.ReceivedConnectionId);
     }
 
-    [Fact]
-    public async Task SyncAsync_fails_when_there_is_no_token()
-    {
-        var service = CreateService(configuredToken: null);
-
-        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => service.SyncAsync());
-
-        Assert.Contains("token", exception.Message, StringComparison.OrdinalIgnoreCase);
-    }
-
-    private BukSyncService CreateService(string? configuredToken = "test-token") => new(
+    private BukSyncService CreateService() => new(
         new TestDbContextFactory(_options),
         _client,
-        Options.Create(new BukOptions
-        {
-            BaseUrl = "https://ibrlatam.buk.pe/api/v1/peru/",
-            Token = configuredToken,
-            CompanyId = 2
-        }),
-        NullLogger<BukSyncService>.Instance);
+        Options.Create(new BukOptions { CompanyId = 2 }),
+        NullLogger<BukSyncService>.Instance,
+        new FixedClock(new DateTimeOffset(2026, 6, 15, 17, 0, 0, TimeSpan.Zero)));
 
     private sealed class TestDbContextFactory(DbContextOptions<IbrDbContext> options) : IDbContextFactory<IbrDbContext>
     {
@@ -134,7 +121,7 @@ public sealed class BukSyncServiceTests : IAsyncLifetime
 
     private sealed class FakeBukApiClient : IBukApiClient
     {
-        public string? ReceivedToken { get; private set; }
+        public int? ReceivedConnectionId { get; private set; }
 
         public List<BukArea> Areas { get; } =
         [
@@ -179,34 +166,34 @@ public sealed class BukSyncServiceTests : IAsyncLifetime
             }
         ];
 
-        public Task<IReadOnlyList<BukArea>> GetAreasAsync(string token, CancellationToken cancellationToken)
+        public Task<IReadOnlyList<BukArea>> GetAreasAsync(int connectionId, CancellationToken cancellationToken)
         {
-            ReceivedToken = token;
+            ReceivedConnectionId = connectionId;
             return Task.FromResult<IReadOnlyList<BukArea>>(Areas);
         }
 
-        public Task<IReadOnlyList<BukCargo>> GetCargosAsync(string token, CancellationToken cancellationToken)
+        public Task<IReadOnlyList<BukCargo>> GetCargosAsync(int connectionId, CancellationToken cancellationToken)
         {
-            ReceivedToken = token;
+            ReceivedConnectionId = connectionId;
             return Task.FromResult<IReadOnlyList<BukCargo>>(Cargos);
         }
 
-        public Task<IReadOnlyList<BukEmployee>> GetEmployeesAsync(string token, CancellationToken cancellationToken)
+        public Task<IReadOnlyList<BukEmployee>> GetEmployeesAsync(int connectionId, CancellationToken cancellationToken)
         {
-            ReceivedToken = token;
+            ReceivedConnectionId = connectionId;
             return Task.FromResult<IReadOnlyList<BukEmployee>>(Employees);
         }
 
-        public Task<BukEmployee?> GetEmployeeAsync(int employeeId, string token, CancellationToken cancellationToken)
+        public Task<BukEmployee?> GetEmployeeAsync(int connectionId, int employeeId, CancellationToken cancellationToken)
         {
-            ReceivedToken = token;
+            ReceivedConnectionId = connectionId;
             return Task.FromResult(Employees.SingleOrDefault(employee => employee.Id == employeeId));
         }
 
-        public Task<IReadOnlyList<BukEarnedVacation>> GetEarnedVacationsAsync(int employeeId, string token, CancellationToken cancellationToken) =>
+        public Task<IReadOnlyList<BukEarnedVacation>> GetEarnedVacationsAsync(int connectionId, int employeeId, CancellationToken cancellationToken) =>
             Task.FromResult<IReadOnlyList<BukEarnedVacation>>([]);
 
-        public Task<IReadOnlyList<BukVacationRequest>> GetRequestedVacationsAsync(string token, CancellationToken cancellationToken) =>
+        public Task<IReadOnlyList<BukVacationRequest>> GetRequestedVacationsAsync(int connectionId, CancellationToken cancellationToken) =>
             Task.FromResult<IReadOnlyList<BukVacationRequest>>([]);
     }
 }

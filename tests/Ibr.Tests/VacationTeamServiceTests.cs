@@ -1,3 +1,4 @@
+using Ibr.Application.Time;
 using Ibr.Application.Vacations;
 using Ibr.Domain.Entities;
 using Ibr.Infrastructure.Persistence;
@@ -14,7 +15,9 @@ public sealed class VacationTeamServiceTests : IAsyncLifetime
     private IbrDbContext _db = null!;
     private VacationTeamService _service = null!;
 
-    private static readonly DateOnly Today = DateOnly.FromDateTime(DateTime.Now);
+    // Instante fijo (15/06/2026, 12:00 en Lima) para que el FIFO no dependa del día ni de la zona de la máquina.
+    private readonly FixedClock _clock = new(new DateTimeOffset(2026, 6, 15, 17, 0, 0, TimeSpan.Zero));
+    private static readonly DateOnly Today = new(2026, 6, 15);
 
     public async Task InitializeAsync()
     {
@@ -50,7 +53,7 @@ public sealed class VacationTeamServiceTests : IAsyncLifetime
         await _db.SaveChangesAsync();
 
         var settings = new VacationSettingsService(_settingsPath);
-        _service = new VacationTeamService(_db, settings, new VacationAdminService(_db));
+        _service = new VacationTeamService(_db, settings, new VacationAdminService(_db), _clock);
     }
 
     public async Task DisposeAsync()
@@ -92,6 +95,32 @@ public sealed class VacationTeamServiceTests : IAsyncLifetime
 
         var ceco = balances.Single(balance => balance.EmployeeId == 3);
         Assert.Equal(VacationTeamService.LevelNormal, ceco.RiskLevel);
+    }
+
+    [Fact]
+    public async Task Fifo_follows_the_injected_clock_not_the_server_time()
+    {
+        // El saldo de Beto vence en Today+30: hoy está "critico".
+        var before = await _service.GetBalancesAsync(bossEmployeeId: 1, unrestricted: false);
+        Assert.Equal(VacationTeamService.LevelCritico, before.Single(balance => balance.EmployeeId == 2).RiskLevel);
+
+        // Al avanzar el reloj más allá del vencimiento, los mismos datos pasan a "vencido".
+        _clock.Advance(TimeSpan.FromDays(31));
+
+        var after = await _service.GetBalancesAsync(bossEmployeeId: 1, unrestricted: false);
+        var beto = after.Single(balance => balance.EmployeeId == 2);
+        Assert.Equal(VacationTeamService.LevelVencido, beto.RiskLevel);
+        Assert.Equal(25m, beto.DaysVencido);
+    }
+
+    [Fact]
+    public void Peru_today_is_the_calendar_date_in_lima_not_utc()
+    {
+        // 02:00 UTC del 16/06 sigue siendo 15/06 en Lima (UTC-5): el bug que traía DateTime.Now en Azure.
+        var clock = new FixedClock(new DateTimeOffset(2026, 6, 16, 2, 0, 0, TimeSpan.Zero));
+
+        Assert.Equal(new DateOnly(2026, 6, 15), clock.PeruToday());
+        Assert.Equal(new DateTime(2026, 6, 16, 2, 0, 0), clock.UtcStamp());
     }
 
     [Fact]

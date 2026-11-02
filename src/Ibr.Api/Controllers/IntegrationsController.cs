@@ -1,0 +1,50 @@
+using System.Security.Claims;
+using Ibr.Application.Integrations;
+using Ibr.Domain.Entities;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Hosting;
+
+namespace Ibr.Api.Controllers;
+
+[ApiController]
+[Authorize]
+[Route("api/integrations")]
+public sealed class IntegrationsController(
+    IIntegrationRunner runner,
+    IIntegrationConnectionTester tester,
+    IHostEnvironment environment) : ControllerBase
+{
+    /// <summary>
+    /// Diagnóstico de una conexión: si su clave de configuración tiene valor y qué responde el
+    /// proveedor. Solo en Development. La respuesta no incluye el token, ni parte de él, ni su longitud.
+    /// </summary>
+    [HttpPost("connections/{id:int}/test")]
+    public async Task<ActionResult<ConnectionTestResult>> Test(int id, CancellationToken cancellationToken)
+    {
+        if (!environment.IsDevelopment())
+        {
+            return NotFound();
+        }
+
+        return Ok(await tester.TestAsync(id, cancellationToken));
+    }
+
+    /// <summary>Ejecuta un endpoint a mano. Respeta <c>AllowManualRun</c> y deja la corrida en IntegrationRuns.</summary>
+    [HttpPost("endpoints/{id:int}/run")]
+    public async Task<ActionResult<IntegrationRunSummary>> Run(int id, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return Ok(await runner.RunAsync(id, IntegrationTrigger.Manual, CurrentUserId, cancellationToken));
+        }
+        catch (InvalidOperationException exception)
+        {
+            return Problem(title: "No se pudo ejecutar la integración", detail: exception.Message);
+        }
+    }
+
+    /// <summary>UserID de la sesión, o null si el token no lo trae (queda como ejecución sin usuario).</summary>
+    private int? CurrentUserId =>
+        int.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out var id) ? id : null;
+}

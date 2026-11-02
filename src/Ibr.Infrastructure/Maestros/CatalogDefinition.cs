@@ -1,9 +1,11 @@
 using System.Globalization;
 using System.Reflection;
 using Ibr.Application.Maestros;
+using Ibr.Application.Time;
 using Ibr.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Ibr.Infrastructure.Maestros;
 
@@ -269,8 +271,9 @@ internal sealed class CatalogDefinition<TEntity> : CatalogDefinition where TEnti
 
         if (SoftDeleteField is not null)
         {
-            // Misma convención que los defaults de la BD (getdate()): hora local del servidor.
-            db.Entry(entity).Property(SoftDeleteField).CurrentValue = DateTime.Now;
+            // Marca de auditoría: UTC (ver PeruTime). Los defaults getdate() de la BD siguen en hora del servidor.
+            db.Entry(entity).Property(SoftDeleteField).CurrentValue =
+                context.Services.GetRequiredService<TimeProvider>().UtcStamp();
         }
         else
         {

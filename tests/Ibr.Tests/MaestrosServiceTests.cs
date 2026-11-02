@@ -39,6 +39,7 @@ public sealed class MaestrosServiceTests : IAsyncLifetime
 
         var services = new ServiceCollection()
             .AddSingleton<IPasswordHasher<User>, PasswordHasher<User>>()
+            .AddSingleton(TimeProvider.System)
             .BuildServiceProvider();
         _service = new MaestrosService(_dbContext, services);
     }

@@ -193,6 +193,48 @@ internal static class MaestrosCatalogRegistry
             .Field(nameof(PortalSection.Icon), "Icono (nombre Material o código SVG)", FieldKind.Text, grid: false)
             .Field(nameof(PortalSection.Description), "Descripción", grid: false)
             .Field(nameof(PortalSection.IsActive), "Visible"),
+
+        new CatalogDefinition<IntegrationConnection>
+        {
+            Slug = "conexiones", Label = "Conexiones", Singular = "conexión", Feminine = true, Icon = "cable", Group = "Integraciones",
+            Description = "Sistemas externos con los que se sincroniza y dónde buscar su token.",
+            Display = connection => connection.ConnectionName,
+            TitleLabel = "Conexión",
+            StatusField = nameof(IntegrationConnection.IsEnabled),
+            SubtitleField = nameof(IntegrationConnection.BaseUrl)
+        }
+            .Field(nameof(IntegrationConnection.ConnectionName), "Nombre", grid: false, section: "Identificación")
+            // Texto libre a propósito: cada proveedor nuevo (Drive, Gmail…) se suma sin tocar código.
+            .Field(nameof(IntegrationConnection.Provider), "Proveedor (ej. Buk, GoogleDrive, Gmail)", section: "Identificación")
+            .Field(nameof(IntegrationConnection.BaseUrl), "URL base", grid: false, section: "Identificación")
+            .Field(nameof(IntegrationConnection.AuthType), "Tipo de autenticación", options: IntegrationAuthType.All, section: "Autenticación")
+            .Field(nameof(IntegrationConnection.AuthHeaderName), "Header del token (solo ApiKeyHeader)", section: "Autenticación")
+            // Aquí va el NOMBRE de la clave (ej. "Integrations:Buk:Main:Token"), nunca el token.
+            .Field(nameof(IntegrationConnection.SecretKey), "Clave del secreto (ej. Integrations:Buk:Main:Token)", section: "Autenticación")
+            .Field(nameof(IntegrationConnection.IsEnabled), "Habilitada", section: "Estado")
+            .Field(nameof(IntegrationConnection.CreatedAt), "Creada", FieldKind.DateTime, grid: false, form: false, section: "Auditoría")
+            .Field(nameof(IntegrationConnection.UpdatedAt), "Actualizada", FieldKind.DateTime, grid: false, form: false, section: "Auditoría"),
+
+        new CatalogDefinition<IntegrationEndpoint>
+        {
+            Slug = "endpoints", Label = "Endpoints", Singular = "endpoint", Icon = "api", Group = "Integraciones",
+            Description = "Recursos de cada conexión, su programación y sus opciones.",
+            Display = endpoint => endpoint.Code,
+            TitleLabel = "Código",
+            StatusField = nameof(IntegrationEndpoint.IsEnabled),
+            SubtitleField = nameof(IntegrationEndpoint.Path)
+        }
+            .Field(nameof(IntegrationEndpoint.Code), "Código (enlaza con el job en código)", grid: false, section: "Identificación")
+            .Field(nameof(IntegrationEndpoint.ConnectionId), "Conexión", section: "Identificación")
+            .Field(nameof(IntegrationEndpoint.Path), "Ruta relativa a la URL base", grid: false, section: "Identificación")
+            .Field(nameof(IntegrationEndpoint.CronExpression), "Cron (vacío = solo manual)", section: "Programación")
+            .Field(nameof(IntegrationEndpoint.TimeZoneId), "Zona horaria del cron", grid: false, section: "Programación")
+            .Field(nameof(IntegrationEndpoint.AllowManualRun), "Permite ejecución manual", section: "Programación")
+            .Field(nameof(IntegrationEndpoint.PageSize), "Tamaño de página", grid: false, section: "Programación")
+            .Field(nameof(IntegrationEndpoint.SettingsJson), "Opciones del endpoint (JSON)", FieldKind.LongText, grid: false, section: "Avanzado")
+            .Field(nameof(IntegrationEndpoint.IsEnabled), "Habilitado", section: "Estado")
+            .Field(nameof(IntegrationEndpoint.CreatedAt), "Creado", FieldKind.DateTime, grid: false, form: false, section: "Auditoría")
+            .Field(nameof(IntegrationEndpoint.UpdatedAt), "Actualizado", FieldKind.DateTime, grid: false, form: false, section: "Auditoría"),
     ];
 
     private static readonly Dictionary<Type, CatalogDefinition> ByEntity = All.ToDictionary(catalog => catalog.EntityType);

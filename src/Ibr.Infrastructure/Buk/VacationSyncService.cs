@@ -13,14 +13,8 @@ internal sealed class VacationSyncService(
     IOptions<BukOptions> options,
     ILogger<VacationSyncService> logger) : IVacationSyncService
 {
-    public async Task<VacationSyncResult> SyncAsync(string? token = null, CancellationToken cancellationToken = default)
+    public async Task<VacationSyncResult> SyncAsync(int connectionId, CancellationToken cancellationToken = default)
     {
-        var effectiveToken = string.IsNullOrWhiteSpace(token) ? options.Value.Token : token.Trim();
-        if (!options.Value.HasBaseUrl || string.IsNullOrWhiteSpace(effectiveToken))
-        {
-            throw new InvalidOperationException("Falta configurar Buk:BaseUrl y Buk:Token.");
-        }
-
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
         var employeeIds = await db.Employees
             .Where(employee => employee.CompanyId == options.Value.CompanyId)
@@ -39,7 +33,7 @@ internal sealed class VacationSyncService(
                     await Task.Delay(options.Value.RequestDelayMilliseconds, cancellationToken);
                 }
 
-                var earned = await bukApiClient.GetEarnedVacationsAsync(employeeId, effectiveToken, cancellationToken);
+                var earned = await bukApiClient.GetEarnedVacationsAsync(connectionId, employeeId, cancellationToken);
                 periods += await UpsertPeriodsAsync(db, employeeId, earned, cancellationToken);
             }
             catch (Exception exception) when (exception is not OperationCanceledException)
@@ -50,7 +44,7 @@ internal sealed class VacationSyncService(
 
         try
         {
-            var requested = await bukApiClient.GetRequestedVacationsAsync(effectiveToken, cancellationToken);
+            var requested = await bukApiClient.GetRequestedVacationsAsync(connectionId, cancellationToken);
             requests = await UpsertRequestsAsync(db, requested, localIds, cancellationToken);
         }
         catch (Exception exception) when (exception is not OperationCanceledException)

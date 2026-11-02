@@ -28,6 +28,15 @@ public class Employee
     public DateOnly? VacacionesProgresivasDesde { get; set; }
     public decimal? SaldoActualBuk { get; set; }
 
+    /// <summary>Id del empleado en Buk (único cuando existe): ancla la sincronización aunque cambie el correo.</summary>
+    public int? BukEmployeeId { get; set; }
+
+    /// <summary>SHA-256 del registro recibido de Buk: si no cambia, no hay nada que actualizar.</summary>
+    public string? SourceHash { get; set; }
+
+    /// <summary>Última vez que la sincronización detectó un cambio real (no cada pasada).</summary>
+    public DateTime? LastChangedAt { get; set; }
+
     public Employee? Boss { get; set; }
     public Company? Company { get; set; }
     public Area? Area { get; set; }

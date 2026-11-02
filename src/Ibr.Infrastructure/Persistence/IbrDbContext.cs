@@ -10,6 +10,9 @@ public class IbrDbContext(DbContextOptions<IbrDbContext> options) : DbContext(op
     public DbSet<Cargo> Cargos => Set<Cargo>();
     public DbSet<Company> Companies => Set<Company>();
     public DbSet<Employee> Employees => Set<Employee>();
+    public DbSet<IntegrationConnection> IntegrationConnections => Set<IntegrationConnection>();
+    public DbSet<IntegrationEndpoint> IntegrationEndpoints => Set<IntegrationEndpoint>();
+    public DbSet<IntegrationRun> IntegrationRuns => Set<IntegrationRun>();
     public DbSet<VacationPeriod> VacationPeriods => Set<VacationPeriod>();
     public DbSet<VacationPlan> VacationPlans => Set<VacationPlan>();
     public DbSet<VacationRequest> VacationRequests => Set<VacationRequest>();

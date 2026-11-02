@@ -35,6 +35,15 @@ public class EmployeeConfiguration : IEntityTypeConfiguration<Employee>
         builder.Property(employee => employee.DiasVacacionesAnuales).HasColumnType("decimal(5,2)");
         builder.Property(employee => employee.VacacionesProgresivasDesde).HasColumnType("date");
         builder.Property(employee => employee.SaldoActualBuk).HasColumnType("decimal(10,2)");
+        builder.Property(employee => employee.BukEmployeeId).HasColumnName("BukEmployeeID");
+        builder.Property(employee => employee.SourceHash).HasColumnType("char(64)").IsUnicode(false);
+        builder.Property(employee => employee.LastChangedAt).HasColumnType("datetime2");
+
+        // Único solo entre los que tienen Id de Buk: los empleados creados a mano quedan con NULL.
+        builder.HasIndex(employee => employee.BukEmployeeId)
+            .HasDatabaseName("UX_EMPLEADOS_BukEmployeeID")
+            .IsUnique()
+            .HasFilter("[BukEmployeeID] IS NOT NULL");
 
         builder.HasOne(employee => employee.Boss)
             .WithMany()

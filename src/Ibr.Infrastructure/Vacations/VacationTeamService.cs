@@ -1,4 +1,5 @@
 using System.Globalization;
+using Ibr.Application.Time;
 using Ibr.Application.Vacations;
 using Ibr.Domain.Entities;
 using Ibr.Infrastructure.Persistence;
@@ -9,7 +10,8 @@ namespace Ibr.Infrastructure.Vacations;
 public sealed class VacationTeamService(
     IbrDbContext db,
     IVacationSettingsService settings,
-    IVacationAdminService adminService) : IVacationTeamService
+    IVacationAdminService adminService,
+    TimeProvider clock) : IVacationTeamService
 {
     public const string LevelNormal = "normal";
     public const string LevelAlerta = "alerta";
@@ -83,7 +85,7 @@ public sealed class VacationTeamService(
             .ToListAsync(cancellationToken);
         var requiresAudit = auditEmployeeIds.ToHashSet();
         var config = settings.Current;
-        var today = DateOnly.FromDateTime(DateTime.Now);
+        var today = clock.PeruToday();
 
         return team
             .Select(employee => ComputeBalance(employee, periodsByEmployee.GetValueOrDefault(employee.EmployeeId, []),
@@ -209,7 +211,7 @@ public sealed class VacationTeamService(
 
         var vacations = await adminService.GetEmployeeVacationsAsync(targetEmployeeId, cancellationToken);
         var config = settings.Current;
-        var today = DateOnly.FromDateTime(DateTime.Now);
+        var today = clock.PeruToday();
 
         decimal disponibles = 0, proximos = 0, vencidos = 0;
         DateOnly? proximaFecha = null;
@@ -324,7 +326,7 @@ public sealed class VacationTeamService(
             if (!employeeIds.Contains(targetEmployeeId)) return new VacationPlanResult(false, null, "El colaborador no está en tu equipo.");
         }
 
-        var today = DateOnly.FromDateTime(DateTime.Now);
+        var today = clock.PeruToday();
         if (start < today) return new VacationPlanResult(false, null, "La fecha de inicio no puede ser anterior a hoy.");
         if (end < start) return new VacationPlanResult(false, null, "La fecha de fin no puede ser anterior al inicio.");
         if (end.DayNumber - start.DayNumber + 1 > 366) return new VacationPlanResult(false, null, "El rango no puede superar un año.");
@@ -346,7 +348,7 @@ public sealed class VacationTeamService(
         var notes = string.IsNullOrWhiteSpace(observaciones) ? null : observaciones.Trim();
         if (notes is { Length: > 500 }) return new VacationPlanResult(false, null, "Las observaciones no pueden superar 500 caracteres.");
 
-        var now = DateTime.Now;
+        var now = clock.UtcStamp();
         var plan = new VacationPlan
         {
             EmployeeId = targetEmployeeId,
@@ -403,7 +405,7 @@ public sealed class VacationTeamService(
     {
         var balances = await GetBalancesAsync(bossEmployeeId, unrestricted, cancellationToken);
 
-        var now = DateOnly.FromDateTime(DateTime.Now);
+        var now = clock.PeruToday();
         var firstMonth = new DateOnly(now.Year, now.Month, 1);
         var windowEnd = firstMonth.AddMonths(4).AddDays(-1);
         var culture = CultureInfo.GetCultureInfo("es-PE");
@@ -501,7 +503,7 @@ public sealed class VacationTeamService(
             if (plan.Estado == target) continue;
 
             plan.Estado = target;
-            plan.UpdatedAt = DateTime.Now;
+            plan.UpdatedAt = clock.UtcStamp();
             changed = true;
         }
 

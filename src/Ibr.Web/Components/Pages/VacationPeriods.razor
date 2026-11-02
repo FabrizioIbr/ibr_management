@@ -2,8 +2,10 @@
 @layout PortalLayout
 @attribute [Authorize]
 @using System.Globalization
+@using Ibr.Application.Time
 @using Ibr.Application.Vacations
 @inject IVacationAdminService VacationAdminService
+@inject TimeProvider Clock
 
 <PageTitle>Periodo vacacional</PageTitle>
 
@@ -153,7 +155,9 @@ else
     private bool searching;
     private bool loadingEmployee;
     private CancellationTokenSource? searchCts;
-    private DateOnly today = DateOnly.FromDateTime(DateTime.Now);
+    private DateOnly today;
+
+    protected override void OnInitialized() => today = Clock.PeruToday();
 
     private async Task OnSearchChangedAsync(string text)
     {

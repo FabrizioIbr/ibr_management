@@ -484,3 +484,6 @@ $RECYCLE.BIN/
 
 # Datos locales de la aplicación (config de vacaciones, etc.)
 App_Data/
+
+# Volcados locales de salidas de dotnet (dotnet list package --vulnerable, etc.)
+vuln.txt

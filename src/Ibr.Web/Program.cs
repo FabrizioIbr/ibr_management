@@ -17,21 +17,13 @@ if (!string.IsNullOrWhiteSpace(keyVaultUri))
     builder.Configuration.AddAzureKeyVault(new Uri(keyVaultUri), new DefaultAzureCredential());
 }
 
+// Compatibilidad: AUTH_TOKEN del .env sigue publicándose como "Buk:Token" para que una conexión
+// con SecretKey = "Buk:Token" funcione sin reconfigurar nada. Se quita cuando la ruta nueva
+// (Integrations:{Proveedor}:{Nombre}:Token) esté confirmada en todos los entornos.
 var dotEnv = DotEnv.Read(builder.Environment.ContentRootPath);
-var bukSecrets = new Dictionary<string, string?>();
 if (dotEnv.TryGetValue("AUTH_TOKEN", out var authToken) && !string.IsNullOrWhiteSpace(authToken))
 {
-    bukSecrets["Buk:Token"] = authToken;
-}
-
-if (dotEnv.TryGetValue("BUK_BASE_URL", out var bukBaseUrl) && !string.IsNullOrWhiteSpace(bukBaseUrl))
-{
-    bukSecrets["Buk:BaseUrl"] = bukBaseUrl;
-}
-
-if (bukSecrets.Count > 0)
-{
-    builder.Configuration.AddInMemoryCollection(bukSecrets);
+    builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?> { ["Buk:Token"] = authToken });
 }
 
 builder.Services
@@ -40,7 +32,7 @@ builder.Services
 
 builder.Services.AddApplication();
 builder.Services.AddInfrastructure(builder.Configuration, builder.Environment.ContentRootPath);
-builder.Services.AddHostedService<BukAutoSyncService>();
+builder.Services.AddHostedService<IntegrationSchedulerService>();
 builder.Services.AddScoped<DialogService>();
 builder.Services.AddScoped<NotificationService>();
 builder.Services.AddScoped<TooltipService>();

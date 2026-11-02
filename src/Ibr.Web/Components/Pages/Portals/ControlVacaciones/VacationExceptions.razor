@@ -1,8 +1,10 @@
 @page "/control-vacaciones/excepciones"
 @layout PortalLayout
 @attribute [Authorize]
+@using Ibr.Application.Time
 @using Ibr.Application.Vacations
 @inject IVacationTeamService TeamService
+@inject TimeProvider Clock
 @inject DialogService DialogService
 
 <PageTitle>Excepciones</PageTitle>
@@ -130,7 +132,7 @@ else
         }
     }
 
-    private static List<ExceptionRow> BuildRows(IReadOnlyList<VacationBalanceDto> balances, IReadOnlyList<VacationRequestDto> pending)
+    private List<ExceptionRow> BuildRows(IReadOnlyList<VacationBalanceDto> balances, IReadOnlyList<VacationRequestDto> pending)
     {
         var rows = new List<ExceptionRow>();
 
@@ -152,8 +154,9 @@ else
 
         foreach (var request in pending)
         {
+            // RequestedAt viene de Buk en hora de Perú, así que "hoy" también se mide en Lima.
             var waitedDays = request.RequestedAt is { } requestedAt
-                ? (DateTime.Today - requestedAt.Date).Days
+                ? Clock.PeruToday().DayNumber - DateOnly.FromDateTime(requestedAt).DayNumber
                 : (int?)null;
             var waitedText = waitedDays is { } days ? $" · sin respuesta hace {days} {(days == 1 ? "día" : "días")}" : string.Empty;
             var tone = waitedDays > OldPendingDays ? "orange" : "info";

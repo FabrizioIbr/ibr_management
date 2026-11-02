@@ -1,4 +1,5 @@
 using Ibr.Application.Buk;
+using Ibr.Application.Time;
 using Ibr.Domain.Entities;
 using Ibr.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
@@ -15,30 +16,20 @@ internal sealed class BukSyncService(
     IDbContextFactory<IbrDbContext> dbContextFactory,
     IBukApiClient bukApiClient,
     IOptions<BukOptions> options,
-    ILogger<BukSyncService> logger) : IBukSyncService
+    ILogger<BukSyncService> logger,
+    TimeProvider clock) : IBukSyncService
 {
-    public string? BaseUrl => options.Value.BaseUrl;
-    public bool HasBaseUrl => options.Value.HasBaseUrl;
-    public bool HasConfiguredToken => options.Value.HasToken;
-    public bool IsConfigured => options.Value.IsConfigured;
-
-    public async Task<BukSyncResult> SyncAsync(string? token = null, CancellationToken cancellationToken = default)
+    public async Task<BukSyncResult> SyncAsync(int connectionId, CancellationToken cancellationToken = default)
     {
-        var effectiveToken = string.IsNullOrWhiteSpace(token) ? options.Value.Token : token.Trim();
-        if (!HasBaseUrl || string.IsNullOrWhiteSpace(effectiveToken))
-        {
-            throw new InvalidOperationException(
-                "Falta configurar Buk. Revisa Buk:BaseUrl e ingresa el token en la pantalla de integración o en User Secrets / Azure Key Vault.");
-        }
-
-        var areas = await bukApiClient.GetAreasAsync(effectiveToken, cancellationToken);
-        var cargos = await bukApiClient.GetCargosAsync(effectiveToken, cancellationToken);
-        var employees = await bukApiClient.GetEmployeesAsync(effectiveToken, cancellationToken);
+        var areas = await bukApiClient.GetAreasAsync(connectionId, cancellationToken);
+        var cargos = await bukApiClient.GetCargosAsync(connectionId, cancellationToken);
+        var employees = await bukApiClient.GetEmployeesAsync(connectionId, cancellationToken);
 
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
 
-        var now = DateTime.Now;
+        // Marca de auditoría de la corrida: UTC, no la hora del servidor.
+        var now = clock.UtcStamp();
         await UpsertAreasAsync(db, areas, now, options.Value.ExcludedAreaMarker, cancellationToken);
         var cargoAreas = await UpsertCargosAsync(db, cargos, now, cancellationToken);
         var employeesSaved = await UpsertEmployeesAsync(db, employees, options.Value.CompanyId, now, cancellationToken);
@@ -47,7 +38,7 @@ internal sealed class BukSyncService(
         await db.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
 
-        await BackfillEmployeeDetailsAsync(db, effectiveToken, now, cancellationToken);
+        await BackfillEmployeeDetailsAsync(db, connectionId, now, cancellationToken);
 
         var result = new BukSyncResult(
             areas.Count,
@@ -67,7 +58,7 @@ internal sealed class BukSyncService(
 
     private async Task BackfillEmployeeDetailsAsync(
         IbrDbContext db,
-        string token,
+        int connectionId,
         DateTime now,
         CancellationToken cancellationToken)
     {
@@ -98,7 +89,7 @@ internal sealed class BukSyncService(
 
             try
             {
-                var detail = await bukApiClient.GetEmployeeAsync(employee.EmployeeId, token, cancellationToken);
+                var detail = await bukApiClient.GetEmployeeAsync(connectionId, employee.EmployeeId, cancellationToken);
                 if (detail is null)
                 {
                     errors++;

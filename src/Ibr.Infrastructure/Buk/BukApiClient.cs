@@ -1,26 +1,32 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
+using Ibr.Application.Integrations;
 using Microsoft.Extensions.Options;
 
 namespace Ibr.Infrastructure.Buk;
 
+/// <summary>
+/// Cliente de la API de Buk. No conoce URLs ni tokens: recibe el <c>ConnectionID</c> de la
+/// conexión que se está ejecutando y la fábrica le entrega un <see cref="HttpClient"/> ya
+/// apuntado y autenticado con los datos de <b>esa</b> fila.
+/// </summary>
 internal interface IBukApiClient
 {
-    Task<IReadOnlyList<BukArea>> GetAreasAsync(string token, CancellationToken cancellationToken);
+    Task<IReadOnlyList<BukArea>> GetAreasAsync(int connectionId, CancellationToken cancellationToken);
 
-    Task<IReadOnlyList<BukCargo>> GetCargosAsync(string token, CancellationToken cancellationToken);
+    Task<IReadOnlyList<BukCargo>> GetCargosAsync(int connectionId, CancellationToken cancellationToken);
 
-    Task<IReadOnlyList<BukEmployee>> GetEmployeesAsync(string token, CancellationToken cancellationToken);
+    Task<IReadOnlyList<BukEmployee>> GetEmployeesAsync(int connectionId, CancellationToken cancellationToken);
 
-    Task<BukEmployee?> GetEmployeeAsync(int employeeId, string token, CancellationToken cancellationToken);
+    Task<BukEmployee?> GetEmployeeAsync(int connectionId, int employeeId, CancellationToken cancellationToken);
 
-    Task<IReadOnlyList<BukEarnedVacation>> GetEarnedVacationsAsync(int employeeId, string token, CancellationToken cancellationToken);
+    Task<IReadOnlyList<BukEarnedVacation>> GetEarnedVacationsAsync(int connectionId, int employeeId, CancellationToken cancellationToken);
 
-    Task<IReadOnlyList<BukVacationRequest>> GetRequestedVacationsAsync(string token, CancellationToken cancellationToken);
+    Task<IReadOnlyList<BukVacationRequest>> GetRequestedVacationsAsync(int connectionId, CancellationToken cancellationToken);
 }
 
-internal sealed class BukApiClient(IHttpClientFactory httpClientFactory, IOptions<BukOptions> options) : IBukApiClient
+internal sealed class BukApiClient(IIntegrationClientFactory clients, IOptions<BukOptions> options) : IBukApiClient
 {
     private const int MinPageSize = 25;
     private const int MaxPageSize = 100;
@@ -28,32 +34,25 @@ internal sealed class BukApiClient(IHttpClientFactory httpClientFactory, IOption
 
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
-    public Task<IReadOnlyList<BukArea>> GetAreasAsync(string token, CancellationToken cancellationToken) =>
-        GetAllAsync<BukArea>("organization/areas?status=both", token, cancellationToken);
+    public Task<IReadOnlyList<BukArea>> GetAreasAsync(int connectionId, CancellationToken cancellationToken) =>
+        GetAllAsync<BukArea>(connectionId, "organization/areas?status=both", cancellationToken);
 
-    public Task<IReadOnlyList<BukCargo>> GetCargosAsync(string token, CancellationToken cancellationToken) =>
-        GetAllAsync<BukCargo>("roles", token, cancellationToken);
+    public Task<IReadOnlyList<BukCargo>> GetCargosAsync(int connectionId, CancellationToken cancellationToken) =>
+        GetAllAsync<BukCargo>(connectionId, "roles", cancellationToken);
 
-    public Task<IReadOnlyList<BukEmployee>> GetEmployeesAsync(string token, CancellationToken cancellationToken) =>
-        GetAllAsync<BukEmployee>("employees/active", token, cancellationToken);
+    public Task<IReadOnlyList<BukEmployee>> GetEmployeesAsync(int connectionId, CancellationToken cancellationToken) =>
+        GetAllAsync<BukEmployee>(connectionId, "employees/active", cancellationToken);
 
-    public async Task<BukEmployee?> GetEmployeeAsync(int employeeId, string token, CancellationToken cancellationToken)
+    public async Task<BukEmployee?> GetEmployeeAsync(int connectionId, int employeeId, CancellationToken cancellationToken)
     {
-        var settings = options.Value;
-        if (!settings.HasBaseUrl) throw new InvalidOperationException("Falta configurar Buk:BaseUrl.");
-        if (string.IsNullOrWhiteSpace(token)) throw new InvalidOperationException("Falta el token de Buk.");
+        using var client = await clients.CreateAsync(connectionId, cancellationToken);
+        var maxRetries = Math.Max(0, options.Value.EmployeeDetailMaxRetries);
 
-        var client = httpClientFactory.CreateClient(nameof(BukApiClient));
-        var maxRetries = Math.Max(0, settings.EmployeeDetailMaxRetries);
         for (var attempt = 0; ; attempt++)
         {
-            using var request = new HttpRequestMessage(
-                HttpMethod.Get,
-                new Uri(new Uri(settings.BaseUrl!.TrimEnd('/') + "/"), $"employees/{employeeId}"));
-            request.Headers.TryAddWithoutValidation("auth_token", token);
-            request.Headers.TryAddWithoutValidation("Accept", "application/json");
-
+            using var request = new HttpRequestMessage(HttpMethod.Get, $"employees/{employeeId}");
             using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+
             if (response.StatusCode == HttpStatusCode.NotFound) return null;
             if (response.IsSuccessStatusCode)
             {
@@ -71,30 +70,16 @@ internal sealed class BukApiClient(IHttpClientFactory httpClientFactory, IOption
         }
     }
 
-    public Task<IReadOnlyList<BukEarnedVacation>> GetEarnedVacationsAsync(int employeeId, string token, CancellationToken cancellationToken) =>
-        GetAllAsync<BukEarnedVacation>($"employees/{employeeId}/earned_vacations", token, cancellationToken);
+    public Task<IReadOnlyList<BukEarnedVacation>> GetEarnedVacationsAsync(int connectionId, int employeeId, CancellationToken cancellationToken) =>
+        GetAllAsync<BukEarnedVacation>(connectionId, $"employees/{employeeId}/earned_vacations", cancellationToken);
 
-    public Task<IReadOnlyList<BukVacationRequest>> GetRequestedVacationsAsync(string token, CancellationToken cancellationToken) =>
-        GetAllAsync<BukVacationRequest>("vacations/requested", token, cancellationToken);
+    public Task<IReadOnlyList<BukVacationRequest>> GetRequestedVacationsAsync(int connectionId, CancellationToken cancellationToken) =>
+        GetAllAsync<BukVacationRequest>(connectionId, "vacations/requested", cancellationToken);
 
-    private async Task<IReadOnlyList<T>> GetAllAsync<T>(string path, string token, CancellationToken cancellationToken)
+    private async Task<IReadOnlyList<T>> GetAllAsync<T>(int connectionId, string path, CancellationToken cancellationToken)
     {
-        var settings = options.Value;
-        if (!settings.HasBaseUrl)
-        {
-            throw new InvalidOperationException(
-                "Falta configurar Buk:BaseUrl. Revisa appsettings o los secretos de la aplicación.");
-        }
-
-        if (string.IsNullOrWhiteSpace(token))
-        {
-            throw new InvalidOperationException(
-                "Falta el token de Buk. Ingrésalo en la pantalla de integración o configúralo en User Secrets / Azure Key Vault.");
-        }
-
-        var baseUri = new Uri(settings.BaseUrl!.TrimEnd('/') + "/", UriKind.Absolute);
-        var pageSize = Math.Clamp(settings.PageSize, MinPageSize, MaxPageSize);
-        var client = httpClientFactory.CreateClient(nameof(BukApiClient));
+        using var client = await clients.CreateAsync(connectionId, cancellationToken);
+        var pageSize = Math.Clamp(options.Value.PageSize, MinPageSize, MaxPageSize);
         var items = new List<T>();
 
         for (var page = 1; page <= MaxPages; page++)
@@ -105,11 +90,7 @@ internal sealed class BukApiClient(IHttpClientFactory httpClientFactory, IOption
             }
 
             var separator = path.Contains('?') ? '&' : '?';
-            var uri = new Uri(baseUri, $"{path}{separator}page={page}&page_size={pageSize}");
-
-            using var request = new HttpRequestMessage(HttpMethod.Get, uri);
-            request.Headers.TryAddWithoutValidation("auth_token", token);
-            request.Headers.TryAddWithoutValidation("Accept", "application/json");
+            using var request = new HttpRequestMessage(HttpMethod.Get, $"{path}{separator}page={page}&page_size={pageSize}");
 
             HttpResponseMessage response;
             try
@@ -118,7 +99,8 @@ internal sealed class BukApiClient(IHttpClientFactory httpClientFactory, IOption
             }
             catch (HttpRequestException exception)
             {
-                throw new InvalidOperationException("No se pudo conectar con la API de Buk. Revisa Buk:BaseUrl y la red.", exception);
+                throw new InvalidOperationException(
+                    "No se pudo conectar con la API de Buk. Revisa la URL base de la conexión y la red.", exception);
             }
 
             using (response)
@@ -145,9 +127,9 @@ internal sealed class BukApiClient(IHttpClientFactory httpClientFactory, IOption
         var message = response.StatusCode switch
         {
             HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden =>
-                "Buk rechazó las credenciales. Revisa que Buk:Token sea válido y tenga permisos de lectura.",
+                "Buk rechazó las credenciales. Revisa que la clave de configuración de la conexión tenga un token válido con permisos de lectura.",
             HttpStatusCode.NotFound =>
-                $"Buk no encontró el endpoint '{path}'. Revisa que Buk:BaseUrl incluya el país correcto (ej. /api/v1/chile).",
+                $"Buk no encontró el endpoint '{path}'. Revisa que la URL base de la conexión incluya el país correcto (ej. /api/v1/peru).",
             HttpStatusCode.TooManyRequests =>
                 "Buk limitó las solicitudes (HTTP 429). Espera unos minutos y vuelve a intentar.",
             _ =>
