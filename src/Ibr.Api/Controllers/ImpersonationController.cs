@@ -37,7 +37,9 @@ public sealed class ImpersonationController(
 
         if (!result.Success)
         {
-            return BadRequest(new { message = result.Error });
+            return result.Forbidden
+                ? Forbid()
+                : BadRequest(new { message = result.Error });
         }
 
         var principal = AuthPrincipalFactory.WithImpersonation(

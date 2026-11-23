@@ -31,15 +31,13 @@ public sealed class PortalAccessService(
             return false;
         }
 
-        var route = PortalStatus.NormalizePath(PortalAreaRoutes.For(area));
+        var code = PortalCodes.For(area);
         var accessible = await portals.GetPortalsAsync(userId, cancellationToken);
 
+        // El ancla es Portals.Code (estable), no la ruta editable de las secciones ni el nombre.
         return accessible.Any(portal =>
             portal.HasAccess
-            && portal.Sections.Any(section =>
-                string.Equals(
-                    PortalStatus.NormalizePath(section.Route),
-                    route,
-                    StringComparison.OrdinalIgnoreCase)));
+            && !string.IsNullOrWhiteSpace(portal.Code)
+            && string.Equals(portal.Code.Trim(), code, StringComparison.OrdinalIgnoreCase));
     }
 }

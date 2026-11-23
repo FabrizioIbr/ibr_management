@@ -9,9 +9,11 @@ public sealed record ImpersonationStartResult(
     string? Error,
     int EmployeeId,
     string EmployeeName,
-    int LogId)
+    int LogId,
+    bool Forbidden = false)
 {
-    public static ImpersonationStartResult Fail(string error) => new(false, error, 0, string.Empty, 0);
+    public static ImpersonationStartResult Fail(string error, bool forbidden = false) =>
+        new(false, error, 0, string.Empty, 0, forbidden);
 }
 
 /// <summary>Cuerpo de <c>POST /api/impersonation</c>.</summary>

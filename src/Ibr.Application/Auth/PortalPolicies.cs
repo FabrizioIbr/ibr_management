@@ -29,16 +29,20 @@ public static class PortalPolicies
 }
 
 /// <summary>
-/// Ruta representativa que identifica el área. Si la sección existe en un portal, ese portal
-/// concede el área; se usa la ruta real (estable en código) y no el nombre editable del portal.
+/// Código estable de <c>Portals.Code</c> que identifica el área. No depende de la ruta de las
+/// secciones (editable en Gestión Maestros) ni del nombre visible del portal.
 /// </summary>
-public static class PortalAreaRoutes
+public static class PortalCodes
 {
+    public const string ControlVacaciones = "control-vacaciones";
+    public const string Remuneraciones = "remuneraciones";
+    public const string GestionMaestros = "gestion-maestros";
+
     public static string For(PortalArea area) => area switch
     {
-        PortalArea.ControlVacaciones => "/control-vacaciones/dashboard",
-        PortalArea.Remuneraciones => "/remuneraciones/vacaciones",
-        PortalArea.GestionMaestros => "/admin/secciones",
+        PortalArea.ControlVacaciones => ControlVacaciones,
+        PortalArea.Remuneraciones => Remuneraciones,
+        PortalArea.GestionMaestros => GestionMaestros,
         _ => throw new ArgumentOutOfRangeException(nameof(area))
     };
 }

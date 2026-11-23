@@ -3,6 +3,10 @@ namespace Ibr.Domain.Entities;
 public class Portal
 {
     public int PortalId { get; set; }
+
+    /// <summary>Código estable para autorización (no editable por la ruta de las secciones).</summary>
+    public string? Code { get; set; }
+
     public string Name { get; set; } = null!;
     public string? Description { get; set; }
     public string ColorHex { get; set; } = null!;

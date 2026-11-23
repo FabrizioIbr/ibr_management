@@ -2,6 +2,8 @@ using System.Net;
 using System.Net.Http.Json;
 using Ibr.Domain.Entities;
 using Ibr.Infrastructure.Persistence;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Ibr.Tests.Web;
 
@@ -162,6 +164,55 @@ public sealed class ApiAuthorizationMatrixTests : IAsyncLifetime
         Assert.Contains("Miembro Once", vacaciones);
     }
 
+    [Fact]
+    public async Task Impersonation_without_permission_returns_403()
+    {
+        using var client = ClientFor(userId: 2, employeeId: 11);
+
+        using var response = await client.PostAsJsonAsync("/api/impersonation", new { employeeId = 10 });
+
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task Authorization_depends_on_portal_code_not_on_section_routes()
+    {
+        using var client = ClientFor(userId: 1, employeeId: 40);
+
+        using var before = await client.GetAsync("/api/users");
+        Assert.Equal(HttpStatusCode.OK, before.StatusCode);
+
+        // Editar la ruta de la sección (como en Gestión Maestros) no cambia la autorización.
+        await _factory.SeedAsync(async db =>
+        {
+            var section = await db.PortalSections.SingleAsync(item => item.Route == "/admin/secciones");
+            section.Route = "/ruta-editada-por-admin";
+            await db.SaveChangesAsync();
+        });
+        InvalidatePortalCache(1);
+
+        using var afterRoute = await client.GetAsync("/api/users");
+        Assert.Equal(HttpStatusCode.OK, afterRoute.StatusCode);
+
+        // Cambiar el código estable del portal sí cambia la autorización.
+        await _factory.SeedAsync(async db =>
+        {
+            var portal = await db.Portals.SingleAsync(item => item.Code == "gestion-maestros");
+            portal.Code = "otro-codigo";
+            await db.SaveChangesAsync();
+        });
+        InvalidatePortalCache(1);
+
+        using var afterCode = await client.GetAsync("/api/users");
+        Assert.Equal(HttpStatusCode.Forbidden, afterCode.StatusCode);
+    }
+
+    private void InvalidatePortalCache(int userId)
+    {
+        using var scope = _factory.Services.CreateScope();
+        scope.ServiceProvider.GetRequiredService<Ibr.Application.Portals.IPortalService>().InvalidateCache(userId);
+    }
+
     private HttpClient ClientFor(int userId, int employeeId)
     {
         var client = _factory.CreateApiClient();
@@ -249,6 +300,13 @@ public sealed class ApiAuthorizationMatrixTests : IAsyncLifetime
     {
         PortalId = id,
         Name = name,
+        Code = id switch
+        {
+            100 => "control-vacaciones",
+            200 => "remuneraciones",
+            300 => "gestion-maestros",
+            _ => null
+        },
         ColorHex = color,
         Status = "Disponible",
         IsActive = true,

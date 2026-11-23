@@ -31,6 +31,19 @@ public sealed class ApiHostSmokeTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Health_live_is_anonymous_and_ready_requires_session()
+    {
+        using var client = _factory.CreateApiClient();
+
+        using var live = await client.GetAsync("/health/live");
+        using var readyAnonymous = await client.GetAsync("/health/ready");
+
+        Assert.Equal(HttpStatusCode.OK, live.StatusCode);
+        Assert.Equal("{\"status\":\"ok\"}", await live.Content.ReadAsStringAsync());
+        Assert.Equal(HttpStatusCode.Unauthorized, readyAnonymous.StatusCode);
+    }
+
+    [Fact]
     public async Task Api_with_identity_reaches_the_controller()
     {
         await _factory.SeedAsync(async db =>
@@ -50,7 +63,7 @@ public sealed class ApiHostSmokeTests : IAsyncLifetime
             });
             var portal = new Portal
             {
-                PortalId = 1, Name = "Gestión Maestros", ColorHex = "#123456", Status = "Disponible",
+                PortalId = 1, Code = "gestion-maestros", Name = "Gestión Maestros", ColorHex = "#123456", Status = "Disponible",
                 IsActive = true, CreatedAt = stamp,
                 Sections =
                 [
@@ -75,5 +88,29 @@ public sealed class ApiHostSmokeTests : IAsyncLifetime
         var response = await client.SendAsync(request);
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task Health_ready_returns_ok_with_session()
+    {
+        await _factory.SeedAsync(async db =>
+        {
+            var stamp = DateTime.UtcNow;
+            db.AppUsers.Add(new AppUser
+            {
+                UserId = 1, EmailCorporativo = "ada@ibr.com.pe", IsActive = true,
+                CreatedAt = stamp, UpdatedAt = stamp
+            });
+            await db.SaveChangesAsync();
+        });
+
+        using var client = _factory.CreateApiClient();
+        using var request = new HttpRequestMessage(HttpMethod.Get, "/health/ready");
+        request.Headers.Add(TestAuthHandler.UserIdHeader, "1");
+
+        using var response = await client.SendAsync(request);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal("{\"status\":\"ok\"}", await response.Content.ReadAsStringAsync());
     }
 }

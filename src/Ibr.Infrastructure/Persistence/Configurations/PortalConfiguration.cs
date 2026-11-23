@@ -9,6 +9,11 @@ public class PortalConfiguration : IEntityTypeConfiguration<Portal>
     public void Configure(EntityTypeBuilder<Portal> builder)
     {
         builder.HasKey(portal => portal.PortalId).HasName("PK__Portals__B87D58133FF6E99F");
+        builder.Property(portal => portal.Code).HasColumnName("Code").HasMaxLength(50).IsUnicode(false);
+        builder.HasIndex(portal => portal.Code)
+            .HasDatabaseName("UX_Portals_Code")
+            .IsUnique()
+            .HasFilter("[Code] IS NOT NULL");
         builder.Property(portal => portal.Name).HasMaxLength(100);
         builder.Property(portal => portal.Description).HasMaxLength(255);
         builder.Property(portal => portal.ColorHex).HasMaxLength(7).IsUnicode(false);
