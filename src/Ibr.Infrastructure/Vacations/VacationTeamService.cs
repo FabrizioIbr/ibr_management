@@ -1915,6 +1915,20 @@ public sealed class VacationTeamService(
     private static Task<List<int>> GetTeamEmployeeIdsAsync(IbrDbContext db, int bossEmployeeId, CancellationToken cancellationToken) =>
         TeamHierarchy.GetEmployeeIdsAsync(db, bossEmployeeId, cancellationToken);
 
+    /// <inheritdoc />
+    public async Task<bool> IsInScopeAsync(
+        int bossEmployeeId,
+        int employeeId,
+        CancellationToken cancellationToken = default)
+    {
+        if (bossEmployeeId <= 0 || employeeId <= 0) return false;
+        if (bossEmployeeId == employeeId) return true;
+
+        await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
+        var team = await TeamHierarchy.GetEmployeeIdsAsync(db, bossEmployeeId, cancellationToken);
+        return team.Contains(employeeId);
+    }
+
     /// <summary>
     /// Nivel del dashboard (Normal, Por Vencer, Crítico). Devuelve null cuando el colaborador solo tiene
     /// días vencidos: el dashboard no los muestra porque ya no hay saldo por planificar.
