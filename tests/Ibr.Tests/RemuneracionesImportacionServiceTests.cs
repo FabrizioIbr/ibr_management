@@ -295,6 +295,51 @@ public sealed class RemuneracionesImportacionServiceTests : IAsyncLifetime
         Assert.Contains("\"diasAcumuladasNuevo\":4", evidence.EvidenceJson);
     }
 
+    [Fact]
+    public async Task Publicar_marca_la_version_anterior_como_no_vigente_e_inserta_la_nueva()
+    {
+        var loteId = await CreateLoteAsync();
+        await AddStagingRowAsync(loteId, taken: 9m);
+        _db.LedgerFinales.Add(new VacationLedgerFinal
+        {
+            EmployeeId = 10,
+            Period = "2025-2026",
+            BagType = VacationLedgerCategory.Legales,
+            EarnedDays = 30m,
+            CalculatedAt = DateTime.UtcNow,
+            IsCurrent = true,
+        });
+        await _db.SaveChangesAsync();
+
+        var result = await CreateService().PublicarAsync(loteId);
+
+        Assert.Equal(1, result.EmpleadosActualizados);
+        Assert.Equal(1, result.FilasInsertadas);
+
+        _db.ChangeTracker.Clear();
+        var ledger = await _db.LedgerFinales.AsNoTracking().ToListAsync();
+        Assert.Single(ledger, item => item.IsCurrent && item.SourceLoteId == loteId);
+        Assert.Single(ledger, item => !item.IsCurrent && item.SourceLoteId is null);
+        var lote = await _db.StgLotes.AsNoTracking().SingleAsync(item => item.Id == loteId);
+        Assert.Equal(VacationStgLoteEstado.Publicado, lote.Estado);
+    }
+
+    [Fact]
+    public async Task Publicar_bloquea_el_lote_si_hay_error_compra()
+    {
+        var loteId = await CreateLoteAsync();
+        var row = await AddStagingRowAsync(loteId, compensated: 5m);
+        row.ValidationStatus = VacationStgValidationStatus.ErrorCompra;
+        await _db.SaveChangesAsync();
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            CreateService().PublicarAsync(loteId));
+
+        _db.ChangeTracker.Clear();
+        var lote = await _db.StgLotes.AsNoTracking().SingleAsync(item => item.Id == loteId);
+        Assert.Equal(VacationStgLoteEstado.Borrador, lote.Estado);
+    }
+
     private async Task<int> CreateLoteAsync()
     {
         var lote = new VacationStgLote

@@ -31,9 +31,11 @@ public class VacationLedgerFinalConfiguration : IEntityTypeConfiguration<Vacatio
         builder.Property(e => e.SourceLoteId).HasColumnName("LoteOrigen");
         builder.Property(e => e.CalculatedAt).HasColumnName("CalculadoEl").HasColumnType("datetime2")
             .HasDefaultValueSql("(sysutcdatetime())");
+        builder.Property(e => e.IsCurrent).HasColumnName("EsVigente").HasDefaultValue(true);
 
         builder.HasIndex(e => new { e.EmployeeId, e.Period, e.BagType })
-            .IsUnique().HasDatabaseName("UX_Ledger_Empleado_Periodo_Tipo");
+            .IsUnique().HasFilter("EsVigente = 1").HasDatabaseName("UX_Ledger_Empleado_Periodo_Tipo");
+        builder.HasIndex(e => e.IsCurrent).HasDatabaseName("IX_Ledger_EsVigente");
 
         builder.HasOne(e => e.Employee)
             .WithMany()

@@ -524,6 +524,137 @@ public sealed class RemuneracionesImportacionService : IRemuneracionesImportacio
         });
     }
 
+    public async Task<ImportacionPublicacionDto> PublicarAsync(
+        int loteId,
+        CancellationToken cancellationToken = default)
+    {
+        if (_writeGuard is not null) await _writeGuard.EnsureCanWriteAsync(cancellationToken);
+
+        await using var db = await _dbContextFactory.CreateDbContextAsync(cancellationToken);
+        return await db.Database.CreateExecutionStrategy().ExecuteAsync(async () =>
+        {
+            db.ChangeTracker.Clear();
+            await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+
+            var lote = await db.StgLotes.FirstOrDefaultAsync(item => item.Id == loteId, cancellationToken)
+                ?? throw new InvalidOperationException($"No existe el lote de staging {loteId}.");
+
+            if (string.Equals(lote.Estado, VacationStgLoteEstado.Publicado, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidOperationException($"El lote {loteId} ya fue publicado.");
+            }
+
+            var rows = await LoadStagingRowsAsync(db, loteId, cancellationToken);
+            var blockers = rows
+                .Where(row => !string.Equals(row.ValidationStatus, VacationStgValidationStatus.Ok, StringComparison.OrdinalIgnoreCase)
+                    || row.EmployeeId is null)
+                .ToList();
+            if (blockers.Count > 0)
+            {
+                throw new InvalidOperationException(
+                    $"El lote tiene {blockers.Count} fila(s) con validación pendiente (Error_Compra, Error_Solicitud o DNI sin empleado). Corrige antes de publicar.");
+            }
+
+            var now = _clock.UtcStamp();
+
+            // La versión vigente anterior pasa al histórico.
+            await db.LedgerFinales
+                .Where(row => row.IsCurrent)
+                .ExecuteUpdateAsync(setters => setters.SetProperty(row => row.IsCurrent, false), cancellationToken);
+
+            var conciliaciones = 0;
+            var groups = rows
+                .GroupBy(row => new
+                {
+                    EmployeeId = row.EmployeeId!.Value,
+                    row.Period,
+                    BagType = row.IsAccumulatedConverted
+                        ? VacationLedgerCategory.LegalesAcumuladas
+                        : VacationLedgerCategory.FromExcelTipo(row.BagType),
+                })
+                .ToList();
+
+            foreach (var group in groups)
+            {
+                var first = group.OrderBy(row => row.FilaExcel).First();
+                var esAcumulada = group.Key.BagType == VacationLedgerCategory.LegalesAcumuladas;
+
+                var ledger = new VacationLedgerFinal
+                {
+                    EmployeeId = group.Key.EmployeeId,
+                    Period = group.Key.Period,
+                    PeriodStartDate = first.PeriodStartDate,
+                    PeriodEndDate = first.PeriodEndDate,
+                    MaxUseDate = first.MaxUseDate,
+                    BagType = group.Key.BagType,
+                    EarnedDays = group.Sum(row => row.EarnedDays),
+                    TakenDays = group.Sum(row => row.TakenDays),
+                    CompensatedDays = group.Sum(row => row.CompensatedDays),
+                    AdvancedDays = group.Sum(row => row.AdvancedDays),
+                    ExpiredDays = esAcumulada ? 0m : group.Sum(row => row.ExpiredDays),
+                    TruncatedDays = group.Sum(row => row.TruncatedDays),
+                    AccumulatedDays = esAcumulada ? group.Sum(row => row.AccumulatedDays) : 0m,
+                    SourceLoteId = loteId,
+                    CalculatedAt = now,
+                    IsCurrent = true,
+                };
+
+                if (esAcumulada)
+                {
+                    // Regla del dominio: Acumuladas conserva el saldo reportado (no se recalcula).
+                    ledger.PendingBalance = group.Sum(row => row.PendingBalance);
+                    ledger.AccumulatedDays = group.Sum(row => row.AccumulatedDays);
+                }
+                else
+                {
+                    VacationLedgerBalance.Recalculate(ledger);
+                }
+
+                db.LedgerFinales.Add(ledger);
+
+                if (group.Count() > 1)
+                {
+                    db.Conciliaciones.Add(new VacationConciliacion
+                    {
+                        EmployeeId = group.Key.EmployeeId,
+                        LoteId = loteId,
+                        Period = group.Key.Period,
+                        BagType = group.Key.BagType,
+                        Concept = "Agregacion",
+                        DaysC1 = group.Sum(row => row.PendingBalance),
+                        DaysC3 = ledger.PendingBalance,
+                        Status = VacationConciliationStatus.Manual,
+                        Detail = $"Se agregaron {group.Count()} filas del staging en una sola fila del ledger.",
+                        Date = now,
+                        EvidenceJson = JsonSerializer.Serialize(new
+                        {
+                            loteId,
+                            employeeId = group.Key.EmployeeId,
+                            periodo = group.Key.Period,
+                            bolsa = group.Key.BagType,
+                            filasStaging = group.Select(row => row.Id).ToArray(),
+                            saldoAnteriorSumado = group.Sum(row => row.PendingBalance),
+                            saldoNuevo = ledger.PendingBalance,
+                        }),
+                    });
+                    conciliaciones++;
+                }
+            }
+
+            lote.Estado = VacationStgLoteEstado.Publicado;
+            await db.SaveChangesAsync(cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+
+            return new ImportacionPublicacionDto(
+                loteId,
+                groups.Select(group => group.Key.EmployeeId).Distinct().Count(),
+                groups.Count,
+                0,
+                conciliaciones,
+                now);
+        });
+    }
+
     private static async Task<List<VacationStgReporteExcel>> LoadStagingRowsAsync(
         IbrDbContext db, int loteId, CancellationToken cancellationToken)
     {

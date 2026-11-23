@@ -35,6 +35,9 @@ public class VacationLedgerFinal
     /// <summary>Marca UTC del cálculo.</summary>
     public DateTime CalculatedAt { get; set; }
 
+    /// <summary>True si es la versión vigente; las publicaciones anteriores quedan en histórico (false).</summary>
+    public bool IsCurrent { get; set; } = true;
+
     public Employee Employee { get; set; } = null!;
 }
 

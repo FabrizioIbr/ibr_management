@@ -41,6 +41,12 @@ public interface IRemuneracionesImportacionService
         int loteId,
         IReadOnlyList<int> filasStagingSeleccionadas,
         CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Paso 3c: publica el lote en una sola transacciÃ³n. Marca la versiÃ³n vigente anterior como
+    /// histÃ³rica, inserta el staging procesado como vigente y deja el lote en <c>Publicado</c>.
+    /// </summary>
+    Task<ImportacionPublicacionDto> PublicarAsync(int loteId, CancellationToken cancellationToken = default);
 }
 
 /// <summary>Archivo Excel recibido por el endpoint (se lee del stream, no se guarda en disco).</summary>
@@ -104,7 +110,7 @@ public sealed record ImportacionAsignacionDto(
     string Periodo,
     string EstadoMapeo);
 
-/// <summary>Resultado de la validaciï¿½n de compras (dï¿½as compensados).</summary>
+/// <summary>Resultado de la validación de compras (días compensados).</summary>
 public sealed record ImportacionValidacionComprasDto(
     int LoteId,
     int FilasRevisadas,
@@ -112,7 +118,7 @@ public sealed record ImportacionValidacionComprasDto(
     int FilasConError,
     IReadOnlyList<ImportacionErrorCompraDto> Errores);
 
-/// <summary>Fila de staging cuya compensaciï¿½n no coincide con un acuerdo de compra.</summary>
+/// <summary>Fila de staging cuya compensación no coincide con un acuerdo de compra.</summary>
 public sealed record ImportacionErrorCompraDto(
     int StagingId,
     int? EmployeeId,
@@ -122,9 +128,18 @@ public sealed record ImportacionErrorCompraDto(
     decimal DiasAcuerdo,
     string Detalle);
 
-/// <summary>Resultado de la conversiï¿½n manual de vencidas a acumuladas.</summary>
+/// <summary>Resultado de la conversión manual de vencidas a acumuladas.</summary>
 public sealed record ImportacionAcumuladasDto(
     int LoteId,
     int FilasConvertidas,
     decimal DiasConvertidos,
     IReadOnlyList<int> Filas);
+
+/// <summary>Resumen de la publicación del lote en el ledger vigente.</summary>
+public sealed record ImportacionPublicacionDto(
+    int LoteId,
+    int EmpleadosActualizados,
+    int FilasInsertadas,
+    int FilasOmitidas,
+    int Conciliaciones,
+    DateTime PublicadoEl);

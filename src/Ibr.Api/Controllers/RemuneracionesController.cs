@@ -201,6 +201,36 @@ public sealed class RemuneracionesController(
         }
     }
 
+    /// <summary>
+    /// Paso 3c: publica el lote de staging como versión vigente del ledger, en una sola transacción.
+    /// </summary>
+    [HttpPost("importacion/publicar")]
+    [Authorize(Policy = PortalPolicies.RemuneracionesWrite)]
+    public async Task<ActionResult<ImportacionPublicacionDto>> PublicarImportacion(
+        [FromBody] ImportacionMapearRequest? request,
+        CancellationToken cancellationToken)
+    {
+        if (request is null || request.LoteId <= 0)
+        {
+            return Problem(title: "Lote requerido", detail: "Indica el LoteID a publicar.",
+                statusCode: StatusCodes.Status400BadRequest);
+        }
+
+        try
+        {
+            var result = await importacion.PublicarAsync(request.LoteId, cancellationToken);
+            logger.LogInformation(
+                "Importación publicada: lote {LoteId}, {Empleados} empleados, {Filas} filas.",
+                result.LoteId, result.EmpleadosActualizados, result.FilasInsertadas);
+            return Ok(result);
+        }
+        catch (InvalidOperationException exception)
+        {
+            return Problem(title: "No se pudo publicar la importación", detail: exception.Message,
+                statusCode: StatusCodes.Status400BadRequest);
+        }
+    }
+
     [HttpGet("empleados")]
     [Authorize(Policy = PortalPolicies.RemuneracionesRead)]
     public async Task<ActionResult<IReadOnlyList<EmpleadoWorkbenchDto>>> Empleados(
