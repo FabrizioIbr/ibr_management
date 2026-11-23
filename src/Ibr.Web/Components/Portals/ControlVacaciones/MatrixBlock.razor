@@ -1,0 +1,161 @@
+@* Bloque de la matriz de planificación. Cuatro estados visuales:
+   "Plan" (azul punteado, creado por el jefe y aún no está en Buk),
+   "Ejecutado" (azul sólido, existe en Buk pero sin aprobar: submitted/pre_approved; no resta saldo en C4),
+   "Confirmado" (verde sólido, approved en Buk) y
+   "Gozado" (celeste #54FFFF, confirmado cuyo goce ya terminó). La conciliación es automática. *@
+@using System.Globalization
+@using Ibr.Application.Vacations
+@inject TooltipService TooltipService
+@implements IDisposable
+
+<div @ref="element" class="ibr-block ibr-block--@Block.Kind @(Block.CrossesMonth ? "ibr-block--cross-month" : null) @(CanDelete ? "is-clickable" : null)"
+     tabindex="0" role="@(CanDelete ? "button" : null)" aria-label="@AriaLabel"
+     @onmouseenter="Show" @onmouseleave="Hide" @onfocus="Show" @onblur="Hide" @onclick="ClickAsync">
+    <span class="ibr-block__kind">
+        <RadzenIcon Icon="@Icon" />@Label
+        @if (Block.CrossesMonth)
+        {
+            <span class="ibr-block__link" title="@($"Continúa el plan del {Long(FullStart)} al {Long(FullEnd)}")">
+                @((MarkupString)LinkIcon)
+            </span>
+        }
+    </span>
+    <span class="ibr-block__dates">@Short(Block.StartDate) – @Short(Block.EndDate) · @VacationUi.Days(Block.CalendarDays) d</span>
+</div>
+
+@code {
+    [Parameter, EditorRequired] public VacationMatrizBlockDto Block { get; set; } = null!;
+    /// <summary>Clic en un plan azul (para eliminarlo). Sin delegado el bloque es solo informativo.</summary>
+    [Parameter] public EventCallback<VacationMatrizBlockDto> OnDeletePlan { get; set; }
+
+    private ElementReference element;
+    private bool open;
+
+    private bool CanDelete => Block is { Kind: "plan", PlanId: not null } && OnDeletePlan.HasDelegate;
+
+    private bool IsConfirmed => Block.Kind == "consolidado";
+
+    private bool IsEjecutado => Block.Kind == "ejecutado";
+
+    private bool IsGozado => Block.Kind == "gozado";
+
+    private DateOnly FullStart => Block.FullStartDate ?? Block.StartDate;
+
+    private DateOnly FullEnd => Block.FullEndDate ?? Block.EndDate;
+
+    /// <summary>Icono Tabler "circuit-switch-closed": dos tramos del mismo plan que cruza de mes.</summary>
+    private const string LinkIcon =
+        """<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path stroke="none" d="M0 0h24v24H0z" fill="none" /><path d="M2 12h2" /><path d="M20 12h2" /><path d="M4 12a2 2 0 1 0 4 0a2 2 0 1 0 -4 0" /><path d="M16 12a2 2 0 1 0 4 0a2 2 0 1 0 -4 0" /><path d="M8 12h8" /></svg>""";
+
+    private string Label => IsGozado ? "Gozado" : IsConfirmed ? "Confirmado" : IsEjecutado ? "Ejecutado" : "Plan";
+
+    private string Icon => IsGozado ? "beach_access" : IsConfirmed ? "verified" : IsEjecutado ? "pending" : "edit_calendar";
+
+    private string AriaLabel
+    {
+        get
+        {
+            var text = $"{Label}: {Short(Block.StartDate)} a {Short(Block.EndDate)}";
+            if (Block.CrossesMonth) text += $". Parte del plan del {Short(FullStart)} al {Short(FullEnd)}.";
+            if (CanDelete) text += " Clic para eliminar el plan.";
+            return text;
+        }
+    }
+
+    private static string Short(DateOnly value) => value.ToString("dd/MM", CultureInfo.InvariantCulture);
+
+    private static string Long(DateOnly value) => value.ToString("dd/MM/yyyy", CultureInfo.InvariantCulture);
+
+    private static string Stamp(DateTime value) => value.ToString("dd/MM/yyyy HH:mm", CultureInfo.InvariantCulture);
+
+    private void Show()
+    {
+        open = true;
+        TooltipService.Open(element, _ => @<div class="ibr-tip">
+            <div class="ibr-tip__title"><RadzenIcon Icon="@Icon" />@Title</div>
+            @if (Block.CrossesMonth)
+            {
+                <div class="ibr-tip__dates">Tramo: @Long(Block.StartDate) – @Long(Block.EndDate)</div>
+                <div class="ibr-tip__dates">Plan completo: @Long(FullStart) – @Long(FullEnd)</div>
+            }
+            else
+            {
+                <div class="ibr-tip__dates">@Long(Block.StartDate) – @Long(Block.EndDate)</div>
+            }
+            <dl class="ibr-tip__list">
+                <dt>Días del tramo</dt>
+                <dd>@VacationUi.Days(Block.CalendarDays) días</dd>
+                @if (Block.VacationId is { } vacationId)
+                {
+                    <dt>Estado en Buk</dt>
+                    <dd><span class="ibr-badge ibr-badge--@VacationUi.BukStatus(Block.BukStatus).BadgeClass">@VacationUi.BukStatus(Block.BukStatus).Label</span></dd>
+                    <dt>Solicitud Buk</dt>
+                    <dd>#@vacationId</dd>
+                    @if (Block.RequestedAt is { } requested)
+                    {
+                        <dt>Solicitada</dt>
+                        <dd>@Stamp(requested)</dd>
+                    }
+                    @if (Block.ApprovedAt is { } approved)
+                    {
+                        <dt>Aprobada</dt>
+                        <dd>@Stamp(approved)</dd>
+                    }
+                }
+                @if (Block.PlanId is not null)
+                {
+                    <dt>Plan</dt>
+                    <dd><span class="ibr-badge ibr-badge--@(IsConfirmed ? "success" : "info")">@Block.PlanStatus</span></dd>
+                    @if (!string.IsNullOrWhiteSpace(Block.PlanCreatedBy))
+                    {
+                        <dt>Planificado por</dt>
+                        <dd>@Block.PlanCreatedBy</dd>
+                    }
+                    @if (!string.IsNullOrWhiteSpace(Block.PlanNotes))
+                    {
+                        <dt>Observaciones</dt>
+                        <dd>@Block.PlanNotes</dd>
+                    }
+                }
+            </dl>
+
+            @if (IsGozado)
+            {
+                <div class="ibr-tip__ok"><RadzenIcon Icon="beach_access" />Gozado: la solicitud existe en Buk y el goce ya terminó.</div>
+            }
+            else if (IsConfirmed)
+            {
+                <div class="ibr-tip__ok"><RadzenIcon Icon="verified" />Confirmado: la solicitud existe en Buk.</div>
+            }
+            else if (IsEjecutado)
+            {
+                <div class="ibr-tip__hint"><RadzenIcon Icon="pending" />Ejecutado: la solicitud existe en Buk pero aún no está aprobada (solicitada o preaprobada). No resta saldo en el ledger hasta que Buk la apruebe.</div>
+            }
+            else
+            {
+                <div class="ibr-tip__hint">
+                    Planificado por el jefe, pendiente en Buk. Se confirmará automáticamente cuando el colaborador registre la solicitud.
+                    @(CanDelete ? " Clic para eliminar el plan." : null)
+                </div>
+            }
+        </div>, new TooltipOptions { Position = TooltipPosition.Top, Duration = null, CssClass = "ibr-tooltip" });
+    }
+
+    private string Title => IsGozado ? "Gozado" : IsConfirmed ? "Confirmado en Buk" : IsEjecutado ? "Ejecutado en Buk (sin aprobar)" : "Plan del jefe";
+
+    private void Hide()
+    {
+        if (!open) return;
+        open = false;
+        TooltipService.Close();
+    }
+
+    private async Task ClickAsync()
+    {
+        if (!CanDelete) return;
+        Hide();
+        await OnDeletePlan.InvokeAsync(Block);
+    }
+
+    public void Dispose() => Hide();
+}

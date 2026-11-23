@@ -1,4 +1,4 @@
-using System.Security.Claims;
+using Ibr.Application.Auth;
 using Ibr.Application.Vacations;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -19,6 +19,6 @@ public sealed class PlanificacionController(IVacationTeamService team) : Control
         return Ok(await team.GetMatrizAsync(employeeId, unrestricted: false, cancellationToken));
     }
 
-    private int EmployeeId() =>
-        int.TryParse(User.FindFirstValue("employee_id"), out var id) ? id : 0;
+    /// <summary>Empleado efectivo: el suplantado si hay modo Camaleón; si no, el de la cuenta.</summary>
+    private int EmployeeId() => User.GetCurrentEmployeeId() ?? 0;
 }

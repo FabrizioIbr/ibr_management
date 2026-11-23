@@ -17,7 +17,11 @@ public enum FieldKind
     /// <summary>FK a otro catálogo: lista desplegable de una opción.</summary>
     Lookup,
     /// <summary>Relación N:N: selección múltiple.</summary>
-    MultiLookup
+    MultiLookup,
+    /// <summary>Expresión cron (5 campos). Editor asistido con validación y vista de próximas ejecuciones.</summary>
+    Cron,
+    /// <summary>JSON de texto: editor con resaltado, validación en vivo y formateo.</summary>
+    Json
 }
 
 /// <summary>
@@ -41,7 +45,9 @@ public sealed record FieldSchema(
     /// <summary>Subtítulo del campo en el modal de detalle (agrupa campos relacionados).</summary>
     string? Section = null,
     /// <summary>Ocultar el campo en el detalle cuando el registro está activo (ej. fecha de cese).</summary>
-    bool HideWhenActive = false)
+    bool HideWhenActive = false,
+    /// <summary>Valor inicial del campo al crear un registro nuevo (listas de opción y textos).</summary>
+    string? DefaultValue = null)
 {
     /// <summary>Clave del texto legible de un Lookup/MultiLookup dentro del registro.</summary>
     public string DisplayKey => Kind is FieldKind.Lookup or FieldKind.MultiLookup ? TextKey(Name) : Name;
@@ -83,7 +89,15 @@ public sealed record CatalogSchema(
     /// <summary>Ruta del botón adicional; <c>{key}</c> se reemplaza por la clave del registro.</summary>
     string? RowLinkHref = null,
     /// <summary>Campo (su texto legible) que se muestra bajo el título en la columna principal del grid.</summary>
-    string? SubtitleField = null)
+    string? SubtitleField = null,
+    /// <summary>Texto de una acción adicional por fila que la página debe ofrecer (ej. "Ejecutar" en Endpoints).</summary>
+    string? RowActionText = null,
+    /// <summary>
+    /// Campo que evalúa EXCLUSIVAMENTE la barra de búsqueda del listado. Cuando está definido,
+    /// el buscador ignora el resto de columnas (ej. en Empleados solo se busca por el nombre
+    /// del empleado, no por correo, área, cargo ni jefe).
+    /// </summary>
+    string? SearchField = null)
 {
     /// <summary>Clave del texto principal (nombre legible) de cada registro.</summary>
     public const string TitleKey = "__title";

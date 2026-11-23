@@ -1,0 +1,133 @@
+@using System.Globalization
+@using Ibr.Application.Vacations.Indicators
+
+<div class="ibr-month-nav" role="group" aria-label="Selector de mes">
+    @if (Ordered.Count == 0)
+    {
+        <span class="ibr-month-nav__empty">Sin meses</span>
+    }
+    else
+    {
+        <RadzenButton Icon="chevron_left" ButtonStyle="ButtonStyle.Base" Variant="Variant.Text"
+                      Click="@PreviousAsync" Disabled="@(Disabled || !CanPrevious)"
+                      title="Mes anterior" aria-label="Mes anterior" />
+
+        <RadzenDropDown TValue="int" Data="@MonthChoices"
+                        TextProperty="@nameof(MonthChoice.Label)" ValueProperty="@nameof(MonthChoice.Value)"
+                        Value="@(Selected?.Mes ?? 0)" ValueChanged="@OnMonthSelected"
+                        Disabled="@Disabled" style="min-width:132px" aria-label="Mes" />
+
+        <RadzenDropDown TValue="int" Data="@Years"
+                        Value="@(Selected?.Anio ?? 0)" ValueChanged="@OnYearSelected"
+                        Disabled="@Disabled" style="min-width:96px" aria-label="Año" />
+
+        <RadzenButton Icon="chevron_right" ButtonStyle="ButtonStyle.Base" Variant="Variant.Text"
+                      Click="@NextAsync" Disabled="@(Disabled || !CanNext)"
+                      title="Mes siguiente" aria-label="Mes siguiente" />
+    }
+</div>
+
+@code {
+    private static readonly CultureInfo Culture = CultureInfo.GetCultureInfo("es-PE");
+
+    [Parameter, EditorRequired] public IReadOnlyList<IndicatorMonthOption> Months { get; set; } = [];
+
+    [Parameter] public string? Value { get; set; }
+
+    [Parameter] public EventCallback<string> ValueChanged { get; set; }
+
+    [Parameter] public bool Disabled { get; set; }
+
+    /// <summary>Meses en orden cronológico para que las flechas avancen/retrocedan un mes.</summary>
+    private IReadOnlyList<IndicatorMonthOption> Ordered => [.. Months
+        .OrderBy(option => option.Anio)
+        .ThenBy(option => option.Mes)];
+
+    private IndicatorMonthOption? Selected =>
+        Ordered.FirstOrDefault(option => option.Key == Value);
+
+    private int SelectedIndex
+    {
+        get
+        {
+            var selected = Selected;
+            if (selected is null) return -1;
+
+            for (var index = 0; index < Ordered.Count; index++)
+            {
+                if (Ordered[index].Key == selected.Key) return index;
+            }
+
+            return -1;
+        }
+    }
+
+    private bool CanPrevious => SelectedIndex > 0;
+
+    private bool CanNext => SelectedIndex >= 0 && SelectedIndex < Ordered.Count - 1;
+
+    /// <summary>Años disponibles, del más reciente al más antiguo.</summary>
+    private IReadOnlyList<int> Years => [.. Ordered
+        .Select(option => option.Anio)
+        .Distinct()
+        .OrderByDescending(year => year)];
+
+    /// <summary>Meses disponibles del año seleccionado (el primero y el último año pueden estar incompletos).</summary>
+    private IReadOnlyList<MonthChoice> MonthChoices
+    {
+        get
+        {
+            var selected = Selected;
+            if (selected is null) return [];
+
+            return [.. Ordered
+                .Where(option => option.Anio == selected.Anio)
+                .Select(option => new MonthChoice(option.Mes, MonthName(option.Mes)))];
+        }
+    }
+
+    private Task PreviousAsync() => MoveAsync(-1);
+
+    private Task NextAsync() => MoveAsync(1);
+
+    private async Task MoveAsync(int delta)
+    {
+        var ordered = Ordered;
+        var index = SelectedIndex;
+        var target = index + delta;
+        if (index < 0 || target < 0 || target >= ordered.Count) return;
+
+        await EmitAsync(ordered[target]);
+    }
+
+    private async Task OnMonthSelected(int month)
+    {
+        var selected = Selected;
+        if (selected is null) return;
+
+        var option = Ordered.FirstOrDefault(candidate => candidate.Anio == selected.Anio && candidate.Mes == month);
+        if (option is not null) await EmitAsync(option);
+    }
+
+    private async Task OnYearSelected(int year)
+    {
+        var selected = Selected;
+        if (selected is null) return;
+
+        // Al cambiar de año se conserva el mes si existe; si no, se toma el más cercano de ese año.
+        var option = Ordered.FirstOrDefault(candidate => candidate.Anio == year && candidate.Mes == selected.Mes)
+                     ?? Ordered.FirstOrDefault(candidate => candidate.Anio == year);
+        if (option is not null) await EmitAsync(option);
+    }
+
+    private Task EmitAsync(IndicatorMonthOption option) =>
+        ValueChanged.HasDelegate ? ValueChanged.InvokeAsync(option.Key) : Task.CompletedTask;
+
+    private static string MonthName(int month)
+    {
+        var name = Culture.DateTimeFormat.GetMonthName(month);
+        return $"{char.ToUpper(name[0], Culture)}{name[1..]}";
+    }
+
+    private sealed record MonthChoice(int Value, string Label);
+}

@@ -73,7 +73,7 @@ public sealed class ConnectionSecretResolverTests : IAsyncLifetime
             })
             .Build();
 
-        _resolver = new ConnectionSecretResolver(_db, configuration);
+        _resolver = new ConnectionSecretResolver(new TestDbContextFactory(options), configuration);
     }
 
     public async Task DisposeAsync()

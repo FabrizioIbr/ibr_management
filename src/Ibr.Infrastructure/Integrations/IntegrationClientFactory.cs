@@ -10,7 +10,7 @@ namespace Ibr.Infrastructure.Integrations;
 /// (<see cref="ClientName"/>), pero la credencial es siempre por conexión.
 /// </summary>
 internal sealed class IntegrationClientFactory(
-    IbrDbContext db,
+    IDbContextFactory<IbrDbContext> dbContextFactory,
     IHttpClientFactory httpClientFactory,
     ISensitiveHeaders sensitiveHeaders,
     IEnumerable<IIntegrationAuthenticator> authenticators) : IIntegrationClientFactory
@@ -20,6 +20,7 @@ internal sealed class IntegrationClientFactory(
 
     public async Task<HttpClient> CreateAsync(int connectionId, CancellationToken cancellationToken = default)
     {
+        await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
         var connection = await db.IntegrationConnections
             .AsNoTracking()
             .FirstOrDefaultAsync(candidate => candidate.ConnectionId == connectionId, cancellationToken)

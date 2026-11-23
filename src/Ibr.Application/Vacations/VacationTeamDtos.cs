@@ -7,6 +7,7 @@ public sealed record VacationBalanceDto(
     int? BossEmployeeId,
     string? BossName,
     decimal DaysGenerated,
+    /// <summary>Saldo planificable: exclusivamente los días legales de la Caja A (los vencidos se reportan aparte en <see cref="DaysVencido"/>).</summary>
     decimal DaysPending,
     decimal DaysVencido,
     decimal DaysCritico,
@@ -19,9 +20,66 @@ public sealed record VacationBalanceDto(
     /// <summary>Días en solicitudes ya aprobadas (en curso/gozadas).</summary>
     decimal DaysApproved = 0,
     /// <summary>True si alguna solicitud fue borrada en Buk (RequiereAuditoria = 1).</summary>
-    bool RequiresAudit = false)
+    bool RequiresAudit = false,
+    /// <summary>Vencimiento más próximo de los días por vencer o críticos; null si no hay ninguno.</summary>
+    DateOnly? UpcomingExpiration = null,
+    /// <summary>
+    /// Prioridad del colaborador para planificar, con el peor caso:
+    /// <c>regularizacion</c> (vencidos reales sin convenio), <c>critico</c> (días acumulados o
+    /// vencen en menos de 3 meses), <c>alto</c> (vencen entre 3 y 6 meses) o <c>normal</c>.
+    /// </summary>
+    string Priority = "normal",
+    /// <summary>Días que faltan para <see cref="NextExpiration"/>; null si no hay ningún vencimiento futuro.</summary>
+    int? DaysToNextExpiration = null,
+    /// <summary>
+    /// Días con vencimiento futuro aunque caigan fuera de la ventana de alerta. Sirve para mostrar
+    /// el saldo que en unos meses estará por vencer, no solo la cuenta regresiva del vencimiento.
+    /// </summary>
+    decimal DaysFutureExpiration = 0,
+    /// <summary>Saldo disponible de la bolsa prioritaria (vencidas/acumuladas).</summary>
+    decimal DiasPrioritarios = 0,
+    /// <summary>Saldo disponible de la bolsa normal.</summary>
+    decimal DiasNormales = 0,
+    /// <summary>Saldo disponible de la bolsa trunca.</summary>
+    decimal DiasTruncas = 0,
+    /// <summary>Días prioritarios históricos que Buk ya descontó (referencia de reconciliación).</summary>
+    decimal DiasHistoricosPrioritarios = 0,
+    /// <summary>Vencimiento más próximo de la bolsa prioritaria, si queda saldo.</summary>
+    DateOnly? PrioridadVencimiento = null,
+    /// <summary>Días acumulados por convenio: última oportunidad antes de perderlos.</summary>
+    decimal DiasAcumulados = 0)
 {
     public bool HasActiveRequests => DaysPreApproved > 0 || DaysApproved > 0;
+
+    /// <summary>Días que vencen dentro de la ventana de alerta (críticos + por vencer).</summary>
+    public decimal DiasPorVencer => DaysSoonToExpire;
+
+    /// <summary>
+    /// Días en riesgo que hay que consumir primero: vencidos + acumulados + por vencer.
+    /// El motor FIFO los gasta antes de que la bolsa normal pierda vigencia.
+    /// </summary>
+    public decimal DiasEnRiesgo => DaysVencido + DiasAcumulados + DiasPorVencer;
+
+    /// <summary>Días que se muestran en «Próx. a vencer»: todos los días en riesgo.</summary>
+    public decimal UpcomingExpirationDays => DiasEnRiesgo;
+
+    /// <summary>Riesgo de planificación: Normal, Por Vencer o Crítico. Los vencidos son informativos.</summary>
+    public string PlanningRiskLevel => DaysCritico > 0 ? "critico" : DaysAlerta > 0 ? "alerta" : "normal";
+
+    /// <summary>Hay días en la bolsa prioritaria: deben consumirse antes de la normal y la trunca.</summary>
+    public bool TieneBolsaPrioritaria => DiasPrioritarios > 0;
+
+    /// <summary>Total del ledger maestro (prioritaria + normal + trunca).</summary>
+    public decimal TotalLedger => DiasPrioritarios + DiasNormales + DiasTruncas;
+
+    /// <summary>Orden jerárquico para el sort de la columna Prioridad: Regularización, Crítico, Alto, Normal.</summary>
+    public int PriorityRank => Priority switch
+    {
+        "regularizacion" => 0,
+        "critico" => 1,
+        "alto" => 2,
+        _ => 3
+    };
 }
 
 public sealed record VacationDashboardDto(
@@ -30,12 +88,159 @@ public sealed record VacationDashboardDto(
     decimal TotalSoonToExpireDays,
     int MembersAtRisk,
     IReadOnlyDictionary<string, int> RiskCounts,
-    IReadOnlyList<VacationBalanceDto> TopCritical);
+    IReadOnlyList<VacationBalanceDto> TopCritical,
+    /// <summary>Colaboradores por prioridad: critico, alto, regularizacion y normal.</summary>
+    IReadOnlyDictionary<string, int> PriorityCounts,
+    /// <summary>Días por nivel de riesgo: vencido, por_vencer y normal.</summary>
+    IReadOnlyDictionary<string, decimal> DaysRiskCounts,
+    /// <summary>Filas mínimas para las leyendas interactivas (hover) del dashboard.</summary>
+    IReadOnlyList<VacationDashboardMemberDto> Members,
+    /// <summary>Ventana de días por vencer en lenguaje natural (ej. "Próximos 3 meses"), según la configuración.</summary>
+    string SoonToExpireWindowText = "",
+    /// <summary>Desglose por prioridad de los colaboradores en riesgo (ej. "(3 en Crítico y 2 en Alto)"); vacío si no hay.</summary>
+    string AtRiskBreakdown = "");
+
+/// <summary>Etiqueta en español de la prioridad del colaborador (compartida entre backend y UI).</summary>
+public static class VacationPriorityLabel
+{
+    public static string Of(string? priority) => priority switch
+    {
+        "critico" => "Crítico",
+        "alto" => "Alto",
+        "regularizacion" => "Regularización",
+        _ => "Normal"
+    };
+}
+
+/// <summary>Datos mínimos de un colaborador para explicar cada segmento del dashboard.</summary>
+public sealed record VacationDashboardMemberDto(
+    int EmployeeId,
+    string FullName,
+    string Priority,
+    decimal DaysPending,
+    decimal DaysVencido,
+    /// <summary>Días críticos + por vencer en la ventana configurada.</summary>
+    decimal DaysPorVencer,
+    DateOnly? NextExpiration,
+    decimal DiasPrioritarios = 0,
+    decimal DiasHistoricosPrioritarios = 0,
+    DateOnly? PrioridadVencimiento = null);
 
 public sealed record VacationSettingsDto(int AlertDays, int CriticalDays);
 
+/// <summary>Filtros del dashboard: área, cargo y grupo (un responsable y sus subordinados).</summary>
+public sealed record VacationDashboardFilterDto(
+    int? AreaId = null,
+    int? CargoId = null,
+    int? GroupEmployeeId = null);
+
+public sealed record VacationFilterOptionDto(int Id, string Name);
+
+public sealed record VacationDashboardFiltersDto(
+    IReadOnlyList<VacationFilterOptionDto> Areas,
+    IReadOnlyList<VacationFilterOptionDto> Cargos,
+    IReadOnlyList<VacationFilterOptionDto> Groups);
+
 /// <summary>Resultado de registrar o eliminar un plan de vacaciones (tabla Planificacion_Vacaciones) desde el portal.</summary>
 public sealed record VacationPlanResult(bool Succeeded, int? PlanId = null, string? Error = null);
+
+/// <summary>
+/// Desglose FIFO del consumo de un plan nuevo sobre el Historial (C4): en qué bolsas caerían los días
+/// propuestos al registrar el plan, siguiendo el orden de consumo Vencidas → Acumuladas → Por Vencer
+/// (&lt; 3 meses) → Disponibles/Truncas. <see cref="DiasSinSaldo"/> es lo que excede el saldo total.
+/// </summary>
+public sealed record VacationPlanFifoBreakdownDto(
+    decimal DiasVencidas,
+    decimal DiasAcumuladas,
+    decimal DiasPorVencer,
+    decimal DiasDisponibles,
+    decimal DiasSinSaldo)
+{
+    /// <summary>Días que caen dentro del saldo disponible (todas las bolsas menos el excedente).</summary>
+    public decimal DiasCubiertos => DiasVencidas + DiasAcumuladas + DiasPorVencer + DiasDisponibles;
+}
+
+/// <summary>Bolsa del saldo que el modal de planificación usa para proyectar el consumo FIFO.</summary>
+/// <param name="Kind">Identificador estable: <c>vencidas</c>, <c>acumuladas</c>, <c>por_vencer</c>, <c>alto</c> o <c>disponibles</c>.</param>
+/// <param name="Label">Texto visible en español.</param>
+/// <param name="AvailableDays">Días disponibles en la bolsa.</param>
+/// <param name="Expiration">Vencimiento más próximo de la bolsa (null si no aplica).</param>
+public sealed record VacationPlanBucketDto(
+    string Kind,
+    string Label,
+    decimal AvailableDays,
+    DateOnly? Expiration);
+
+/// <summary>Días que el plan propuesto tomaría de una bolsa concreta, en orden FIFO.</summary>
+public sealed record VacationPlanAllocationDto(
+    string Kind,
+    string Label,
+    decimal Days,
+    DateOnly? Expiration,
+    decimal AvailableDays,
+    bool IsRisk)
+{
+    /// <summary>Días de la bolsa que no alcanzan a cubrir el plan (queda saldo).</summary>
+    public decimal RemainingDays => Math.Max(0m, AvailableDays - Days);
+}
+
+/// <summary>
+/// Contexto del colaborador para el modal de planificación: bolsas del saldo (con su vencimiento),
+/// días ya planificados y días en riesgo, calculados con la misma regla que la Matriz de Riesgo.
+/// </summary>
+public sealed record VacationPlanContextDto(
+    IReadOnlyList<VacationPlanBucketDto> Buckets,
+    decimal DaysPlanned,
+    decimal DaysInRisk,
+    decimal PendingToPlan,
+    DateOnly? CriticalDate,
+    decimal TotalBalance)
+{
+    /// <summary>Días en riesgo que siguen sin cubrir (nunca negativo).</summary>
+    public decimal RemainingRisk => Math.Max(0m, DaysInRisk - DaysPlanned);
+}
+
+/// <summary>
+/// Proyección FIFO local del plan sobre las bolsas del contexto. El orden es
+/// Vencidas → Acumuladas → Por Vencer (&lt; 3 meses) → Por Vencer (4-6 meses) → Disponibles/Truncas.
+/// No toca la base: solo reparte los días solicitados sobre las bolsas ya cargadas.
+/// </summary>
+public static class VacationPlanFifo
+{
+    public static IReadOnlyList<VacationPlanAllocationDto> Project(
+        VacationPlanContextDto context,
+        decimal requestedDays)
+    {
+        var remaining = Math.Max(0m, requestedDays);
+        var allocations = new List<VacationPlanAllocationDto>(context.Buckets.Count + 1);
+
+        foreach (var bucket in context.Buckets)
+        {
+            var take = Math.Min(Math.Max(0m, bucket.AvailableDays), remaining);
+            remaining -= take;
+            allocations.Add(new VacationPlanAllocationDto(
+                bucket.Kind,
+                bucket.Label,
+                take,
+                bucket.Expiration,
+                Math.Max(0m, bucket.AvailableDays),
+                IsRisk: bucket.Kind is "vencidas" or "acumuladas"));
+        }
+
+        if (remaining > 0m)
+        {
+            allocations.Add(new VacationPlanAllocationDto(
+                "sin_saldo",
+                "Sin saldo disponible",
+                remaining,
+                null,
+                0m,
+                IsRisk: true));
+        }
+
+        return allocations;
+    }
+}
 
 /// <summary>Estados de un plan del jefe frente a Buk.</summary>
 public static class VacationPlanStatus
@@ -51,8 +256,11 @@ public static class VacationPlanStatus
 public sealed record VacationMatrizMonthDto(int Year, int Month, string Label);
 
 /// <summary>
-/// Bloque de días en la matriz: "buk" (solicitud sincronizada), "plan" (plan del jefe pendiente)
-/// o "consolidado" (plan confirmado por una solicitud de Buk con las mismas fechas).
+/// Bloque de días en la matriz. Estados visuales:
+/// "plan" (azul punteado: el jefe lo creó y aún no existe en Buk),
+/// "ejecutado" (azul sólido: existe en Buk pero sin aprobar — submitted/pre_approved —, no resta saldo en C4),
+/// "consolidado" (verde: solicitud approved en Buk y la conciliación es automática) y
+/// "gozado" (celeste: consolidado con EndDate ≤ hoy, el colaborador ya descansó esos días).
 /// </summary>
 public sealed record VacationMatrizBlockDto(
     string Kind,
@@ -71,26 +279,292 @@ public sealed record VacationMatrizBlockDto(
     int? PlanId = null,
     string? PlanStatus = null,
     string? PlanNotes = null,
-    string? PlanCreatedBy = null);
+    string? PlanCreatedBy = null,
+    /// <summary>Conciliación plan ↔ solicitud. La matriz actual solo usa <c>exacto</c>; el campo se conserva por compatibilidad.</summary>
+    string? MatchStatus = null,
+    /// <summary>Solicitud de Buk con la que se comparó el plan.</summary>
+    int? MatchVacationId = null,
+    DateOnly? MatchStartDate = null,
+    DateOnly? MatchEndDate = null,
+    /// <summary>Inicio real del plan/solicitud cuando el bloque es un tramo mensual.</summary>
+    DateOnly? FullStartDate = null,
+    /// <summary>Fin real del plan/solicitud cuando el bloque es un tramo mensual.</summary>
+    DateOnly? FullEndDate = null,
+    /// <summary>Posición del tramo dentro del plan que cruza de mes (1..SegmentCount).</summary>
+    int SegmentIndex = 1,
+    /// <summary>Cuántos tramos mensuales tiene el plan. &gt; 1 = cruza de mes.</summary>
+    int SegmentCount = 1)
+{
+    /// <summary>El plan/solicitud ocupa días de más de un mes.</summary>
+    public bool CrossesMonth => SegmentCount > 1;
+}
 
 /// <summary>Días con saldo FIFO que vencen en un mes de la ventana visible.</summary>
 public sealed record VacationMatrizExpirationDto(int Year, int Month, decimal Days);
+
+/// <summary>Tramo de vencimiento FIFO de un mes: fecha exacta, días que vencen y lo que sigue sin cubrir.</summary>
+public sealed record VacationMatrizRiskExpirationDto(
+    DateOnly Date,
+    decimal Days,
+    decimal RemainingDays,
+    /// <summary>Nivel del tramo: <c>critico</c> (vence en menos de 3 meses) o <c>alerta</c> (4-6 meses).</summary>
+    string Level = "critico");
+
+/// <summary>
+/// Desglose de riesgo de un colaborador en un mes. La cobertura se calcula sobre los tramos FIFO
+/// (fecha de vencimiento), no sobre el mes calendario de la vacación: un plan de noviembre puede
+/// cubrir un vencimiento de enero y se refleja en el riesgo de enero.
+/// </summary>
+public sealed record VacationMatrizRiskDetailDto(
+    int EmployeeId,
+    string FullName,
+    /// <summary>Días que vencen en el mes para este colaborador.</summary>
+    decimal ExpiringDays,
+    /// <summary>Vencimiento más próximo del mes (el primero que aún tiene días sin cubrir).</summary>
+    DateOnly ExpirationDate,
+    /// <summary>Días cubiertos por cualquier plan (locales + solicitudes en Buk).</summary>
+    decimal PlannedDays,
+    /// <summary>Días cubiertos por solicitudes que ya existen en Buk.</summary>
+    decimal BukDays,
+    /// <summary>Días que siguen sin planificar.</summary>
+    decimal RemainingDays,
+    /// <summary>Tramos FIFO del mes; nunca null para las filas que produce el servicio.</summary>
+    IReadOnlyList<VacationMatrizRiskExpirationDto>? Expirations = null)
+{
+    public IReadOnlyList<VacationMatrizRiskExpirationDto> Tranches => Expirations ?? [];
+
+    /// <summary><c>cubierto</c>, <c>parcial</c> o <c>sin_cubrir</c>.</summary>
+    public string Status => BukDays >= ExpiringDays
+        ? "cubierto"
+        : PlannedDays >= ExpiringDays ? "parcial" : "sin_cubrir";
+}
+
+/// <summary>
+/// Riesgo remanente de un mes: días que vencen (riesgo total), días cubiertos por planes
+/// (<see cref="CoveredDays"/>) y por solicitudes ya subidas a Buk (<see cref="BukCoveredDays"/>).
+/// La cobertura se asigna FIFO contra los vencimientos y SOLO cuentan los planes/solicitudes cuyo
+/// goce termina a más tardar la fecha de vencimiento del tramo: planificar después de la fecha
+/// crítica no cubre el riesgo. Los días vencidos y acumulados se imputan al mes actual.
+/// </summary>
+public sealed record VacationMatrizMonthRiskDto(
+    int Year,
+    int Month,
+    decimal ExpiringDays,
+    decimal CoveredDays,
+    decimal RemainingDays,
+    /// <summary>Días cubiertos por solicitudes que ya existen en Buk (subconjunto de <see cref="CoveredDays"/>).</summary>
+    decimal BukCoveredDays = 0,
+    /// <summary>Desglose por colaborador con riesgo en el mes (drill-down de la cabecera).</summary>
+    IReadOnlyList<VacationMatrizRiskDetailDto>? Details = null,
+    /// <summary>Días que vencen entre 4 y 6 meses (amarillo informativo: no rompen el SLA rojo).</summary>
+    decimal DaysAlerta = 0,
+    /// <summary>Parte de <see cref="CoveredDays"/> que cubrió tramos de 4-6 meses.</summary>
+    decimal CoveredAlertaDays = 0,
+    /// <summary>Parte de <see cref="BukCoveredDays"/> que cubrió tramos de 4-6 meses.</summary>
+    decimal BukAlertaDays = 0,
+    /// <summary>Parte de <see cref="RemainingDays"/> que corresponde a tramos de 4-6 meses.</summary>
+    decimal RemainingAlertaDays = 0)
+{
+    /// <summary>Desglose por colaborador; nunca null para las filas que produce el servicio.</summary>
+    public IReadOnlyList<VacationMatrizRiskDetailDto> RiskDetails => Details ?? [];
+
+    /// <summary>Días que vencen en menos de 3 meses (rojo): el total menos la ventana alta.</summary>
+    public decimal ExpiringCriticalDays => ExpiringDays - DaysAlerta;
+
+    /// <summary>Cobertura (planes + Buk) aplicada a los tramos críticos (&lt; 3 meses).</summary>
+    public decimal CoveredCriticalDays => CoveredDays - CoveredAlertaDays;
+
+    /// <summary>Cobertura de solicitudes Buk aplicada a los tramos críticos (&lt; 3 meses).</summary>
+    public decimal BukCriticalDays => BukCoveredDays - BukAlertaDays;
+
+    /// <summary>Días críticos (&lt; 3 meses) que siguen sin cubrir: solo estos pintan la celda en rojo.</summary>
+    public decimal RemainingCriticalDays => RemainingDays - RemainingAlertaDays;
+
+    /// <summary>
+    /// <c>sin_riesgo</c>, <c>cubierto</c> (todo tiene solicitud en Buk),
+    /// <c>parcial</c> (planificado pero falta subirlo a Buk) o <c>sin_cubrir</c> (faltan días por planificar).
+    /// </summary>
+    public string Status => ExpiringDays <= 0
+        ? "sin_riesgo"
+        : BukCoveredDays >= ExpiringDays
+            ? "cubierto"
+            : CoveredDays >= ExpiringDays ? "parcial" : "sin_cubrir";
+}
 
 public sealed record VacationMatrizRowDto(
     int EmployeeId,
     string FullName,
     string Email,
     bool IsBoss,
+    /// <summary>Saldo planificable: exclusivamente los días legales de la Caja A. Los vencidos (Caja B) no se suman.</summary>
     decimal DaysPending,
     DateOnly? NextExpiration,
     bool RequiresAudit,
     bool HasActiveRequests,
     IReadOnlyList<VacationMatrizBlockDto> Blocks,
-    IReadOnlyList<VacationMatrizExpirationDto> Expirations);
+    IReadOnlyList<VacationMatrizExpirationDto> Expirations,
+    /// <summary>Días planificados que CUBREN el riesgo: solo solicitudes/planes cuyo goce termina a más
+    /// tardar la fecha de vencimiento del tramo (misma regla que el semáforo de la matriz).</summary>
+    decimal DaysPlanned = 0,
+    /// <summary>Días que vencen en menos de 3 meses (críticos): es lo que el SLA exige planificar y
+    /// lo único que pinta rojo la matriz. Los días "Altos" (4-6 meses) viajan en <see cref="DaysAlerta"/>.</summary>
+    decimal DaysPorVencer = 0,
+    /// <summary>Vencimiento que limita la planificación: después de esa fecha los días de ese periodo se pierden.</summary>
+    DateOnly? LimitExpiration = null,
+    /// <summary>Prioridad del colaborador (mismo cálculo que los balances): permite filtrar la matriz por prioridad.</summary>
+    string Priority = "normal",
+    /// <summary>Riesgo mes a mes de la ventana visible (vencen, cubiertos y faltantes).</summary>
+    IReadOnlyList<VacationMatrizMonthRiskDto>? Risks = null,
+    /// <summary>Días caducados en la Caja B (<c>legales_vencidas</c>): informativos, NO planificables.</summary>
+    decimal DaysVencido = 0,
+    /// <summary>Saldo de la bolsa prioritaria que debe consumirse primero.</summary>
+    decimal DiasPrioritarios = 0,
+    /// <summary>Días prioritarios históricos que Buk ya descontó.</summary>
+    decimal DiasHistoricosPrioritarios = 0,
+    /// <summary>Vencimiento más próximo de la bolsa prioritaria, si queda saldo.</summary>
+    DateOnly? PrioridadVencimiento = null,
+    /// <summary>Días acumulados por convenio (última oportunidad antes de perderlos).</summary>
+    decimal DiasAcumulados = 0,
+    /// <summary>Días "Altos" (4-6 meses): se pintan en amarillo en la matriz; no rompen el SLA.</summary>
+    decimal DaysAlerta = 0,
+    /// <summary>
+    /// Colaborador en su primer periodo (menos de 1 año desde el ingreso): no entra en la
+    /// Matriz de Riesgo ni en la de Devengo; se gestiona en la Matriz de Adelantos.
+    /// </summary>
+    bool EsPrimerPeriodo = false)
+{
+    /// <summary>Días que faltan por planificar: saldo pendiente menos lo ya planificado.</summary>
+    public decimal DaysRemaining => Math.Max(0, DaysPending - DaysPlanned);
+
+    /// <summary>Saldo Caja A (normales/truncas) sin vencimiento dentro de los próximos 6 meses.</summary>
+    public decimal DiasDisponibles => Math.Max(0m, DaysPending - DaysPorVencer - DaysAlerta);
+
+    /// <summary>
+    /// Saldo total de Buk como lo ve la matriz: Vencidos + Acumulados + Por Vencer (&lt; 3 meses)
+    /// + Por Vencer (4-6 meses) + Disponibles/Truncas. La suma del desglose del popover es exacta.
+    /// </summary>
+    public decimal SaldoTotalBuk => DaysVencido + DiasAcumulados + DaysPorVencer + DaysAlerta + DiasDisponibles;
+
+    /// <summary>
+    /// Días en riesgo para la matriz: vencidos + acumulados + por vencer (&lt; 3 meses).
+    /// Los "Altos" (4-6 meses) quedan fuera por decisión de negocio.
+    /// </summary>
+    public decimal DiasEnRiesgo => DaysVencido + DiasAcumulados + DaysPorVencer;
+
+    /// <summary>Pendientes por planificar según el SLA: (Vencidos + Acumulados + Por Vencer) − Días Planificados.</summary>
+    public decimal PendientesPorPlanificar => Math.Max(0, DiasEnRiesgo - DaysPlanned);
+
+    /// <summary>Riesgo por mes; nunca null para las filas que produce el servicio.</summary>
+    public IReadOnlyList<VacationMatrizMonthRiskDto> MonthlyRisks => Risks ?? [];
+
+    /// <summary>Días de riesgo que siguen sin cubrir en toda la ventana.</summary>
+    public decimal UncoveredRiskDays => MonthlyRisks.Sum(risk => risk.RemainingDays);
+}
+
+/// <summary>
+/// Celda mensual de la matriz de devengo. En el mes actual el saldo proyectado es el saldo
+/// oficial de Buk (ya incluye el devengo diario y los días tomados a la fecha). En los meses
+/// futuros parte del saldo anterior, suma el devengo mensual completo y resta solo los días aún
+/// no descontados por Buk (planes locales y solicitudes pendientes).
+/// </summary>
+public sealed record VacationMatrizAccrualCellDto(
+    int Year,
+    int Month,
+    /// <summary>Saldo al inicio del mes.</summary>
+    decimal StartingBalance,
+    /// <summary>Días ganados: diario a la fecha en el mes actual; mensual completo en meses futuros.</summary>
+    decimal EarnedDays,
+    /// <summary>Días tomados en el mes: planes locales + solicitudes de Buk, en días calendario.</summary>
+    decimal TakenDays,
+    /// <summary>Subconjunto de <see cref="TakenDays"/> que todavía no descuenta el saldo FIFO.</summary>
+    decimal PendingTakenDays,
+    /// <summary>Saldo proyectado al cierre del mes.</summary>
+    decimal ProjectedBalance,
+    /// <summary>Exceso acumulado sobre el tope de 30 días; no implica tomarlo todo en el mes.</summary>
+    decimal AccrualNeedDays,
+    bool IsCurrentMonth,
+    /// <summary>Días que el consumo del mes tomó primero de la bolsa prioritaria.</summary>
+    decimal PriorityConsumedDays = 0)
+{
+    public bool NeedsAccrual => AccrualNeedDays > 0;
+}
+
+/// <summary>
+/// Fila de la matriz de devengo: el equilibrio mensual de un colaborador.
+/// El tope de acumulación es 30 días; la necesidad de devengo es el exceso del saldo
+/// proyectado sobre ese tope.
+/// </summary>
+public sealed record VacationMatrizAccrualRowDto(
+    int EmployeeId,
+    string FullName,
+    string Email,
+    bool IsBoss,
+    decimal CurrentBalance,
+    decimal AnnualVacationDays,
+    decimal MonthlyAccrualDays,
+    DateOnly? HireDate,
+    /// <summary>Menos de 1 año de antigüedad: el devengo del mes se prorratea.</summary>
+    bool IsProportional,
+    string SeniorityLabel,
+    /// <summary>Tope de acumulación (30 días).</summary>
+    decimal TargetBalance,
+    IReadOnlyList<VacationMatrizAccrualCellDto> Months,
+    /// <summary>Saldo de la bolsa prioritaria que se consume antes de la normal.</summary>
+    decimal DiasPrioritarios = 0,
+    /// <summary>Días prioritarios históricos que Buk ya descontó.</summary>
+    decimal DiasHistoricosPrioritarios = 0)
+{
+    /// <summary>Exceso del mes en curso sobre el tope; 0 si no hay exceso.</summary>
+    public decimal CurrentNeedDays =>
+        Months.FirstOrDefault(cell => cell.IsCurrentMonth)?.AccrualNeedDays ?? 0;
+
+    /// <summary>Saldo proyectado al cierre de la ventana visible.</summary>
+    public decimal ProjectedFinalBalance =>
+        Months.Count == 0 ? CurrentBalance : Months[^1].ProjectedBalance;
+}
+
+/// <summary>
+/// Fila de la Matriz de Adelantos: colaboradores en su primer periodo (aún no cumplen el año y
+/// su campo Ganadas es 0, porque no tienen un periodo completo ganado). No entran en la Matriz
+/// de Riesgo ni en la de Devengo; aquí se les sigue por separado.
+/// </summary>
+public sealed record VacationMatrizAdelantoRowDto(
+    int EmployeeId,
+    string FullName,
+    string Email,
+    bool IsBoss,
+    DateOnly? HireDate,
+    string SeniorityLabel,
+    /// <summary>Días ganados de periodos completos: 0 identifica al colaborador en su primer periodo.</summary>
+    decimal Ganadas,
+    /// <summary>Devengo proporcional acumulado a la fecha (1/12 de día por día trabajado en el periodo en curso).</summary>
+    decimal Truncos,
+    /// <summary>Días ya gozados antes de cumplir el periodo: todo consumo del primer periodo es adelanto.</summary>
+    decimal Adelantadas,
+    /// <summary>Días comprometidos en planes/solicitudes aún no gozados dentro de la ventana visible.</summary>
+    decimal Proyectadas,
+    /// <summary>Saldo disponible: Truncos − Adelantadas − Proyectadas. Negativo: debe días al siguiente periodo.</summary>
+    decimal Disponible)
+{
+    /// <summary>Ya gozó días de adelanto (sin periodo completo ganado).</summary>
+    public bool TieneAdelantos => Adelantadas > 0m;
+
+    /// <summary>El consumo supera los truncos devengados: saldo negativo.</summary>
+    public bool SaldoNegativo => Disponible < 0m;
+}
 
 public sealed record VacationMatrizDto(
     IReadOnlyList<VacationMatrizMonthDto> Months,
-    IReadOnlyList<VacationMatrizRowDto> Rows);
+    IReadOnlyList<VacationMatrizRowDto> Rows,
+    /// <summary>Matriz de devengo (equilibrio mensual y acumulación): solo colaboradores con más de un periodo. Puede venir vacía.</summary>
+    IReadOnlyList<VacationMatrizAccrualRowDto>? AccrualRows = null,
+    /// <summary>Matriz de adelantos: colaboradores en su primer periodo (sin año cumplido, Ganadas = 0).</summary>
+    IReadOnlyList<VacationMatrizAdelantoRowDto>? AdelantoRows = null)
+{
+    public IReadOnlyList<VacationMatrizAccrualRowDto> DevengoRows => AccrualRows ?? [];
+
+    public IReadOnlyList<VacationMatrizAdelantoRowDto> AdelantosRows => AdelantoRows ?? [];
+}
 
 /// <summary>Periodo vacacional con su estado en lenguaje natural para el detalle del colaborador.</summary>
 public sealed record VacationPeriodResumenDto(
@@ -101,7 +575,37 @@ public sealed record VacationPeriodResumenDto(
     decimal Saldo,
     DateOnly? VenceEl,
     bool EsProporcional,
-    string Estado);
+    string Estado,
+    string? Definicion = null,
+    bool EsNoVencible = false,
+    bool EsVencidasPorBuk = false,
+    /// <summary>Clasificación por días del periodo: <c>normal</c>, <c>por_vencer</c> o <c>vencido</c>.</summary>
+    string Clasificacion = "normal",
+    /// <summary>Remanente de un periodo normal ya transferido a la Caja B.</summary>
+    bool EsTransferido = false,
+    /// <summary>Desglose auditable de solicitudes que consumieron este periodo.</summary>
+    IReadOnlyList<VacationFifoAllocationDto>? Allocations = null,
+    /// <summary>Bolsa del ledger: prioritaria, normal, compra o trunca.</summary>
+    string TipoBolsa = "normal");
+
+/// <summary>
+/// Una fila de <c>Vacaciones_LedgerFinal</c> (C4) para la auditoría FIFO del detalle del colaborador:
+/// muestra exactamente cómo se compone su saldo, periodo por periodo y bolsa por bolsa.
+/// </summary>
+public sealed record VacationLedgerRowDto(
+    int LedgerId,
+    string Periodo,
+    /// <summary>Bolsa del ledger: <c>Legales</c>, <c>Legales_Vencidas</c> o <c>Legales_Acumuladas</c>.</summary>
+    string Tipo,
+    decimal Ganadas,
+    decimal Tomadas,
+    decimal Vencidas,
+    decimal Truncas,
+    decimal Acumuladas,
+    decimal Saldo,
+    DateOnly? MaximoGoce,
+    DateOnly? InicioPeriodo = null,
+    DateOnly? FinPeriodo = null);
 
 /// <summary>Resumen explicativo de un colaborador para el drawer de saldos.</summary>
 public sealed record VacationColaboradorResumenDto(
@@ -118,7 +622,50 @@ public sealed record VacationColaboradorResumenDto(
     decimal DiasVencidos,
     decimal DiasAcumulando,
     IReadOnlyList<VacationPeriodResumenDto> Periodos,
-    IReadOnlyList<VacationRequestDto> Solicitudes);
+    IReadOnlyList<VacationRequestDto> Solicitudes,
+    decimal DiasCriticos = 0,
+    string NivelRiesgo = "normal",
+    /// <summary>Stock exacto de <c>legales</c> en Buk.</summary>
+    decimal? BukLegales = null,
+    /// <summary>Stock exacto de <c>legales_vencidas</c> en Buk.</summary>
+    decimal? BukLegalesVencidas = null,
+    /// <summary>Caja A mostrada: stock <c>legales</c> de Buk (o el local si aún no se sincronizó).</summary>
+    decimal CajaADisponible = 0,
+    /// <summary>Caja B mostrada: stock <c>legales_vencidas</c> de Buk (o el local si aún no se sincronizó).</summary>
+    decimal CajaBDisponible = 0,
+    /// <summary>Σ físicas Def-16 − stock de Buk. Si es distinto de cero: alerta de descuadre, nunca un ajuste inventado.</summary>
+    decimal? DescuadreCajaB = null,
+    /// <summary>Saldo disponible de la bolsa prioritaria.</summary>
+    decimal DiasPrioritarios = 0,
+    /// <summary>Saldo disponible de la bolsa normal.</summary>
+    decimal DiasNormales = 0,
+    /// <summary>Saldo disponible de la bolsa trunca.</summary>
+    decimal DiasTruncas = 0,
+    /// <summary>Días prioritarios históricos que Buk ya descontó.</summary>
+    decimal DiasHistoricosPrioritarios = 0,
+    /// <summary>Vencimiento más próximo de la bolsa prioritaria, si queda saldo.</summary>
+    DateOnly? PrioridadVencimiento = null,
+    /// <summary>Días acumulados por convenio: última oportunidad antes de perderlos.</summary>
+    decimal DiasAcumulados = 0,
+    /// <summary>Filas de <c>Vacaciones_LedgerFinal</c> (C4) que componen el saldo del colaborador.</summary>
+    IReadOnlyList<VacationLedgerRowDto>? Ledger = null)
+{
+    public decimal TotalBuk => (BukLegales ?? CajaADisponible) + (BukLegalesVencidas ?? CajaBDisponible);
+
+    public decimal TotalLedger => DiasPrioritarios + DiasNormales + DiasTruncas;
+
+    /// <summary>Filas del Historial Corregido visibles en la pestaña de Auditoría (FIFO).</summary>
+    public IReadOnlyList<VacationLedgerRowDto> LedgerRows => Ledger ?? [];
+
+    /// <summary>Días en riesgo que el motor FIFO consume primero: vencidos + acumulados + por vencer.</summary>
+    public decimal DiasEnRiesgo => DiasVencidos + DiasAcumulados + DiasProximosAVencer;
+
+    /// <summary>La diferencia es histórica (Buk ya descontó esos días), no un error de sincronización.</summary>
+    public bool EsReconciliacionHistorica => DiasHistoricosPrioritarios > 0;
+
+    /// <summary>La última sincronización no cerró contra Buk: mostrar alerta, no parchear.</summary>
+    public bool HayDescuadre => DescuadreCajaB is { } delta && delta != decimal.Zero;
+}
 
 public interface IVacationSettingsService
 {
@@ -134,6 +681,11 @@ public interface IVacationSettingsService
 public interface IVacationTeamService
 {
     Task<VacationDashboardDto> GetDashboardAsync(int bossEmployeeId, bool unrestricted, CancellationToken cancellationToken = default);
+
+    Task<VacationDashboardDto> GetDashboardAsync(int bossEmployeeId, bool unrestricted, VacationDashboardFilterDto filter, CancellationToken cancellationToken = default);
+
+    /// <summary>Áreas, cargos y grupos disponibles dentro del equipo del jefe para filtrar el dashboard.</summary>
+    Task<VacationDashboardFiltersDto> GetDashboardFiltersAsync(int bossEmployeeId, bool unrestricted, CancellationToken cancellationToken = default);
 
     Task<IReadOnlyList<VacationBalanceDto>> GetBalancesAsync(int bossEmployeeId, bool unrestricted, CancellationToken cancellationToken = default);
 
@@ -161,6 +713,41 @@ public interface IVacationTeamService
     /// <summary>Elimina un plan "Pendiente" de un colaborador del equipo. Los confirmados ya existen en Buk y no se eliminan.</summary>
     Task<VacationPlanResult> EliminarPlanAsync(int bossEmployeeId, int planId, bool unrestricted, CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// Ajusta las fechas de un plan para que coincidan exactamente con una solicitud de Buk
+    /// (resuelve una desviación parcial o total) y lo deja "Confirmado".
+    /// </summary>
+    Task<VacationPlanResult> AjustarPlanASolicitudAsync(
+        int bossEmployeeId,
+        int planId,
+        int vacationId,
+        bool unrestricted,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Crea un plan "Confirmado" a partir de una solicitud de Buk que no tenía plan asociado
+    /// (solicitud huérfana), usando las mismas fechas.
+    /// </summary>
+    Task<VacationPlanResult> VincularSolicitudAMatrizAsync(
+        int bossEmployeeId,
+        int vacationId,
+        bool unrestricted,
+        string? createdByEmail = null,
+        CancellationToken cancellationToken = default);
+
     /// <summary>Matriz de planificación: empleado × próximos 4 meses con bloques Buk/Plan/Consolidado y vencimientos.</summary>
     Task<VacationMatrizDto> GetMatrizAsync(int bossEmployeeId, bool unrestricted, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Desglose FIFO (solo lectura sobre C4) de <paramref name="dias"/> días que se planificarían para
+    /// el colaborador: cuántos caerían en Vencidas, Acumuladas, Por Vencer (&lt; 3 meses) y
+    /// Disponibles/Truncas, en ese orden de consumo.
+    /// </summary>
+    Task<VacationPlanFifoBreakdownDto> GetPlanFifoBreakdownAsync(int employeeId, decimal dias, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Contexto del modal de planificación: bolsas del saldo con su vencimiento, días ya planificados
+    /// y días en riesgo. Devuelve null si el colaborador no está al alcance del jefe.
+    /// </summary>
+    Task<VacationPlanContextDto?> GetPlanContextAsync(int bossEmployeeId, int targetEmployeeId, bool unrestricted, CancellationToken cancellationToken = default);
 }

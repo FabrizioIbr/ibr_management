@@ -20,6 +20,16 @@ public static class PeruTime
     /// <summary>Marca de auditoría en UTC (<c>CreatedAt</c>, <c>UpdatedAt</c>, <c>LastChangedAt</c>, corridas).</summary>
     public static DateTime UtcStamp(this TimeProvider clock) => clock.GetUtcNow().UtcDateTime;
 
+    /// <summary>
+    /// Fecha de calendario en Perú de una marca UTC. Si el valor llega sin <see cref="DateTimeKind.Utc"/>,
+    /// se interpreta como UTC (así lo guardan las integraciones).
+    /// </summary>
+    public static DateOnly PeruDate(this DateTime value)
+    {
+        var utc = value.Kind == DateTimeKind.Utc ? value : DateTime.SpecifyKind(value, DateTimeKind.Utc);
+        return DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(utc, Zone));
+    }
+
     private static TimeZoneInfo ResolveZone()
     {
         foreach (var id in (string[])["America/Lima", "SA Pacific Standard Time"])

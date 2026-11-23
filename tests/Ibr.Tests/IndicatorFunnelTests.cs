@@ -1,0 +1,400 @@
+using Ibr.Application.Vacations.Indicators;
+
+namespace Ibr.Tests;
+
+/// <summary>
+/// Casos exactos validados con el negocio (Bianco). El riesgo son solo los días con vencimiento
+/// dentro del mes calendario evaluado, el remanente es riesgo − planificado y el gozado se separa
+/// en riesgo/normal por fecha de vencimiento. Días calendario: sábados, domingos y feriados incluidos.
+/// </summary>
+public sealed class IndicatorFunnelTests
+{
+    private static readonly YearMonth Noviembre = new(2026, 11);
+    private static readonly YearMonth Diciembre = new(2026, 12);
+    private static readonly YearMonth Enero = new(2027, 1);
+
+    /// <summary>Ventana de riesgo de las pruebas: seis meses desde el mes evaluado.</summary>
+    private const int Horizonte = 180;
+
+    private static FunnelInput Input(
+        YearMonth reportMonth,
+        DateOnly today,
+        IReadOnlyList<FifoSlice> slices,
+        IReadOnlyList<FunnelPlan>? plans = null,
+        IReadOnlyList<FunnelRequest>? requests = null,
+        IReadOnlyList<FunnelAllocation>? allocations = null,
+        int horizonDays = Horizonte) =>
+        new(reportMonth, today, slices, plans ?? [], requests ?? [], horizonDays, allocations);
+
+    private static FunnelRequest Request(
+        int id,
+        DateOnly start,
+        DateOnly end,
+        string status = "approved",
+        bool matchedExact = true,
+        int? matchedPlanId = null,
+        DateTime? registeredAt = null) =>
+        new(id, start, end, status, registeredAt ?? new DateTime(2026, 10, 1, 0, 0, 0, DateTimeKind.Utc), matchedExact, matchedPlanId);
+
+    // =====================================================================
+    // EJEMPLO 1 — Bianco en noviembre 2026
+    //   Saldo 42.92 = 17 por vencer + 25.92 disponible
+    //   Planificado 15 · Registrado 15 · Remanente 2 · Gozado 7
+    // =====================================================================
+    [Fact]
+    public void Bianco_noviembre_2026()
+    {
+        var plan = new FunnelPlan(9, new DateOnly(2026, 11, 16), new DateOnly(2026, 11, 30), new DateTime(2026, 10, 1, 0, 0, 0, DateTimeKind.Utc));
+
+        var entry = IndicatorFunnelCalculator.Compute(Input(
+            Noviembre,
+            new DateOnly(2026, 11, 9),
+            [
+                new FifoSlice(17, new DateOnly(2026, 11, 30)),   // por vencer este mes
+                new FifoSlice(25.92m, null)                      // disponible (no vence)
+            ],
+            plans: [plan],
+            requests:
+            [
+                // 31776: gozada en el mes sin plan local (se registró directo en Buk) → no es conciliación exacta.
+                Request(1, new DateOnly(2026, 11, 2), new DateOnly(2026, 11, 8), matchedExact: false),
+                Request(2, new DateOnly(2026, 11, 16), new DateOnly(2026, 11, 30), "submitted", matchedPlanId: 9) // registrado 15
+            ]));
+
+        Assert.Equal(17m, entry.Necesario);      // solo lo que vence en noviembre
+        Assert.Equal(15m, entry.Planificado);
+        Assert.Equal(15m, entry.Registrado);
+        Assert.Equal(2m, entry.Remanente);       // 17 − 15
+        Assert.Equal(7m, entry.Ejecutado);       // gozado en riesgo
+        Assert.Equal(7m, entry.EjecutadoTotal);
+        Assert.Equal(0m, entry.EjecutadoNormal);
+        Assert.Equal(25.92m, entry.SinVencimiento);
+    }
+
+    // =====================================================================
+    // EJEMPLO 2 — Bianco en enero 2027
+    //   Saldo 32 = 2 por vencer (18/01/2027) + 30 disponible
+    //   Planificado 5 (2 + 3) · Registrado 5 · Gozado riesgo 2 · Gozado normal 3
+    // =====================================================================
+    [Fact]
+    public void Ejecutado_usa_la_trazabilidad_del_motor_fifo()
+    {
+        var entry = IndicatorFunnelCalculator.Compute(Input(
+            Noviembre,
+            new DateOnly(2026, 12, 31),
+            [new FifoSlice(17, new DateOnly(2026, 11, 30))],
+            allocations:
+            [
+                // La solicitud se partió: 3 días al periodo con vencimiento y 2 al que no vence.
+                new FunnelAllocation(1, new DateOnly(2026, 11, 2), new DateOnly(2026, 11, 4), new DateOnly(2026, 11, 30), 3),
+                new FunnelAllocation(1, new DateOnly(2026, 11, 5), new DateOnly(2026, 11, 6), null, 2),
+                // Diciembre no pertenece al reporte de noviembre: no debe sumar.
+                new FunnelAllocation(2, new DateOnly(2026, 12, 10), new DateOnly(2026, 12, 12), new DateOnly(2026, 11, 30), 3)
+            ]));
+
+        Assert.Equal(3m, entry.Ejecutado);
+        Assert.Equal(5m, entry.EjecutadoTotal);
+        Assert.Equal(2m, entry.EjecutadoNormal);
+    }
+
+    [Fact]
+    public void Bianco_enero_2027()
+    {
+        var planA = new FunnelPlan(11, new DateOnly(2027, 1, 13), new DateOnly(2027, 1, 14), new DateTime(2026, 12, 1, 0, 0, 0, DateTimeKind.Utc));
+        var planB = new FunnelPlan(12, new DateOnly(2027, 1, 25), new DateOnly(2027, 1, 27), new DateTime(2026, 12, 1, 0, 0, 0, DateTimeKind.Utc));
+
+        var entry = IndicatorFunnelCalculator.Compute(Input(
+            Enero,
+            new DateOnly(2027, 1, 31),
+            [
+                new FifoSlice(2, new DateOnly(2027, 1, 18)),     // por vencer
+                new FifoSlice(30, null)                          // disponible
+            ],
+            plans: [planA, planB],
+            requests:
+            [
+                Request(1, new DateOnly(2027, 1, 13), new DateOnly(2027, 1, 14), matchedPlanId: 11),
+                Request(2, new DateOnly(2027, 1, 25), new DateOnly(2027, 1, 27), matchedPlanId: 12)
+            ]));
+
+        Assert.Equal(2m, entry.Necesario);
+        Assert.Equal(2m, entry.Planificado);       // solo la porción que cubre riesgo
+        Assert.Equal(5m, entry.PlanificadoTotal);  // 2 de riesgo + 3 normales
+        Assert.Equal(2m, entry.Registrado);        // mismo reparto FIFO en la solicitud
+        Assert.Equal(5m, entry.RegistradoTotal);
+        Assert.Equal(0m, entry.Remanente);       // 2 − 5, nunca negativo
+        Assert.Equal(2m, entry.Ejecutado);       // 13–14 caen antes del 18/01
+        Assert.Equal(3m, entry.EjecutadoNormal); // 25–27 caen después del vencimiento
+        Assert.Equal(5m, entry.EjecutadoTotal);
+    }
+
+    [Fact]
+    public void Solicitud_auto_planificada_cuenta_como_planificado_y_registrado()
+    {
+        // La auto-conciliación crea el plan con las mismas fechas de la solicitud.
+        // El embudo debe contarla en ambas etapas, sin dejarla como "registrada sin plan".
+        var start = new DateOnly(2026, 11, 10);
+        var end = new DateOnly(2026, 11, 14);
+        var plan = new FunnelPlan(77, start, end, new DateTime(2026, 11, 1, 0, 0, 0, DateTimeKind.Utc));
+
+        var entry = IndicatorFunnelCalculator.Compute(Input(
+            Noviembre,
+            new DateOnly(2026, 11, 15),
+            [new FifoSlice(17, new DateOnly(2026, 11, 30))],
+            plans: [plan],
+            requests: [Request(900, start, end, "submitted", matchedPlanId: 77)]));
+
+        Assert.Equal(5m, entry.Planificado);
+        Assert.Equal(5m, entry.Registrado);
+        Assert.Equal(0m, entry.RegistradoSinPlan);
+        Assert.Equal(0m, entry.PlanesPendientes);
+    }
+
+    [Fact]
+    public void Planificado_separa_la_porcion_de_riesgo_del_saldo_compartido()
+    {
+        // 2 días de riesgo + 25 disponibles. El plan de 10 días cubre primero los 2 de riesgo
+        // y los otros 8 son saldo normal: el riesgo es un subconjunto del total.
+        var start = new DateOnly(2026, 11, 10);
+        var end = new DateOnly(2026, 11, 19);
+        var plan = new FunnelPlan(1, start, end, new DateTime(2026, 11, 1, 0, 0, 0, DateTimeKind.Utc));
+
+        var entry = IndicatorFunnelCalculator.Compute(Input(
+            Noviembre,
+            new DateOnly(2026, 11, 9),
+            [new FifoSlice(2, new DateOnly(2026, 11, 30)), new FifoSlice(25, null)],
+            plans: [plan],
+            requests: [Request(1, start, end, "submitted", matchedPlanId: 1)]));
+
+        Assert.Equal(2m, entry.Necesario);
+        Assert.Equal(2m, entry.Planificado);
+        Assert.Equal(10m, entry.PlanificadoTotal);
+        Assert.Equal(2m, entry.Registrado);
+        Assert.Equal(10m, entry.RegistradoTotal);
+        Assert.Equal(27m, entry.SaldoTotal);
+    }
+
+    [Fact]
+    public void Planes_y_solicitudes_fuera_del_mes_no_inflan_el_reporte()
+    {
+        var insideStart = new DateOnly(2026, 11, 10);
+        var insideEnd = new DateOnly(2026, 11, 12);
+        var outsideStart = new DateOnly(2026, 12, 1);
+        var outsideEnd = new DateOnly(2026, 12, 5);
+        var crossStart = new DateOnly(2026, 11, 28);
+        var crossEnd = new DateOnly(2026, 12, 2);
+
+        var insidePlan = new FunnelPlan(1, insideStart, insideEnd, new DateTime(2026, 11, 1, 0, 0, 0, DateTimeKind.Utc));
+        var outsidePlan = new FunnelPlan(2, outsideStart, outsideEnd, new DateTime(2026, 11, 1, 0, 0, 0, DateTimeKind.Utc));
+        var crossPlan = new FunnelPlan(3, crossStart, crossEnd, new DateTime(2026, 11, 1, 0, 0, 0, DateTimeKind.Utc));
+
+        var entry = IndicatorFunnelCalculator.Compute(Input(
+            Noviembre,
+            new DateOnly(2026, 11, 9),
+            [new FifoSlice(17, new DateOnly(2026, 11, 30))],
+            plans: [insidePlan, outsidePlan, crossPlan],
+            requests:
+            [
+                Request(1, insideStart, insideEnd, "submitted", matchedPlanId: 1),
+                Request(2, outsideStart, outsideEnd, "submitted", matchedPlanId: 2),
+                Request(3, crossStart, crossEnd, "submitted", matchedPlanId: 3)
+            ]));
+
+        // El plan/solicitud que cruza se reparte: 28–30/11 a noviembre y 01–04/12 a diciembre.
+        // El que empieza en diciembre no aporta nada a noviembre.
+        Assert.Equal(6m, entry.Planificado);
+        Assert.Equal(6m, entry.PlanificadoTotal);
+        Assert.Equal(2, entry.PlanesTotal);
+        Assert.Equal(6m, entry.Registrado);
+        Assert.Equal(6m, entry.RegistradoTotal);
+    }
+
+    [Fact]
+    public void Plan_que_cruza_de_mes_se_reparte_en_los_dos_reportes()
+    {
+        var start = new DateOnly(2026, 11, 28);
+        var end = new DateOnly(2026, 12, 4);
+        var plan = new FunnelPlan(1, start, end, new DateTime(2026, 11, 1, 0, 0, 0, DateTimeKind.Utc));
+
+        var noviembre = IndicatorFunnelCalculator.Compute(Input(
+            Noviembre,
+            new DateOnly(2026, 11, 30),
+            [new FifoSlice(10, new DateOnly(2026, 11, 30))],
+            plans: [plan],
+            requests: [Request(1, start, end, "approved", matchedPlanId: 1)]));
+
+        var diciembre = IndicatorFunnelCalculator.Compute(Input(
+            Diciembre,
+            new DateOnly(2026, 12, 31),
+            [new FifoSlice(4, new DateOnly(2026, 12, 4))],
+            plans: [plan],
+            requests: [Request(1, start, end, "approved", matchedPlanId: 1)]));
+
+        Assert.Equal(3m, noviembre.PlanificadoTotal);
+        Assert.Equal(3m, noviembre.RegistradoTotal);
+        Assert.Equal(4m, diciembre.PlanificadoTotal);
+        Assert.Equal(4m, diciembre.RegistradoTotal);
+    }
+
+    [Fact]
+    public void Saldo_total_incluye_vencimientos_de_meses_posteriores()
+    {
+        var entry = IndicatorFunnelCalculator.Compute(Input(
+            Noviembre,
+            new DateOnly(2026, 11, 9),
+            [
+                new FifoSlice(5, new DateOnly(2026, 11, 30)),
+                new FifoSlice(10, new DateOnly(2028, 1, 31))
+            ]));
+
+        Assert.Equal(5m, entry.Necesario);
+        Assert.Equal(10m, entry.SinVencimiento);
+        Assert.Equal(15m, entry.SaldoTotal);
+    }
+
+    // ---------- Reglas de riesgo ----------
+
+    [Fact]
+    public void Necesario_ignora_el_saldo_sin_vencimiento()
+    {
+        var entry = IndicatorFunnelCalculator.Compute(Input(
+            Noviembre,
+            new DateOnly(2026, 11, 15),
+            [new FifoSlice(30, null)]));
+
+        Assert.Equal(0m, entry.Necesario);
+        Assert.Equal(30m, entry.SinVencimiento);
+        Assert.False(entry.EsGoceNormal);
+    }
+
+    [Fact]
+    public void Necesario_excluye_vencimientos_fuera_de_la_ventana()
+    {
+        var entry = IndicatorFunnelCalculator.Compute(Input(
+            Noviembre,
+            new DateOnly(2026, 11, 15),
+            [new FifoSlice(30, new DateOnly(2027, 6, 1))],
+            horizonDays: 90));
+
+        Assert.Equal(0m, entry.Necesario);
+        Assert.Equal(30m, entry.SinVencimiento);
+    }
+
+    [Fact]
+    public void Necesario_incluye_los_vencimientos_de_la_ventana()
+    {
+        var entry = IndicatorFunnelCalculator.Compute(Input(
+            Noviembre,
+            new DateOnly(2026, 11, 15),
+            [
+                new FifoSlice(30, new DateOnly(2026, 11, 20)),
+                new FifoSlice(20, new DateOnly(2027, 1, 15)),
+                new FifoSlice(10, new DateOnly(2027, 6, 1))
+            ],
+            horizonDays: 90));
+
+        Assert.Equal(50m, entry.Necesario);
+        Assert.Equal(10m, entry.SinVencimiento);
+    }
+
+    [Fact]
+    public void Remanente_nunca_es_mayor_al_riesgo_ni_negativo()
+    {
+        var entry = IndicatorFunnelCalculator.Compute(Input(
+            Noviembre,
+            new DateOnly(2026, 11, 15),
+            [new FifoSlice(4, new DateOnly(2026, 11, 30))],
+            plans: [new FunnelPlan(1, new DateOnly(2026, 11, 2), new DateOnly(2026, 11, 13), new DateTime(2026, 10, 1, 0, 0, 0, DateTimeKind.Utc))]));
+
+        Assert.Equal(4m, entry.Necesario);
+        Assert.Equal(4m, entry.Planificado);       // de 12 días planificados, 4 tocan riesgo
+        Assert.Equal(12m, entry.PlanificadoTotal);
+        Assert.Equal(0m, entry.Remanente);
+    }
+
+    [Fact]
+    public void Ejecutado_es_dinamico_hasta_hoy()
+    {
+        // Del 02 al 08 con hoy 05/11: solo cuentan 4 días.
+        var entry = IndicatorFunnelCalculator.Compute(Input(
+            Noviembre,
+            new DateOnly(2026, 11, 5),
+            [new FifoSlice(17, new DateOnly(2026, 11, 30))],
+            requests: [Request(1, new DateOnly(2026, 11, 2), new DateOnly(2026, 11, 8))]));
+
+        Assert.Equal(4m, entry.Ejecutado);
+        Assert.Equal(4m, entry.EjecutadoTotal);
+    }
+
+    [Fact]
+    public void Vacacion_futura_no_suma_gozado()
+    {
+        var entry = IndicatorFunnelCalculator.Compute(Input(
+            Noviembre,
+            new DateOnly(2026, 11, 9),
+            [new FifoSlice(17, new DateOnly(2026, 11, 30))],
+            requests: [Request(1, new DateOnly(2026, 11, 23), new DateOnly(2026, 11, 30), "submitted")]));
+
+        Assert.Equal(0m, entry.Ejecutado);
+        Assert.Equal(8m, entry.Registrado);
+    }
+
+    [Fact]
+    public void Solo_las_conciliaciones_exactas_cuentan_como_registrado()
+    {
+        var entry = IndicatorFunnelCalculator.Compute(Input(
+            Noviembre,
+            new DateOnly(2026, 11, 9),
+            [new FifoSlice(17, new DateOnly(2026, 11, 30))],
+            requests:
+            [
+                Request(1, new DateOnly(2026, 11, 2), new DateOnly(2026, 11, 6), "submitted", matchedExact: false),
+                Request(2, new DateOnly(2026, 11, 10), new DateOnly(2026, 11, 14), "submitted", matchedExact: true, matchedPlanId: 9)
+            ]));
+
+        Assert.Equal(5m, entry.Registrado);
+        Assert.Equal(5m, entry.RegistradoSinPlan);
+    }
+
+    // ---------- Dimensión general ----------
+
+    [Fact]
+    public void Fabrizio_sin_riesgo_pero_con_5_dias_gozados_entra_en_la_gestion_general()
+    {
+        var entry = IndicatorFunnelCalculator.Compute(Input(
+            Noviembre,
+            new DateOnly(2026, 11, 30),
+            [new FifoSlice(30, null)],
+            requests: [Request(1, new DateOnly(2026, 11, 10), new DateOnly(2026, 11, 14))]));
+
+        Assert.Equal(0m, entry.Necesario);
+        Assert.Equal(0m, entry.Ejecutado);
+        Assert.Equal(5m, entry.EjecutadoTotal);
+        Assert.Equal(5m, entry.EjecutadoNormal);
+        Assert.True(entry.EsGoceNormal);
+    }
+
+    // ---------- Estado del colaborador ----------
+
+    [Fact]
+    public void El_estado_pasa_de_critico_a_cubierto_y_a_normal()
+    {
+        var critico = Row(necesario: 17, planificado: 0);
+        Assert.Equal("critico", critico.Estado);
+        Assert.Equal("Crítico", critico.EstadoLabel);
+
+        var cubierto = Row(necesario: 17, planificado: 15);
+        Assert.Equal("cubierto", cubierto.Estado);
+
+        var mitigado = Row(necesario: 17, planificado: 17);
+        Assert.Equal("cubierto", mitigado.Estado);
+
+        var normal = Row(necesario: 0, planificado: 0);
+        Assert.Equal("normal", normal.Estado);
+        Assert.Equal("Normal", normal.EstadoLabel);
+    }
+
+    private static IndicatorEmployeeRowDto Row(decimal necesario, decimal planificado) =>
+        new(1, "Bianco Fidel", "bianco@ibr.pe", "Tecnología", "Analista",
+            necesario, planificado, 0, 0, planificado, 0, 0, 0, 0, necesario <= 0);
+}

@@ -1,0 +1,1038 @@
+@page "/control-vacaciones/indicadores"
+@layout PortalLayout
+@attribute [Authorize]
+@using System.Globalization
+@using Ibr.Application.Time
+@using Ibr.Application.Vacations.Indicators
+@inject IIndicatorSnapshotService Snapshots
+@inject NotificationService NotificationService
+@inject DialogService DialogService
+@inject TimeProvider Clock
+@inject IJSRuntime JS
+
+<PageTitle>Indicadores de planificación</PageTitle>
+
+<nav class="ibr-breadcrumb" aria-label="Ruta">
+    <a href="/dashboard">Portales</a><RadzenIcon Icon="chevron_right" /><span>Control de vacaciones</span><RadzenIcon Icon="chevron_right" /><span>Indicadores</span>
+</nav>
+
+<div class="ibr-indicators-head">
+    <PageHeader Eyebrow="Control de vacaciones" Title="Indicadores de Planificación" Subtitle="Embudo de riesgo por vencimiento y gestión general del pasivo laboral.">
+        <Actions>
+            <div class="ibr-indicators-filters">
+                <MonthNavigator Months="@months" Value="@selectedKey" ValueChanged="@OnMonthChanged" Disabled="@loading" />
+            </div>
+        </Actions>
+    </PageHeader>
+</div>
+
+@if (loading)
+{
+    <div class="ibr-stats">
+        <div class="ibr-skeleton"></div><div class="ibr-skeleton"></div><div class="ibr-skeleton"></div><div class="ibr-skeleton"></div>
+    </div>
+    <div class="ibr-skeleton" style="min-height:280px;margin-top:1.25rem"></div>
+}
+else if (data is null)
+{
+    <div class="ibr-card ibr-empty">
+        <RadzenIcon Icon="error_outline" />
+        <strong>No se pudieron cargar los indicadores</strong>
+        <span>Vuelve a intentarlo en unos segundos.</span>
+        <RadzenButton Text="Reintentar" Icon="refresh" ButtonStyle="ButtonStyle.Base" Variant="Variant.Outlined" Click="@(() => LoadAsync(anio, mes))" />
+    </div>
+}
+else if (!TieneAcceso)
+{
+    <div class="ibr-card ibr-empty">
+        <RadzenIcon Icon="link_off" />
+        <strong>Tu usuario no está vinculado a un empleado</strong>
+        <span>Pide a un administrador vincular tu cuenta de <code>Usuarios</code> con tu ficha de <code>Empleados</code> para ver los indicadores de tu equipo.</span>
+    </div>
+}
+else if (!data.HasData)
+{
+    <div class="ibr-card ibr-empty">
+        <RadzenIcon Icon="insights" />
+        <strong>Todavía no hay snapshot de @MonthName(anio, mes)</strong>
+        <span>
+            Los indicadores se calculan automáticamente cada madrugada (05:00). Cuando exista la foto
+            de este mes, aparecerá aquí sin que tengas que hacer nada.
+        </span>
+    </div>
+}
+else
+{
+    <RadzenTabs @bind-SelectedIndex="tabIndex">
+        <Tabs>
+            <RadzenTabsItem Text="Embudo de Riesgo">
+                @if (data.Totales.Necesario <= 0)
+                {
+                    <div class="ibr-card ibr-empty ibr-empty--success">
+                        <RadzenIcon Icon="check_circle" />
+                        <strong>No hay días por vencer en @MonthName(anio, mes). ¡Todo bajo control!</strong>
+                        <span>
+                            @if (data.FutureRisk.Count > 0)
+                            {
+                                <text>Nadie del equipo tiene días que venzan en este mes. Abajo verás el riesgo que sí existe en meses futuros.</text>
+                            }
+                            else
+                            {
+                                <text>Nadie del equipo tiene días que venzan en este mes calendario. Revisa «Gestión General» para ver los días planificados y gozados del equipo.</text>
+                            }
+                        </span>
+                    </div>
+                }
+                else
+                {
+                    <div class="ibr-stats">
+                        <StatCard Title="Cobertura de Riesgo"
+                                  Value="@Ratio(data.Totales.Planificado, data.Totales.Necesario)"
+                                  Label="@($"{VacationUi.Days(data.Totales.Planificado)} de {VacationUi.Days(data.Totales.Necesario)} días en riesgo cubiertos")"
+                                  Icon="event_upcoming" Tone="@KpiTone(data.Totales.Planificado, data.Totales.Necesario)" />
+                        <StatCard Title="Cobertura del Saldo"
+                                  Value="@Ratio(data.Totales.PlanificadoTotal, data.Totales.SaldoTotal)"
+                                  Label="@($"{VacationUi.Days(data.Totales.PlanificadoTotal)} de {VacationUi.Days(data.Totales.SaldoTotal)} días del saldo total planificados")"
+                                  Icon="edit_calendar" Tone="@KpiTone(data.Totales.PlanificadoTotal, data.Totales.SaldoTotal)" />
+                        <StatCard Title="Registro en Buk"
+                                  Value="@Ratio(data.Totales.Registrado, data.Totales.Planificado)"
+                                  Label="@($"{VacationUi.Days(data.Totales.Registrado)} de {VacationUi.Days(data.Totales.Planificado)} días planificados registrados")"
+                                  Icon="task_alt" Tone="@KpiTone(data.Totales.Registrado, data.Totales.Planificado)" />
+                        <StatCard Title="Ejecución (Goce)"
+                                  Value="@Ratio(data.Totales.Ejecutado, data.Totales.Planificado)"
+                                  Label="@($"{VacationUi.Days(data.Totales.Ejecutado)} de {VacationUi.Days(data.Totales.Planificado)} días planificados gozados")"
+                                  Icon="beach_access" Tone="@KpiTone(data.Totales.Ejecutado, data.Totales.Planificado)" />
+                    </div>
+
+                    <div class="ibr-card">
+                        <div class="ibr-card__head ibr-card__head--funnel">
+                            <div class="ibr-card__head-text">
+                                <h2 class="ibr-section-title">Embudo de riesgo · @MonthName(anio, mes)</h2>
+                                <p class="ibr-card__hint ibr-card__hint--explain">
+                                    Mostrando el riesgo de vencimiento exclusivo para este mes. Si un colaborador no aparece,
+                                    significa que su saldo no vence en este mes (revisa Gestión General para ver su saldo total).
+                                </p>
+                            </div>
+                            <span class="ibr-card__hint ibr-card__hint--status">
+                                @(data.Cerrado ? "Mes cerrado" : "Mes en curso") · actualizado @Hora(data.ActualizadoEn)
+                            </span>
+                        </div>
+
+                        <div class="ibr-funnel__note">
+                            <RadzenIcon Icon="info" />
+                            <p>
+                                Para ver el estado global de todos los empleados, ve a la pestaña
+                                <button type="button" class="ibr-link-button" @onclick="@(() => tabIndex = 1)">Gestión General</button>.
+                            </p>
+                        </div>
+
+                        <div class="ibr-funnel">
+                            @foreach (var stage in FunnelStages())
+                            {
+                                <div class="ibr-funnel__row">
+                                    <div class="ibr-funnel__head">
+                                        <span class="ibr-funnel__label">@stage.Label</span>
+                                        <span class="ibr-funnel__value">
+                                            <strong>@VacationUi.Days(stage.Days)</strong> d
+                                            <span class="ibr-funnel__pct">@Pct(stage.Percent)%</span>
+                                        </span>
+                                    </div>
+                                    <div class="ibr-funnel__track">
+                                        <div class="ibr-funnel__bar ibr-funnel__bar--@stage.Tone" style="width:@BarWidth(stage.Percent)"></div>
+                                    </div>
+                                </div>
+                            }
+                        </div>
+
+                        <div class="ibr-funnel__foot">
+                            <span><strong>@VacationUi.Days(data.Totales.Remanente)</strong> d de riesgo remanente sin plan</span>
+                            @if (data.Totales.CortadoPorVencimiento > 0)
+                            {
+                                <span class="ibr-funnel__cut"><RadzenIcon Icon="content_cut" />@VacationUi.Days(data.Totales.CortadoPorVencimiento) d cortados por vencimiento</span>
+                            }
+                            @if (data.Totales.RegistradoSinPlan > 0)
+                            {
+                                <span class="ibr-funnel__warn"><RadzenIcon Icon="link_off" />@VacationUi.Days(data.Totales.RegistradoSinPlan) d registrados sin plan</span>
+                            }
+                        </div>
+                    </div>
+
+                    <div class="ibr-card ibr-card--flush ibr-table-panel">
+                        <div class="ibr-card__toolbar">
+                            <div class="ibr-search">
+                                <RadzenIcon Icon="search" />
+                                <RadzenTextBox @bind-Value="search" Immediate="true" Placeholder="Buscar colaborador…" aria-label="Buscar colaborador con riesgo" />
+                            </div>
+                            <div class="ibr-toolbar-right">
+                                <span class="ibr-card__toolbar-meta">@RiskRows.Count() de @data.RiskCount colaboradores con riesgo</span>
+                            </div>
+                        </div>
+
+                        <div class="ibr-table-grid">
+                        <RadzenDataGrid TItem="IndicatorEmployeeRowDto" Data="@RiskRows" AllowSorting="true" AllowPaging="true"
+                                        PageSize="15" RowClick="@(args => OpenDetailAsync(args.Data))">
+                            <EmptyTemplate>
+                                <div class="ibr-empty">
+                                    <RadzenIcon Icon="search_off" />
+                                    <strong>Sin resultados</strong>
+                                    <span>Ningún colaborador con riesgo coincide con la búsqueda.</span>
+                                </div>
+                            </EmptyTemplate>
+                            <Columns>
+                                <RadzenDataGridColumn TItem="IndicatorEmployeeRowDto" Title="Colaborador" Property="FullName" Width="280px">
+                                    <Template Context="row">
+                                        <div class="ibr-cell-primary">
+                                            <Avatar Name="@row.FullName" />
+                                            <div class="ibr-cell-primary__text">
+                                                <div class="ibr-cell-primary__name" title="@row.FullName">@row.FullName</div>
+                                                <span class="ibr-cell-primary__sub" title="@Subtitle(row)">@Subtitle(row)</span>
+                                            </div>
+                                        </div>
+                                    </Template>
+                                </RadzenDataGridColumn>
+
+                                <RadzenDataGridColumn TItem="IndicatorEmployeeRowDto" Title="Por Vencer (Riesgo)" Property="Necesario" Width="145px" TextAlign="TextAlign.Right" Sortable="true">
+                                    <Template Context="row"><span class="ibr-num ibr-num--danger">@VacationUi.Days(row.Necesario)</span></Template>
+                                </RadzenDataGridColumn>
+
+                                <RadzenDataGridColumn TItem="IndicatorEmployeeRowDto" Title="Planificado" Property="Planificado" Width="115px" TextAlign="TextAlign.Right" Sortable="true">
+                                    <Template Context="row"><span class="ibr-num">@VacationUi.Days(row.Planificado)</span></Template>
+                                </RadzenDataGridColumn>
+
+                                <RadzenDataGridColumn TItem="IndicatorEmployeeRowDto" Title="Registrado" Property="Registrado" Width="115px" TextAlign="TextAlign.Right" Sortable="true">
+                                    <Template Context="row"><span class="ibr-num">@VacationUi.Days(row.Registrado)</span></Template>
+                                </RadzenDataGridColumn>
+
+                                <RadzenDataGridColumn TItem="IndicatorEmployeeRowDto" Title="Gozado en riesgo" Property="Ejecutado" Width="140px" TextAlign="TextAlign.Right" Sortable="true">
+                                    <Template Context="row"><span class="ibr-num ibr-num--success">@VacationUi.Days(row.Ejecutado)</span></Template>
+                                </RadzenDataGridColumn>
+
+                                <RadzenDataGridColumn TItem="IndicatorEmployeeRowDto" Title="Remanente" Property="Remanente" Width="115px" TextAlign="TextAlign.Right" Sortable="true">
+                                    <Template Context="row">
+                                        <span class="@(row.Remanente > 0 ? "ibr-num ibr-num--warning" : "ibr-num ibr-num--success")">@VacationUi.Days(row.Remanente)</span>
+                                    </Template>
+                                </RadzenDataGridColumn>
+
+                                <RadzenDataGridColumn TItem="IndicatorEmployeeRowDto" Title="Cobertura" Property="PorcentajeCobertura" Width="165px" Sortable="true">
+                                    <Template Context="row">
+                                        <div class="ibr-coverage">
+                                            <div class="ibr-progress">
+                                                <div class="ibr-progress__fill" style="width:@BarWidth(row.PorcentajeCobertura);background:@CoverageColor(row.Estado)"></div>
+                                            </div>
+                                            <span class="ibr-coverage__value">@Pct(row.PorcentajeCobertura)%</span>
+                                        </div>
+                                    </Template>
+                                </RadzenDataGridColumn>
+
+                                <RadzenDataGridColumn TItem="IndicatorEmployeeRowDto" Title="Estado" Property="Estado" Width="125px" Sortable="true">
+                                    <Template Context="row">
+                                        <span class="ibr-badge ibr-badge--@CoverageBadge(row.Estado)">@row.EstadoLabel</span>
+                                    </Template>
+                                </RadzenDataGridColumn>
+                            </Columns>
+                        </RadzenDataGrid>
+                        </div>
+                    </div>
+                }
+
+                @if (data.FutureRisk.Count > 0)
+                {
+                    <div class="ibr-card ibr-future-risk">
+                        <div class="ibr-future-risk__icon"><RadzenIcon Icon="event_upcoming" /></div>
+                        <div class="ibr-future-risk__text">
+                            <strong>Riesgo en meses futuros</strong>
+                            <p><span class="ibr-future-risk__names">@FutureRiskSummary(data.FutureRisk)</span></p>
+                            <span>No desaparecieron: su riesgo es en otro mes. Aquí ves sus días por vencer más cercanos.</span>
+                        </div>
+                    </div>
+                }
+            </RadzenTabsItem>
+
+            <RadzenTabsItem Text="Gestión General">
+                <div class="ibr-stats">
+                    <StatCard Title="Cobertura de Riesgo"
+                              Value="@Ratio(data.Totales.Planificado, data.Totales.Necesario)"
+                              Label="@($"{VacationUi.Days(data.Totales.Planificado)} de {VacationUi.Days(data.Totales.Necesario)} días en riesgo cubiertos")"
+                              Icon="edit_calendar" Tone="@KpiTone(data.Totales.Planificado, data.Totales.Necesario)" />
+                    <StatCard Title="Cobertura del Saldo"
+                              Value="@Ratio(data.Totales.PlanificadoTotal, data.Totales.SaldoTotal)"
+                              Label="@($"{VacationUi.Days(data.Totales.PlanificadoTotal)} de {VacationUi.Days(data.Totales.SaldoTotal)} días del saldo total planificados")"
+                              Icon="task_alt" Tone="@KpiTone(data.Totales.PlanificadoTotal, data.Totales.SaldoTotal)" />
+                    <StatCard Title="Registro en Buk"
+                              Value="@Ratio(data.Totales.RegistradoTotal, data.Totales.PlanificadoTotal)"
+                              Label="@($"{VacationUi.Days(data.Totales.RegistradoTotal)} de {VacationUi.Days(data.Totales.PlanificadoTotal)} días planificados registrados")"
+                              Icon="beach_access" Tone="@KpiTone(data.Totales.RegistradoTotal, data.Totales.PlanificadoTotal)" />
+                    <StatCard Title="Ejecución (Goce)"
+                              Value="@Ratio(data.Totales.EjecutadoTotal, data.Totales.PlanificadoTotal)"
+                              Label="@($"{VacationUi.Days(data.Totales.EjecutadoTotal)} de {VacationUi.Days(data.Totales.PlanificadoTotal)} días planificados gozados")"
+                              Icon="waves" Tone="@KpiTone(data.Totales.EjecutadoTotal, data.Totales.PlanificadoTotal)" />
+                </div>
+
+                @{
+                    var generalRows = GeneralRows.ToList();
+                    var generalTotals = BuildGeneralTotals(generalRows);
+                }
+
+                <div class="ibr-card ibr-card--flush ibr-table-panel">
+                    <div class="ibr-card__toolbar ibr-general-toolbar">
+                        <div class="ibr-general-toolbar__left">
+                            <div class="ibr-search">
+                                <RadzenIcon Icon="search" />
+                                <RadzenTextBox @bind-Value="search" Immediate="true" Placeholder="Buscar colaborador…" aria-label="Buscar colaborador" />
+                            </div>
+                            <div class="ibr-noise-toggle">
+                                <RadzenSwitch Value="@hideNoMovement" ValueChanged="@OnHideNoMovementChanged" Name="hideNoMovement" />
+                                <RadzenLabel Text="Ocultar sin movimientos" Component="hideNoMovement" />
+                            </div>
+                        </div>
+                        <div class="ibr-toolbar-right">
+                            <span class="ibr-card__toolbar-meta">@generalTotals.Colaboradores de @data.Rows.Count colaboradores</span>
+                        </div>
+                    </div>
+
+                    <div class="ibr-table-grid">
+                        <RadzenDataGrid TItem="IndicatorEmployeeRowDto" Data="@generalRows" AllowSorting="true" AllowPaging="true"
+                                        PageSize="15" RowClick="@(args => OpenDetailAsync(args.Data))">
+                        <EmptyTemplate>
+                            <div class="ibr-empty">
+                                <RadzenIcon Icon="search_off" />
+                                <strong>Sin resultados</strong>
+                                <span>Ningún colaborador coincide con la búsqueda o el filtro.</span>
+                            </div>
+                        </EmptyTemplate>
+                        <Columns>
+                            <RadzenDataGridColumn TItem="IndicatorEmployeeRowDto" Title="Colaborador" Property="FullName" Width="280px">
+                                <Template Context="row">
+                                    <div class="ibr-cell-primary">
+                                        <Avatar Name="@row.FullName" />
+                                        <div class="ibr-cell-primary__text">
+                                            <div class="ibr-cell-primary__name-row">
+                                                <div class="ibr-cell-primary__name" title="@row.FullName">@row.FullName</div>
+                                                @if (row.EsGoceNormal)
+                                                {
+                                                    <span class="ibr-badge ibr-badge--info ibr-cell-badge" title="Sin días por vencer: no entra al embudo de riesgo">Goce normal</span>
+                                                }
+                                            </div>
+                                            <span class="ibr-cell-primary__sub" title="@Subtitle(row)">@Subtitle(row)</span>
+                                        </div>
+                                    </div>
+                                </Template>
+                            </RadzenDataGridColumn>
+
+                            <RadzenDataGridColumn TItem="IndicatorEmployeeRowDto" Title="Saldo Total" Property="SaldoTotal" Width="130px" TextAlign="TextAlign.Right" Sortable="true">
+                                <Template Context="row">
+                                    <span class="ibr-num" title="@($"Riesgo: {VacationUi.Days(row.Necesario)} · Disponible: {VacationUi.Days(row.Disponible)}")">@VacationUi.Days(row.SaldoTotal)</span>
+                                </Template>
+                            </RadzenDataGridColumn>
+
+                            <RadzenDataGridColumn TItem="IndicatorEmployeeRowDto" Title="Planificado Total" Property="PlanificadoTotal" Width="150px" TextAlign="TextAlign.Right" Sortable="true">
+                                <Template Context="row"><span class="ibr-num">@VacationUi.Days(row.PlanificadoTotal)</span></Template>
+                            </RadzenDataGridColumn>
+
+                            <RadzenDataGridColumn TItem="IndicatorEmployeeRowDto" Title="Registrado Total" Property="RegistradoTotal" Width="150px" TextAlign="TextAlign.Right" Sortable="true">
+                                <Template Context="row"><span class="ibr-num">@VacationUi.Days(row.RegistradoTotal)</span></Template>
+                            </RadzenDataGridColumn>
+
+                            <RadzenDataGridColumn TItem="IndicatorEmployeeRowDto" Title="Gozado Total" Property="EjecutadoTotal" Width="130px" TextAlign="TextAlign.Right" Sortable="true">
+                                <Template Context="row">
+                                    <span class="ibr-num ibr-num--success" title="@($"Goce riesgo: {VacationUi.Days(row.Ejecutado)} · Goce normal: {VacationUi.Days(row.EjecutadoNormal)}")">
+                                        @VacationUi.Days(row.EjecutadoTotal)
+                                    </span>
+                                </Template>
+                            </RadzenDataGridColumn>
+
+                            <RadzenDataGridColumn TItem="IndicatorEmployeeRowDto" Title="Goce Normal" Property="EjecutadoNormal" Width="130px" TextAlign="TextAlign.Right" Sortable="true">
+                                <Template Context="row"><span class="ibr-num">@VacationUi.Days(row.EjecutadoNormal)</span></Template>
+                            </RadzenDataGridColumn>
+
+                            <RadzenDataGridColumn TItem="IndicatorEmployeeRowDto" Title="Riesgo (Por Vencer)" Property="Necesario" Width="155px" TextAlign="TextAlign.Right" Sortable="true">
+                                <Template Context="row">
+                                    <span class="@(row.Necesario > 0 ? "ibr-num ibr-num--danger" : "ibr-num ibr-num--muted")" title="Subconjunto informativo del saldo total; no se suma aparte">@VacationUi.Days(row.Necesario)</span>
+                                </Template>
+                            </RadzenDataGridColumn>
+                        </Columns>
+                    </RadzenDataGrid>
+                    </div>
+
+                    <div class="ibr-general-totals" aria-label="Totales del filtro actual">
+                        <div class="ibr-general-totals__lead">
+                            <span class="ibr-general-totals__caption">Totales del filtro</span>
+                            <strong>@generalTotals.Colaboradores @(generalTotals.Colaboradores == 1 ? "colaborador" : "colaboradores")</strong>
+                        </div>
+                        <dl class="ibr-general-totals__grid">
+                            <div class="ibr-general-totals__item">
+                                <dt>Planificado</dt>
+                                <dd>@VacationUi.Days(generalTotals.Planificado)<span>d</span></dd>
+                            </div>
+                            <div class="ibr-general-totals__item">
+                                <dt>Registrado</dt>
+                                <dd>@VacationUi.Days(generalTotals.Registrado)<span>d</span></dd>
+                            </div>
+                            <div class="ibr-general-totals__item">
+                                <dt>Gozado</dt>
+                                <dd>@VacationUi.Days(generalTotals.Gozado)<span>d</span></dd>
+                            </div>
+                            <div class="ibr-general-totals__item ibr-general-totals__item--normal">
+                                <dt>Goce normal</dt>
+                                <dd>@VacationUi.Days(generalTotals.GoceNormal)<span>d</span></dd>
+                                <small>@generalTotals.GoceNormalColaboradores @(generalTotals.GoceNormalColaboradores == 1 ? "colaborador" : "colaboradores")</small>
+                            </div>
+                        </dl>
+                    </div>
+                </div>
+            </RadzenTabsItem>
+
+            <RadzenTabsItem Text="Proyección / Métricas">
+                <div class="ibr-card ibr-projection-filters">
+                    <div class="ibr-projection-range">
+                        <div class="ibr-projection-range__field">
+                            <span class="ibr-projection-range__label">Desde</span>
+                            <RadzenDropDown TValue="string" Data="@projectionMonths"
+                                            TextProperty="@nameof(IndicatorMonthOption.Label)"
+                                            ValueProperty="@nameof(IndicatorMonthOption.Key)"
+                                            Value="@projectionFromKey" ValueChanged="@OnProjectionFromChanged"
+                                            Disabled="@projectionLoading"
+                                            style="min-width:150px" aria-label="Mes desde" />
+                        </div>
+                        <span class="ibr-projection-range__sep">—</span>
+                        <div class="ibr-projection-range__field">
+                            <span class="ibr-projection-range__label">Hasta</span>
+                            <RadzenDropDown TValue="string" Data="@projectionMonths"
+                                            TextProperty="@nameof(IndicatorMonthOption.Label)"
+                                            ValueProperty="@nameof(IndicatorMonthOption.Key)"
+                                            Value="@projectionToKey" ValueChanged="@OnProjectionToChanged"
+                                            Disabled="@projectionLoading"
+                                            style="min-width:150px" aria-label="Mes hasta" />
+                        </div>
+                    </div>
+                    <div class="ibr-projection-filters__actions">
+                        <div class="ibr-noise-toggle ibr-projection-noise" title="Incluye colaboradores sin movimientos en el rango">
+                            <RadzenSwitch @bind-Value="showAllProjectionRows" Name="showAllProjection" />
+                            <RadzenLabel Text="Mostrar todos" Component="showAllProjection" />
+                        </div>
+                        <span class="ibr-projection-filters__hint">@ProjectionRangeLabel(projection)</span>
+                    </div>
+                </div>
+
+                @if (projectionLoading)
+                {
+                    <div class="ibr-skeleton" style="min-height:280px"></div>
+                }
+                else if (projection is null)
+                {
+                    <div class="ibr-card ibr-empty">
+                        <RadzenIcon Icon="error_outline" />
+                        <strong>No se pudo cargar la proyección</strong>
+                        <span>Vuelve a intentarlo en unos segundos.</span>
+                        <RadzenButton Text="Reintentar" Icon="refresh" ButtonStyle="ButtonStyle.Base" Variant="Variant.Outlined" Click="@LoadProjectionAsync" />
+                    </div>
+                }
+                else if (!projection.HasData)
+                {
+                    <div class="ibr-card ibr-empty">
+                        <RadzenIcon Icon="insights" />
+                        <strong>No hay snapshots en @ProjectionRangeLabel(projection)</strong>
+                        <span>Las fotos del rango se generan automáticamente cada madrugada (05:00). Selecciona otro rango o espera al siguiente cálculo.</span>
+                    </div>
+                }
+                else
+                {
+                    <div class="ibr-card ibr-card--flush ibr-projection-table-card">
+                        <div class="ibr-card__head ibr-projection-table-card__head">
+                            <div class="ibr-card__head-text">
+                                <h2 class="ibr-section-title">Totales por mes</h2>
+                                <p class="ibr-card__hint ibr-card__hint--explain">
+                                    Planificado, registrado y gozado reflejan la actividad del mes (igual que la matriz).
+                                    Cumplimiento = Registrado / Planificado. Los totales del pie suman el rango.
+                                </p>
+                            </div>
+                            <span class="ibr-card__hint ibr-card__hint--status">@ProjectionRangeLabel(projection)</span>
+                        </div>
+
+                        <div class="ibr-projection-scroll">
+                            <table class="ibr-projection-table">
+                                <thead>
+                                    <tr>
+                                        <th rowspan="2" class="ibr-projection-table__name ibr-projection-table__sticky-left">Colaborador</th>
+                                        @foreach (var month in projection.Months)
+                                        {
+                                            <th colspan="3" class="ibr-projection-table__month" scope="colgroup">@month.Label</th>
+                                        }
+                                        <th rowspan="2" class="ibr-projection-table__total-head ibr-projection-table__sticky-right">Total del período</th>
+                                    </tr>
+                                    <tr>
+                                        @foreach (var month in projection.Months)
+                                        {
+                                            <th class="ibr-projection-table__metric ibr-projection-table__metric--plan" scope="col">Plan.</th>
+                                            <th class="ibr-projection-table__metric ibr-projection-table__metric--reg" scope="col">Reg.</th>
+                                            <th class="ibr-projection-table__metric ibr-projection-table__metric--goz" scope="col">Goz.</th>
+                                        }
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    @if (!ProjectionRows.Any())
+                                    {
+                                        <tr>
+                                            <td colspan="@(projection.Months.Count * 3 + 2)" class="ibr-projection-table__empty-cell">
+                                                No hay colaboradores con movimientos en el rango. Activa «Mostrar todos» para verlos.
+                                            </td>
+                                        </tr>
+                                    }
+                                    else
+                                    {
+                                        @foreach (var row in ProjectionRows)
+                                        {
+                                            <tr>
+                                                <td class="ibr-projection-table__name ibr-projection-table__sticky-left">
+                                                    <div class="ibr-projection-table__who" title="@ProjectionSubtitle(row)">
+                                                        <Avatar Name="@row.FullName" />
+                                                        <span class="ibr-projection-table__who-name">@row.FullName</span>
+                                                    </div>
+                                                </td>
+                                                @foreach (var cell in row.Cells)
+                                                {
+                                                    <td class="ibr-projection-table__metric ibr-projection-table__metric--plan ibr-projection-table__month-start">@VacationUi.Days(cell.PlanificadoTotal)</td>
+                                                    <td class="ibr-projection-table__metric ibr-projection-table__metric--reg">@VacationUi.Days(cell.RegistradoTotal)</td>
+                                                    <td class="ibr-projection-table__metric ibr-projection-table__metric--goz">@VacationUi.Days(cell.EjecutadoTotal)</td>
+                                                }
+                                                <td class="ibr-projection-table__total-cell ibr-projection-table__sticky-right">
+                                                    <div class="ibr-projection-table__total-summary">
+                                                        <span class="ibr-projection-table__total-item ibr-projection-table__total-item--plan">Plan: <strong>@VacationUi.Days(row.TotalPlanificado)</strong></span>
+                                                        <span class="ibr-projection-table__total-sep">|</span>
+                                                        <span class="ibr-projection-table__total-item ibr-projection-table__total-item--reg">Reg: <strong>@VacationUi.Days(row.TotalRegistrado)</strong></span>
+                                                        <span class="ibr-projection-table__total-sep">|</span>
+                                                        <span class="ibr-projection-table__total-item ibr-projection-table__total-item--goz">Goz: <strong>@VacationUi.Days(row.TotalGozado)</strong></span>
+                                                    </div>
+                                                    <span class="ibr-projection-table__compliance" title="Registrado / Planificado del período">
+                                                        Cumplimiento: <strong>@ProjectionRatio(row.TotalRegistrado, row.TotalPlanificado)</strong>
+                                                    </span>
+                                                </td>
+                                            </tr>
+                                        }
+                                    }
+                                </tbody>
+                                <tfoot>
+                                    <tr>
+                                        <td class="ibr-projection-table__name ibr-projection-table__sticky-left">TOTALES</td>
+                                        @foreach (var month in projection.Months)
+                                        {
+                                            <td class="ibr-projection-table__metric ibr-projection-table__metric--plan ibr-projection-table__month-start">@VacationUi.Days(month.PlanificadoTotal)</td>
+                                            <td class="ibr-projection-table__metric ibr-projection-table__metric--reg">@VacationUi.Days(month.RegistradoTotal)</td>
+                                            <td class="ibr-projection-table__metric ibr-projection-table__metric--goz">@VacationUi.Days(month.EjecutadoTotal)</td>
+                                        }
+                                        <td class="ibr-projection-table__total-cell ibr-projection-table__sticky-right">
+                                            <div class="ibr-projection-table__total-summary">
+                                                <span class="ibr-projection-table__total-item ibr-projection-table__total-item--plan">Plan: <strong>@VacationUi.Days(projection.TotalPlanificado)</strong></span>
+                                                <span class="ibr-projection-table__total-sep">|</span>
+                                                <span class="ibr-projection-table__total-item ibr-projection-table__total-item--reg">Reg: <strong>@VacationUi.Days(projection.TotalRegistrado)</strong></span>
+                                                <span class="ibr-projection-table__total-sep">|</span>
+                                                <span class="ibr-projection-table__total-item ibr-projection-table__total-item--goz">Goz: <strong>@VacationUi.Days(projection.TotalGozado)</strong></span>
+                                            </div>
+                                            <span class="ibr-projection-table__compliance" title="Registrado / Planificado del período">
+                                                Cumplimiento: <strong>@ProjectionRatio(projection.TotalRegistrado, projection.TotalPlanificado)</strong>
+                                            </span>
+                                        </td>
+                                    </tr>
+                                </tfoot>
+                            </table>
+                        </div>
+                    </div>
+
+                    <div class="ibr-stats ibr-projection-kpis">
+                        <div class="ibr-card ibr-projection-kpi">
+                            <div class="ibr-projection-kpi__head">
+                                <span class="ibr-projection-kpi__title">% de Ejecución</span>
+                                <span class="ibr-projection-kpi__icon"><RadzenIcon Icon="task_alt" /></span>
+                            </div>
+                            <strong class="ibr-projection-kpi__value">@ProjectionRatio(projection.TotalRegistrado, projection.TotalPlanificado)</strong>
+                            <div class="ibr-projection-kpi__track" role="progressbar" aria-label="Ejecución del plan"
+                                 aria-valuemin="0" aria-valuemax="100" aria-valuenow="@ProgressAria(projection.TotalRegistrado, projection.TotalPlanificado)">
+                                <div class="ibr-projection-kpi__fill ibr-projection-kpi__fill--@KpiTone(projection.TotalRegistrado, projection.TotalPlanificado)"
+                                     style="width:@ProgressWidth(projection.TotalRegistrado, projection.TotalPlanificado)"></div>
+                            </div>
+                            <span class="ibr-projection-kpi__label">@VacationUi.Days(projection.TotalRegistrado) de @VacationUi.Days(projection.TotalPlanificado) días planificados fueron registrados en Buk</span>
+                        </div>
+                        <div class="ibr-card ibr-projection-kpi">
+                            <div class="ibr-projection-kpi__head">
+                                <span class="ibr-projection-kpi__title">% de Goce</span>
+                                <span class="ibr-projection-kpi__icon"><RadzenIcon Icon="beach_access" /></span>
+                            </div>
+                            <strong class="ibr-projection-kpi__value">@ProjectionRatio(projection.TotalGozado, projection.TotalRegistrado)</strong>
+                            <div class="ibr-projection-kpi__track" role="progressbar" aria-label="Goce de lo registrado"
+                                 aria-valuemin="0" aria-valuemax="100" aria-valuenow="@ProgressAria(projection.TotalGozado, projection.TotalRegistrado)">
+                                <div class="ibr-projection-kpi__fill ibr-projection-kpi__fill--@KpiTone(projection.TotalGozado, projection.TotalRegistrado)"
+                                     style="width:@ProgressWidth(projection.TotalGozado, projection.TotalRegistrado)"></div>
+                            </div>
+                            <span class="ibr-projection-kpi__label">@VacationUi.Days(projection.TotalGozado) de @VacationUi.Days(projection.TotalRegistrado) días registrados ya fueron gozados</span>
+                        </div>
+                        <div class="ibr-card ibr-projection-kpi">
+                            <div class="ibr-projection-kpi__head">
+                                <span class="ibr-projection-kpi__title">% de Conversión Total</span>
+                                <span class="ibr-projection-kpi__icon"><RadzenIcon Icon="verified" /></span>
+                            </div>
+                            <strong class="ibr-projection-kpi__value">@ProjectionRatio(projection.TotalGozado, projection.TotalPlanificado)</strong>
+                            <div class="ibr-projection-kpi__track" role="progressbar" aria-label="Conversión total del plan"
+                                 aria-valuemin="0" aria-valuemax="100" aria-valuenow="@ProgressAria(projection.TotalGozado, projection.TotalPlanificado)">
+                                <div class="ibr-projection-kpi__fill ibr-projection-kpi__fill--@KpiTone(projection.TotalGozado, projection.TotalPlanificado)"
+                                     style="width:@ProgressWidth(projection.TotalGozado, projection.TotalPlanificado)"></div>
+                            </div>
+                            <span class="ibr-projection-kpi__label">@VacationUi.Days(projection.TotalGozado) de @VacationUi.Days(projection.TotalPlanificado) días planificados ya fueron gozados</span>
+                        </div>
+                    </div>
+
+                    <div class="ibr-projection-charts">
+                        <div class="ibr-card ibr-projection-chart">
+                            <div class="ibr-card__head">
+                                <div class="ibr-card__head-text">
+                                    <h2 class="ibr-section-title">Evolución mensual</h2>
+                                    <p class="ibr-card__hint">Actividad planificada y registrada por mes del rango.</p>
+                                </div>
+                            </div>
+                            <RadzenChart Style="height:320px;width:100%">
+                                <RadzenColumnSeries Data="@projection.Months"
+                                                    CategoryProperty="@nameof(IndicatorProjectionMonthDto.Label)"
+                                                    ValueProperty="@nameof(IndicatorProjectionMonthDto.PlanificadoTotal)"
+                                                    Title="Planificados" Fill="#1525F0">
+                                    <RadzenSeriesDataLabels Visible="true" Position="DataLabelPosition.Top" Display="DataLabelDisplay.All" />
+                                </RadzenColumnSeries>
+                                <RadzenColumnSeries Data="@projection.Months"
+                                                    CategoryProperty="@nameof(IndicatorProjectionMonthDto.Label)"
+                                                    ValueProperty="@nameof(IndicatorProjectionMonthDto.RegistradoTotal)"
+                                                    Title="Registrados" Fill="#15803D">
+                                    <RadzenSeriesDataLabels Visible="true" Position="DataLabelPosition.Top" Display="DataLabelDisplay.All" />
+                                </RadzenColumnSeries>
+                                <RadzenCategoryAxis />
+                                <RadzenValueAxis Min="0" />
+                                <RadzenLegend Position="LegendPosition.Bottom" />
+                            </RadzenChart>
+                        </div>
+
+                        <div class="ibr-card ibr-projection-chart">
+                            <div class="ibr-card__head">
+                                <div class="ibr-card__head-text">
+                                    <h2 class="ibr-section-title">Composición del período</h2>
+                                    <p class="ibr-card__hint">Gozado/registrado, planificado sin registrar y pendiente de planificar.</p>
+                                </div>
+                            </div>
+                            @if (projection.Composition.Any(slice => slice.Value > 0))
+                            {
+                                <RadzenChart Style="height:320px;width:100%">
+                                    <RadzenDonutSeries Data="@projection.Composition"
+                                                       CategoryProperty="@nameof(IndicatorProjectionSliceDto.Label)"
+                                                       ValueProperty="@nameof(IndicatorProjectionSliceDto.Value)"
+                                                       Title="Composición" Fills="@ProjectionDonutColors">
+                                        <TooltipTemplate Context="slice">
+                                            <div class="ibr-projection-tooltip">
+                                                <strong>@slice.Label</strong>
+                                                <span>@VacationUi.Days(slice.Value) días</span>
+                                                <span>@ProjectionSlicePercent(slice, ProjectionCompositionTotal) del período</span>
+                                            </div>
+                                        </TooltipTemplate>
+                                    </RadzenDonutSeries>
+                                    <RadzenLegend Position="LegendPosition.Bottom" />
+                                </RadzenChart>
+                            }
+                            else
+                            {
+                                <div class="ibr-empty">
+                                    <RadzenIcon Icon="donut_large" />
+                                    <strong>Sin días para graficar</strong>
+                                    <span>El rango no tiene necesidad ni planificación registrada.</span>
+                                </div>
+                            }
+                        </div>
+                    </div>
+                }
+            </RadzenTabsItem>
+        </Tabs>
+    </RadzenTabs>
+}
+
+@code {
+    private static readonly CultureInfo Culture = CultureInfo.GetCultureInfo("es-PE");
+
+    [CascadingParameter] private Task<AuthenticationState> AuthState { get; set; } = null!;
+
+    private VacationIndicatorsDto? data;
+    private IReadOnlyList<IndicatorMonthOption> months = [];
+    private string? selectedKey = string.Empty;
+    private string search = string.Empty;
+    private bool loading = true;
+    private int anio;
+    private int mes;
+    private int tabIndex;
+    private int bossEmployeeId;
+    private bool esAdmin;
+
+    /// <summary>Tab Proyección / Métricas: rango de meses y resumen transversal.</summary>
+    private IndicatorProjectionDto? projection;
+    private IReadOnlyList<IndicatorMonthOption> projectionMonths = [];
+    private string? projectionFromKey;
+    private string? projectionToKey;
+    private bool projectionLoading;
+    private bool showAllProjectionRows;
+
+    private static readonly string[] ProjectionDonutColors = ["#15803D", "#EAB308", "#DC2626"];
+
+    /// <summary>Preferencia local de la vista: la tabla general puede ocultar filas sin movimientos.</summary>
+    private const string HideNoMovementKey = "ibr.indicadores.general.ocultar-sin-movimientos";
+    private bool hideNoMovement;
+
+    /// <summary>La vista siempre respeta la jerarquía del jefe logueado.</summary>
+    private bool TieneAcceso => bossEmployeeId > 0;
+
+    protected override async Task OnInitializedAsync()
+    {
+        var user = (await AuthState).User;
+        bossEmployeeId = user.GetCurrentEmployeeId() ?? 0;
+        esAdmin = user.IsVacationAdmin();
+
+        var today = Clock.PeruToday();
+        await LoadAsync(today.Year, today.Month);
+
+        if (data is { HasData: true } && TieneAcceso)
+        {
+            InitializeProjectionRange(today);
+            await LoadProjectionAsync();
+        }
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender) return;
+
+        try
+        {
+            var stored = await JS.InvokeAsync<string?>("localStorage.getItem", HideNoMovementKey);
+            if (stored is "1" or "true")
+            {
+                hideNoMovement = true;
+                StateHasChanged();
+            }
+        }
+        catch (JSDisconnectedException) { }
+        catch (InvalidOperationException) { }
+        catch (JSException) { }
+    }
+
+    private async Task OnHideNoMovementChanged(bool value)
+    {
+        hideNoMovement = value;
+
+        try
+        {
+            await JS.InvokeVoidAsync("localStorage.setItem", HideNoMovementKey, value ? "1" : "0");
+        }
+        catch (JSDisconnectedException) { }
+        catch (InvalidOperationException) { }
+        catch (JSException) { }
+    }
+
+    // ---------- Proyección / Métricas ----------
+
+    /// <summary>Por defecto: mes actual + los tres siguientes (4 meses).</summary>
+    private void InitializeProjectionRange(DateOnly today)
+    {
+        if (data is null) return;
+
+        projectionMonths = [.. data.Months
+            .OrderBy(option => option.Anio)
+            .ThenBy(option => option.Mes)];
+        if (projectionMonths.Count == 0) return;
+
+        var currentKey = $"{today.Year:D4}-{today.Month:D2}";
+        var start = -1;
+
+        for (var index = 0; index < projectionMonths.Count; index++)
+        {
+            if (projectionMonths[index].Key == currentKey)
+            {
+                start = index;
+                break;
+            }
+        }
+
+        if (start < 0)
+        {
+            for (var index = 0; index < projectionMonths.Count; index++)
+            {
+                if (string.CompareOrdinal(projectionMonths[index].Key, currentKey) >= 0)
+                {
+                    start = index;
+                    break;
+                }
+            }
+        }
+
+        if (start < 0) start = projectionMonths.Count - 1;
+
+        var end = Math.Min(start + 3, projectionMonths.Count - 1);
+        projectionFromKey = projectionMonths[start].Key;
+        projectionToKey = projectionMonths[end].Key;
+    }
+
+    private async Task LoadProjectionAsync()
+    {
+        if (string.IsNullOrWhiteSpace(projectionFromKey) || string.IsNullOrWhiteSpace(projectionToKey)) return;
+
+        projectionLoading = true;
+        using var timeout = UiTimeout.Create();
+        try
+        {
+            projection = await Snapshots.GetProjectionAsync(
+                new IndicatorRangeQuery(MonthStart(projectionFromKey), MonthEnd(projectionToKey)),
+                bossEmployeeId,
+                unrestricted: false,
+                timeout.Token);
+        }
+        catch (OperationCanceledException)
+        {
+            NotificationService.Notify(NotificationSeverity.Warning, $"La proyección superó {UiTimeout.Duration.TotalSeconds:0} segundos",
+                "La base de datos puede estar ocupada. Vuelve a intentarlo en unos segundos.");
+        }
+        catch (Exception exception)
+        {
+            projection = null;
+            NotificationService.Notify(NotificationSeverity.Error, "No se pudo cargar la proyección", exception.Message);
+        }
+        finally
+        {
+            projectionLoading = false;
+        }
+    }
+
+    private async Task OnProjectionFromChanged(string? key)
+    {
+        if (string.IsNullOrWhiteSpace(key)) return;
+
+        projectionFromKey = key;
+        if (string.CompareOrdinal(projectionToKey, key) < 0) projectionToKey = key;
+        await LoadProjectionAsync();
+    }
+
+    private async Task OnProjectionToChanged(string? key)
+    {
+        if (string.IsNullOrWhiteSpace(key)) return;
+
+        projectionToKey = key;
+        if (string.CompareOrdinal(projectionFromKey, key) > 0) projectionFromKey = key;
+        await LoadProjectionAsync();
+    }
+
+    private static DateOnly MonthStart(string key) =>
+        DateOnly.ParseExact($"{key}-01", "yyyy-MM-dd", CultureInfo.InvariantCulture);
+
+    private static DateOnly MonthEnd(string key) =>
+        MonthStart(key).AddMonths(1).AddDays(-1);
+
+    /// <summary>Etiqueta «Noviembre 2026 — Febrero 2027» del rango activo.</summary>
+    private static string ProjectionRangeLabel(IndicatorProjectionDto? value) =>
+        value is null || value.Months.Count == 0
+            ? "Sin meses"
+            : $"{value.Months[0].Label} — {value.Months[^1].Label}";
+
+    /// <summary>Porcentaje ejecutivo del rango: no se promedia ni se limita a 100.</summary>
+    private static string ProjectionRatio(decimal part, decimal total) =>
+        total <= 0 ? "-" : $"{Pct(decimal.Round(part / total * 100, 1))}%";
+
+    private static string ProjectionSubtitle(IndicatorProjectionRowDto row) =>
+        string.IsNullOrWhiteSpace(row.Area) ? row.Email : $"{row.Email} · {row.Area}";
+
+    /// <summary>Orden ejecutivo: primero quien más días planificó; el ruido cero queda al final.</summary>
+    private IEnumerable<IndicatorProjectionRowDto> ProjectionRows =>
+        (projection?.Rows ?? Array.Empty<IndicatorProjectionRowDto>())
+            .Where(row => showAllProjectionRows || ProjectionHasMovement(row))
+            .OrderByDescending(row => row.TotalPlanificado)
+            .ThenByDescending(row => row.TotalNecesario)
+            .ThenBy(row => row.FullName, StringComparer.CurrentCultureIgnoreCase);
+
+    private static bool ProjectionHasMovement(IndicatorProjectionRowDto row) =>
+        row.TotalPlanificado > 0
+        || row.TotalRegistrado > 0
+        || row.TotalPendiente > 0
+        || row.TotalNecesario > 0;
+
+    private decimal ProjectionCompositionTotal => projection?.Composition.Sum(slice => slice.Value) ?? 0;
+
+    /// <summary>Porcentaje de la barra de progreso: 0–100 y sin forzar un mínimo visual.</summary>
+    private static decimal ProgressValue(decimal part, decimal total) =>
+        total <= 0 ? 0 : Math.Min(100, Math.Max(0, decimal.Round(part / total * 100, 1)));
+
+    private static string ProgressWidth(decimal part, decimal total) =>
+        $"{ProgressValue(part, total).ToString("0.#", CultureInfo.InvariantCulture)}%";
+
+    private static string ProgressAria(decimal part, decimal total) =>
+        ProgressValue(part, total).ToString("0.#", CultureInfo.InvariantCulture);
+
+    private static string ProjectionSlicePercent(IndicatorProjectionSliceDto slice, decimal total) =>
+        total <= 0 ? "0%" : $"{decimal.Round(slice.Value / total * 100, 1).ToString("0.#", CultureInfo.InvariantCulture)}%";
+
+    private async Task LoadAsync(int year, int month)
+    {
+        loading = true;
+        using var timeout = UiTimeout.Create();
+        try
+        {
+            anio = year;
+            mes = month;
+            data = await Snapshots.GetAsync(new IndicatorQuery(year, month), bossEmployeeId, unrestricted: false, timeout.Token);
+            anio = data.Anio;
+            mes = data.Mes;
+            months = data.Months;
+            selectedKey = $"{anio:D4}-{mes:D2}";
+        }
+        catch (OperationCanceledException)
+        {
+            // Se conserva la última foto cargada; el botón de reintentar sigue disponible.
+            NotificationService.Notify(NotificationSeverity.Warning, $"La consulta superó {UiTimeout.Duration.TotalSeconds:0} segundos",
+                "La base de datos puede estar ocupada. Vuelve a intentarlo en unos segundos.");
+        }
+        catch (Exception exception)
+        {
+            data = null;
+            NotificationService.Notify(NotificationSeverity.Error, "No se pudieron cargar los indicadores", exception.Message);
+        }
+        finally
+        {
+            loading = false;
+        }
+    }
+
+    /// <summary>Drill-down: abre el detalle del colaborador que ya usa la matriz.</summary>
+    private Task OpenDetailAsync(IndicatorEmployeeRowDto? row) =>
+        row is null
+            ? Task.CompletedTask
+            : DialogService.OpenAsync<CollaboratorDetailDialog>(
+                $"Detalle de {row.FullName}",
+                new Dictionary<string, object?>
+                {
+                    [nameof(CollaboratorDetailDialog.EmployeeId)] = row.EmployeeId,
+                    [nameof(CollaboratorDetailDialog.BossEmployeeId)] = bossEmployeeId,
+                    [nameof(CollaboratorDetailDialog.Unrestricted)] = esAdmin,
+                    [nameof(CollaboratorDetailDialog.OnChanged)] = EventCallback.Factory.Create(this, () => LoadAsync(anio, mes))
+                },
+                new DialogOptions { Width = "min(1080px, 96vw)", Resizable = true, Draggable = true, ShowClose = true, CssClass = "ibr-dialog" });
+
+    private async Task OnMonthChanged(string? key)
+    {
+        if (string.IsNullOrWhiteSpace(key)) return;
+        selectedKey = key;
+
+        var parts = key.Split('-');
+        if (parts.Length == 2 && int.TryParse(parts[0], out var year) && int.TryParse(parts[1], out var month))
+        {
+            await LoadAsync(year, month);
+        }
+    }
+
+    /// <summary>Correo · área, para la segunda línea de la celda del colaborador.</summary>
+    private static string Subtitle(IndicatorEmployeeRowDto row) =>
+        string.IsNullOrWhiteSpace(row.Area) ? row.Email : $"{row.Email} · {row.Area}";
+
+    /// <summary>Pestaña de riesgo: solo quienes tienen días por vencer.</summary>
+    private IEnumerable<IndicatorEmployeeRowDto> RiskRows =>
+        Filter(data?.Rows.Where(row => row.Necesario > 0) ?? Array.Empty<IndicatorEmployeeRowDto>());
+
+    /// <summary>Pestaña general: todos los colaboradores del equipo, con los filtros de la vista aplicados.</summary>
+    private IEnumerable<IndicatorEmployeeRowDto> GeneralRows =>
+        Filter(data?.Rows ?? Array.Empty<IndicatorEmployeeRowDto>())
+            .Where(row => !hideNoMovement || HasMovements(row));
+
+    private static bool HasMovements(IndicatorEmployeeRowDto row) =>
+        row.PlanificadoTotal > 0
+        || row.RegistradoTotal > 0
+        || row.EjecutadoTotal > 0
+        || row.Necesario > 0;
+
+    private sealed record GeneralTotals(
+        int Colaboradores,
+        decimal Planificado,
+        decimal Registrado,
+        decimal Gozado,
+        decimal GoceNormal,
+        int GoceNormalColaboradores);
+
+    private static GeneralTotals BuildGeneralTotals(IReadOnlyList<IndicatorEmployeeRowDto> rows) =>
+        new(
+            rows.Count,
+            rows.Sum(row => row.PlanificadoTotal),
+            rows.Sum(row => row.RegistradoTotal),
+            rows.Sum(row => row.EjecutadoTotal),
+            rows.Sum(row => row.EjecutadoNormal),
+            rows.Count(row => row.EjecutadoNormal > 0));
+
+    private IEnumerable<IndicatorEmployeeRowDto> Filter(IEnumerable<IndicatorEmployeeRowDto> rows) =>
+        rows.Where(row => string.IsNullOrWhiteSpace(search)
+                          || $"{row.FullName} {row.Email} {row.Area} {row.Cargo}".Contains(search.Trim(), StringComparison.OrdinalIgnoreCase));
+
+    private sealed record FunnelStage(string Label, decimal Days, decimal Percent, string Tone);
+
+    /// <summary>Embudo de riesgo: días que vencen en el período.</summary>
+    private IEnumerable<FunnelStage> FunnelStages()
+    {
+        if (data is null) yield break;
+        var totals = data.Totales;
+
+        yield return new FunnelStage("Por Vencer: riesgo del período", totals.Necesario, 100, "total");
+        yield return new FunnelStage("Planificado antes del vencimiento", totals.Planificado, totals.PorcentajePlanificado, "cubierto");
+        yield return new FunnelStage("Registrado antes del vencimiento", totals.Registrado, totals.PorcentajeRegistrado, "registrado");
+        yield return new FunnelStage("Gozado antes del vencimiento", totals.Ejecutado, totals.PorcentajeEjecutado, "ejecutado");
+    }
+
+    private static string Pct(decimal value) => value.ToString("0.#", CultureInfo.InvariantCulture);
+
+    /// <summary>Porcentaje ejecutivo: "-" sin denominador; entero o un decimal (nunca 50.0000%).</summary>
+    private static string Ratio(decimal part, decimal total) =>
+        total <= 0 ? "-" : $"{Pct(Math.Min(100m, decimal.Round(part / total * 100, 1)))}%";
+
+    /// <summary>Color de la tarjeta según el porcentaje: verde ≥80, ámbar ≥50, rojo si queda poco.</summary>
+    private static string KpiTone(decimal part, decimal total)
+    {
+        if (total <= 0) return "muted";
+        var percent = Math.Min(100m, decimal.Round(part / total * 100, 1));
+        return percent >= 80 ? "success" : percent >= 50 ? "warning" : "danger";
+    }
+
+    /// <summary>Ancho de la barra: nunca 0 (así se ve que la etapa existe aunque esté vacía).</summary>
+    private static string BarWidth(decimal percent) =>
+        percent <= 0 ? "0%" : $"{Math.Max(2m, Math.Min(100m, percent)).ToString("0.#", CultureInfo.InvariantCulture)}%";
+
+    private static string CoverageBadge(string estado) => estado switch
+    {
+        "cubierto" => "success",
+        "parcial" => "warning",
+        "normal" => "info",
+        _ => "danger"
+    };
+
+    private static string CoverageColor(string estado) => estado switch
+    {
+        "cubierto" => "#16A34A",
+        "parcial" => "#EAB308",
+        "normal" => "#94A3B8",
+        _ => "#DC2626"
+    };
+
+    /// <summary>Ej. "Erick (21 d en Dic), Marcia (30 d en Feb)": no repite el año si es el mismo.</summary>
+    private string FutureRiskSummary(IReadOnlyList<FutureRiskItemDto> items) =>
+        string.Join(", ", items.Select(item =>
+            $"{item.FullName} ({VacationUi.Days(item.Dias)} d en {MonthShort(item.Mes, item.Anio)})"));
+
+    private string MonthShort(int month, int year)
+    {
+        var name = Culture.DateTimeFormat.GetAbbreviatedMonthName(month).TrimEnd('.');
+        if (string.IsNullOrEmpty(name)) return year.ToString(CultureInfo.InvariantCulture);
+
+        var label = $"{char.ToUpper(name[0], Culture)}{name[1..]}";
+        return year == anio ? label : $"{label} {year}";
+    }
+
+    private string MonthName(int year, int month) =>
+        $"{char.ToUpper(Culture.DateTimeFormat.GetMonthName(month)[0], Culture)}{Culture.DateTimeFormat.GetMonthName(month)[1..]} {year}";
+
+    /// <summary>La foto se guarda en UTC: se muestra en hora de Lima.</summary>
+    private static string Hora(DateTime? value) =>
+        value is null
+            ? "sin fecha"
+            : DateTime.SpecifyKind(value.Value, DateTimeKind.Utc).ToLocalTime().ToString("dd/MM/yyyy HH:mm", Culture);
+}

@@ -1,0 +1,288 @@
+.ibr-detail {
+    display: flex;
+    flex-direction: column;
+    gap: 1.25rem;
+    padding: 1rem 1.5rem 1.5rem;
+}
+
+.ibr-detail__head {
+    display: flex;
+    align-items: flex-start;
+    gap: 1rem;
+}
+
+.ibr-detail__heading { flex: 1; min-width: 0; }
+
+.ibr-detail__title-row {
+    display: flex;
+    align-items: center;
+    gap: .65rem;
+}
+
+.ibr-detail__name {
+    margin: 0;
+    font-size: 1.2rem;
+    font-weight: 750;
+    color: var(--ibr-text);
+    overflow-wrap: anywhere;
+}
+
+.ibr-detail__meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: .35rem 1.1rem;
+    margin-top: .5rem;
+    color: var(--ibr-text-muted);
+    font-size: .8rem;
+}
+
+.ibr-detail__meta span {
+    display: inline-flex;
+    align-items: center;
+    gap: .35rem;
+}
+
+.ibr-detail__meta .rz-icon { font-size: 1rem; }
+
+.ibr-buckets {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: .75rem;
+}
+
+.ibr-bucket {
+    display: flex;
+    flex-direction: column;
+    gap: .25rem;
+    padding: .9rem 1rem;
+    border: 1px solid var(--ibr-border);
+    border-left: 4px solid var(--ibr-text-subtle);
+    border-radius: var(--ibr-radius-sm);
+    background: var(--ibr-surface);
+}
+
+.ibr-bucket__label {
+    color: var(--ibr-text-muted);
+    font-size: .74rem;
+    font-weight: 700;
+    letter-spacing: .02em;
+    text-transform: uppercase;
+}
+
+.ibr-bucket__value {
+    color: var(--ibr-text);
+    font-size: 1.45rem;
+    font-weight: 750;
+    font-variant-numeric: tabular-nums;
+    line-height: 1.1;
+}
+
+.ibr-bucket__hint {
+    color: var(--ibr-text-subtle);
+    font-size: .72rem;
+}
+
+.ibr-bucket--vencido {
+    border-left-color: var(--ibr-danger);
+    background: var(--ibr-danger-soft);
+}
+
+.ibr-bucket--vencido .ibr-bucket__value { color: var(--ibr-danger); }
+
+.ibr-bucket--acumulado {
+    border-left-color: var(--ibr-orange);
+    background: var(--ibr-orange-soft);
+}
+
+.ibr-bucket--acumulado .ibr-bucket__value { color: var(--ibr-orange); }
+
+.ibr-bucket--por-vencer {
+    border-left-color: var(--ibr-warning);
+    background: var(--ibr-warning-soft);
+}
+
+.ibr-bucket--por-vencer .ibr-bucket__value { color: var(--ibr-warning); }
+
+.ibr-bucket--disponible {
+    border-left-color: var(--ibr-success);
+    background: var(--ibr-success-soft);
+}
+
+.ibr-bucket--disponible .ibr-bucket__value { color: var(--ibr-success); }
+
+.ibr-fifo-note {
+    display: flex;
+    align-items: flex-start;
+    gap: .45rem;
+    margin-top: .9rem;
+    padding: .75rem .9rem;
+    border: 1px dashed var(--ibr-border);
+    border-radius: var(--ibr-radius-sm);
+    background: var(--ibr-blue-soft);
+    color: var(--ibr-text);
+    font-size: .82rem;
+    line-height: 1.5;
+}
+
+.ibr-fifo-note ::deep .rz-icon {
+    color: var(--ibr-blue);
+    font-size: 1.05rem;
+    margin-top: .1rem;
+}
+
+@media (max-width: 900px) {
+    .ibr-buckets { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+@media (max-width: 560px) {
+    .ibr-buckets { grid-template-columns: 1fr; }
+}
+
+.ibr-detail__plan {
+    display: flex;
+    justify-content: center;
+    padding: 1.25rem 0 .5rem;
+}
+
+::deep .rz-tabs { border: 0; }
+::deep .rz-tabview-nav { gap: .25rem; }
+::deep .ibr-period-table td { white-space: nowrap; }
+
+.ibr-audit {
+    display: flex;
+    flex-direction: column;
+    gap: 1.5rem;
+}
+
+.ibr-audit__section {
+    display: flex;
+    flex-direction: column;
+    gap: .75rem;
+}
+
+.ibr-audit__head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 1rem;
+    flex-wrap: wrap;
+}
+
+.ibr-audit__title {
+    display: flex;
+    align-items: center;
+    gap: .5rem;
+    margin: 0;
+    color: var(--ibr-text);
+    font-size: .95rem;
+    font-weight: 750;
+}
+
+.ibr-audit__metrics {
+    display: flex;
+    align-items: baseline;
+    gap: 1rem;
+    color: var(--ibr-text-muted);
+    font-size: .78rem;
+}
+
+.ibr-audit__metrics strong {
+    color: var(--ibr-text);
+    font-size: .9rem;
+}
+
+.ibr-audit__table-wrap {
+    overflow-x: auto;
+    border: 1px solid var(--ibr-border);
+    border-radius: var(--ibr-radius-sm);
+}
+
+/* ---------- Auditoría FIFO: ledger agrupado por periodo ---------- */
+.ibr-ledger-scroll {
+    max-height: 24rem;
+    overflow: auto;
+}
+
+.ibr-ledger-scroll ::deep .rz-datatable-tablewrapper,
+.ibr-ledger-scroll ::deep .rz-grid-tablewrapper {
+    overflow: visible;
+}
+
+/* Cabecera de grupo: periodo a la izquierda y saldo total del periodo a la derecha. */
+::deep .rz-group-header td {
+    background: var(--ibr-bg);
+    border-top: 1px solid var(--ibr-border);
+    border-bottom: 1px solid var(--ibr-border);
+    padding: .45rem .75rem;
+}
+
+::deep .rz-group-header:first-child td {
+    border-top: 0;
+}
+
+.ibr-ledger-group {
+    display: flex;
+    align-items: center;
+    gap: .6rem;
+    width: 100%;
+}
+
+.ibr-ledger-group__period {
+    color: var(--ibr-text);
+    font-size: .88rem;
+    font-weight: 750;
+    font-variant-numeric: tabular-nums;
+}
+
+.ibr-ledger-group__meta {
+    color: var(--ibr-text-subtle);
+    font-size: .74rem;
+    font-weight: 600;
+}
+
+.ibr-ledger-group__total {
+    margin-left: auto;
+    color: var(--ibr-text);
+    font-size: .84rem;
+    font-weight: 750;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+/* Filas por bolsa: azul Legales, rojo Vencidas. */
+::deep .ibr-ledger-row--legales td {
+    background: var(--ibr-blue-soft);
+}
+
+::deep .ibr-ledger-row--vencidas td {
+    background: var(--ibr-danger-soft);
+}
+
+::deep .ibr-ledger-row--acumuladas td {
+    background: var(--ibr-orange-soft);
+}
+
+/* Encabezado de columna con ayuda contextual. */
+.ibr-ledger-th {
+    display: inline-flex;
+    align-items: center;
+    gap: .3rem;
+    justify-content: flex-end;
+    width: 100%;
+}
+
+.ibr-ledger-th__help {
+    display: inline-flex;
+    color: var(--ibr-text-subtle);
+    cursor: help;
+}
+
+.ibr-ledger-th__help ::deep .rz-icon {
+    font-size: 1rem;
+}
+
+.ibr-ledger-th__help:hover {
+    color: var(--ibr-blue);
+}
+
+

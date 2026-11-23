@@ -66,6 +66,14 @@
         </section>
     }
 }
+else
+{
+    @* El layout resolvió el acceso pero el portal aún no llegó: no se deja la pantalla en blanco. *@
+    <div class="ibr-loading">
+        <RadzenProgressBarCircular ShowValue="false" Mode="ProgressBarMode.Indeterminate" Size="ProgressBarCircularSize.Medium" />
+        <a href="/dashboard">Volver a los portales</a>
+    </div>
+}
 
 @code {
     [Parameter] public int PortalId { get; set; }

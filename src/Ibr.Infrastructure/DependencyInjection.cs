@@ -3,22 +3,32 @@ using Ibr.Application.Buk;
 using Ibr.Application.Integrations;
 using Ibr.Infrastructure.Integrations;
 using Ibr.Application.Maestros;
+using Ibr.Application.MasterData;
 using Ibr.Application.Portals;
+using Ibr.Application.Remuneraciones;
 using Ibr.Application.Users;
 using Ibr.Application.Vacations;
+using Ibr.Application.Vacations.Indicators;
 using Ibr.Domain.Entities;
 using Ibr.Infrastructure.Auth;
 using Ibr.Infrastructure.Buk;
 using Ibr.Infrastructure.Persistence;
 using Ibr.Infrastructure.Portals;
+using Ibr.Infrastructure.Remuneraciones;
 using Ibr.Infrastructure.Users;
 using Ibr.Infrastructure.Vacations;
+using Ibr.Infrastructure.Vacations.Indicators;
 using Ibr.Infrastructure.Maestros;
+using Ibr.Infrastructure.MasterData;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Http;
+using Microsoft.Extensions.Http.Resilience;
+using Microsoft.Extensions.Options;
+using Polly;
+using System.Threading.RateLimiting;
 
 namespace Ibr.Infrastructure;
 
@@ -29,16 +39,55 @@ public static class DependencyInjection
         IConfiguration configuration,
         string? contentRootPath = null)
     {
-        // La fábrica da DbContexts independientes (PortalService); el DbContext scoped sigue disponible para el resto.
+        // La cadena de conexión real (servidor, base y credenciales) vive en User Secrets o Key Vault.
+        // Aquí solo se aplican encima los parámetros de resiliencia declarados en appsettings:
+        // MARS, tope del pool y timeout de comando. Editar la cadena a mano en appsettings
+        // expondría credenciales en el repositorio.
+        var connectionString = configuration.GetConnectionString("Default");
+        if (string.IsNullOrWhiteSpace(connectionString))
+        {
+            throw new InvalidOperationException(
+                "Falta la cadena de conexión \"ConnectionStrings:Default\". " +
+                "Configúrala con User Secrets o Key Vault (ver README).");
+        }
+
+        var database = configuration.GetSection(DatabaseOptions.SectionName).Get<DatabaseOptions>()
+            ?? new DatabaseOptions();
+        services.Configure<DatabaseOptions>(configuration.GetSection(DatabaseOptions.SectionName));
+        // PortalService y Maestros comparten la misma caché en memoria del proceso.
+        services.AddMemoryCache();
+        var sqlConnection = new Microsoft.Data.SqlClient.SqlConnectionStringBuilder(connectionString)
+        {
+            MultipleActiveResultSets = database.MultipleActiveResultSets,
+            MaxPoolSize = Math.Max(1, database.MaxPoolSize),
+            MinPoolSize = Math.Max(0, database.MinPoolSize)
+        };
+
+        // La fábrica da DbContexts independientes (PortalService y los servicios de UI, que crean
+        // un contexto por operación para que dos esperas de Blazor Server nunca compartan instancia);
+        // el DbContext scoped sigue disponible para los controladores HTTP (un contexto por request).
+        // EnableRetryOnFailure cubre los fallos transitorios de SQL Server; las transacciones
+        // explícitas del dominio se ejecutan dentro de Database.CreateExecutionStrategy().
         services.AddDbContextFactory<IbrDbContext>(options =>
-            options.UseSqlServer(configuration.GetConnectionString("Default")));
+            options.UseSqlServer(sqlConnection.ConnectionString, sql =>
+            {
+                sql.CommandTimeout(Math.Max(1, database.CommandTimeoutSeconds));
+                sql.EnableRetryOnFailure(maxRetryCount: 3);
+            }));
         services.AddScoped(provider => provider.GetRequiredService<IDbContextFactory<IbrDbContext>>().CreateDbContext());
 
         // Reloj único: "hoy" de negocio en Lima y marcas de auditoría en UTC (ver PeruTime).
         services.AddSingleton(TimeProvider.System);
 
-        services.AddSingleton<IPasswordHasher<User>, PasswordHasher<User>>();
+        services.Configure<SecurityOptions>(configuration.GetSection(SecurityOptions.SectionName));
+
+        // Argon2id para todo hash nuevo y migración transparente de los PBKDF2 anteriores al iniciar sesión.
+        services.AddSingleton<IPasswordHasher<User>, Argon2PasswordHasher>();
+        services.AddSingleton<IPasswordPolicy, PasswordPolicy>();
+        services.AddSingleton<ILoginAttemptGuard, LoginAttemptGuard>();
+        services.AddScoped<IUserSessionValidator, UserSessionValidator>();
         services.AddScoped<IAuthService, AuthService>();
+        services.AddScoped<IImpersonationService, ImpersonationService>();
         services.AddScoped<IUserService, UserService>();
         services.AddScoped<IMaestrosService, MaestrosService>();
         services.AddScoped<IPortalService, PortalService>();
@@ -47,10 +96,45 @@ public static class DependencyInjection
         services.AddSingleton<ISensitiveHeaders, SensitiveHeadersProvider>();
         services.AddSingleton<IOAuthTokenCache, OAuthTokenCache>();
 
-        services.AddHttpClient(IntegrationClientFactory.ClientName, client =>
+        var integrationClient = services.AddHttpClient(IntegrationClientFactory.ClientName, client =>
         {
-            // Buk puede tardar más de un minuto en responder employees y devuelve datos voluminosos.
+            // Tope absoluto del cliente: el intento individual y el total los acota el pipeline.
             client.Timeout = TimeSpan.FromMinutes(5);
+        });
+
+        // Resiliencia estándar (Polly): retry exponencial para 429/5xx/timeouts, circuit breaker
+        // y timeout por intento. Se registra ANTES que el limitador: queda más afuera en la cadena
+        // de handlers y cada reintento vuelve a pasar por el token bucket.
+        integrationClient.AddStandardResilienceHandler(options =>
+        {
+            // Buk puede tardar más de un minuto en listings voluminosos: el timeout por intento es
+            // generoso pero muy por debajo de los 5 min del cliente, para no bloquear workers enteros.
+            options.AttemptTimeout.Timeout = TimeSpan.FromSeconds(90);
+            options.TotalRequestTimeout.Timeout = TimeSpan.FromMinutes(4);
+            options.Retry.MaxRetryAttempts = 4;
+            options.Retry.BackoffType = DelayBackoffType.Exponential;
+            options.Retry.UseJitter = true;
+            options.Retry.Delay = TimeSpan.FromMilliseconds(500);
+            // Validación de la pipeline: el muestreo del breaker debe ser ≥ 2× el timeout de intento.
+            options.CircuitBreaker.SamplingDuration = TimeSpan.FromMinutes(3);
+        });
+
+        // Única fuente de pausa entre llamadas: un token bucket por proceso, sin Sleep fijo.
+        integrationClient.AddHttpMessageHandler(provider => new RateLimitedHandler(provider.GetRequiredService<RateLimiter>()));
+
+        // El límite lo marca Buk (o el proveedor de la conexión); los números se ajustan en BukOptions.
+        services.AddSingleton<RateLimiter>(provider =>
+        {
+            var perSecond = Math.Max(1, provider.GetRequiredService<IOptions<BukOptions>>().Value.RequestsPerSecond);
+            return new TokenBucketRateLimiter(new TokenBucketRateLimiterOptions
+            {
+                TokenLimit = perSecond,
+                TokensPerPeriod = perSecond,
+                ReplenishmentPeriod = TimeSpan.FromSeconds(1),
+                QueueLimit = 1000,
+                QueueProcessingOrder = QueueProcessingOrder.OldestFirst,
+                AutoReplenishment = true,
+            });
         });
 
         // Sin esto, el pipeline de IHttpClientFactory escribe TODOS los headers en nivel Trace sin
@@ -71,12 +155,47 @@ public static class DependencyInjection
         services.Configure<BukOptions>(configuration.GetSection(BukOptions.SectionName));
         services.AddScoped<IBukApiClient, BukApiClient>();
         services.AddScoped<IBukSyncService, BukSyncService>();
+        services.AddScoped<ICompanySyncService, CompanySyncService>();
         services.AddScoped<IIntegrationJob, BukEmployeesJob>();
         services.AddScoped<IIntegrationJob, BukVacationsJob>();
+        services.AddScoped<IIntegrationJob, BukCompaniesJob>();
+        services.AddScoped<IIntegrationJob, BukVacationDefinitionsJob>();
+        services.AddScoped<IIntegrationJob, BukVacationEmployeeJob>();
         services.AddScoped<IVacationSyncService, VacationSyncService>();
         services.AddScoped<IVacationAdminService, VacationAdminService>();
+        services.AddScoped<IRemuneracionesService, RemuneracionesService>();
+        services.AddScoped<IRemuneracionesWorkbenchService, RemuneracionesWorkbenchService>();
+        services.AddScoped<IVacationLedgerConsolidator, VacationLedgerConsolidatorService>();
+        // Capa 1 (reset 4 capas): guarda el Excel crudo en Vacaciones_ReporteExcel, sin transformar.
+        services.AddScoped<IReporteExcelImportService>(provider => new ReporteExcelImportService(
+            provider.GetRequiredService<IDbContextFactory<IbrDbContext>>(),
+            provider.GetRequiredService<TimeProvider>(),
+            provider.GetRequiredService<IConfiguration>(),
+            contentRootPath));
+        // Snapshot mensual del embudo: lo dispara el cron (barrido diario) y el endpoint interno.
+        services.AddScoped<IIndicatorSnapshotService, IndicatorSnapshotService>();
+        services.AddScoped<IIntegrationJob, IndicatorsSnapshotJob>();
         services.AddSingleton<IVacationSettingsService>(new VacationSettingsService(contentRootPath));
-        services.AddScoped<IVacationTeamService, VacationTeamService>();
+
+        // Flag global de regularización: por defecto activo. Se apaga con "Vacations:EnableRegularizacion" = 0/false
+        // cuando Buk no permita regularizar y esos días deban pagarse.
+        services.AddScoped<IVacationTeamService>(provider =>
+        {
+            var configuration = provider.GetRequiredService<IConfiguration>();
+            var raw = configuration["Vacations:EnableRegularizacion"];
+            var regularizacionActiva = !(string.Equals(raw, "0", StringComparison.Ordinal)
+                                        || string.Equals(raw, "false", StringComparison.OrdinalIgnoreCase));
+
+            return new VacationTeamService(
+                provider.GetRequiredService<IDbContextFactory<IbrDbContext>>(),
+                provider.GetRequiredService<IVacationSettingsService>(),
+                provider.GetRequiredService<IVacationAdminService>(),
+                provider.GetRequiredService<TimeProvider>(),
+                provider.GetRequiredService<Microsoft.Extensions.Caching.Memory.IMemoryCache>(),
+                provider.GetRequiredService<IServiceScopeFactory>(),
+                provider.GetRequiredService<Microsoft.Extensions.Logging.ILogger<VacationTeamService>>(),
+                regularizacionActiva);
+        });
         return services;
     }
 }

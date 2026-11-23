@@ -1,0 +1,51 @@
+@* Leyenda: por qué un periodo puede no tener fecha de vencimiento según su definición en Buk. *@
+
+<div class="ibr-legend-box">
+    <div class="ibr-legend-box__title"><RadzenIcon Icon="info" /> ¿Por qué algunos periodos no tienen fecha de vencimiento?</div>
+    <ul class="ibr-legend">
+        @if (Vencidas)
+        {
+            <li>
+                <span class="ibr-legend__dot ibr-legend__dot--danger"></span>
+                <span><strong>Legales vencidas:</strong> Buk los entrega bajo la definición «Política Legales vencidas» sin fecha porque <em>ya vencieron</em>. Cuentan como días vencidos, no como disponibles.</span>
+            </li>
+        }
+        @if (Administrativos)
+        {
+            <li>
+                <span class="ibr-legend__dot ibr-legend__dot--info"></span>
+                <span><strong>Días administrativos:</strong> beneficio interno que <em>no vence</em>; Buk no les asigna fecha de vencimiento y se conservan hasta usarlos.</span>
+            </li>
+        }
+        @if (Progresivos)
+        {
+            <li>
+                <span class="ibr-legend__dot ibr-legend__dot--muted"></span>
+                <span><strong>Periodo en curso (proporcional):</strong> el periodo aún no cierra; la fecha de vencimiento se genera cuando Buk lo completa.</span>
+            </li>
+        }
+        @if (SinDefinicion)
+        {
+            <li>
+                <span class="ibr-legend__dot ibr-legend__dot--subtle"></span>
+                <span><strong>Dato sin sincronizar:</strong> el periodo llegó antes de cargar el catálogo de definiciones. Ejecuta el endpoint «Definiciones de vacaciones» y luego «Vacaciones» para completar la información.</span>
+            </li>
+        }
+        @if (SinDefinicion)
+        {
+            <li>
+                <span class="ibr-legend__dot ibr-legend__dot--subtle"></span>
+                <span><strong>Dato sin sincronizar:</strong> el periodo llegó antes de cargar el catálogo de definiciones. Ejecuta el endpoint «Definiciones de vacaciones» y luego «Vacaciones» para completar la información.</span>
+            </li>
+        }
+    </ul>
+</div>
+
+@code {
+    [Parameter] public bool Vencidas { get; set; }
+    [Parameter] public bool Administrativos { get; set; }
+    [Parameter] public bool Progresivos { get; set; }
+    [Parameter] public bool SinDefinicion { get; set; }
+
+    private bool Empty => !Vencidas && !Administrativos && !Progresivos && !SinDefinicion;
+}

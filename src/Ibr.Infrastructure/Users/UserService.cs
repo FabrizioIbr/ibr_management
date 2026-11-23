@@ -4,11 +4,12 @@ using Microsoft.EntityFrameworkCore;
 
 namespace Ibr.Infrastructure.Users;
 
-public sealed class UserService(IbrDbContext dbContext) : IUserService
+public sealed class UserService(IDbContextFactory<IbrDbContext> dbContextFactory) : IUserService
 {
     public async Task<IReadOnlyList<UserDto>> GetActiveAsync(
         CancellationToken cancellationToken = default)
     {
+        await using var dbContext = await dbContextFactory.CreateDbContextAsync(cancellationToken);
         return await dbContext.Users
             .AsNoTracking()
             .Where(user => user.DeletedAt == null && user.IsActive == true)

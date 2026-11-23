@@ -47,6 +47,6 @@ public static class SchemaForm
             {
                 FieldKind.Boolean => field.Name == schema.StatusField,
                 FieldKind.MultiLookup => new List<object>(),
-                _ => (object?)null
+                _ => (object?)field.DefaultValue
             });
 }

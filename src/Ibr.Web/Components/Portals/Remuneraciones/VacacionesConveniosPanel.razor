@@ -1,0 +1,373 @@
+@using System.Globalization
+@using Ibr.Application.Remuneraciones
+@inject IRemuneracionesService RemuneracionesService
+@inject DialogService DialogService
+@inject NotificationService NotificationService
+
+@if (Empleado is null)
+{
+    <div class="ibr-card ibr-empty" style="margin-top:1rem">
+        <RadzenIcon Icon="person_search" />
+        <strong>Selecciona un colaborador</strong>
+        <span>Seleccione un colaborador en la barra superior para ver o crear convenios y compras.</span>
+    </div>
+}
+else if (loading)
+{
+    <div class="ibr-card ibr-loading" style="margin-top:1rem">
+        <RadzenProgressBarCircular ShowValue="false" Mode="ProgressBarMode.Indeterminate" Size="ProgressBarCircularSize.Medium" />
+        <span>Cargando convenios y compras…</span>
+    </div>
+}
+else
+{
+    if (error is not null)
+    {
+        <RadzenAlert AlertStyle="AlertStyle.Warning" AllowClose="false" Style="margin-top:1rem">
+            <span>@error</span>
+            <RadzenButton Text="Reintentar" Icon="refresh" ButtonStyle="ButtonStyle.Base"
+                          Variant="Variant.Text" Click="LoadAsync" />
+        </RadzenAlert>
+    }
+
+    <div class="ibr-workbench-note" style="margin-top:1rem">
+        <RadzenIcon Icon="sync_alt" />
+        <span>
+            Al guardar una compra o un convenio, el <strong>Historial Corregido</strong> se actualiza
+            automáticamente para ese periodo. Al eliminarlo, el historial vuelve a su valor anterior.
+        </span>
+    </div>
+
+    <RadzenTabs @bind-SelectedIndex="@selectedTab">
+        <Tabs>
+            <RadzenTabsItem Text="Acumulaciones" Icon="event_repeat">
+                <div class="ibr-card ibr-card--flush" style="margin-top:1rem">
+                    <div class="ibr-card__toolbar">
+                        <div class="ibr-remu-tab__intro">
+                            <span class="ibr-section-title" style="margin:0">Convenios de acumulación</span>
+                            <small>Días acumulados por acuerdo físico para blindar días vencidos.</small>
+                        </div>
+                        <div style="display:flex;align-items:center;gap:1rem">
+                            <span class="ibr-card__toolbar-meta">@convenios.Count @(convenios.Count == 1 ? "convenio" : "convenios")</span>
+                            <RadzenButton Text="+ Nuevo Convenio" ButtonStyle="ButtonStyle.Primary"
+                                          Click="@(() => OpenConvenioAsync(null))" Disabled="@loading" />
+                        </div>
+                    </div>
+
+                    <RadzenDataGrid TItem="ConvenioAcumulacionDto" Data="@convenios" AllowPaging="true" AllowSorting="true"
+                                    PageSize="15" PagerHorizontalAlign="HorizontalAlign.Right" ShowPagingSummary="true"
+                                    PagingSummaryFormat="Página {0} de {1}">
+                        <EmptyTemplate>
+                            <div class="ibr-empty">
+                                <RadzenIcon Icon="event_repeat" />
+                                <strong>Sin convenios registrados</strong>
+                                <span>Crea el primero con el botón «+ Nuevo Convenio».</span>
+                            </div>
+                        </EmptyTemplate>
+                        <Columns>
+                            <RadzenDataGridColumn TItem="ConvenioAcumulacionDto" Title="DNI" Property="NumeroDocumento" Width="130px">
+                                <Template Context="row">@(row.NumeroDocumento ?? "—")</Template>
+                            </RadzenDataGridColumn>
+                            <RadzenDataGridColumn TItem="ConvenioAcumulacionDto" Title="Nombre completo" Property="NombreCompleto" MinWidth="240px">
+                                <Template Context="row">
+                                    <div class="ibr-cell-primary">
+                                        <Avatar Name="@row.NombreCompleto" />
+                                        <span class="ibr-cell-primary__name" title="@row.NombreCompleto">@row.NombreCompleto</span>
+                                    </div>
+                                </Template>
+                            </RadzenDataGridColumn>
+                            <RadzenDataGridColumn TItem="ConvenioAcumulacionDto" Title="Periodo acumulado" Property="PeriodoAcumulado" Width="170px" />
+                            <RadzenDataGridColumn TItem="ConvenioAcumulacionDto" Title="Días acumulados" Property="DiasAcumulados" Width="150px" TextAlign="TextAlign.Right">
+                                <Template Context="row">@Dias(row.DiasAcumulados)</Template>
+                            </RadzenDataGridColumn>
+                            <RadzenDataGridColumn TItem="ConvenioAcumulacionDto" Title="Fecha del documento" Property="FechaDocumento" Width="160px">
+                                <Template Context="row">@Fecha(row.FechaDocumento)</Template>
+                            </RadzenDataGridColumn>
+                            <RadzenDataGridColumn TItem="ConvenioAcumulacionDto" Title="Subido a Buk" Property="DocumentoSubidoBuk" Width="125px" TextAlign="TextAlign.Center">
+                                <Template Context="row">
+                                    <span class="ibr-badge ibr-badge--@(row.DocumentoSubidoBuk ? "success" : "neutral")">@(row.DocumentoSubidoBuk ? "Sí" : "No")</span>
+                                </Template>
+                            </RadzenDataGridColumn>
+                            <RadzenDataGridColumn TItem="ConvenioAcumulacionDto" Title="Firmado" Property="DocumentoFirmado" Width="115px" TextAlign="TextAlign.Center">
+                                <Template Context="row">
+                                    <span class="ibr-badge ibr-badge--@(row.DocumentoFirmado ? "success" : "neutral")">@(row.DocumentoFirmado ? "Sí" : "No")</span>
+                                </Template>
+                            </RadzenDataGridColumn>
+                            <RadzenDataGridColumn TItem="ConvenioAcumulacionDto" Title="Estado" Property="Estado" Width="130px">
+                                <Template Context="row">
+                                    <span class="ibr-badge ibr-badge--@Tone(row.Estado)">@row.Estado</span>
+                                </Template>
+                            </RadzenDataGridColumn>
+                            <RadzenDataGridColumn TItem="ConvenioAcumulacionDto" Title="" Width="110px" Sortable="false" Filterable="false" TextAlign="TextAlign.Right">
+                                <Template Context="row">
+                                    <div class="ibr-row-actions">
+                                        <RadzenButton Icon="edit" ButtonStyle="ButtonStyle.Base" Variant="Variant.Text" Size="ButtonSize.Small"
+                                                      title="@($"Editar convenio de {row.NombreCompleto}")" Click="@(() => OpenConvenioAsync(row))" />
+                                        <RadzenButton Icon="delete" ButtonStyle="ButtonStyle.Danger" Variant="Variant.Text" Size="ButtonSize.Small"
+                                                      title="@($"Eliminar convenio de {row.NombreCompleto}")" Click="@(() => DeleteConvenioAsync(row))" />
+                                    </div>
+                                </Template>
+                            </RadzenDataGridColumn>
+                        </Columns>
+                    </RadzenDataGrid>
+                </div>
+            </RadzenTabsItem>
+
+            <RadzenTabsItem Text="Compras" Icon="shopping_cart">
+                <div class="ibr-card ibr-card--flush" style="margin-top:1rem">
+                    <div class="ibr-card__toolbar">
+                        <div class="ibr-remu-tab__intro">
+                            <span class="ibr-section-title" style="margin:0">Acuerdos de compra</span>
+                            <small>Días comprados al colaborador y monto pagado como respaldo legal.</small>
+                        </div>
+                        <div style="display:flex;align-items:center;gap:1rem">
+                            <span class="ibr-card__toolbar-meta">@acuerdos.Count @(acuerdos.Count == 1 ? "acuerdo" : "acuerdos")</span>
+                            <RadzenButton Text="+ Nueva Compra" ButtonStyle="ButtonStyle.Primary"
+                                          Click="@(() => OpenAcuerdoAsync(null))" Disabled="@loading" />
+                        </div>
+                    </div>
+
+                    <RadzenDataGrid TItem="AcuerdoCompraDto" Data="@acuerdos" AllowPaging="true" AllowSorting="true"
+                                    PageSize="15" PagerHorizontalAlign="HorizontalAlign.Right" ShowPagingSummary="true"
+                                    PagingSummaryFormat="Página {0} de {1}">
+                        <EmptyTemplate>
+                            <div class="ibr-empty">
+                                <RadzenIcon Icon="shopping_cart" />
+                                <strong>Sin acuerdos de compra</strong>
+                                <span>Crea el primero con el botón «+ Nueva Compra».</span>
+                            </div>
+                        </EmptyTemplate>
+                        <Columns>
+                            <RadzenDataGridColumn TItem="AcuerdoCompraDto" Title="DNI" Property="NumeroDocumento" Width="130px">
+                                <Template Context="row">@(row.NumeroDocumento ?? "—")</Template>
+                            </RadzenDataGridColumn>
+                            <RadzenDataGridColumn TItem="AcuerdoCompraDto" Title="Nombre completo" Property="NombreCompleto" MinWidth="240px">
+                                <Template Context="row">
+                                    <div class="ibr-cell-primary">
+                                        <Avatar Name="@row.NombreCompleto" />
+                                        <span class="ibr-cell-primary__name" title="@row.NombreCompleto">@row.NombreCompleto</span>
+                                    </div>
+                                </Template>
+                            </RadzenDataGridColumn>
+                            <RadzenDataGridColumn TItem="AcuerdoCompraDto" Title="Periodo comprado" Property="PeriodoComprado" Width="165px" />
+                            <RadzenDataGridColumn TItem="AcuerdoCompraDto" Title="Días comprados" Property="DiasComprados" Width="145px" TextAlign="TextAlign.Right">
+                                <Template Context="row">@Dias(row.DiasComprados)</Template>
+                            </RadzenDataGridColumn>
+                            <RadzenDataGridColumn TItem="AcuerdoCompraDto" Title="Monto pagado" Property="MontoPagado" Width="145px" TextAlign="TextAlign.Right">
+                                <Template Context="row">@Monto(row.MontoPagado)</Template>
+                            </RadzenDataGridColumn>
+                            <RadzenDataGridColumn TItem="AcuerdoCompraDto" Title="Fecha del documento" Property="FechaDocumento" Width="160px">
+                                <Template Context="row">@Fecha(row.FechaDocumento)</Template>
+                            </RadzenDataGridColumn>
+                            <RadzenDataGridColumn TItem="AcuerdoCompraDto" Title="Subido a Buk" Property="DocumentoSubidoBuk" Width="125px" TextAlign="TextAlign.Center">
+                                <Template Context="row">
+                                    <span class="ibr-badge ibr-badge--@(row.DocumentoSubidoBuk ? "success" : "neutral")">@(row.DocumentoSubidoBuk ? "Sí" : "No")</span>
+                                </Template>
+                            </RadzenDataGridColumn>
+                            <RadzenDataGridColumn TItem="AcuerdoCompraDto" Title="Firmado" Property="DocumentoFirmado" Width="115px" TextAlign="TextAlign.Center">
+                                <Template Context="row">
+                                    <span class="ibr-badge ibr-badge--@(row.DocumentoFirmado ? "success" : "neutral")">@(row.DocumentoFirmado ? "Sí" : "No")</span>
+                                </Template>
+                            </RadzenDataGridColumn>
+                            <RadzenDataGridColumn TItem="AcuerdoCompraDto" Title="Estado" Property="Estado" Width="130px">
+                                <Template Context="row">
+                                    <span class="ibr-badge ibr-badge--@Tone(row.Estado)">@row.Estado</span>
+                                </Template>
+                            </RadzenDataGridColumn>
+                            <RadzenDataGridColumn TItem="AcuerdoCompraDto" Title="" Width="110px" Sortable="false" Filterable="false" TextAlign="TextAlign.Right">
+                                <Template Context="row">
+                                    <div class="ibr-row-actions">
+                                        <RadzenButton Icon="edit" ButtonStyle="ButtonStyle.Base" Variant="Variant.Text" Size="ButtonSize.Small"
+                                                      title="@($"Editar acuerdo de {row.NombreCompleto}")" Click="@(() => OpenAcuerdoAsync(row))" />
+                                        <RadzenButton Icon="delete" ButtonStyle="ButtonStyle.Danger" Variant="Variant.Text" Size="ButtonSize.Small"
+                                                      title="@($"Eliminar acuerdo de {row.NombreCompleto}")" Click="@(() => DeleteAcuerdoAsync(row))" />
+                                    </div>
+                                </Template>
+                            </RadzenDataGridColumn>
+                        </Columns>
+                    </RadzenDataGrid>
+                </div>
+            </RadzenTabsItem>
+        </Tabs>
+    </RadzenTabs>
+}
+
+@code {
+    private static readonly CultureInfo Peru = CultureInfo.GetCultureInfo("es-PE");
+
+    private IReadOnlyList<ConvenioAcumulacionDto> convenios = [];
+    private IReadOnlyList<AcuerdoCompraDto> acuerdos = [];
+    private bool loading = true;
+    private string? error;
+    private int selectedTab;
+    private (int? EmployeeId, int Token) lastKey = (null, int.MinValue);
+
+    [Parameter] public EmpleadoWorkbenchDto? Empleado { get; set; }
+    [Parameter] public int RefreshToken { get; set; }
+    [Parameter] public EventCallback OnDatosActualizados { get; set; }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        var key = (Empleado?.EmployeeId, RefreshToken);
+        if (key == lastKey) return;
+        lastKey = key;
+
+        if (Empleado is null)
+        {
+            convenios = [];
+            acuerdos = [];
+            loading = false;
+            error = null;
+            return;
+        }
+
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        if (Empleado is null) return;
+
+        loading = true;
+        error = null;
+        using var timeout = UiTimeout.Create();
+        try
+        {
+            // El DbContext es scoped: las consultas van en serie para no compartir la conexión.
+            convenios = await RemuneracionesService.GetConveniosAsync(Empleado.EmployeeId, timeout.Token);
+            acuerdos = await RemuneracionesService.GetAcuerdosAsync(Empleado.EmployeeId, timeout.Token);
+        }
+        catch (OperationCanceledException)
+        {
+            error = $"La consulta superó los {UiTimeout.Duration.TotalSeconds:0} segundos. La base de datos puede estar ocupada; vuelve a intentarlo.";
+        }
+        catch (Exception)
+        {
+            error = "No se pudieron cargar los convenios y compras. Vuelve a intentarlo en unos segundos.";
+        }
+        finally
+        {
+            loading = false;
+        }
+    }
+
+    private async Task OpenConvenioAsync(ConvenioAcumulacionDto? record)
+    {
+        var saved = await DialogService.OpenAsync<ConvenioAcumulacionDialog>(
+            record is null ? "Nuevo convenio de acumulación" : "Editar convenio de acumulación",
+            new Dictionary<string, object?>
+            {
+                [nameof(ConvenioAcumulacionDialog.Convenio)] = record,
+                [nameof(ConvenioAcumulacionDialog.Empleado)] = Empleado
+            },
+            new DialogOptions { Width = "min(680px, 94vw)", Resizable = true, Draggable = true, ShowClose = true, CssClass = "ibr-dialog" });
+
+        if (saved is true)
+        {
+            NotificationService.Notify(NotificationSeverity.Success,
+                record is null ? "Convenio registrado" : "Cambios guardados",
+                record is null
+                    ? "El convenio quedó registrado y el Historial Corregido se actualizó."
+                    : $"Convenio de {record.NombreCompleto} actualizado y reflejado en el Historial Corregido.");
+            await LoadAsync();
+            await OnDatosActualizados.InvokeAsync();
+        }
+    }
+
+    private async Task OpenAcuerdoAsync(AcuerdoCompraDto? record)
+    {
+        var saved = await DialogService.OpenAsync<AcuerdoCompraDialog>(
+            record is null ? "Nuevo acuerdo de compra" : "Editar acuerdo de compra",
+            new Dictionary<string, object?>
+            {
+                [nameof(AcuerdoCompraDialog.Acuerdo)] = record,
+                [nameof(AcuerdoCompraDialog.Empleado)] = Empleado
+            },
+            new DialogOptions { Width = "min(680px, 94vw)", Resizable = true, Draggable = true, ShowClose = true, CssClass = "ibr-dialog" });
+
+        if (saved is true)
+        {
+            NotificationService.Notify(NotificationSeverity.Success,
+                record is null ? "Acuerdo registrado" : "Cambios guardados",
+                record is null
+                    ? "La compra quedó registrada y el Historial Corregido se actualizó."
+                    : $"Compra de {record.NombreCompleto} actualizada y reflejada en el Historial Corregido.");
+            await LoadAsync();
+            await OnDatosActualizados.InvokeAsync();
+        }
+    }
+
+    private async Task DeleteConvenioAsync(ConvenioAcumulacionDto record)
+    {
+        var confirmed = await DialogService.Confirm(
+            $"{ConfirmMessage(record.NombreCompleto, record.PeriodoAcumulado, "convenio de acumulación")} Esta acción no se puede deshacer.",
+            "Eliminar convenio de acumulación",
+            new ConfirmOptions { OkButtonText = "Eliminar", CancelButtonText = "Cancelar", CssClass = "ibr-dialog" });
+        if (confirmed != true) return;
+
+        try
+        {
+            var result = await RemuneracionesService.DeleteConvenioAsync(record.Id);
+            if (result.Succeeded)
+            {
+                NotificationService.Notify(NotificationSeverity.Success, "Convenio eliminado",
+                    "El Historial Corregido volvió a su valor anterior.");
+                await LoadAsync();
+                await OnDatosActualizados.InvokeAsync();
+            }
+            else
+            {
+                NotificationService.Notify(NotificationSeverity.Error, "No se pudo eliminar", result.Error ?? string.Empty);
+            }
+        }
+        catch (Exception)
+        {
+            NotificationService.Notify(NotificationSeverity.Error, "No se pudo eliminar", "Vuelve a intentarlo en unos segundos.");
+        }
+    }
+
+    private async Task DeleteAcuerdoAsync(AcuerdoCompraDto record)
+    {
+        var confirmed = await DialogService.Confirm(
+            $"{ConfirmMessage(record.NombreCompleto, record.PeriodoComprado, "acuerdo de compra")} Esta acción no se puede deshacer.",
+            "Eliminar acuerdo de compra",
+            new ConfirmOptions { OkButtonText = "Eliminar", CancelButtonText = "Cancelar", CssClass = "ibr-dialog" });
+        if (confirmed != true) return;
+
+        try
+        {
+            var result = await RemuneracionesService.DeleteAcuerdoAsync(record.Id);
+            if (result.Succeeded)
+            {
+                NotificationService.Notify(NotificationSeverity.Success, "Acuerdo de compra eliminado",
+                    "El Historial Corregido volvió a su valor anterior.");
+                await LoadAsync();
+                await OnDatosActualizados.InvokeAsync();
+            }
+            else
+            {
+                NotificationService.Notify(NotificationSeverity.Error, "No se pudo eliminar", result.Error ?? string.Empty);
+            }
+        }
+        catch (Exception)
+        {
+            NotificationService.Notify(NotificationSeverity.Error, "No se pudo eliminar", "Vuelve a intentarlo en unos segundos.");
+        }
+    }
+
+    private static string ConfirmMessage(string nombre, string periodo, string tipo) =>
+        $"¿Estás seguro de eliminar este registro? Se eliminará el {tipo} de {nombre} del periodo {periodo}.";
+
+    private static string Fecha(DateOnly value) => value.ToString("dd/MM/yyyy", Peru);
+
+    private static string Dias(decimal? value) => value is { } days ? days.ToString("0.##", Peru) : "—";
+
+    private static string Monto(decimal? value) => value is { } monto ? $"S/ {monto.ToString("N2", Peru)}" : "—";
+
+    private static string Tone(string estado) => estado.Trim().ToLowerInvariant() switch
+    {
+        "activo" or "aprobado" or "pagado" => "success",
+        "anulado" => "danger",
+        _ => "neutral"
+    };
+}

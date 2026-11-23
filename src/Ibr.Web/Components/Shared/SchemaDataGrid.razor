@@ -76,7 +76,7 @@
                     @if (IsExpanded(group))
                     {
                         <CatalogGrid Schema="@Schema" Rows="@group.Rows" HasQuery="@HasQuery" ShowDetailsAction="@ShowDetailsAction"
-                                     OnEdit="@OnEdit" OnDetails="@OnDetails" OnDelete="@OnDelete" />
+                                     CanEdit="@CanEdit" OnEdit="@OnEdit" OnDetails="@OnDetails" OnDelete="@OnDelete" OnExecute="@OnExecute" />
                     }
                 </div>
             }
@@ -93,7 +93,7 @@
     else
     {
         <CatalogGrid Schema="@Schema" Rows="@Filtered" HasQuery="@HasQuery" ShowDetailsAction="@ShowDetailsAction"
-                     OnEdit="@OnEdit" OnDetails="@OnDetails" OnDelete="@OnDelete" />
+                     CanEdit="@CanEdit" OnEdit="@OnEdit" OnDetails="@OnDetails" OnDelete="@OnDelete" OnExecute="@OnExecute" />
     }
 </section>
 
@@ -104,9 +104,12 @@
     [Parameter] public IReadOnlyDictionary<string, IReadOnlyList<LookupOption>>? Lookups { get; set; }
     [Parameter] public IReadOnlyList<string>? FilterExclude { get; set; }
     [Parameter] public bool ShowDetailsAction { get; set; } = true;
+    /// <summary>Muestra el botón de edición; se apaga en listados de solo lectura (reportes).</summary>
+    [Parameter] public bool CanEdit { get; set; } = true;
     [Parameter] public EventCallback<CatalogRow> OnEdit { get; set; }
     [Parameter] public EventCallback<CatalogRow> OnDetails { get; set; }
     [Parameter] public EventCallback<CatalogRow> OnDelete { get; set; }
+    [Parameter] public EventCallback<CatalogRow> OnExecute { get; set; }
 
     private string search = string.Empty;
     private string? schemaSlug;
@@ -313,11 +316,19 @@
         return terms.All(term => searchableText.Contains(term, StringComparison.OrdinalIgnoreCase));
     }
 
-    private IEnumerable<string> SearchableKeys => Schema.Fields
-        .Where(column => (column.ShowInGrid || column.Name == Schema.GroupField || column.Name == Schema.SubtitleField)
-                         && column.Kind is not (FieldKind.Boolean or FieldKind.Password))
-        .Select(column => column.DisplayKey)
-        .Prepend(CatalogSchema.TitleKey);
+    private IEnumerable<string> SearchableKeys => Schema.SearchField is { } search
+        ? [SearchFieldKey(search)]
+        : Schema.Fields
+            .Where(column => (column.ShowInGrid || column.Name == Schema.GroupField || column.Name == Schema.SubtitleField)
+                             && column.Kind is not (FieldKind.Boolean or FieldKind.Password))
+            .Select(column => column.DisplayKey)
+            .Prepend(CatalogSchema.TitleKey);
+
+    // Clave con la que el registro guarda el texto del campo buscado (los Lookup usan su DisplayKey).
+    private string SearchFieldKey(string name) => Schema.Fields
+        .FirstOrDefault(column => string.Equals(column.Name, name, StringComparison.OrdinalIgnoreCase)
+                                  || string.Equals(column.DisplayKey, name, StringComparison.OrdinalIgnoreCase))
+        ?.DisplayKey ?? name;
 
     // ---------- Agrupación (acordeón) ----------
 

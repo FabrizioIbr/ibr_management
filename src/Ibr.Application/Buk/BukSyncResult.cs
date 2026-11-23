@@ -6,5 +6,6 @@ public sealed record BukSyncResult(
     int CargoAreas,
     int EmployeesRead,
     int EmployeesSaved,
+    int EmployeesDeactivated,
     int NewUsers,
     DateTimeOffset SyncedAt);

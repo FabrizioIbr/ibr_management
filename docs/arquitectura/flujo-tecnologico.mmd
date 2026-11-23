@@ -1,0 +1,81 @@
+%%{init: {"flowchart": {"defaultRenderer": "elk", "htmlLabels": true}, "theme": "base", "themeVariables": {"fontFamily": "Segoe UI, system-ui, sans-serif", "fontSize": "14px"}} }%%
+flowchart TB
+
+  subgraph ACT["Usuarios internos"]
+    A1["Colaborador"]
+    A2["Analista RRHH"]
+    A3["Administrador"]
+  end
+
+  subgraph HOST["Ibr.Web · host único Blazor Server"]
+    UI["UI Blazor + Radzen<br/>HubLayout · PortalLayout<br/>SchemaDataGrid · SchemaForm"]
+    PIPE["Pipeline HTTP<br/>Routing · Antiforgery<br/>RateLimiter"]
+    AUTH["Autenticación<br/>Cookie __Host- · Argon2id<br/>revalidación de sesión"]
+    API["Ibr.Api · 8 controladores<br/>auth · users · vacaciones<br/>planificación · integrations"]
+    SCHED["IntegrationScheduler<br/>BackgroundService<br/>tick 1 min · Cronos"]
+    CLEAN["StaleRunsCleanup<br/>IHostedService (arranque)<br/>cierra corridas huérfanas"]
+  end
+
+  subgraph CORE["Contratos y dominio"]
+    APP["Ibr.Application<br/>contratos · DTOs<br/>AuthPolicies · PeruTime"]
+    DOM["Ibr.Domain<br/>18 entidades POCO<br/>sin dependencias"]
+  end
+
+  subgraph INFRA["Ibr.Infrastructure"]
+    SVC["Servicios de negocio<br/>Auth · Maestros · Portales<br/>Users · Vacaciones"]
+    INTEG["Motor de integraciones<br/>IntegrationRunner<br/>5 jobs Buk · BukApiClient"]
+    HTTPF["IntegrationClientFactory<br/>un HttpClient<br/>por conexión"]
+    SEC["ConnectionSecretResolver<br/>User Secrets · Key Vault<br/>resuelve por nombre"]
+    EF["IbrDbContext<br/>EF Core 10<br/>18 DbSet · configuraciones"]
+  end
+
+  subgraph EXT["Datos y sistemas externos"]
+    DB[("SQL Server<br/>ibr_management")]
+    BUK["Buk API<br/>employees · vacations<br/>companies"]
+    KV["Azure Key Vault<br/>secretos"]
+    CFG["appsettings.json<br/>Auth · Buk<br/>Integrations"]
+  end
+
+  A1 -->|"Consulta"| UI
+  A2 -->|"Gestiona"| UI
+  A3 -->|"Configura"| UI
+
+  UI -->|"HTTP"| PIPE
+  PIPE -->|"Cookie"| AUTH
+  AUTH -->|"Sesión"| API
+  UI -->|"Servicios"| SVC
+
+  API -->|"Casos de uso"| SVC
+  API -->|"Integración"| INTEG
+  API -->|"Contratos"| APP
+  SVC -->|"Contratos"| APP
+
+  SVC -->|"EF Core"| EF
+  INTEG -->|"Bitácora"| EF
+  INTEG -->|"HttpClient"| HTTPF
+  HTTPF -->|"Credencial"| SEC
+
+  APP -->|"DTOs"| DOM
+  EF -->|"Entidades"| DOM
+
+  EF ==>|"TDS"| DB
+  HTTPF -->|"REST"| BUK
+  SEC -->|"Lee clave"| KV
+  SEC -->|"Lee config"| CFG
+
+  SCHED -.->|"Cron"| INTEG
+  CLEAN -.->|"Arranque"| EF
+
+  classDef actor fill:#eef2ff,stroke:#4338ca,stroke-width:1.5px,color:#1e1b4b
+  classDef host fill:#eff6ff,stroke:#2563eb,stroke-width:1.5px,color:#0c2d57
+  classDef core fill:#f5f3ff,stroke:#7c3aed,stroke-width:1.5px,color:#2e1065
+  classDef infra fill:#ecfdf5,stroke:#059669,stroke-width:1.5px,color:#064e3b
+  classDef ext fill:#fff7ed,stroke:#ea580c,stroke-width:1.5px,color:#7c2d12
+  classDef store fill:#fef2f2,stroke:#dc2626,stroke-width:1.5px,color:#7f1d1d
+
+  class A1,A2,A3 actor
+  class UI,PIPE,AUTH,API,SCHED,CLEAN host
+  class APP,DOM core
+  class SVC,INTEG,HTTPF,SEC,EF infra
+  class BUK,KV,CFG ext
+  class DB store

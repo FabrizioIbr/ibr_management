@@ -10,6 +10,7 @@ public sealed class UserServiceTests : IAsyncLifetime
 {
     private SqliteConnection _connection = null!;
     private IbrDbContext _dbContext = null!;
+    private DbContextOptions<IbrDbContext> _options = null!;
 
     public async Task InitializeAsync()
     {
@@ -19,6 +20,7 @@ public sealed class UserServiceTests : IAsyncLifetime
         var options = new DbContextOptionsBuilder<IbrDbContext>()
             .UseSqlite(_connection)
             .Options;
+        _options = options;
 
         _dbContext = new IbrDbContext(options);
         await _dbContext.Database.EnsureCreatedAsync();
@@ -49,7 +51,7 @@ public sealed class UserServiceTests : IAsyncLifetime
     [Fact]
     public async Task GetByIdAsync_returns_active_user_as_dto()
     {
-        var service = new UserService(_dbContext);
+        var service = new UserService(new TestDbContextFactory(_options));
 
         var result = await service.GetActiveAsync();
 

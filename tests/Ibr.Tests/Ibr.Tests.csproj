@@ -24,6 +24,7 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\Ibr.Application\Ibr.Application.csproj" />
     <ProjectReference Include="..\..\src\Ibr.Infrastructure\Ibr.Infrastructure.csproj" />
+    <ProjectReference Include="..\..\src\Ibr.Web\Ibr.Web.csproj" />
   </ItemGroup>
 
 </Project>

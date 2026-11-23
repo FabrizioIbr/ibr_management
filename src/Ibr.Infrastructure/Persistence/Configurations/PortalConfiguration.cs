@@ -36,6 +36,10 @@ public class PortalConfiguration : IEntityTypeConfiguration<Portal>
                     join.IndexerProperty<int>("UserId").HasColumnName("UserID");
                     join.IndexerProperty<int>("PortalId").HasColumnName("PortalID");
                     join.IndexerProperty<DateTime>("AssignedAt").HasDefaultValueSql("(getdate())");
+
+                    // La consulta de acceso filtra por UserID y busca su PortalID: este índice
+                    // evita escanear la tabla puente en cada carga del menú.
+                    join.HasIndex("UserId", "PortalId").HasDatabaseName("IX_UserPortals_UserID_PortalID");
                 });
     }
 }

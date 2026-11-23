@@ -1,0 +1,167 @@
+@* Página única de todos los catálogos: /admin/{Slug}. El acceso lo controla PortalLayout según el portal al que pertenezca la ruta (PortalSections). *@
+@page "/admin/{Slug}"
+@layout PortalLayout
+@attribute [Authorize]
+@using Ibr.Application.Portals
+@using Ibr.Application.Maestros
+@using Ibr.Application.Integrations
+@using Ibr.Domain.Entities
+@using Microsoft.Extensions.DependencyInjection
+@inject IMaestrosService MaestrosService
+@inject IServiceScopeFactory ScopeFactory
+@inject DialogService DialogService
+@inject NotificationService NotificationService
+@inject NavigationManager Navigation
+
+@if (schema is not null)
+{
+    <PageTitle>@schema.Label · @(Portal?.Name ?? "Gestión Maestros")</PageTitle>
+
+    <nav class="ibr-breadcrumb" aria-label="Ruta">
+        <a href="@(Portal?.Href ?? "/dashboard")">@(Portal?.Name ?? "Portales")</a><RadzenIcon Icon="chevron_right" /><span>@schema.Group</span><RadzenIcon Icon="chevron_right" /><span>@schema.Label</span>
+    </nav>
+
+    <PageHeader Title="@schema.Label" Subtitle="@schema.Description">
+        <Actions>
+            <RadzenButton Text="@schema.NewText" Icon="add" ButtonStyle="ButtonStyle.Primary" Click="@(() => OpenFormAsync(null))" Disabled="@isLoading" />
+        </Actions>
+    </PageHeader>
+
+    @* El total de registros se ve en la barra del grid ("X de Y registros") y en la paginación. *@
+    @if (schema.StatusField is { } status)
+    {
+        var active = records.Count(record => record[status] is true);
+        <div class="ibr-stats">
+            <StatCard Label="Activos" Value="@Count(active)" Icon="check_circle" Tone="success" />
+            <StatCard Label="Inactivos" Value="@Count(records.Count - active)" Icon="block" Tone="muted" />
+        </div>
+    }
+
+    <SchemaDataGrid Schema="@schema" Records="@records" Loading="@isLoading" Lookups="@lookups" OnEdit="@OpenFormAsync" OnDetails="@OpenDetailAsync" OnDelete="@DeleteAsync" OnExecute="@ExecuteAsync" />
+}
+
+@code {
+    [Parameter] public string Slug { get; set; } = string.Empty;
+    [CascadingParameter] private PortalDto? Portal { get; set; }
+    [CascadingParameter] private Task<AuthenticationState>? AuthState { get; set; }
+
+    private CatalogSchema? schema;
+    private IReadOnlyList<CatalogRow> records = [];
+    private IReadOnlyDictionary<string, IReadOnlyList<LookupOption>>? lookups;
+    private bool isLoading = true;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (schema?.Slug == Slug) return;
+
+        schema = MaestrosService.FindCatalog(Slug);
+        if (schema is null)
+        {
+            Navigation.NavigateTo(Portal?.Href ?? "/dashboard", replace: true);
+            return;
+        }
+
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        isLoading = true;
+        records = await MaestrosService.GetRecordsAsync(schema!.Slug);
+        lookups = await MaestrosService.GetLookupsAsync(schema.Slug);
+        isLoading = false;
+    }
+
+    private async Task ExecuteAsync(CatalogRow row)
+    {
+        // Por ahora la única RowActionText del registro es "Ejecutar" en Endpoints; otros catálogos requerirían su propio manejo.
+        if (schema!.RowActionText is not { } actionText || !string.Equals(schema.Slug, "endpoints", StringComparison.OrdinalIgnoreCase)) return;
+
+        var title = CatalogUiText.Display(row[CatalogSchema.TitleKey] as string) ?? "registro";
+        if (row.TryGetValue("AllowManualRun", out var manual) && manual is false)
+        {
+            NotificationService.Notify(NotificationSeverity.Info, "Ejecución manual deshabilitada",
+                $"El endpoint «{title}» tiene desactivada la ejecución manual. Habilítala o espera a su programación.");
+            return;
+        }
+
+        var confirmed = await DialogService.Confirm(
+            $"{IntegrationRunInfo.Describe(row)}\n\n¿Ejecutarlo ahora?",
+            $"{actionText} · {title}",
+            new ConfirmOptions { OkButtonText = "Ejecutar", CancelButtonText = "Cancelar", CssClass = "ibr-dialog" });
+        if (confirmed != true) return;
+
+        var userId = AuthState is null ? (int?)null : (await AuthState).User.GetUserId();
+        var endpointId = Convert.ToInt32(row[schema.KeyField]);
+
+        try
+        {
+            var run = await Task.Run(async () =>
+            {
+                await using var scope = ScopeFactory.CreateAsyncScope();
+                var runner = scope.ServiceProvider.GetRequiredService<IIntegrationRunner>();
+                return await runner.RunAsync(endpointId, IntegrationTrigger.Manual, userId > 0 ? userId : null);
+            });
+            NotificationService.Notify(NotificationSeverity.Success, $"«{title}» ejecutado",
+                $"{run.Counts.Fetched} leídos · {run.Counts.Inserted} nuevos · {run.Counts.Updated} actualizados (corrida #{run.RunId}).", duration: 8000);
+            await LoadAsync();
+        }
+        catch (Exception exception)
+        {
+            NotificationService.Notify(NotificationSeverity.Error, "No se pudo ejecutar", exception.Message, duration: 10000);
+        }
+    }
+
+    private async Task OpenFormAsync(CatalogRow? record)
+    {
+        var lookups = await MaestrosService.GetLookupsAsync(schema!.Slug);
+        var saved = await SchemaForm.OpenAsync(DialogService, schema, record, lookups,
+            values => MaestrosService.SaveAsync(schema.Slug, values));
+
+        if (saved)
+        {
+            NotificationService.Notify(NotificationSeverity.Success, record is null ? schema.CreatedText : "Cambios guardados");
+            await LoadAsync();
+        }
+    }
+
+    private async Task DeleteAsync(CatalogRow record)
+    {
+        if (!schema!.CanDelete)
+        {
+            NotificationService.Notify(NotificationSeverity.Info, "Tabla protegida", "Esta tabla se mantiene mediante sincronización y no se puede eliminar.");
+            return;
+        }
+
+        var confirmed = await DialogService.Confirm(
+            $"Se eliminará «{record[CatalogSchema.TitleKey]}». Esta acción no se puede deshacer.",
+            $"Eliminar {schema!.Singular}",
+            new ConfirmOptions { OkButtonText = "Eliminar", CancelButtonText = "Cancelar", CssClass = "ibr-dialog" });
+        if (confirmed != true) return;
+
+        var result = await MaestrosService.DeleteAsync(schema.Slug, record[schema.KeyField]!);
+        if (result.Succeeded)
+        {
+            NotificationService.Notify(NotificationSeverity.Success, "Registro eliminado");
+            await LoadAsync();
+        }
+        else
+        {
+            NotificationService.Notify(NotificationSeverity.Error, "No se pudo eliminar", result.Error ?? string.Empty);
+        }
+    }
+
+    private Task OpenDetailAsync(CatalogRow record) =>
+        DialogService.OpenAsync<SchemaDetailDialog>(
+            $"Detalle de {schema!.Singular}",
+            new Dictionary<string, object?>
+            {
+                [nameof(SchemaDetailDialog.Schema)] = schema,
+                [nameof(SchemaDetailDialog.Record)] = record,
+                [nameof(SchemaDetailDialog.OnEdit)] = EventCallback.Factory.Create<CatalogRow>(this, OpenFormAsync)
+            },
+            new DialogOptions { Width = "min(760px, 94vw)", Resizable = true, Draggable = true, CssClass = "ibr-dialog ibr-dialog--detail" });
+
+    private string Count(int value) => isLoading ? "—" : value.ToString();
+
+}

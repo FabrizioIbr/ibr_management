@@ -1,0 +1,316 @@
+@using Ibr.Application.Remuneraciones
+@using Ibr.Application.Time
+@inject IRemuneracionesService RemuneracionesService
+@inject TimeProvider Clock
+@inject DialogService DialogService
+
+<div class="ibr-remu-form">
+    @if (!EmployeeLocked)
+    {
+    <div class="ibr-field ibr-field--wide">
+        <label class="ibr-field__label" for="conv-buscar">Buscar empleado <span class="ibr-field__required">*</span></label>
+        <div class="ibr-remu-form__search">
+            <RadzenTextBox id="conv-buscar" Value="@busqueda" Change="@(async text => await BuscarEmpleadoAsync(text))" Immediate="true"
+                           Placeholder="Nombre, apellido o DNI…" MaxLength="100" aria-label="Buscar empleado por nombre o DNI" />
+            <RadzenButton Icon="search" ButtonStyle="ButtonStyle.Base" Variant="Variant.Outlined"
+                          Click="@(() => BuscarEmpleadoAsync(busqueda))" Disabled="@searching" title="Buscar en Empleados" />
+        </div>
+        @if (showSuggestions)
+        {
+            <div class="ibr-suggest">
+                @if (searching)
+                {
+                    <div class="ibr-suggest__empty">
+                        <RadzenProgressBarCircular ShowValue="false" Mode="ProgressBarMode.Indeterminate" Size="ProgressBarCircularSize.Small" /> Buscando…
+                    </div>
+                }
+                else if (suggestions.Count == 0)
+                {
+                    <div class="ibr-suggest__empty">Sin coincidencias en Empleados.</div>
+                }
+                else
+                {
+                    @foreach (var candidate in suggestions)
+                    {
+                        <button type="button" class="ibr-suggest__item" @onclick="() => PickEmployee(candidate)">
+                            <strong>@candidate.NombreCompleto</strong>
+                            <small>DNI @(candidate.NumeroDocumento ?? "—")</small>
+                        </button>
+                    }
+                }
+            </div>
+        }
+        @if (employeeError is not null)
+        {
+            <span class="ibr-remu-form__error"><RadzenIcon Icon="error" />@employeeError</span>
+        }
+        else
+        {
+            <span class="ibr-remu-form__hint">Escribe el nombre, apellido o DNI y elige una sugerencia de la tabla Empleados.</span>
+        }
+    </div>
+    }
+
+    <div class="ibr-field ibr-field--wide ibr-remu-form__name">
+        <label class="ibr-field__label" for="conv-nombre">Nombre completo</label>
+        <RadzenTextBox id="conv-nombre" Value="@nombreEmpleado" ReadOnly="true"
+                       Placeholder="Se completa al elegir un empleado" aria-label="Nombre completo del empleado" />
+        @if (!string.IsNullOrWhiteSpace(dniEmpleado))
+        {
+            <span class="ibr-remu-form__hint">DNI seleccionado: @dniEmpleado</span>
+        }
+        @if (EmployeeLocked)
+        {
+            <span class="ibr-remu-form__hint">Colaborador seleccionado en la barra superior.</span>
+        }
+    </div>
+
+    <div class="ibr-field">
+        <label class="ibr-field__label" for="conv-periodo">Periodo acumulado <span class="ibr-field__required">*</span></label>
+        <RadzenDropDown id="conv-periodo" TValue="string" @bind-Value="periodo" Data="@periodos" AllowClear="false"
+                        Placeholder="Selecciona un periodo" style="width:100%" />
+    </div>
+
+    <div class="ibr-field">
+        <label class="ibr-field__label" for="conv-dias">Días acumulados <span class="ibr-field__required">*</span></label>
+        <RadzenNumeric id="conv-dias" TValue="decimal?" @bind-Value="dias" Min="@(0.01m)" Max="@(999.99m)" Step="0.5" style="width:100%" />
+    </div>
+
+    <div class="ibr-field">
+        <label class="ibr-field__label" for="conv-fecha">Fecha del documento <span class="ibr-field__required">*</span></label>
+        <RadzenDatePicker id="conv-fecha" TValue="DateOnly?" @bind-Value="fecha" DateFormat="dd/MM/yyyy" Placeholder="dd/mm/aaaa" style="width:100%" />
+    </div>
+
+    <div class="ibr-field">
+        <label class="ibr-field__label">Documento subido a Buk</label>
+        <div class="ibr-field__switch">
+            <RadzenSwitch @bind-Value="documentoSubidoBuk" Name="conv-buk" />
+            <span class="ibr-field__hint">@(documentoSubidoBuk ? "Sí" : "No")</span>
+        </div>
+    </div>
+
+    <div class="ibr-field">
+        <label class="ibr-field__label">Documento firmado</label>
+        <div class="ibr-field__switch">
+            <RadzenSwitch @bind-Value="documentoFirmado" Name="conv-firmado" />
+            <span class="ibr-field__hint">@(documentoFirmado ? "Sí" : "No")</span>
+        </div>
+    </div>
+
+    <div class="ibr-field">
+        <label class="ibr-field__label" for="conv-estado">Estado <span class="ibr-field__required">*</span></label>
+        <RadzenDropDown id="conv-estado" TValue="string" @bind-Value="estado" Data="@EstadosRemuneracion.Convenio" AllowClear="false" style="width:100%" />
+    </div>
+
+    <div class="ibr-field ibr-field--wide">
+        <span class="ibr-remu-form__hint">El convenio reemplaza el consumo FIFO de los días indicados para este periodo.</span>
+    </div>
+</div>
+
+@if (error is not null)
+{
+    <span class="ibr-remu-form__error" style="margin-top:.75rem"><RadzenIcon Icon="error" />@error</span>
+}
+
+<div class="ibr-remu-form__footer">
+    <RadzenButton Text="Cancelar" ButtonStyle="ButtonStyle.Base" Variant="Variant.Outlined"
+                  Click="@(() => DialogService.Close(false))" Disabled="@saving" />
+    <RadzenButton Text="@(Convenio is null ? "Guardar convenio" : "Guardar cambios")" Icon="save"
+                  ButtonStyle="ButtonStyle.Primary" Click="SaveAsync" IsBusy="@saving" BusyText="Guardando…" Disabled="@saving" />
+</div>
+
+@code {
+    [Parameter] public ConvenioAcumulacionDto? Convenio { get; set; }
+    [Parameter] public EmpleadoWorkbenchDto? Empleado { get; set; }
+
+    private bool EmployeeLocked => Empleado is not null || Convenio is not null;
+
+    private int employeeId;
+    private string busqueda = string.Empty;
+    private string nombreEmpleado = string.Empty;
+    private string? dniEmpleado;
+    private IReadOnlyList<EmpleadoDocumentoDto> suggestions = [];
+    private IReadOnlyList<string> periodos = [];
+    private string? periodo;
+    private decimal? dias;
+    private DateOnly? fecha;
+    private bool documentoSubidoBuk;
+    private bool documentoFirmado;
+    private string estado = "Activo";
+    private string? employeeError;
+    private string? error;
+    private bool showSuggestions;
+    private bool searching;
+    private bool saving;
+    private CancellationTokenSource? searchCts;
+
+    protected override void OnInitialized()
+    {
+        var anioActual = Clock.PeruToday().Year;
+        var ventana = PeriodosRemuneracion.VentanaMovil(anioActual).ToList();
+
+        fecha = Clock.PeruToday();
+
+        if (Convenio is not { } convenio)
+        {
+            periodos = ventana;
+
+            if (Empleado is { } empleado)
+            {
+                employeeId = empleado.EmployeeId;
+                busqueda = empleado.NombreCompleto;
+                nombreEmpleado = empleado.NombreCompleto;
+                dniEmpleado = empleado.NumeroDocumento;
+            }
+
+            return;
+        }
+
+        employeeId = convenio.EmployeeId;
+        busqueda = convenio.NombreCompleto;
+        nombreEmpleado = convenio.NombreCompleto;
+        dniEmpleado = convenio.NumeroDocumento;
+        periodo = convenio.PeriodoAcumulado;
+        dias = convenio.DiasAcumulados;
+        fecha = convenio.FechaDocumento;
+        documentoSubidoBuk = convenio.DocumentoSubidoBuk;
+        documentoFirmado = convenio.DocumentoFirmado;
+        estado = convenio.Estado;
+
+        // Un registro antiguo puede tener un periodo fuera de la ventana móvil: se conserva para no perderlo.
+        if (!ventana.Contains(convenio.PeriodoAcumulado, StringComparer.Ordinal))
+        {
+            ventana.Add(convenio.PeriodoAcumulado);
+        }
+
+        periodos = ventana.Distinct(StringComparer.Ordinal).OrderBy(item => item, StringComparer.Ordinal).ToList();
+    }
+
+    private async Task BuscarEmpleadoAsync(string? text)
+    {
+        busqueda = text ?? string.Empty;
+        var term = busqueda.Trim();
+        employeeError = null;
+
+        // Si el texto cambió respecto al empleado elegido, hay que escoger una sugerencia otra vez.
+        if (!string.Equals(term, nombreEmpleado.Trim(), StringComparison.OrdinalIgnoreCase))
+        {
+            LimpiarSeleccion();
+        }
+
+        if (term.Length < 2)
+        {
+            suggestions = [];
+            showSuggestions = false;
+            searching = false;
+            StateHasChanged();
+            return;
+        }
+
+        showSuggestions = true;
+        searching = true;
+        searchCts?.Cancel();
+        var cts = searchCts = UiTimeout.Create();
+        try
+        {
+            await Task.Delay(250, cts.Token);
+            suggestions = await RemuneracionesService.SearchEmployeesAsync(term, cts.Token);
+
+            if (suggestions.Count == 0)
+            {
+                employeeError = $"No se encontró ningún empleado que coincida con «{term}».";
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Búsqueda reemplazada por otra más reciente o timeout de 5 s.
+        }
+        catch (Exception)
+        {
+            employeeError = "No se pudo consultar Empleados. Inténtalo de nuevo.";
+        }
+        finally
+        {
+            searching = false;
+            StateHasChanged();
+        }
+    }
+
+    private void PickEmployee(EmpleadoDocumentoDto candidate)
+    {
+        employeeId = candidate.EmployeeId;
+        nombreEmpleado = candidate.NombreCompleto;
+        dniEmpleado = candidate.NumeroDocumento;
+        busqueda = candidate.NombreCompleto;
+        suggestions = [];
+        showSuggestions = false;
+        employeeError = null;
+    }
+
+    private void LimpiarSeleccion()
+    {
+        employeeId = 0;
+        nombreEmpleado = string.Empty;
+        dniEmpleado = null;
+    }
+
+    private async Task SaveAsync()
+    {
+        error = null;
+
+        if (employeeId <= 0)
+        {
+            error = "Selecciona un empleado de la lista antes de guardar.";
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(periodo))
+        {
+            error = "El periodo acumulado es obligatorio.";
+            return;
+        }
+
+        if (dias is not { } diasValue || diasValue <= 0)
+        {
+            error = "Los días acumulados deben ser mayores que cero.";
+            return;
+        }
+
+        if (fecha is not { } fechaValue)
+        {
+            error = "La fecha del documento es obligatoria.";
+            return;
+        }
+
+        saving = true;
+        try
+        {
+            var result = await RemuneracionesService.SaveConvenioAsync(new ConvenioAcumulacionInput(
+                Convenio?.Id,
+                employeeId,
+                periodo.Trim(),
+                diasValue,
+                fechaValue,
+                documentoSubidoBuk,
+                documentoFirmado,
+                estado));
+
+            if (result.Succeeded)
+            {
+                DialogService.Close(true);
+            }
+            else
+            {
+                error = result.Error ?? "No se pudo guardar el convenio.";
+            }
+        }
+        catch (Exception)
+        {
+            error = "No se pudo guardar el convenio. Inténtalo de nuevo.";
+        }
+        finally
+        {
+            saving = false;
+        }
+    }
+}

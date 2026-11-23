@@ -1,0 +1,153 @@
+@* Capa 1 (reset 4 capas): carga el Excel maestro CRUDO en Vacaciones_ReporteExcel. Sin cálculos
+   ni fusiones: una fila del Excel = una fila en la tabla. Solo resuelve el DNI a EmployeeID. *@
+@page "/admin/base-maestra"
+@layout PortalLayout
+@attribute [Authorize]
+@using System.Data.Common
+@using Ibr.Application.MasterData
+@using Ibr.Application.Portals
+@using Ibr.Application.Time
+@using Microsoft.Data.SqlClient
+@inject IReporteExcelImportService ImporteService
+@inject NotificationService NotificationService
+@inject TimeProvider Clock
+@inject ILogger<BaseMaestra> Logger
+
+<PageTitle>Base Maestra — @(Portal?.Name ?? "Gestión Maestros")</PageTitle>
+
+<nav class="ibr-breadcrumb" aria-label="Ruta">
+    <a href="@(Portal?.Href ?? "/dashboard")">@(Portal?.Name ?? "Portales")</a><RadzenIcon Icon="chevron_right" /><span>Base de datos</span><RadzenIcon Icon="chevron_right" /><span>Base Maestra</span>
+</nav>
+
+<PageHeader Eyebrow="Capa 1 · Excel" Title="Base Maestra"
+            Subtitle="Carga el Excel maestro crudo en Vacaciones_ReporteExcel (una fila por DNI × Periodo × Tipo). No fusiona Legales con Legales vencidas.">
+    <Actions>
+        <RadzenButton Text="Previsualizar" Icon="visibility" ButtonStyle="ButtonStyle.Light"
+                      Click="@PreviewAsync" IsBusy="@isBusy" BusyText="Leyendo…"
+                      Disabled="@(isBusy || !allowed)" />
+        <RadzenButton Text="Inyectar C1 (crudo)" Icon="upload_file" ButtonStyle="ButtonStyle.Primary"
+                      Click="@InjectAsync" IsBusy="@isBusy" BusyText="Inyectando…"
+                      Disabled="@(isBusy || !allowed)" />
+    </Actions>
+</PageHeader>
+
+@if (!allowed)
+{
+    <div class="ibr-card ibr-empty">
+        <RadzenIcon Icon="lock" />
+        <strong>No tienes permisos</strong>
+        <span>Solo los administradores del sistema y RRHH pueden cargar la Base Maestra.</span>
+    </div>
+}
+else if (error is not null)
+{
+    <div class="ibr-card ibr-empty">
+        <RadzenIcon Icon="error" />
+        <strong>No se pudo completar la operación</strong>
+        <span>@error</span>
+    </div>
+}
+else
+{
+    @if (preview is not null)
+    {
+        <div class="ibr-stats">
+            <StatCard Label="Filas con DNI" Value="@preview.FilasConDni.ToString()" Icon="table_rows" Tone="info" />
+            <StatCard Label="DNIs únicos" Value="@preview.DnisUnicos.ToString()" Icon="badge" Tone="info" />
+            <StatCard Label="DNIs sin match en Empleados" Value="@preview.DnisSinMatchEnEmpleados.ToString()"
+                      Icon="person_off" Tone="@(preview.DnisSinMatchEnEmpleados > 0 ? "danger" : "success")" />
+        </div>
+        <p class="ibr-text-muted" style="margin:.75rem 0 0">
+            Archivo <strong>@preview.Archivo</strong>. @if (preview.MuestraSinMatch.Count > 0)
+            {
+                <text>Ejemplos sin match: @string.Join(", ", preview.MuestraSinMatch).</text>
+            }
+        </p>
+    }
+
+    @if (result is not null)
+    {
+        <h2 class="ibr-section-title">Última inyección (lote @result.LoteId)</h2>
+        <div class="ibr-stats">
+            <StatCard Label="Filas insertadas" Value="@result.FilasInsertadas.ToString()" Icon="database" Tone="success" />
+            <StatCard Label="Con EmployeeID" Value="@result.FilasConEmpleado.ToString()" Icon="task_alt" Tone="success" />
+            <StatCard Label="Sin EmployeeID" Value="@result.FilasSinEmpleado.ToString()"
+                      Icon="person_off" Tone="@(result.FilasSinEmpleado > 0 ? "warning" : "success")" />
+        </div>
+        <p class="ibr-text-muted" style="margin:.75rem 0 0">
+            Corte @result.FechaCorte.ToString("dd/MM/yyyy") · @result.Archivo ·
+            @result.ImportadoEl.ToString("dd/MM/yyyy HH:mm") UTC.
+        </p>
+    }
+
+    @if (preview is null && result is null)
+    {
+        <div class="ibr-card ibr-empty">
+            <RadzenIcon Icon="upload_file" />
+            <strong>Nada cargado todavía</strong>
+            <span>Presiona <em>Previsualizar</em> para leer el archivo, o <em>Inyectar C1 (crudo)</em> para guardarlo en la base.</span>
+        </div>
+    }
+}
+
+@code {
+    [CascadingParameter] private Task<AuthenticationState> AuthState { get; set; } = null!;
+    [CascadingParameter] private PortalDto? Portal { get; set; }
+
+    private ReporteExcelPreview? preview;
+    private ReporteExcelImportResult? result;
+    private bool isBusy;
+    private bool allowed;
+    private string? error;
+
+    protected override async Task OnInitializedAsync()
+    {
+        allowed = (await AuthState).User.IsVacationAdmin();
+    }
+
+    private async Task PreviewAsync()
+    {
+        if (isBusy) return;
+        isBusy = true;
+        error = null;
+        try
+        {
+            preview = await ImporteService.PrevisualizarAsync();
+        }
+        catch (Exception exception) when (IsExcelOrDbError(exception))
+        {
+            error = exception.Message;
+        }
+        finally
+        {
+            isBusy = false;
+        }
+    }
+
+    private async Task InjectAsync()
+    {
+        if (isBusy) return;
+        isBusy = true;
+        error = null;
+        try
+        {
+            result = await ImporteService.ImportarCrudoAsync(Clock.PeruToday());
+            NotificationService.Notify(
+                NotificationSeverity.Success,
+                "Capa 1 cargada",
+                $"Lote {result.LoteId}: {result.FilasInsertadas} filas ({result.FilasSinEmpleado} sin EmployeeID).");
+        }
+        catch (Exception exception) when (IsExcelOrDbError(exception))
+        {
+            error = exception.Message;
+            NotificationService.Notify(NotificationSeverity.Error, "No se pudo inyectar el Excel", exception.Message);
+        }
+        finally
+        {
+            isBusy = false;
+        }
+    }
+
+    private static bool IsExcelOrDbError(Exception exception) =>
+        exception is FileNotFoundException or InvalidDataException or UnauthorizedAccessException or DbException;
+}

@@ -20,7 +20,7 @@ public sealed record ConnectionSecretStatus(int ConnectionId, string Configurati
 
 /// <summary>
 /// Resuelve los secretos de una conexión: la fila de <c>IntegrationConnections</c> dice
-/// <b>qué clave</b> buscar y <c>IConfiguration</c> (User Secrets, .env, Key Vault) tiene el valor.
+/// <b>qué clave</b> buscar y <c>IConfiguration</c> (User Secrets, Key Vault) tiene el valor.
 /// Ningún método devuelve el valor en logs ni en respuestas HTTP.
 /// </summary>
 public interface IConnectionSecretResolver

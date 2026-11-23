@@ -29,7 +29,7 @@
 | Encabezado | `Components/Shared/PageHeader.razor` | `Eyebrow`, `Title`, `Subtitle`, slot `Actions`. |
 | KPI | `Components/Shared/StatCard.razor` | `Label`, `Value`, `Icon`, `Tone` (`success` / `warning` / `danger` / `muted`; vacío = azul de marca). |
 | **Grid estándar** | `Components/Shared/SchemaDataGrid.razor` | Tarjeta + buscador + panel flotante de filtros (multi-selección y rangos de fecha) + agrupación acordeón (`GroupField`) + paginación + acciones editar/eliminar y enlace extra por fila (`RowLinkHref`, ej. Portales → "Gestionar secciones"). |
-| Vista maestra–detalle | `Components/Pages/PortalSections.razor` | `/admin/secciones` (ruta literal, sustituye al grid genérico): lista de portales a la izquierda, solo sus secciones a la derecha; "+ Nueva sección en {portal}" ya trae el portal preseleccionado. Único catálogo con vista propia; los demás siguen en `MasterData`. |
+| Vista maestra–detalle | `Components/Portals/GestionMaestros/PortalSections.razor` | `/admin/secciones` (ruta literal, sustituye al grid genérico): lista de portales a la izquierda, solo sus secciones a la derecha; "+ Nueva sección en {portal}" ya trae el portal preseleccionado. Único catálogo con vista propia; los demás siguen en `MasterData`. |
 | **Formulario popup** | `Components/Shared/SchemaFormDialog.razor` + `SchemaForm.cs` | Campos generados desde el schema, validación, errores del servidor, botón con estado "Guardando…". |
 | Badge de estado | `Components/Shared/StatusBadge.razor` | "Activo" → verde, "Inactivo" → gris, "Rechazado/Bloqueado" → rojo. |
 | Avatar | `Components/Shared/Avatar.razor` | Iniciales del nombre. |
@@ -65,7 +65,7 @@ Con eso, automáticamente:
 - existe su **inicio `/portal/{PortalId}`** con las secciones como accesos;
 - todas las páginas cuya ruta sea la `Route` de una sección (o una subruta, p. ej. `/compras/solicitudes/15`) muestran **el sidebar de ese portal** y quedan protegidas por su acceso.
 
-**3. Crear el diseño de cada página** en `src/Ibr.Web/Components/Pages/Portals/X/` con **la misma ruta registrada en `Route`**:
+**3. Crear el diseño de cada página** en `src/Ibr.Web/Components/Portals/X/` con **la misma ruta registrada en `Route`**:
 
 ```razor
 @page "/compras/solicitudes"
@@ -208,7 +208,7 @@ Plantilla obligatoria para cada página dentro de un portal (el portal y la secc
 }
 ```
 
-Copia `OpenFormAsync` y `DeleteAsync` de `Components/Pages/MasterData.razor`, que es la **vista de referencia**: confirmación al eliminar, notificación al guardar y recarga del listado.
+Copia `OpenFormAsync` y `DeleteAsync` de `Components/Portals/GestionMaestros/MasterData.razor`, que es la **vista de referencia**: confirmación al eliminar, notificación al guardar y recarga del listado.
 
 Vistas que no son CRUD (dashboards, reportes): `PortalLayout` + `PageHeader` + `ibr-card` / `StatCard` / `PortalCard`. Si muestran una tabla, usa igualmente `SchemaDataGrid`.
 

@@ -1,0 +1,138 @@
+@* Editor JSON (Monaco) para campos FieldKind.Json. Carga el editor vía JS interop; si el CDN falla,
+   cae a un textarea nativo sin perder la edición. *@
+@using System.Text.Json
+@implements IAsyncDisposable
+@inject IJSRuntime JS
+
+<div class="ibr-json">
+    <div class="ibr-json__toolbar">
+        <RadzenButton Text="Formatear" Icon="format_align_left" Variant="Variant.Text" ButtonStyle="ButtonStyle.Base"
+                      Click="@FormatAsync" Disabled="@(!monacoReady)" />
+        @if (monacoFailed)
+        {
+            <span class="ibr-json__fallback">Editor simplificado (no se pudo cargar el editor completo).</span>
+        }
+    </div>
+
+    @if (monacoFailed)
+    {
+        <textarea class="ibr-json__fallback-area" rows="6" spellcheck="false"
+                  @bind="fallbackValue" @bind:event="oninput" @bind:after="OnFallbackChanged"></textarea>
+    }
+    else
+    {
+        <div id="@elementId" class="ibr-json__editor"></div>
+    }
+
+    @if (parseError is not null)
+    {
+        <div class="ibr-json__error" role="alert"><RadzenIcon Icon="error" /> @parseError</div>
+    }
+    else if (!string.IsNullOrWhiteSpace(CurrentValue))
+    {
+        <div class="ibr-json__ok"><RadzenIcon Icon="check_circle" /> JSON válido.</div>
+    }
+    else
+    {
+        <small class="ibr-json__hint">Opcional. Ej. <code>{"employeeId": 1234}</code></small>
+    }
+</div>
+
+@code {
+    [Parameter] public string? Value { get; set; }
+    [Parameter] public EventCallback<string?> ValueChanged { get; set; }
+
+    private readonly string elementId = $"json-{Guid.NewGuid():N}";
+    private DotNetObjectReference<MonacoJsonEditor>? selfReference;
+    private bool monacoReady;
+    private bool monacoFailed;
+    private string? parseError;
+    private string fallbackValue = string.Empty;
+    private string lastEmitted = string.Empty;
+
+    private string? CurrentValue => monacoFailed ? fallbackValue : Value;
+
+    protected override void OnParametersSet()
+    {
+        if (!monacoFailed && (Value?.Trim() ?? string.Empty) != lastEmitted && monacoReady)
+        {
+            _ = JS.InvokeVoidAsync("ibrMonaco.setValue", elementId, Value);
+        }
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender) return;
+
+        selfReference = DotNetObjectReference.Create(this);
+        try
+        {
+            monacoReady = await JS.InvokeAsync<bool>("ibrMonaco.create", elementId, Value, selfReference);
+        }
+        catch (JSException)
+        {
+            monacoReady = false;
+        }
+
+        if (!monacoReady)
+        {
+            monacoFailed = true;
+            fallbackValue = Value ?? string.Empty;
+        }
+
+        lastEmitted = Value?.Trim() ?? string.Empty;
+        RecomputeError();
+        StateHasChanged();
+    }
+
+    [JSInvokable]
+    public async Task OnMonacoChanged(string text)
+    {
+        lastEmitted = text?.Trim() ?? string.Empty;
+        parseError = ValidateJson(text);
+        await ValueChanged.InvokeAsync(string.IsNullOrWhiteSpace(text) ? null : text);
+        StateHasChanged();
+    }
+
+    private async Task OnFallbackChanged()
+    {
+        lastEmitted = fallbackValue.Trim();
+        parseError = ValidateJson(fallbackValue);
+        await ValueChanged.InvokeAsync(string.IsNullOrWhiteSpace(fallbackValue) ? null : fallbackValue);
+    }
+
+    private async Task FormatAsync()
+    {
+        await JS.InvokeVoidAsync("ibrMonaco.format", elementId);
+    }
+
+    private void RecomputeError() => parseError = ValidateJson(Value);
+
+    private static string? ValidateJson(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return null;
+        try
+        {
+            using var _ = JsonDocument.Parse(text, new JsonDocumentOptions { AllowTrailingCommas = false, CommentHandling = JsonCommentHandling.Disallow });
+            return null;
+        }
+        catch (JsonException exception)
+        {
+            return $"JSON inválido: {exception.Message}";
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        try
+        {
+            await JS.InvokeVoidAsync("ibrMonaco.dispose", elementId);
+        }
+        catch (Exception)
+        {
+            // El circuit ya cayó o el módulo no está disponible: nada que limpiar.
+        }
+
+        selfReference?.Dispose();
+    }
+}

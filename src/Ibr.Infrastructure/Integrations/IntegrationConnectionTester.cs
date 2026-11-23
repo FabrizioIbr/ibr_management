@@ -9,12 +9,13 @@ namespace Ibr.Infrastructure.Integrations;
 /// es un booleano, un código HTTP y un mensaje: nunca el valor del secreto.
 /// </summary>
 internal sealed class IntegrationConnectionTester(
-    IbrDbContext db,
+    IDbContextFactory<IbrDbContext> dbContextFactory,
     IConnectionSecretResolver secrets,
     IIntegrationClientFactory clients) : IIntegrationConnectionTester
 {
     public async Task<ConnectionTestResult> TestAsync(int connectionId, CancellationToken cancellationToken = default)
     {
+        await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
         var connection = await db.IntegrationConnections
             .AsNoTracking()
             .Where(candidate => candidate.ConnectionId == connectionId)

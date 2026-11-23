@@ -1,0 +1,60 @@
+using Ibr.Infrastructure.Persistence;
+using Microsoft.EntityFrameworkCore;
+
+namespace Ibr.Infrastructure.Vacations;
+
+/// <summary>
+/// Jerarquía de un jefe: el mismo CTE recursivo que usa <c>VacationTeamService</c>, extraído para
+/// que la matriz, la auditoría y los indicadores resuelvan exactamente el mismo equipo.
+/// </summary>
+internal static class TeamHierarchy
+{
+    /// <summary>Ids del árbol completo (subordinados activos, transitivos) más el propio jefe.</summary>
+    public static async Task<List<int>> GetEmployeeIdsAsync(IbrDbContext db, int bossEmployeeId, CancellationToken cancellationToken)
+    {
+        if (bossEmployeeId <= 0) return [];
+
+        var recursive = db.Database.ProviderName?.Contains("Sqlite", StringComparison.OrdinalIgnoreCase) == true
+            ? "WITH RECURSIVE"
+            : "WITH";
+        var sql = $"""
+            {recursive} Jerarquia AS (
+                SELECT EmployeeID, BossID, 1 AS NivelJerarquico
+                FROM Empleados
+                WHERE BossID = @bossId AND Status = 'activo' AND EmployeeID <> @bossId
+                UNION ALL
+                SELECT e.EmployeeID, e.BossID, j.NivelJerarquico + 1
+                FROM Empleados e
+                INNER JOIN Jerarquia j ON e.BossID = j.EmployeeID
+                WHERE e.Status = 'activo'
+            )
+            SELECT EmployeeID FROM Jerarquia
+            """;
+
+        await db.Database.OpenConnectionAsync(cancellationToken);
+        try
+        {
+            await using var command = db.Database.GetDbConnection().CreateCommand();
+            command.CommandText = sql;
+            var parameter = command.CreateParameter();
+            parameter.ParameterName = "bossId";
+            parameter.Value = bossEmployeeId;
+            command.Parameters.Add(parameter);
+
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            var ids = new List<int>();
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                ids.Add(reader.GetInt32(0));
+            }
+
+            // El propio jefe también forma parte de su lista (balances, auditoría, planificación y filtros).
+            if (!ids.Contains(bossEmployeeId)) ids.Add(bossEmployeeId);
+            return ids;
+        }
+        finally
+        {
+            await db.Database.CloseConnectionAsync();
+        }
+    }
+}

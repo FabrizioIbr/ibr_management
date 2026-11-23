@@ -1,90 +1,123 @@
 using Ibr.Application.Auth;
 using Ibr.Domain.Entities;
 using Ibr.Infrastructure.Persistence;
-using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
-using System.Data.Common;
+using Microsoft.Extensions.Logging;
 
 namespace Ibr.Infrastructure.Auth;
 
+/// <summary>
+/// Une la identidad de Microsoft Entra ID con la cuenta local de <c>Usuarios</c>. No verifica
+/// contraseñas: el token de Entra ID es la única credencial.
+/// </summary>
 public sealed class AuthService(
-    IbrDbContext dbContext,
-    IPasswordHasher<User> passwordHasher) : IAuthService
+    IDbContextFactory<IbrDbContext> dbContextFactory,
+    TimeProvider clock,
+    ILogger<AuthService> logger) : IAuthService
 {
-    public async Task<AuthenticatedUserDto?> ValidateCredentialsAsync(
+    /// <summary>Valor de <c>Usuarios.ExternalProvider</c> para las cuentas de Microsoft.</summary>
+    public const string EntraProvider = "EntraId";
+
+    public async Task<AuthenticatedUserDto?> ResolveEntraUserAsync(
+        string tenantId,
+        string objectId,
         string email,
-        string password,
         CancellationToken cancellationToken = default)
     {
-        var appUser = await dbContext.AppUsers
-            .AsNoTracking()
+        await using var dbContext = await dbContextFactory.CreateDbContextAsync(cancellationToken);
+        var normalizedEmail = email?.Trim() ?? string.Empty;
+
+        if (normalizedEmail.Length == 0
+            || string.IsNullOrWhiteSpace(tenantId)
+            || string.IsNullOrWhiteSpace(objectId))
+        {
+            return null;
+        }
+
+        var subject = $"{tenantId.Trim()}:{objectId.Trim()}";
+
+        // Take(2): si dos cuentas comparten el correo, la ambigüedad se rechaza en vez de adivinar.
+        var candidates = await dbContext.AppUsers
             .Include(candidate => candidate.Employee)
             .Include(candidate => candidate.Roles)
             .Where(candidate => candidate.IsActive == true
-                && candidate.EmailCorporativo == email)
-            .SingleOrDefaultAsync(cancellationToken);
+                && (candidate.EmailCorporativo == normalizedEmail || candidate.Email == normalizedEmail))
+            .Take(2)
+            .ToListAsync(cancellationToken);
 
-        if (appUser is not null)
+        if (candidates.Count == 0)
         {
-            if (string.IsNullOrEmpty(appUser.PasswordHash)) return null;
-
-            var appVerification = passwordHasher.VerifyHashedPassword(
-                new User { UserId = appUser.UserId, Email = appUser.EmailCorporativo ?? appUser.Email },
-                appUser.PasswordHash,
-                password);
-
-            if (appVerification == PasswordVerificationResult.Failed) return null;
-
-            return new AuthenticatedUserDto(
-                appUser.UserId,
-                appUser.EmailCorporativo ?? appUser.Email,
-                appUser.Employee?.FullName ?? appUser.Email)
-            {
-                Roles = appUser.Roles.Select(role => role.RoleName).ToArray(),
-                EmployeeId = appUser.EmployeeId
-            };
-        }
-
-        // Compatibilidad con los datos legacy mientras se termina la migración desde Users.
-        User? user;
-        try
-        {
-            user = await dbContext.Users
-                .AsNoTracking()
-                .Include(candidate => candidate.Roles)
-                .Where(candidate => candidate.DeletedAt == null
-                    && candidate.IsActive == true
-                    && candidate.Email == email)
-                .SingleOrDefaultAsync(cancellationToken);
-        }
-        catch (DbException)
-        {
+            logger.LogWarning(
+                "Login de Microsoft rechazado: el correo {Correo} no está registrado en Usuarios.",
+                Mask(normalizedEmail));
             return null;
         }
 
-        if (user is null || string.IsNullOrEmpty(user.PasswordHash)) return null;
-
-        var verification = passwordHasher.VerifyHashedPassword(user, user.PasswordHash, password);
-
-        if (verification == PasswordVerificationResult.Failed)
+        if (candidates.Count > 1)
         {
+            logger.LogWarning(
+                "Login de Microsoft rechazado: el correo {Correo} coincide con más de una cuenta.",
+                Mask(normalizedEmail));
             return null;
         }
 
-        if (verification == PasswordVerificationResult.SuccessRehashNeeded)
+        var appUser = candidates[0];
+
+        // El vínculo es inmutable: si la cuenta ya apunta a otro sujeto, no se reescribe.
+        if (!string.IsNullOrWhiteSpace(appUser.ExternalSubject)
+            && !string.Equals(appUser.ExternalSubject, subject, StringComparison.Ordinal))
         {
-            user.PasswordHash = passwordHasher.HashPassword(user, password);
-            dbContext.Users.Attach(user);
-            dbContext.Entry(user).Property(candidate => candidate.PasswordHash).IsModified = true;
+            logger.LogWarning(
+                "Login de Microsoft rechazado: la cuenta {UsuarioId} ya está vinculada a otra identidad.",
+                appUser.UserId);
+            return null;
+        }
+
+        var changed = false;
+
+        if (string.IsNullOrWhiteSpace(appUser.ExternalSubject))
+        {
+            appUser.ExternalProvider = EntraProvider;
+            appUser.ExternalSubject = subject;
+            changed = true;
+        }
+
+        // Desde esta versión la contraseña local ya no existe: toda cuenta que entra es de Entra ID.
+        if (!string.Equals(appUser.AuthenticationSource, AppUserAuthentication.EntraId, StringComparison.Ordinal))
+        {
+            appUser.AuthenticationSource = AppUserAuthentication.EntraId;
+            changed = true;
+        }
+
+        if (changed)
+        {
+            appUser.UpdatedAt = clock.GetUtcNow().UtcDateTime;
             await dbContext.SaveChangesAsync(cancellationToken);
         }
 
         return new AuthenticatedUserDto(
-            user.UserId,
-            user.Email,
-            $"{user.FirstName} {user.LastName}")
+            appUser.UserId,
+            appUser.EmailCorporativo ?? appUser.Email,
+            appUser.Employee?.FullName ?? appUser.EmailCorporativo ?? appUser.Email)
         {
-            Roles = user.Roles.Select(role => role.RoleName).ToArray()
+            Roles = appUser.Roles.Select(role => role.RoleName).ToArray(),
+            EmployeeId = appUser.EmployeeId,
+            Store = AuthUserStore.App,
+            CanImpersonate = appUser.CanImpersonate
         };
+    }
+
+    /// <summary>Deja la cuenta legible para el operador sin el buzón completo en el log.</summary>
+    private static string Mask(string email)
+    {
+        var at = email.IndexOf('@', StringComparison.Ordinal);
+        if (at <= 0)
+        {
+            return "***";
+        }
+
+        var local = email[..at];
+        var visible = Math.Min(2, local.Length);
+        return $"{local[..visible]}***{email[at..]}";
     }
 }

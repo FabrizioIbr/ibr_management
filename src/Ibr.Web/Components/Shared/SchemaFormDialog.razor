@@ -146,7 +146,8 @@
                                              Data="@Options(field)" TextProperty="@nameof(LookupOption.Text)" ValueProperty="@nameof(LookupOption.Value)"
                                              AllowFiltering="true" FilterCaseSensitivity="FilterCaseSensitivity.CaseInsensitive" AllowClear="@(!field.Required)"
                                              Placeholder="Selecciona…" Value="@Get(field)" ValueChanged="@((object value) => Values[field.Name] = value)" />,
-        FieldKind.Choice => @<RadzenDropDown TValue="string" Name="@field.Name" id="@field.Name" Style="width:100%" Data="@field.Options"
+        FieldKind.Choice => @<RadzenDropDown TValue="string" Name="@field.Name" id="@field.Name" Style="width:100%" Data="@ChoiceItems(field)"
+                                             TextProperty="Text" ValueProperty="Value"
                                              AllowClear="@(!field.Required)" Placeholder="Selecciona…"
                                              Value="@ChoiceValue(field)" ValueChanged="@((string value) => Values[field.Name] = value)" />,
         FieldKind.MultiLookup => @<RadzenDropDown TValue="IEnumerable<object>" Name="@field.Name" id="@field.Name" Style="width:100%"
@@ -154,6 +155,8 @@
                                                   Multiple="true" Chips="true" AllowFiltering="true" FilterCaseSensitivity="FilterCaseSensitivity.CaseInsensitive" AllowClear="true"
                                                   Placeholder="Selecciona uno o varios…" SelectAllText="Seleccionar todos"
                                                   Value="@(Get(field) as IEnumerable<object>)" ValueChanged="@((IEnumerable<object> value) => Values[field.Name] = value?.ToList())" />,
+        FieldKind.Cron => @<CronEditor Value="@(Get(field) as string)" ValueChanged="@((string value) => Values[field.Name] = value)" />,
+        FieldKind.Json => @<MonacoJsonEditor Value="@(Get(field) as string)" ValueChanged="@((string value) => Values[field.Name] = value)" />,
         _ => @<RadzenTextBox Name="@field.Name" id="@field.Name" MaxLength="@ToLong(field.MaxLength)" Style="width:100%"
                              autocomplete="@(field.Kind == FieldKind.Email ? "email" : "off")"
                              Value="@(Get(field) as string)" ValueChanged="@((string value) => Values[field.Name] = value)" />
@@ -169,9 +172,14 @@
 
     private IReadOnlyList<LookupOption> Options(FieldSchema field) => Lookups.GetValueOrDefault(field.Name) ?? [];
 
+    // Opciones de una lista fija: se guarda el valor crudo (coincide con la BD, p. ej. "activo")
+    // pero se muestra la etiqueta legible ("Activo"), igual que en las celdas del listado.
+    private static IReadOnlyList<object> ChoiceItems(FieldSchema field) =>
+        (field.Options ?? []).Select(option => (object)new { Value = option, Text = CatalogUiText.CellLabel(option) }).ToList();
+
     private static long? ToLong(int? value) => value;
 
-    private static bool IsWide(FieldSchema field) => field.Kind is FieldKind.LongText or FieldKind.MultiLookup;
+    private static bool IsWide(FieldSchema field) => field.Kind is FieldKind.LongText or FieldKind.MultiLookup or FieldKind.Cron or FieldKind.Json;
 
     private string? Hint(FieldSchema field) => field.Kind switch
     {

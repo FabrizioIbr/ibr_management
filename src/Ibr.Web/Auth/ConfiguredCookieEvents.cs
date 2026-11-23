@@ -1,0 +1,69 @@
+using Ibr.Application.Auth;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Authentication.Cookies;
+using Microsoft.Extensions.Caching.Memory;
+using Microsoft.Extensions.Options;
+using System.Security.Claims;
+
+namespace Ibr.Web.Auth;
+
+/// <summary>
+/// Valida la cookie en cada petición: caducidad absoluta y cuenta activa. Sin esto, desactivar un
+/// usuario no cortaba una sesión ya abierta (OWASP ASVS 3.3.1). La consulta a la base se memoriza
+/// durante <see cref="SecurityOptions.RevalidationMinutes"/> para no golpear la BD en cada render.
+/// </summary>
+public sealed class ConfiguredCookieEvents(
+    IOptions<SecurityOptions> options,
+    IUserSessionValidator sessionValidator,
+    IMemoryCache cache,
+    TimeProvider clock) : CookieAuthenticationEvents
+{
+    public override async Task ValidatePrincipal(CookieValidatePrincipalContext context)
+    {
+        var security = options.Value;
+        var principal = context.Principal;
+
+        if (principal?.Identity?.IsAuthenticated != true)
+        {
+            await RejectAsync(context);
+            return;
+        }
+
+        var now = clock.GetUtcNow();
+        if (context.Properties.IssuedUtc is { } issued
+            && now - issued > TimeSpan.FromHours(Math.Max(1, security.AbsoluteHours)))
+        {
+            await RejectAsync(context);
+            return;
+        }
+
+        var userId = principal.GetUserId();
+        if (userId is null)
+        {
+            await RejectAsync(context);
+            return;
+        }
+
+        var cacheKey = $"ibr-session:{userId.Value}";
+        if (cache.TryGetValue(cacheKey, out bool known) && known)
+        {
+            return;
+        }
+
+        var stillValid = await sessionValidator.IsValidAsync(userId.Value, context.HttpContext.RequestAborted);
+
+        if (!stillValid)
+        {
+            await RejectAsync(context);
+            return;
+        }
+
+        cache.Set(cacheKey, true, TimeSpan.FromMinutes(Math.Max(1, security.RevalidationMinutes)));
+    }
+
+    private static async Task RejectAsync(CookieValidatePrincipalContext context)
+    {
+        context.RejectPrincipal();
+        await context.HttpContext.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
+    }
+}

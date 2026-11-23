@@ -1,4 +1,4 @@
-using System.Security.Claims;
+using Ibr.Application.Auth;
 using Ibr.Application.Vacations;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -14,7 +14,16 @@ public sealed class VacationTeamController(IVacationTeamService team) : Controll
     public async Task<ActionResult<VacationDashboardDto>> Dashboard(CancellationToken cancellationToken)
     {
         var employeeId = EmployeeId();
-        if (employeeId <= 0) return Ok(new VacationDashboardDto(0, 0, 0, 0, new Dictionary<string, int>(), []));
+        if (employeeId <= 0)
+        {
+            return Ok(new VacationDashboardDto(
+                0, 0, 0, 0,
+                new Dictionary<string, int>(),
+                [],
+                new Dictionary<string, int>(),
+                new Dictionary<string, decimal>(),
+                []));
+        }
         return Ok(await team.GetDashboardAsync(employeeId, unrestricted: false, cancellationToken));
     }
 
@@ -57,6 +66,6 @@ public sealed class VacationTeamController(IVacationTeamService team) : Controll
         return result is null ? NotFound() : Ok(result);
     }
 
-    private int EmployeeId() =>
-        int.TryParse(User.FindFirstValue("employee_id"), out var id) ? id : 0;
+    /// <summary>Empleado efectivo: el suplantado si hay modo Camaleón; si no, el de la cuenta.</summary>
+    private int EmployeeId() => User.GetCurrentEmployeeId() ?? 0;
 }

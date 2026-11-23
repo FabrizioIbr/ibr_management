@@ -1,0 +1,58 @@
+@using Ibr.Application.Auth
+@inject IJSRuntime JS
+@inject NavigationManager Navigation
+
+<AuthorizeView>
+    <Authorized>
+        @if (context.User.IsImpersonating())
+        {
+            <div class="ibr-impersonation-bar" role="status" aria-live="polite">
+                <span class="ibr-impersonation-bar__icon" aria-hidden="true">
+                    <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path stroke="none" d="M0 0h24v24H0z" fill="none" /><path d="M3 12a9 9 0 1 0 18 0a9 9 0 0 0 -18 0" /><path d="M12 8v4" /><path d="M12 16h.01" /></svg>
+                </span>
+                <span class="ibr-impersonation-bar__text">
+                    Estás viendo el sistema como <strong>@context.User.GetImpersonatedName()</strong>.
+                </span>
+                <button type="button"
+                        class="ibr-impersonation-bar__action"
+                        disabled="@_busy"
+                        @onclick="StopAsync">
+                    <RadzenIcon Icon="logout" aria-hidden="true" />
+                    Volver a mi cuenta
+                </button>
+            </div>
+        }
+    </Authorized>
+</AuthorizeView>
+
+@code {
+    private bool _busy;
+
+    private async Task StopAsync()
+    {
+        if (_busy)
+        {
+            return;
+        }
+
+        _busy = true;
+
+        try
+        {
+            await JS.InvokeVoidAsync("ibrAuth.stopImpersonation");
+            Navigation.NavigateTo("/dashboard", forceLoad: true);
+        }
+        catch (JSDisconnectedException)
+        {
+            _busy = false;
+        }
+        catch (InvalidOperationException)
+        {
+            _busy = false;
+        }
+        catch (JSException)
+        {
+            _busy = false;
+        }
+    }
+}

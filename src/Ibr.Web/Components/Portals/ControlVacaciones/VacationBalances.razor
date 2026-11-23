@@ -1,0 +1,1289 @@
+@page "/control-vacaciones/planificacion"
+@layout PortalLayout
+@attribute [Authorize]
+@using System.Globalization
+@using System.Text
+@using Ibr.Application.Time
+@using Ibr.Application.Vacations
+@inject IVacationTeamService TeamService
+@inject TimeProvider Clock
+@inject IJSRuntime JS
+@inject NotificationService NotificationService
+@inject DialogService DialogService
+
+<PageTitle>Planificación de vacaciones</PageTitle>
+
+<nav class="ibr-breadcrumb" aria-label="Ruta">
+    <a href="/dashboard">Portales</a><RadzenIcon Icon="chevron_right" /><span>Control de vacaciones</span><RadzenIcon Icon="chevron_right" /><span>Planificación de vacaciones</span>
+</nav>
+
+<PageHeader Eyebrow="Control de vacaciones" Title="Planificación de Vacaciones" Subtitle="Días pendientes y próximos a vencer según el cálculo FIFO.">
+    <Actions>
+        <RadzenButton Text="Exportar a Excel" Icon="download" ButtonStyle="ButtonStyle.Base" Variant="Variant.Outlined" Click="@ExportCsvAsync" Disabled="@(loading || Visible.Count == 0)" />
+    </Actions>
+</PageHeader>
+
+@if (error is not null)
+{
+    <RadzenAlert AlertStyle="AlertStyle.Warning" AllowClose="false" Style="margin-bottom:1rem">
+        <span>@error</span>
+        <RadzenButton Text="Reintentar" Icon="refresh" ButtonStyle="ButtonStyle.Base"
+                      Variant="Variant.Text" Click="LoadAsync" Disabled="@loading" />
+    </RadzenAlert>
+}
+
+<RadzenTabs @bind-SelectedIndex="@activeTab">
+    <Tabs>
+        <RadzenTabsItem Text="Estado Actual">
+            <div class="ibr-card">
+                <div class="ibr-filterbar">
+                    <div class="ibr-field">
+                        <label class="ibr-field__label">Buscar colaborador</label>
+                        <RadzenTextBox @bind-Value="searchTerm" Immediate="true" Placeholder="Nombre o correo…" />
+                    </div>
+                    <div class="ibr-field" style="max-width:220px">
+                        <label class="ibr-field__label">Prioridad</label>
+                        <RadzenDropDown @bind-Value="priorityFilter" Data="@PriorityOptions" TextProperty="Label" ValueProperty="Value" style="width:100%" />
+                    </div>
+                    <div class="ibr-field" style="max-width:220px">
+                        <label class="ibr-field__label">Ordenar por saldo</label>
+                        <RadzenDropDown @bind-Value="balanceSort" Data="@BalanceSortOptions" TextProperty="Label" ValueProperty="Value" style="width:100%" />
+                    </div>
+                </div>
+            </div>
+
+            @if (loading)
+            {
+                <div class="ibr-skeleton" style="min-height:340px"></div>
+            }
+            else
+            {
+                <div class="ibr-card ibr-card--flush">
+                    <div class="ibr-card__toolbar">
+                        <span class="ibr-card__toolbar-meta">@Visible.Count de @balances.Count colaboradores</span>
+                    </div>
+                    <RadzenDataGrid TItem="VacationBalanceDto" Data="@Visible" AllowPaging="true" AllowSorting="true" PageSize="12"
+                                    PagerHorizontalAlign="HorizontalAlign.Right" ShowPagingSummary="true" PagingSummaryFormat="Página {0} de {1}"
+                                    RowRender="HighlightRisk">
+                        <EmptyTemplate>
+                            <div class="ibr-empty">
+                                <RadzenIcon Icon="search_off" />
+                                <strong>Sin resultados</strong>
+                                <span>Ningún colaborador coincide con la búsqueda o el filtro de prioridad.</span>
+                            </div>
+                        </EmptyTemplate>
+                        <Columns>
+                            <RadzenDataGridColumn TItem="VacationBalanceDto" Title="Colaborador" Property="FullName" MinWidth="260px">
+                                <Template Context="row">
+                                    <div class="ibr-cell-primary">
+                                        <Avatar Name="@row.FullName" />
+                                        <div>
+                                            <div class="ibr-balance-name">
+                                                @row.FullName
+                                                @if (row.HasActiveRequests)
+                                                {
+                                                    <span class="ibr-active-check" title="Tiene solicitudes en curso">
+                                                        <RadzenIcon Icon="check_circle" />
+                                                    </span>
+                                                }
+                                            </div>
+                                            <div class="ibr-balance-email">@row.Email</div>
+                                        </div>
+                                    </div>
+                                </Template>
+                            </RadzenDataGridColumn>
+                            <RadzenDataGridColumn TItem="VacationBalanceDto" Title="Pendientes" Property="DaysPending" Width="110px" TextAlign="TextAlign.Right" Sortable="true">
+                                <Template Context="row">
+                                    <strong title="@($"Saldo del ledger: {(row.DiasPrioritarios > 0 ? $"{VacationUi.Days(row.DiasPrioritarios)} prioritarios + " : "")}{VacationUi.Days(row.DiasNormales + row.DiasTruncas)} normal/trunca. La bolsa prioritaria se consume primero.")">@VacationUi.Days(row.DaysPending)</strong>
+                                </Template>
+                            </RadzenDataGridColumn>
+                            <RadzenDataGridColumn TItem="VacationBalanceDto" Title="Prioritarios" Property="DiasPrioritarios" Width="120px" TextAlign="TextAlign.Right" Sortable="true">
+                                <Template Context="row">
+                                    @if (row.DiasPrioritarios > 0)
+                                    {
+                                        <span class="ibr-badge ibr-badge--warning" title="Debe consumir estos días antes de la bolsa normal">
+                                            @VacationUi.Days(row.DiasPrioritarios)
+                                        </span>
+                                    }
+                                    else
+                                    {
+                                        <span class="ibr-text-muted">0</span>
+                                    }
+                                </Template>
+                            </RadzenDataGridColumn>
+                            <RadzenDataGridColumn TItem="VacationBalanceDto" Title="Próx. a vencer" Property="UpcomingExpirationDays" Width="130px" TextAlign="TextAlign.Right" Sortable="true">
+                                <Template Context="row">
+                                    @if (row.UpcomingExpirationDays > 0)
+                                    {
+                                        <span class="ibr-balance-upcoming" title="@UpcomingExpirationHint(row)">@VacationUi.Days(row.UpcomingExpirationDays)</span>
+                                    }
+                                    else
+                                    {
+                                        <span class="ibr-text-muted">0</span>
+                                    }
+                                </Template>
+                            </RadzenDataGridColumn>
+                            <RadzenDataGridColumn TItem="VacationBalanceDto" Title="Vencimiento" Property="NextExpiration" Width="120px">
+                                <Template Context="row">@VacationUi.Date(row.NextExpiration)</Template>
+                            </RadzenDataGridColumn>
+                            <RadzenDataGridColumn TItem="VacationBalanceDto" Title="Prioridad" Property="Priority" SortProperty="PriorityRank" Width="160px">
+                                <Template Context="row">
+                                    <span class="ibr-badge ibr-risk-pill ibr-badge--@VacationUi.Priority(row.Priority).BadgeClass">@VacationUi.Priority(row.Priority).Label</span>
+                                </Template>
+                            </RadzenDataGridColumn>
+                            <RadzenDataGridColumn TItem="VacationBalanceDto" Width="150px" TextAlign="TextAlign.Center" Sortable="false" Filterable="false">
+                                <Template Context="row">
+                                    <div class="ibr-row-actions">
+                                        <button type="button" class="ibr-detail-btn" title="Ver detalle de @row.FullName" aria-label="Ver detalle de @row.FullName"
+                                                @onclick="() => OpenDetailAsync(row)">
+                                            @UserScanIcon
+                                        </button>
+                                        <button type="button" class="ibr-detail-btn" title="Ver en la matriz a @row.FullName" aria-label="Ver en la matriz a @row.FullName"
+                                                @onclick="() => GoToMatriz(row)">
+                                            <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path stroke="none" d="M0 0h24v24H0z" fill="none"/><path d="M10.5 21h-4.5a2 2 0 0 1 -2 -2v-12a2 2 0 0 1 2 -2h12a2 2 0 0 1 2 2v3"/><path d="M16 3v4"/><path d="M8 3v4"/><path d="M4 11h10"/><path d="M14 18a4 4 0 1 0 8 0a4 4 0 1 0 -8 0"/><path d="M18 16.5v1.5l.5 .5"/></svg>
+                                        </button>
+                                    </div>
+                                </Template>
+                            </RadzenDataGridColumn>
+                        </Columns>
+                    </RadzenDataGrid>
+                </div>
+            }
+        </RadzenTabsItem>
+        <RadzenTabsItem Text="Matriz de Planificación">
+            <RadzenTabs @bind-SelectedIndex="@matrixTab">
+                <Tabs>
+                    <RadzenTabsItem Text="Matriz de Riesgo">
+            @if (loading)
+            {
+                <div class="ibr-skeleton" style="min-height:340px"></div>
+            }
+            else if (matriz is null || matriz.Rows.Count == 0)
+            {
+                <div class="ibr-card">
+                    <div class="ibr-empty">
+                        <RadzenIcon Icon="grid_4x4" />
+                        <strong>Sin colaboradores</strong>
+                        <span>Tu equipo está vacío o no tienes empleados asociados.</span>
+                    </div>
+                </div>
+            }
+            else
+            {
+                <div class="ibr-card ibr-card--flush">
+                    <div class="ibr-card__toolbar ibr-matrix__toolbar">
+                        <div class="ibr-matrix__filters">
+                            <div class="ibr-field" style="min-width:260px">
+                                <label class="ibr-field__label">Buscar por colaborador:</label>
+                                <RadzenTextBox @bind-Value="matrixSearch" Immediate="true" Placeholder="Nombre o correo…" aria-label="Buscar colaborador en la matriz" style="width:100%" />
+                            </div>
+                            <div class="ibr-field" style="max-width:230px">
+                                <label class="ibr-field__label">Prioridad</label>
+                                <RadzenDropDown @bind-Value="matrixPriority" Data="@PriorityOptions" TextProperty="Label" ValueProperty="Value" aria-label="Filtrar matriz por prioridad" style="width:100%" />
+                            </div>
+                            <div class="ibr-field" style="max-width:230px">
+                                <label class="ibr-field__label">Ordenar por saldo</label>
+                                <RadzenDropDown @bind-Value="matrixSort" Data="@BalanceSortOptions" TextProperty="Label" ValueProperty="Value" style="width:100%" />
+                            </div>
+                            <div class="ibr-field">
+                                <label class="ibr-field__label">Alertas</label>
+                                <div class="ibr-matrix__toggle ibr-field__switch">
+                                    <RadzenSwitch @bind-Value="onlyAlerts" Name="matrixOnlyAlerts" />
+                                    <RadzenLabel Text="Solo con riesgo sin cubrir" Component="matrixOnlyAlerts" />
+                                </div>
+                            </div>
+                        </div>
+                        <span class="ibr-card__toolbar-meta">@MatrixRows.Count de @RiesgoRows.Count colaboradores con más de un periodo · @(matriz.Months[0].Label) a @(matriz.Months[^1].Label)</span>
+                    </div>
+                    <div class="ibr-matrix__legend" aria-label="Leyenda">
+                        <span class="ibr-matrix__legend-item"><span class="ibr-swatch ibr-swatch--plan"></span>Plan (pendiente en Buk)</span>
+                        <span class="ibr-matrix__legend-item"><span class="ibr-swatch ibr-swatch--ejecutado"></span>Ejecutado (solicitado/preaprobado)</span>
+                        <span class="ibr-matrix__legend-item"><span class="ibr-swatch ibr-swatch--consolidado"></span>Confirmado en Buk</span>
+                        <span class="ibr-matrix__legend-item"><span class="ibr-swatch ibr-swatch--gozado"></span>Gozado</span>
+                        <span class="ibr-matrix__legend-hint"><RadzenIcon Icon="info" />La conciliación con Buk es automática · «Planificar» en cada celda crea un plan</span>
+                    </div>
+                    <div class="ibr-matrix-scroll">
+                        <table class="ibr-matrix">
+                            <thead>
+                                <tr>
+                                    <th class="ibr-matrix__fix ibr-matrix__fix--name">Colaborador</th>
+                                    <th class="ibr-matrix__fix ibr-matrix__fix--saldo" title="Saldo planificable: solo días legales, sin los vencidos. Haz clic en el número para ver el desglose.">Saldo</th>
+                                    <th class="ibr-matrix__fix ibr-matrix__fix--vence">Próx. vencimiento</th>
+                                    @foreach (var month in Months)
+                                    {
+                                        var risk = MonthRisk(month);
+                                        <th class="ibr-matrix__month @(IsCurrent(month) ? "is-current" : null)">
+                                            <div class="ibr-matrix__month-head">
+                                                <span class="ibr-matrix__month-label">@month.Label</span>
+                                                @if (IsCurrent(month))
+                                                {
+                                                    <span class="ibr-matrix__current">Mes actual</span>
+                                                }
+                                            </div>
+                                            @if (risk.Expiring > 0)
+                                            {
+                                                var state = RiskState(risk);
+                                                <button type="button" class="ibr-matrix__risk ibr-matrix__risk--@state.Tone"
+                                                        title="@state.Hint" aria-haspopup="dialog"
+                                                        @onclick="() => OpenRiskDetailAsync(month, risk)">
+                                                    <RadzenIcon Icon="@state.Icon" />@state.Label
+                                                </button>
+                                            }
+                                        </th>
+                                    }
+                                </tr>
+                            </thead>
+                            <tbody>
+                                @if (MatrixRows.Count == 0)
+                                {
+                                    <tr>
+                                        <td class="ibr-matrix__empty" colspan="@(Months.Count + 3)">
+                                            <div class="ibr-empty">
+                                                <RadzenIcon Icon="search_off" />
+                                                <strong>Sin resultados</strong>
+                                                <span>@(RiesgoRows.Count == 0 && AdelantosRows.Count > 0
+                                                    ? "Todos los colaboradores del equipo están en su primer periodo: revísalos en la pestaña «Matriz de Adelantos»."
+                                                    : "Ningún colaborador coincide con la búsqueda o el filtro.")</span>
+                                            </div>
+                                        </td>
+                                    </tr>
+                                }
+                                @foreach (var row in MatrixRows)
+                                {
+                                    <tr class="@RowClass(row)">
+                                        <td class="ibr-matrix__fix ibr-matrix__fix--name">
+                                            <div class="ibr-matrix__who">
+                                                <Avatar Name="@row.FullName" />
+                                                <div class="ibr-matrix__who-text">
+                                                    <div class="ibr-matrix__name-line">
+                                                        <span class="ibr-matrix__name" title="@row.FullName">@row.FullName</span>
+                                                        @if (row.IsBoss)
+                                                        {
+                                                            <em class="ibr-matrix__boss">Tú</em>
+                                                        }
+                                                        @if (row.HasActiveRequests)
+                                                        {
+                                                            <span class="ibr-active-check" title="Tiene solicitudes en curso"><RadzenIcon Icon="check_circle" /></span>
+                                                        }
+                                                        @if (row.Priority != "normal")
+                                                        {
+                                                            var prio = VacationUi.Priority(row.Priority);
+                                                            <span class="ibr-badge ibr-risk-pill ibr-badge--@prio.BadgeClass" title="@($"Prioridad: {prio.Label}")">@prio.Label</span>
+                                                        }
+                                                    </div>
+                                                    <span class="ibr-matrix__email" title="@row.Email">@row.Email</span>
+                                                </div>
+                                            </div>
+                                        </td>
+                                        <td class="ibr-matrix__fix ibr-matrix__fix--saldo">
+                                            <button type="button" class="ibr-matrix__saldo-btn"
+                                                    title="@($"Ver detalle del saldo" + (row.DaysVencido > 0 ? $" · Días vencidos no planificables: {VacationUi.Days(row.DaysVencido)}" : ""))"
+                                                    aria-haspopup="dialog" aria-expanded="@(balancePopover?.EmployeeId == row.EmployeeId)"
+                                                    @onclick="args => OpenBalancePopoverAsync(row, args)">
+                                                <span class="ibr-matrix__saldo">@VacationUi.Days(row.DaysPending)</span>
+                                                <span class="ibr-matrix__unit">días</span>
+                                                @if (HasSlaGap(row))
+                                                {
+                                                    <span class="ibr-matrix__sla" aria-hidden="true">@AlertTriangleSmall</span>
+                                                }
+                                            </button>
+                                        </td>
+                                        <td class="ibr-matrix__fix ibr-matrix__fix--vence">
+                                            <span class="ibr-matrix__date">@VacationUi.Date(row.NextExpiration)</span>
+                                            @if (row.NextExpiration is not null)
+                                            {
+                                                var (text, tone) = ExpiresIn(row.NextExpiration.Value);
+                                                <span class="ibr-matrix__relative ibr-matrix__relative--@tone">@text</span>
+                                            }
+                                        </td>
+                                        @foreach (var month in Months)
+                                        {
+                                            var blocks = BlocksFor(row, month);
+                                            var risk = RiskFor(row, month);
+                                            <td class="ibr-matrix__month @(IsCurrent(month) ? "is-current" : null)">
+                                                @foreach (var block in blocks)
+                                                {
+                                                    <MatrixBlock @key="@($"{block.Kind}-{block.PlanId}-{block.VacationId}-{block.SegmentIndex}")" Block="@block"
+                                                                 OnDeletePlan="@(item => DeletePlanAsync(row, item))" />
+                                                }
+                                                 @if (risk is { ExpiringDays: > 0 })
+                                                {
+                                                    // Rojo: solo críticos (< 3 meses). Amarillo: la ventana alta (4-6 meses).
+                                                    var criticalExpiring = risk.ExpiringCriticalDays;
+                                                    var criticalRemaining = risk.RemainingCriticalDays;
+                                                    var criticalCovered = risk.CoveredCriticalDays;
+                                                    var criticalBuk = risk.BukCriticalDays;
+                                                    if (criticalExpiring > 0)
+                                                    {
+                                                        if (criticalBuk >= criticalExpiring)
+                                                        {
+                                                            <div class="ibr-matrix__covered" title="Todos los días críticos (&lt; 3 meses) que vencen este mes tienen solicitud en Buk">
+                                                                <RadzenIcon Icon="check_circle" />Riesgo cubierto
+                                                            </div>
+                                                        }
+                                                        else if (criticalCovered >= criticalExpiring)
+                                                        {
+                                                            <div class="ibr-matrix__note ibr-matrix__note--warn"
+                                                                 title="Está planificado, pero aún no se subió a Buk">
+                                                                <RadzenIcon Icon="warning" />Planificado · falta Buk
+                                                            </div>
+                                                        }
+                                                        else if (criticalCovered > 0)
+                                                        {
+                                                            <div class="ibr-matrix__note ibr-matrix__note--warn"
+                                                                 title="@($"Vencen {VacationUi.Days(criticalExpiring)} días críticos. Faltan {VacationUi.Days(criticalRemaining)} por planificar.")">
+                                                                <RadzenIcon Icon="warning" />Vencen @VacationUi.Days(criticalExpiring) d. Faltan @VacationUi.Days(criticalRemaining)
+                                                            </div>
+                                                        }
+                                                        else
+                                                        {
+                                                            <div class="ibr-block ibr-block--vencen" title="Días críticos (&lt; 3 meses) que vencen este mes sin plan ni solicitud">
+                                                                <span class="ibr-block__kind"><RadzenIcon Icon="warning" />Vencen @VacationUi.Days(criticalExpiring) d</span>
+                                                                <span class="ibr-block__dates">Sin planificación</span>
+                                                            </div>
+                                                        }
+                                                    }
+                                                    @if (risk.DaysAlerta > 0)
+                                                    {
+                                                        <div class="ibr-matrix__note ibr-matrix__note--alto"
+                                                             title="@($"Prioridad «Alto»: días que vencen en 4-6 meses. {(risk.RemainingAlertaDays > 0 ? $"Faltan {VacationUi.Days(risk.RemainingAlertaDays)} por planificar antes de que sean críticos." : "Ya están cubiertos con planes o solicitudes.")}")">
+                                                            <RadzenIcon Icon="event_upcoming" />Vencen (4-6 m) @VacationUi.Days(risk.DaysAlerta) d
+                                                            @if (risk.RemainingAlertaDays > 0)
+                                                            {
+                                                                <span> · faltan @VacationUi.Days(risk.RemainingAlertaDays)</span>
+                                                            }
+                                                        </div>
+                                                    }
+                                                }
+                                                @if (row.DaysRemaining > 0)
+                                                {
+                                                    <button type="button" class="ibr-matrix__add" @onclick="() => OpenPlanAsync(row, month)"
+                                                            title="@($"Planificar vacaciones de {row.FullName} en {month.Label}")">
+                                                        <RadzenIcon Icon="add" />Planificar
+                                                    </button>
+                                                }
+                                            </td>
+                                        }
+                                    </tr>
+                                }
+                            </tbody>
+                            @if (MatrixRows.Count > 0)
+                            {
+                                <tfoot>
+                                    <tr>
+                                        <td class="ibr-matrix__fix ibr-matrix__fix--foot" colspan="3">Resumen del mes</td>
+                                    @foreach (var month in Months)
+                                    {
+                                        var monthBlocks = MatrixRows.SelectMany(row => BlocksFor(row, month)).ToList();
+                                        <td class="ibr-matrix__month @(IsCurrent(month) ? "is-current" : null)">
+                                            <div class="ibr-matrix__sum"><span class="ibr-swatch ibr-swatch--plan"></span>Planificados: <strong>@VacationUi.Days(DaysOfKind(monthBlocks, "plan"))</strong> d</div>
+                                            <div class="ibr-matrix__sum"><span class="ibr-swatch ibr-swatch--ejecutado"></span>Ejecutados: <strong>@VacationUi.Days(DaysOfKind(monthBlocks, "ejecutado"))</strong> d</div>
+                                            <div class="ibr-matrix__sum"><span class="ibr-swatch ibr-swatch--consolidado"></span>Confirmados: <strong>@VacationUi.Days(DaysOfKind(monthBlocks, "consolidado"))</strong> d</div>
+                                            <div class="ibr-matrix__sum"><span class="ibr-swatch ibr-swatch--gozado"></span>Gozados: <strong>@VacationUi.Days(DaysOfKind(monthBlocks, "gozado"))</strong> d</div>
+                                        </td>
+                                    }
+                                    </tr>
+                                </tfoot>
+                            }
+                        </table>
+                    </div>
+                </div>
+            }
+                    </RadzenTabsItem>
+                    <RadzenTabsItem Text="Matriz de Devengo">
+                        @if (loading)
+                        {
+                            <div class="ibr-skeleton" style="min-height:340px"></div>
+                        }
+                        else if (matriz is null || DevengoRows.Count == 0)
+                        {
+                            <div class="ibr-card">
+                                <div class="ibr-empty">
+                                    <RadzenIcon Icon="grid_4x4" />
+                                    <strong>Sin colaboradores</strong>
+                                    <span>Tu equipo está vacío o no tienes empleados asociados.</span>
+                                </div>
+                            </div>
+                        }
+                        else
+                        {
+                            <div class="ibr-card ibr-card--flush">
+                                <div class="ibr-card__toolbar ibr-matrix__toolbar">
+                                    <div class="ibr-matrix__filters">
+                                        <div class="ibr-field" style="min-width:260px">
+                                            <label class="ibr-field__label">Buscar por colaborador:</label>
+                                            <RadzenTextBox @bind-Value="devengoSearch" Immediate="true" Placeholder="Nombre o correo…" aria-label="Buscar colaborador en la matriz de devengo" style="width:100%" />
+                                        </div>
+                                        <div class="ibr-field">
+                                            <label class="ibr-field__label">Excedente</label>
+                                            <div class="ibr-matrix__toggle ibr-field__switch">
+                                                <RadzenSwitch @bind-Value="onlyAccrualNeed" Name="devengoOnlyNeed" />
+                                                <RadzenLabel Text="Solo con excedente sobre el tope" Component="devengoOnlyNeed" />
+                                            </div>
+                                        </div>
+                                    </div>
+                                    <span class="ibr-card__toolbar-meta">@DevengoRowsFiltered.Count de @DevengoRows.Count colaboradores · @(Months[0].Label) a @(Months[^1].Label)</span>
+                                </div>
+                                <div class="ibr-matrix__legend" aria-label="Leyenda de devengo">
+                                    <span class="ibr-matrix__legend-item"><span class="ibr-swatch ibr-swatch--earned"></span>Días ganados (devengo diario/mensual)</span>
+                                    <span class="ibr-matrix__legend-item"><span class="ibr-swatch ibr-swatch--taken"></span>Días tomados (planes y solicitudes)</span>
+                                    <span class="ibr-matrix__legend-item"><span class="ibr-swatch ibr-swatch--balance"></span>Saldo proyectado</span>
+                                    <span class="ibr-matrix__legend-item"><span class="ibr-swatch ibr-swatch--earned"></span>Prioritarias primero</span>
+                                    <span class="ibr-matrix__legend-hint"><RadzenIcon Icon="info" />El consumo resta primero la bolsa prioritaria; el excedente se mide sobre la normal, nunca sobre el histórico ya descontado</span>
+                                </div>
+                                <div class="ibr-matrix-scroll">
+                                    <table class="ibr-matrix ibr-matrix--devengo">
+                                        <thead>
+                                            <tr>
+                                                <th class="ibr-matrix__fix ibr-matrix__fix--name">Colaborador</th>
+                                                <th class="ibr-matrix__fix ibr-matrix__fix--saldo" title="Saldo del ledger maestro (normal + trunca). La bolsa prioritaria histórica no suma aquí.">Saldo actual</th>
+                                                @foreach (var month in Months)
+                                                {
+                                                    <th class="ibr-matrix__month @(IsCurrent(month) ? "is-current" : null)">
+                                                        <div class="ibr-matrix__month-head">
+                                                            <span class="ibr-matrix__month-label">@month.Label</span>
+                                                            @if (IsCurrent(month))
+                                                            {
+                                                                <span class="ibr-matrix__current">Mes actual</span>
+                                                            }
+                                                        </div>
+                                                    </th>
+                                                }
+                                            </tr>
+                                        </thead>
+                                        <tbody>
+                                            @if (DevengoRowsFiltered.Count == 0)
+                                            {
+                                                <tr>
+                                                    <td class="ibr-matrix__empty" colspan="@(Months.Count + 2)">
+                                                        <div class="ibr-empty">
+                                                            <RadzenIcon Icon="search_off" />
+                                                            <strong>Sin resultados</strong>
+                                                            <span>Ningún colaborador coincide con la búsqueda o el filtro.</span>
+                                                        </div>
+                                                    </td>
+                                                </tr>
+                                            }
+                                            @foreach (var row in DevengoRowsFiltered)
+                                            {
+                                                <tr class="@(row.IsBoss ? "ibr-matrix__row--boss" : null)">
+                                                    <td class="ibr-matrix__fix ibr-matrix__fix--name">
+                                                        <div class="ibr-matrix__who">
+                                                            <Avatar Name="@row.FullName" />
+                                                            <div class="ibr-matrix__who-text">
+                                                                <div class="ibr-matrix__name-line">
+                                                                    <span class="ibr-matrix__name" title="@row.FullName">@row.FullName</span>
+                                                                    @if (row.IsBoss)
+                                                                    {
+                                                                        <em class="ibr-matrix__boss">Tú</em>
+                                                                    }
+                                                                    @if (row.IsProportional)
+                                                                    {
+                                                                        <span class="ibr-badge ibr-badge--info ibr-accrual__badge" title="@row.SeniorityLabel">Proporcional</span>
+                                                                    }
+                                                                </div>
+                                                                <span class="ibr-matrix__email" title="@row.Email">@row.Email</span>
+                                                                <span class="ibr-accrual__seniority" title="@row.SeniorityLabel">
+                                                                    Devengo futuro @VacationUi.Days(row.MonthlyAccrualDays) d/mes · Tope @VacationUi.Days(row.TargetBalance) d
+                                                                </span>
+                                                                @if (row.DiasPrioritarios > 0)
+                                                                {
+                                                                    <span class="ibr-accrual__seniority" style="color:var(--ibr-warning)">
+                                                                        Prioritarios: @VacationUi.Days(row.DiasPrioritarios) d (se consumen primero)
+                                                                    </span>
+                                                                }
+                                                            </div>
+                                                        </div>
+                                                    </td>
+                                                    <td class="ibr-matrix__fix ibr-matrix__fix--saldo">
+                                                        <span class="ibr-matrix__saldo">@VacationUi.Days(row.CurrentBalance)</span>
+                                                        <span class="ibr-matrix__unit">días</span>
+                                                    </td>
+                                                    @foreach (var month in Months)
+                                                    {
+                                                        var cell = AccrualFor(row, month)!;
+                                                        <td class="ibr-matrix__month @(IsCurrent(month) ? "is-current" : null)">
+                                                            <div class="ibr-accrual">
+                                                                <div class="ibr-accrual__line ibr-accrual__line--earned" title="Mes actual: devengo diario a la fecha (1/12 de día por día trabajado). Meses futuros: devengo mensual completo.">
+                                                                    <span>@(cell.IsCurrentMonth ? "Ganados a hoy" : "Ganados")</span>
+                                                                    <strong>+@VacationUi.Days(cell.EarnedDays)</strong>
+                                                                </div>
+                                                                <div class="ibr-accrual__line ibr-accrual__line--taken" title="Días de planes y solicitudes en el mes. Los ya aprobados en Buk vienen descontados en el saldo actual.">
+                                                                    <span>Tomados</span>
+                                                                    <strong>−@VacationUi.Days(cell.TakenDays)</strong>
+                                                                </div>
+                                                                @if (cell.TakenDays > cell.PendingTakenDays)
+                                                                {
+                                                                    <span class="ibr-accrual__note" title="Días ya aprobados en Buk: ya están descontados del saldo actual, por eso no vuelven a restar en la proyección.">
+                                                                        @VacationUi.Days(cell.TakenDays - cell.PendingTakenDays) d ya en Buk
+                                                                    </span>
+                                                                }
+                                                                @if (cell.PriorityConsumedDays > 0)
+                                                                {
+                                                                    <span class="ibr-accrual__note" title="Estos días se restaron primero de la bolsa prioritaria; no afectan el excedente de la bolsa normal.">
+                                                                        @VacationUi.Days(cell.PriorityConsumedDays) d de prioritarios
+                                                                    </span>
+                                                                }
+                                                                <div class="ibr-accrual__line ibr-accrual__line--balance" title="Mes actual: saldo oficial de Buk, que ya incluye el devengo diario y los días tomados a la fecha. Meses futuros: saldo anterior + ganados − días pendientes de descontar.">
+                                                                    <span>Saldo</span>
+                                                                    <strong>@VacationUi.Days(cell.ProjectedBalance)</strong>
+                                                                </div>
+                                                                @if (cell.NeedsAccrual)
+                                                                {
+                                                                    <span class="ibr-accrual__need" title="Exceso acumulado sobre el tope de @VacationUi.Days(row.TargetBalance) días. No significa tomarlo todo este mes.">
+                                                                        <RadzenIcon Icon="notification_important" />Excedente: @VacationUi.Days(cell.AccrualNeedDays) d
+                                                                    </span>
+                                                                }
+                                                                else
+                                                                {
+                                                                    <span class="ibr-accrual__ok" title="Su saldo total no supera el tope de 30 días. (Para ver fechas de vencimiento, revisar Matriz de Riesgo).">
+                                                                        <RadzenIcon Icon="check" />Saldo Saludable
+                                                                    </span>
+                                                                }
+                                                            </div>
+                                                        </td>
+                                                    }
+                                                </tr>
+                                            }
+                                        </tbody>
+                                        @if (DevengoRowsFiltered.Count > 0)
+                                        {
+                                            <tfoot>
+                                                <tr>
+                                                    <td class="ibr-matrix__fix ibr-matrix__fix--foot" colspan="2">Resumen del mes</td>
+                                                    @foreach (var month in Months)
+                                                    {
+                                                        var totals = AccrualTotals(month);
+                                                        <td class="ibr-matrix__month @(IsCurrent(month) ? "is-current" : null)">
+                                                            <div class="ibr-matrix__sum ibr-matrix__sum--head">Ganados: <strong>+@VacationUi.Days(totals.Earned)</strong> d</div>
+                                                            <div class="ibr-matrix__sum">Tomados: <strong>−@VacationUi.Days(totals.Taken)</strong> d</div>
+                                                            <div class="ibr-matrix__sum">Saldo: <strong>@VacationUi.Days(totals.Projected)</strong> d</div>
+                                                            @if (totals.Need > 0)
+                                                            {
+                                                                <div class="ibr-matrix__sum ibr-matrix__sum--need">Excedente: <strong>@VacationUi.Days(totals.Need)</strong> d</div>
+                                                            }
+                                                        </td>
+                                                    }
+                                                </tr>
+                                            </tfoot>
+                                        }
+                                    </table>
+                                </div>
+                            </div>
+                        }
+                    </RadzenTabsItem>
+                    <RadzenTabsItem Text="Matriz de Adelantos">
+                        @if (loading)
+                        {
+                            <div class="ibr-skeleton" style="min-height:340px"></div>
+                        }
+                        else if (AdelantosRowsFiltered.Count == 0)
+                        {
+                            <div class="ibr-card">
+                                <div class="ibr-empty">
+                                    <RadzenIcon Icon="@(AdelantosRows.Count == 0 ? "verified" : "search_off")" />
+                                    <strong>@(AdelantosRows.Count == 0 ? "Sin colaboradores en primer periodo" : "Sin resultados")</strong>
+                                    <span>@(AdelantosRows.Count == 0
+                                        ? "Todos los colaboradores de tu equipo ya cumplieron su primer año: sus días se gestionan en las matrices de Riesgo y Devengo."
+                                        : "Ningún colaborador en su primer periodo coincide con la búsqueda.")</span>
+                                </div>
+                            </div>
+                        }
+                        else
+                        {
+                            <div class="ibr-card ibr-card--flush">
+                                <div class="ibr-card__toolbar ibr-matrix__toolbar">
+                                    <div class="ibr-matrix__filters">
+                                        <div class="ibr-field" style="min-width:260px">
+                                            <label class="ibr-field__label">Buscar por colaborador:</label>
+                                            <RadzenTextBox @bind-Value="adelantoSearch" Immediate="true" Placeholder="Nombre o correo…" aria-label="Buscar colaborador en la matriz de adelantos" style="width:100%" />
+                                        </div>
+                                    </div>
+                                    <span class="ibr-card__toolbar-meta">@AdelantosRowsFiltered.Count de @AdelantosRows.Count colaboradores en su primer periodo (Ganadas = 0)</span>
+                                </div>
+                                <div class="ibr-matrix__legend" aria-label="Leyenda de adelantos">
+                                    <span class="ibr-matrix__legend-item"><span class="ibr-swatch ibr-swatch--earned"></span>Truncos: proporcional acumulado a la fecha</span>
+                                    <span class="ibr-matrix__legend-item"><span class="ibr-swatch ibr-swatch--taken"></span>Adelantadas: días gozados sin periodo completo</span>
+                                    <span class="ibr-matrix__legend-item"><span class="ibr-swatch ibr-swatch--balance"></span>Disponible: saldo tras descontar gozados y planes</span>
+                                    <span class="ibr-matrix__legend-hint"><RadzenIcon Icon="info" />Estos colaboradores aún no cumplen el año: no entran en la Matriz de Riesgo ni en la de Devengo</span>
+                                </div>
+                                <div class="ibr-matrix-scroll">
+                                    <table class="ibr-matrix ibr-matrix--adelantos">
+                                        <thead>
+                                            <tr>
+                                                <th class="ibr-matrix__fix ibr-matrix__fix--name">Colaborador</th>
+                                                <th class="ibr-adelanto__num" title="Días de periodos completos ganados. En el primer periodo es 0: por eso el colaborador se gestiona aquí.">Ganadas</th>
+                                                <th class="ibr-adelanto__num" title="Devengo proporcional acumulado a la fecha: 1/12 de día por día trabajado desde el ingreso.">Truncos</th>
+                                                <th class="ibr-adelanto__num" title="Días ya gozados antes de cumplir el periodo: todo consumo del primer periodo es un adelanto.">Adelantadas</th>
+                                                <th class="ibr-adelanto__num" title="Planes y solicitudes pendientes de gozar en la ventana visible.">Proyectadas</th>
+                                                <th class="ibr-adelanto__num" title="Saldo disponible: Truncos − Adelantadas − Proyectadas. Negativo: debe días al siguiente periodo.">Disponible</th>
+                                                <th style="width:60px"></th>
+                                            </tr>
+                                        </thead>
+                                        <tbody>
+                                            @foreach (var row in AdelantosRowsFiltered)
+                                            {
+                                                <tr class="@(row.IsBoss ? "ibr-matrix__row--boss" : null)">
+                                                    <td class="ibr-matrix__fix ibr-matrix__fix--name">
+                                                        <div class="ibr-matrix__who">
+                                                            <Avatar Name="@row.FullName" />
+                                                            <div class="ibr-matrix__who-text">
+                                                                <div class="ibr-matrix__name-line">
+                                                                    <span class="ibr-matrix__name" title="@row.FullName">@row.FullName</span>
+                                                                    @if (row.IsBoss)
+                                                                    {
+                                                                        <em class="ibr-matrix__boss">Tú</em>
+                                                                    }
+                                                                    <span class="ibr-badge ibr-badge--info ibr-accrual__badge" title="@($"{row.SeniorityLabel} · Ganadas = 0: sin periodo completo ganado.")">Primer periodo</span>
+                                                                </div>
+                                                                <span class="ibr-matrix__email" title="@row.Email">@row.Email</span>
+                                                                <span class="ibr-accrual__seniority">Ingreso: @VacationUi.Date(row.HireDate) · @row.SeniorityLabel</span>
+                                                            </div>
+                                                        </div>
+                                                    </td>
+                                                    <td class="ibr-adelanto__num" title="Sin año cumplido: todavía no ganó un periodo completo.">
+                                                        <span class="ibr-adelanto__value ibr-adelanto__value--muted">@VacationUi.Days(row.Ganadas)</span>
+                                                        <span class="ibr-matrix__unit">d</span>
+                                                    </td>
+                                                    <td class="ibr-adelanto__num" title="Devengo proporcional acumulado a la fecha (1/12 de día por día trabajado desde el ingreso).">
+                                                        <span class="ibr-adelanto__value ibr-adelanto__value--truncos">+@VacationUi.Days(row.Truncos)</span>
+                                                        <span class="ibr-matrix__unit">d</span>
+                                                    </td>
+                                                    <td class="ibr-adelanto__num" title="@(row.TieneAdelantos ? "Días gozados por adelantado, antes de cumplir el periodo." : "No ha gozado días de adelanto.")">
+                                                        <span class="ibr-adelanto__value @(row.TieneAdelantos ? "ibr-adelanto__value--adelanto" : "ibr-adelanto__value--muted")">−@VacationUi.Days(row.Adelantadas)</span>
+                                                        <span class="ibr-matrix__unit">d</span>
+                                                    </td>
+                                                    <td class="ibr-adelanto__num" title="Días comprometidos en planes o solicitudes que aún no se gozan (ventana visible).">
+                                                        <span class="ibr-adelanto__value ibr-adelanto__value--muted">−@VacationUi.Days(row.Proyectadas)</span>
+                                                        <span class="ibr-matrix__unit">d</span>
+                                                    </td>
+                                                    <td class="ibr-adelanto__num" title="@($"Truncos {VacationUi.Days(row.Truncos)} − Adelantadas {VacationUi.Days(row.Adelantadas)} − Proyectadas {VacationUi.Days(row.Proyectadas)}.")">
+                                                        <span class="ibr-adelanto__value @DisponibleAdelantoClass(row)">@VacationUi.Days(row.Disponible)</span>
+                                                        <span class="ibr-matrix__unit">d</span>
+                                                        @if (row.SaldoNegativo)
+                                                        {
+                                                            <span class="ibr-accrual__need" title="Ya gozó más días de los proporcionalmente devengados: queda en deuda con el siguiente periodo.">
+                                                                <RadzenIcon Icon="notification_important" />Debe días
+                                                            </span>
+                                                        }
+                                                    </td>
+                                                    <td>
+                                                        <div class="ibr-row-actions">
+                                                            <button type="button" class="ibr-detail-btn" title="Ver detalle de @row.FullName" aria-label="Ver detalle de @row.FullName"
+                                                                    @onclick="() => OpenAdelantoDetailAsync(row)">
+                                                                @UserScanIcon
+                                                            </button>
+                                                        </div>
+                                                    </td>
+                                                </tr>
+                                            }
+                                        </tbody>
+                                        <tfoot>
+                                            <tr>
+                                                <td class="ibr-matrix__fix ibr-matrix__fix--foot" colspan="2">Resumen</td>
+                                                <td class="ibr-adelanto__num"><span class="ibr-adelanto__value ibr-adelanto__value--truncos">+@VacationUi.Days(AdelantosRowsFiltered.Sum(row => row.Truncos))</span> <span class="ibr-matrix__unit">d</span></td>
+                                                <td class="ibr-adelanto__num"><span class="ibr-adelanto__value ibr-adelanto__value--adelanto">−@VacationUi.Days(AdelantosRowsFiltered.Sum(row => row.Adelantadas))</span> <span class="ibr-matrix__unit">d</span></td>
+                                                <td class="ibr-adelanto__num"><span class="ibr-adelanto__value ibr-adelanto__value--muted">−@VacationUi.Days(AdelantosRowsFiltered.Sum(row => row.Proyectadas))</span> <span class="ibr-matrix__unit">d</span></td>
+                                                <td class="ibr-adelanto__num"><span class="ibr-adelanto__value ibr-adelanto__value--ok">@VacationUi.Days(AdelantosRowsFiltered.Sum(row => row.Disponible))</span> <span class="ibr-matrix__unit">d</span></td>
+                                                <td></td>
+                                            </tr>
+                                        </tfoot>
+                                    </table>
+                                </div>
+                            </div>
+                        }
+                    </RadzenTabsItem>
+                </Tabs>
+            </RadzenTabs>
+        </RadzenTabsItem>
+    </Tabs>
+</RadzenTabs>
+
+@* Popover de saldo: se ancla al clic sobre la celda y muestra el desglose sin ensuciar la matriz. *@
+@if (balancePopover is { } popover)
+{
+    // SLA: (Vencidos + Acumulados + Por Vencer < 3 meses) − Días planificados. Los "Altos" no cuentan.
+    var slaGap = popover.PendientesPorPlanificar;
+
+    <div class="ibr-popover__backdrop" @onclick="CloseBalancePopoverAsync"></div>
+    <div class="ibr-popover" @ref="popoverPanel" role="dialog" aria-label="@($"Detalle de saldo de {popover.FullName}")">
+        <div class="ibr-popover__head">
+            <div class="ibr-popover__titles">
+                <span class="ibr-popover__eyebrow">Detalle de saldo</span>
+                <span class="ibr-popover__who" title="@popover.FullName">@popover.FullName</span>
+            </div>
+            <button type="button" class="ibr-popover__close" title="Cerrar" aria-label="Cerrar" @onclick="CloseBalancePopoverAsync">
+                <RadzenIcon Icon="close" />
+            </button>
+        </div>
+
+        <dl class="ibr-popover__list">
+            <div class="ibr-popover__row">
+                <dt>Saldo total (Buk)</dt>
+                <dd title="Legales + vencidas + acumuladas: la suma exacta de las cinco filas del desglose."><strong>@VacationUi.Days(popover.SaldoTotalBuk)</strong> días</dd>
+            </div>
+            <div class="ibr-popover__row">
+                <dt>Días planificados</dt>
+                <dd title="Solo planes y solicitudes cuyo goce termina antes del vencimiento del riesgo que cubren; un plan posterior a la fecha crítica no cuenta.">@VacationUi.Days(popover.DaysPlanned) días</dd>
+            </div>
+            <div class="ibr-popover__row">
+                <dt>Pendientes por planificar</dt>
+                <dd class="@(popover.PendientesPorPlanificar > 0 ? "is-pending" : "is-ok")"
+                    title="Vencidos + Acumulados + Por vencer (&lt; 3 meses) menos los días ya planificados.">
+                    @VacationUi.Days(popover.PendientesPorPlanificar) días
+                </dd>
+            </div>
+            <div class="ibr-popover__row">
+                <dt>Días vencidos (Caja B)</dt>
+                <dd class="@(popover.DaysVencido > 0 ? "is-pending" : null)"
+                    title="Días caducados que Buk aún no descuenta: el FIFO los consume primero.">@VacationUi.Days(popover.DaysVencido) días</dd>
+            </div>
+            <div class="ibr-popover__row">
+                <dt>Días acumulados (Convenios)</dt>
+                <dd class="@(popover.DiasAcumulados > 0 ? "is-pending" : null)"
+                    title="Rescatados por convenio: última oportunidad antes de perderlos; se imputan al mes actual de la matriz.">@VacationUi.Days(popover.DiasAcumulados) días</dd>
+            </div>
+            <div class="ibr-popover__row">
+                <dt>Días por vencer (&lt; 3 meses)</dt>
+                <dd class="@(popover.DaysPorVencer > 0 ? "is-pending" : null)"
+                    title="Críticos: rompen el semáforo rojo de la matriz y entran en el SLA.">@VacationUi.Days(popover.DaysPorVencer) días</dd>
+            </div>
+            <div class="ibr-popover__row">
+                <dt>Días por vencer (4-6 meses)</dt>
+                <dd class="@(popover.DaysAlerta > 0 ? "is-alerta" : null)"
+                    title="Prioridad «Alto»: pintan en amarillo el mes en que vencen; aún no rompen el SLA.">@VacationUi.Days(popover.DaysAlerta) días</dd>
+            </div>
+            <div class="ibr-popover__row">
+                <dt>Días disponibles/truncas</dt>
+                <dd title="Saldo Caja A sin vencimiento dentro de los próximos 6 meses.">@VacationUi.Days(popover.DiasDisponibles) días</dd>
+            </div>
+            <div class="ibr-popover__row">
+                <dt>Fecha crítica</dt>
+                <dd>
+                    @if (popover.LimitExpiration is { } limite)
+                    {
+                        @VacationUi.Date(limite)
+                    }
+                    else if (popover.NextExpiration is { } proximo)
+                    {
+                        @VacationUi.Date(proximo)
+                    }
+                    else
+                    {
+                        <span class="ibr-popover__muted">Sin vencimiento</span>
+                    }
+                </dd>
+            </div>
+        </dl>
+
+        @if (slaGap > 0)
+        {
+            <div class="ibr-popover__warn">
+                <RadzenIcon Icon="warning" />
+                <span>Faltan @VacationUi.Days(slaGap) días por planificar antes de la fecha crítica.</span>
+            </div>
+        }
+
+        <div class="ibr-popover__footer">
+            <button type="button" class="ibr-popover__link" @onclick="() => OpenFifoFromPopoverAsync(popover)">
+                <RadzenIcon Icon="history" />Ver historial FIFO
+            </button>
+            <button type="button" class="ibr-popover__ok" @onclick="CloseBalancePopoverAsync">Cerrar</button>
+        </div>
+    </div>
+}
+
+@code {
+    private sealed record SelectOption(string Value, string Label);
+
+    private static readonly IReadOnlyList<SelectOption> PriorityOptions =
+    [
+        new("all", "Todos"),
+        new("critico", "Crítico"),
+        new("alto", "Alto"),
+        new("regularizacion", "Regularización"),
+        new("normal", "Normal")
+    ];
+
+    private static readonly IReadOnlyList<SelectOption> BalanceSortOptions =
+    [
+        new("default", "Predeterminado"),
+        new("pending-desc", "Saldo: mayor a menor"),
+        new("pending-asc", "Saldo: menor a mayor")
+    ];
+
+    [CascadingParameter] private Task<AuthenticationState> AuthState { get; set; } = null!;
+
+    private IReadOnlyList<VacationBalanceDto> balances = [];
+    private VacationMatrizDto? matriz;
+    private bool loading = true;
+    private string? error;
+    private string searchTerm = string.Empty;
+    private string priorityFilter = "all";
+    private string balanceSort = "default";
+    private string matrixSearch = string.Empty;
+    private string matrixPriority = "all";
+    private string matrixSort = "default";
+    private bool onlyAlerts;
+    private int bossEmployeeId;
+    private int activeTab;
+    private int matrixTab;
+    private string devengoSearch = string.Empty;
+    private bool onlyAccrualNeed;
+    private string adelantoSearch = string.Empty;
+
+    private static readonly MarkupString UserScanIcon = new(
+        """<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="icon icon-tabler icons-tabler-outline icon-tabler-user-scan"><path stroke="none" d="M0 0h24v24H0z" fill="none"/><path d="M10 9a2 2 0 1 0 4 0a2 2 0 0 0 -4 0"/><path d="M8 16a2 2 0 0 1 2 -2h4a2 2 0 0 1 2 2"/><path d="M3 7v-2a2 2 0 0 1 2 -2h2"/><path d="M3 17v2a2 2 0 0 0 2 2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M17 21h2a2 2 0 0 0 2 -2v-2"/></svg>""");
+
+    private void GoToMatriz(VacationBalanceDto row)
+    {
+        // El correo es único: el filtro de la matriz coincide con nombre o correo.
+        var enAdelantos = matriz?.AdelantosRows.Any(adelanto => adelanto.EmployeeId == row.EmployeeId) ?? false;
+        if (enAdelantos)
+        {
+            adelantoSearch = row.Email;
+        }
+        else
+        {
+            matrixSearch = row.Email;
+        }
+
+        matrixTab = enAdelantos ? 2 : 0;
+        activeTab = 1;
+    }
+
+    private Task OpenDetailAsync(VacationBalanceDto row) =>
+        DialogService.OpenAsync<CollaboratorDetailDialog>(
+            $"Detalle de {row.FullName}",
+            new Dictionary<string, object?>
+            {
+                [nameof(CollaboratorDetailDialog.EmployeeId)] = row.EmployeeId,
+                [nameof(CollaboratorDetailDialog.BossEmployeeId)] = bossEmployeeId,
+                [nameof(CollaboratorDetailDialog.OnChanged)] = EventCallback.Factory.Create(this, LoadAsync)
+            },
+            new DialogOptions { Width = "min(1080px, 96vw)", Resizable = true, Draggable = true, ShowClose = true, CssClass = "ibr-dialog" });
+
+    protected override async Task OnInitializedAsync() => await LoadAsync();
+
+    private async Task LoadAsync()
+    {
+        balancePopover = null;
+        popoverNeedsPlacement = false;
+        loading = true;
+        error = null;
+        using var timeout = UiTimeout.Create();
+        try
+        {
+            var user = (await AuthState).User;
+            bossEmployeeId = user.GetCurrentEmployeeId() ?? 0;
+            balances = await TeamService.GetBalancesAsync(bossEmployeeId, unrestricted: false, timeout.Token);
+            matriz = await TeamService.GetMatrizAsync(bossEmployeeId, unrestricted: false, timeout.Token);
+        }
+        catch (OperationCanceledException)
+        {
+            error = $"La consulta superó los {UiTimeout.Duration.TotalSeconds:0} segundos. La base de datos puede estar ocupada; vuelve a intentarlo.";
+        }
+        catch (Exception)
+        {
+            error = "No se pudo cargar la planificación. Vuelve a intentarlo en unos segundos.";
+        }
+        finally
+        {
+            loading = false;
+        }
+    }
+
+    private IReadOnlyList<VacationBalanceDto> Visible
+    {
+        get
+        {
+            var rows = balances
+                .Where(balance => priorityFilter == "all" || balance.Priority == priorityFilter)
+                .Where(MatchesSearch);
+
+            rows = balanceSort switch
+            {
+                "pending-desc" => rows.OrderByDescending(balance => balance.DaysPending),
+                "pending-asc" => rows.OrderBy(balance => balance.DaysPending),
+                _ => rows
+            };
+
+            return rows.ToList();
+        }
+    }
+
+    private bool MatchesSearch(VacationBalanceDto balance) => MatchesTerm($"{balance.FullName} {balance.Email}", searchTerm);
+
+    private static bool MatchesTerm(string haystack, string term)
+    {
+        if (string.IsNullOrWhiteSpace(term)) return true;
+        return term
+            .Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .All(part => haystack.Contains(part, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private void HighlightRisk(RowRenderEventArgs<VacationBalanceDto> args)
+    {
+        if (args.Data is VacationBalanceDto { Priority: "critico" })
+        {
+            args.Attributes["class"] = "ibr-row--risk";
+        }
+    }
+
+    /// <summary>Desglose de los días en riesgo que muestra la columna «Próx. a vencer».</summary>
+    private static string UpcomingExpirationHint(VacationBalanceDto row) =>
+        $"{VacationUi.Days(row.DaysVencido)} vencidos + {VacationUi.Days(row.DiasAcumulados)} acumulados + " +
+        $"{VacationUi.Days(row.DiasPorVencer)} por vencer. Próximo vencimiento: {VacationUi.Date(row.NextExpiration)}";
+
+    private async Task ExportCsvAsync()
+    {
+        var builder = new StringBuilder();
+        builder.AppendLine("Colaborador;Correo;Días pendientes;Próximos a vencer;Vencimiento;Prioridad;Solicitudes en curso");
+        foreach (var row in Visible)
+        {
+            builder.AppendLine(string.Join(';',
+                Csv(row.FullName), Csv(row.Email),
+                row.DaysPending.ToString("0.##", CultureInfo.InvariantCulture),
+                row.UpcomingExpirationDays.ToString("0.##", CultureInfo.InvariantCulture),
+                VacationUi.Date(row.NextExpiration),
+                VacationUi.Priority(row.Priority).Label,
+                row.HasActiveRequests ? "Sí" : "No"));
+        }
+
+        var bytes = Encoding.UTF8.GetPreamble().Concat(Encoding.UTF8.GetBytes(builder.ToString())).ToArray();
+        await JS.InvokeVoidAsync("ibrExport.csv", "planificacion-vacaciones.csv", Convert.ToBase64String(bytes));
+        NotificationService.Notify(NotificationSeverity.Success, "Exportación lista", $"{Visible.Count} registros en planificacion-vacaciones.csv.");
+    }
+
+    private static string Csv(string value) =>
+        value.Contains(';', StringComparison.Ordinal) ? $"\"{value.Replace("\"", "\"\"")}\"" : value;
+
+    // ---------- Matriz de planificación ----------
+
+    private IReadOnlyList<VacationMatrizMonthDto> Months => matriz?.Months ?? [];
+
+    private static (DateOnly Start, DateOnly End) MonthRange(VacationMatrizMonthDto month)
+    {
+        var start = new DateOnly(month.Year, month.Month, 1);
+        return (start, start.AddMonths(1).AddDays(-1));
+    }
+
+    private static List<VacationMatrizBlockDto> BlocksFor(VacationMatrizRowDto row, VacationMatrizMonthDto month)
+    {
+        var (start, end) = MonthRange(month);
+        return row.Blocks.Where(block => block.StartDate <= end && block.EndDate >= start).ToList();
+    }
+
+    /// <summary>Días calendario de los bloques de un estado: los mismos "d" que muestra cada bloque.</summary>
+    private static decimal DaysOfKind(IEnumerable<VacationMatrizBlockDto> blocks, string kind) =>
+        blocks.Where(block => block.Kind == kind).Sum(block => block.CalendarDays);
+
+    private static VacationMatrizMonthRiskDto? RiskFor(VacationMatrizRowDto row, VacationMatrizMonthDto month) =>
+        row.MonthlyRisks.FirstOrDefault(risk => risk.Year == month.Year && risk.Month == month.Month);
+
+    /// <summary>Riesgo agregado del mes para las filas visibles (respeta búsqueda, prioridad y filtro de alertas).</summary>
+    private MonthRiskAggregate MonthRisk(VacationMatrizMonthDto month)
+    {
+        decimal expiring = 0, covered = 0, buk = 0, remaining = 0, alertExpiring = 0, alertRemaining = 0;
+        var details = new List<VacationMatrizRiskDetailDto>();
+
+        foreach (var row in MatrixRows)
+        {
+            var risk = RiskFor(row, month);
+            if (risk is null || risk.ExpiringDays <= 0) continue;
+
+            expiring += risk.ExpiringDays;
+            covered += risk.CoveredDays;
+            buk += risk.BukCoveredDays;
+            remaining += risk.RemainingDays;
+            alertExpiring += risk.DaysAlerta;
+            alertRemaining += risk.RemainingAlertaDays;
+            details.AddRange(risk.RiskDetails);
+        }
+
+        details.Sort((left, right) =>
+        {
+            var byRemaining = right.RemainingDays.CompareTo(left.RemainingDays);
+            return byRemaining != 0
+                ? byRemaining
+                : string.Compare(left.FullName, right.FullName, StringComparison.CurrentCultureIgnoreCase);
+        });
+
+        return new MonthRiskAggregate(expiring, covered, buk, remaining, alertExpiring, alertRemaining, details);
+    }
+
+    /// <summary>Estado y color de la cabecera: rojo solo con críticos (< 3 meses) sin cubrir; amarillo si falta Buk o solo la ventana alta.</summary>
+    private static (string Label, string Tone, string Icon, string Hint) RiskState(MonthRiskAggregate risk)
+    {
+        var criticalRemaining = risk.Remaining - risk.RemainingAlerta;
+        if (risk.Buk >= risk.Expiring)
+        {
+            return ("Riesgo cubierto", "ok", "check_circle", "Todos los días que vencen tienen solicitud en Buk. Haz clic para ver el detalle.");
+        }
+
+        if (criticalRemaining > 0)
+        {
+            return ("Riesgo sin cubrir", "danger", "error", "Faltan días críticos (< 3 meses) por planificar. Haz clic para ver el detalle.");
+        }
+
+        return risk.Covered >= risk.Expiring
+            ? ("Riesgo parcialmente cubierto", "warn", "warning", "Está todo planificado, pero falta subirlo a Buk. Haz clic para ver el detalle.")
+            : ("Altos sin planificar (4-6 meses)", "warn", "event_upcoming", "Ningún crítico descubierto: faltan planes para los días que vencen en 4-6 meses. Haz clic para ver el detalle.");
+    }
+
+    private sealed record MonthRiskAggregate(
+        decimal Expiring,
+        decimal Covered,
+        decimal Buk,
+        decimal Remaining,
+        decimal ExpiringAlerta,
+        decimal RemainingAlerta,
+        IReadOnlyList<VacationMatrizRiskDetailDto> Details);
+
+    /// <summary>Abre el drill-down de la cabecera: desglose por colaborador con su vencimiento exacto.</summary>
+    private async Task OpenRiskDetailAsync(VacationMatrizMonthDto month, MonthRiskAggregate risk)
+    {
+        var state = RiskState(risk);
+
+        await DialogService.OpenAsync<VacationRiskDialog>(
+            $"Riesgo de {month.Label}",
+            new Dictionary<string, object?>
+            {
+                [nameof(VacationRiskDialog.MonthLabel)] = month.Label,
+                [nameof(VacationRiskDialog.StateLabel)] = state.Label,
+                [nameof(VacationRiskDialog.Tone)] = state.Tone,
+                [nameof(VacationRiskDialog.ExpiringDays)] = risk.Expiring,
+                [nameof(VacationRiskDialog.PlannedDays)] = risk.Covered,
+                [nameof(VacationRiskDialog.BukDays)] = risk.Buk,
+                [nameof(VacationRiskDialog.RemainingDays)] = risk.Remaining,
+                [nameof(VacationRiskDialog.Details)] = risk.Details
+            },
+            new DialogOptions { Width = "min(820px, 96vw)", Resizable = true, Draggable = true, ShowClose = true, CssClass = "ibr-dialog" });
+    }
+
+    private IReadOnlyList<VacationMatrizRowDto> MatrixRows
+    {
+        get
+        {
+            // La Matriz de Riesgo solo muestra colaboradores con más de un periodo (cumplieron el
+            // año); los del primer periodo (Ganadas = 0) viven en la Matriz de Adelantos.
+            var rows = RiesgoRows
+                .Where(row => !onlyAlerts || Months.Any(month => HasAlert(row, month)))
+                .Where(row => matrixPriority == "all" || row.Priority == matrixPriority)
+                .Where(row => MatchesTerm($"{row.FullName} {row.Email}", matrixSearch));
+
+            rows = matrixSort switch
+            {
+                "pending-desc" => rows.OrderByDescending(row => row.DaysRemaining),
+                "pending-asc" => rows.OrderBy(row => row.DaysRemaining),
+                _ => rows
+            };
+
+            return rows.ToList();
+        }
+    }
+
+    /// <summary>Filas de la matriz aptas para el análisis FIFO de riesgo (excluye el primer periodo).</summary>
+    private IReadOnlyList<VacationMatrizRowDto> RiesgoRows =>
+        (matriz?.Rows ?? []).Where(row => !row.EsPrimerPeriodo).ToList();
+
+    private static readonly MarkupString AlertTriangleSmall = new(
+        """<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path stroke="none" d="M0 0h24v24H0z" fill="none" /><path d="M12 9v4" /><path d="M10.363 3.591l-8.106 13.534a1.914 1.914 0 0 0 1.636 2.871h16.214a1.914 1.914 0 0 0 1.636 -2.87l-8.106 -13.536a1.914 1.914 0 0 0 -3.274 0" /><path d="M12 16h.01" /></svg>""");
+
+    // ---------- Matriz de devengo ----------
+
+    private IReadOnlyList<VacationMatrizAccrualRowDto> DevengoRows => matriz?.DevengoRows ?? [];
+
+    private IReadOnlyList<VacationMatrizAccrualRowDto> DevengoRowsFiltered
+    {
+        get
+        {
+            var rows = DevengoRows
+                .Where(row => !onlyAccrualNeed || row.Months.Any(cell => cell.NeedsAccrual))
+                .Where(row => MatchesTerm($"{row.FullName} {row.Email}", devengoSearch));
+            return rows.ToList();
+        }
+    }
+
+    private static VacationMatrizAccrualCellDto? AccrualFor(
+        VacationMatrizAccrualRowDto row,
+        VacationMatrizMonthDto month) =>
+        row.Months.FirstOrDefault(cell => cell.Year == month.Year && cell.Month == month.Month);
+
+    private (decimal Earned, decimal Taken, decimal Projected, decimal Need) AccrualTotals(VacationMatrizMonthDto month)
+    {
+        decimal earned = 0, taken = 0, projected = 0, need = 0;
+
+        foreach (var row in DevengoRowsFiltered)
+        {
+            var cell = AccrualFor(row, month);
+            if (cell is null) continue;
+
+            earned += cell.EarnedDays;
+            taken += cell.TakenDays;
+            projected += cell.ProjectedBalance;
+            need += cell.AccrualNeedDays;
+        }
+
+        return (earned, taken, projected, need);
+    }
+
+    // ---------- Matriz de adelantos (primer periodo) ----------
+
+    private IReadOnlyList<VacationMatrizAdelantoRowDto> AdelantosRows => matriz?.AdelantosRows ?? [];
+
+    private IReadOnlyList<VacationMatrizAdelantoRowDto> AdelantosRowsFiltered =>
+        AdelantosRows.Where(row => MatchesTerm($"{row.FullName} {row.Email}", adelantoSearch)).ToList();
+
+    private static string DisponibleAdelantoClass(VacationMatrizAdelantoRowDto row) =>
+        row.SaldoNegativo ? "ibr-adelanto__value--debe"
+        : row.Disponible > 0m ? "ibr-adelanto__value--ok"
+        : "ibr-adelanto__value--muted";
+
+    private Task OpenAdelantoDetailAsync(VacationMatrizAdelantoRowDto row) =>
+        DialogService.OpenAsync<CollaboratorDetailDialog>(
+            $"Detalle de {row.FullName}",
+            new Dictionary<string, object?>
+            {
+                [nameof(CollaboratorDetailDialog.EmployeeId)] = row.EmployeeId,
+                [nameof(CollaboratorDetailDialog.BossEmployeeId)] = bossEmployeeId,
+                [nameof(CollaboratorDetailDialog.OnChanged)] = EventCallback.Factory.Create(this, LoadAsync)
+            },
+            new DialogOptions { Width = "min(1080px, 96vw)", Resizable = true, Draggable = true, ShowClose = true, CssClass = "ibr-dialog" });
+
+    /// <summary>Saldo seleccionado en la matriz; null cuando el popover está cerrado.</summary>
+    private VacationMatrizRowDto? balancePopover;
+    private ElementReference popoverPanel;
+    private double popoverX;
+    private double popoverY;
+    private bool popoverNeedsPlacement;
+
+    /// <summary>Abre el popover de saldo anclado al punto donde se hizo clic.</summary>
+    private Task OpenBalancePopoverAsync(VacationMatrizRowDto row, MouseEventArgs args)
+    {
+        balancePopover = row;
+        popoverX = args.ClientX;
+        popoverY = args.ClientY;
+        popoverNeedsPlacement = true;
+        return Task.CompletedTask;
+    }
+
+    private Task CloseBalancePopoverAsync()
+    {
+        balancePopover = null;
+        popoverNeedsPlacement = false;
+        return Task.CompletedTask;
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!popoverNeedsPlacement || balancePopover is null) return;
+
+        popoverNeedsPlacement = false;
+        try
+        {
+            await JS.InvokeVoidAsync("ibrPopover.place", popoverPanel, popoverX, popoverY);
+        }
+        catch (JSDisconnectedException)
+        {
+            // El circuito se cerró mientras el popover estaba abierto: no hay nada que posicionar.
+        }
+    }
+
+    private async Task OpenFifoFromPopoverAsync(VacationMatrizRowDto row)
+    {
+        await CloseBalancePopoverAsync();
+
+        await DialogService.OpenAsync<CollaboratorDetailDialog>(
+            $"Detalle de {row.FullName}",
+            new Dictionary<string, object?>
+            {
+                [nameof(CollaboratorDetailDialog.EmployeeId)] = row.EmployeeId,
+                [nameof(CollaboratorDetailDialog.BossEmployeeId)] = bossEmployeeId,
+                [nameof(CollaboratorDetailDialog.InitialTab)] = 2
+            },
+            new DialogOptions { Width = "min(1080px, 96vw)", Resizable = true, Draggable = true, ShowClose = true, CssClass = "ibr-dialog" });
+    }
+
+    private static bool HasAlert(VacationMatrizRowDto row, VacationMatrizMonthDto month) =>
+        RiskFor(row, month) is { RemainingDays: > 0 };
+
+    private bool IsCurrent(VacationMatrizMonthDto month)
+    {
+        var today = Clock.PeruToday();
+        return month.Year == today.Year && month.Month == today.Month;
+    }
+
+    private string? RowClass(VacationMatrizRowDto row)
+    {
+        var classes = new List<string>(2);
+        if (row.IsBoss) classes.Add("ibr-matrix__row--boss");
+        if (Months.Any(month => HasAlert(row, month))) classes.Add("ibr-matrix__row--alert");
+        return classes.Count == 0 ? null : string.Join(' ', classes);
+    }
+
+    private (string Text, string Tone) ExpiresIn(DateOnly date)
+    {
+        var days = date.DayNumber - Clock.PeruToday().DayNumber;
+        return days switch
+        {
+            < 0 => ($"Venció hace {-days} d", "danger"),
+            0 => ("Vence hoy", "danger"),
+            <= 30 => ($"En {days} días", "orange"),
+            <= 60 => ($"En {days} días", "warning"),
+            _ => ($"En {days / 30} meses", "muted")
+        };
+    }
+
+    private async Task OpenPlanAsync(VacationMatrizRowDto row, VacationMatrizMonthDto month)
+    {
+        var today = Clock.PeruToday();
+        var (monthStart, _) = MonthRange(month);
+        var saved = await DialogService.OpenAsync<VacationPlanDialog>(
+            $"Planificar vacaciones · {row.FullName}",
+            new Dictionary<string, object?>
+            {
+                [nameof(VacationPlanDialog.EmployeeId)] = row.EmployeeId,
+                [nameof(VacationPlanDialog.EmployeeName)] = row.FullName,
+                [nameof(VacationPlanDialog.BossEmployeeId)] = bossEmployeeId,
+                [nameof(VacationPlanDialog.InitialStart)] = monthStart > today ? monthStart : today,
+                [nameof(VacationPlanDialog.LimitExpiration)] = row.LimitExpiration,
+                [nameof(VacationPlanDialog.Unrestricted)] = false
+            },
+            new DialogOptions { Width = "min(480px, 94vw)", ShowClose = true, Draggable = true, CssClass = "ibr-dialog" });
+
+        if (saved is true)
+        {
+            NotificationService.Notify(NotificationSeverity.Success, "Plan registrado", $"Vacaciones de {row.FullName} planificadas en estado Pendiente.");
+            await LoadAsync();
+        }
+    }
+
+    private async Task DeletePlanAsync(VacationMatrizRowDto row, VacationMatrizBlockDto block)
+    {
+        if (block.PlanId is not { } planId) return;
+
+        var confirmed = await DialogService.Confirm(
+            $"¿Eliminar el plan de {row.FullName} del {VacationUi.Date(block.StartDate)} al {VacationUi.Date(block.EndDate)}?",
+            "Eliminar plan",
+            new ConfirmOptions { OkButtonText = "Eliminar", CancelButtonText = "Cancelar", CssClass = "ibr-dialog" });
+        if (confirmed is not true) return;
+
+        var result = await TeamService.EliminarPlanAsync(bossEmployeeId, planId, unrestricted: false);
+        if (result.Succeeded)
+        {
+            NotificationService.Notify(NotificationSeverity.Success, "Plan eliminado", $"Se eliminó el plan de {row.FullName}.");
+            await LoadAsync();
+        }
+        else
+        {
+            NotificationService.Notify(NotificationSeverity.Error, "No se pudo eliminar", result.Error ?? "Inténtalo nuevamente.");
+        }
+    }
+
+    /// <summary>
+    /// Triángulo SLA de la fila: se activa solo por riesgo real sin planificar (vencidos, acumulados o
+    /// por vencer &lt; 3 meses). Los días "Altos" (4-6 meses) nunca lo encienden.
+    /// </summary>
+    private static bool HasSlaGap(VacationMatrizRowDto row) => row.PendientesPorPlanificar > 0;
+}

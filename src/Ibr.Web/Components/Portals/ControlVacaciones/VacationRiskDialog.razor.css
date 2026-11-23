@@ -1,0 +1,29 @@
+.ibr-risk { display: grid; gap: 1rem; }
+
+.ibr-risk__hero { display: flex; align-items: flex-start; justify-content: space-between; gap: 1rem; padding: .9rem 1rem; border-radius: 12px; border: 1px solid var(--ibr-border); background: #F8FAFC; }
+.ibr-risk__hero--ok { background: var(--ibr-success-soft); border-color: #BBF7D0; }
+.ibr-risk__hero--warn { background: var(--ibr-orange-soft); border-color: #FED7AA; }
+.ibr-risk__hero--danger { background: var(--ibr-danger-soft); border-color: #FECACA; }
+.ibr-risk__hero-text { display: grid; gap: .2rem; min-width: 0; }
+.ibr-risk__hero-label { color: var(--ibr-text-muted); font-size: .72rem; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; }
+.ibr-risk__hero-title { color: var(--ibr-text); font-size: 1.15rem; font-weight: 750; }
+.ibr-risk__hero-hint { color: var(--ibr-text-muted); font-size: .76rem; line-height: 1.45; max-width: 56ch; }
+.ibr-risk__hero-icon { flex: 0 0 auto; font-size: 1.6rem; color: var(--ibr-text-muted); }
+.ibr-risk__hero--ok .ibr-risk__hero-icon { color: var(--ibr-success); }
+.ibr-risk__hero--warn .ibr-risk__hero-icon { color: var(--ibr-orange); }
+.ibr-risk__hero--danger .ibr-risk__hero-icon { color: var(--ibr-danger); }
+
+.ibr-risk__stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: .6rem; }
+.ibr-risk__stat { display: grid; gap: .15rem; padding: .6rem .75rem; border: 1px solid var(--ibr-border); border-radius: 10px; background: var(--ibr-surface); }
+.ibr-risk__stat--danger { border-color: #FECACA; background: var(--ibr-danger-soft); }
+.ibr-risk__stat-label { color: var(--ibr-text-muted); font-size: .7rem; font-weight: 650; text-transform: uppercase; letter-spacing: .03em; }
+.ibr-risk__stat-value { color: var(--ibr-text); font-size: 1.15rem; font-weight: 750; line-height: 1.1; }
+
+.ibr-risk__table-wrap { max-height: 48vh; overflow: auto; border: 1px solid var(--ibr-border); border-radius: 10px; }
+.ibr-risk__table { width: 100%; border-collapse: separate; border-spacing: 0; }
+.ibr-risk__table th, .ibr-risk__table td { padding: .55rem .7rem; border-bottom: 1px solid var(--ibr-border); background: var(--ibr-surface); color: var(--ibr-text); font-size: .8rem; text-align: left; vertical-align: middle; }
+.ibr-risk__table th { position: sticky; top: 0; z-index: 1; background: #F8FAFC; color: var(--ibr-text-muted); font-size: .7rem; font-weight: 700; letter-spacing: .03em; text-transform: uppercase; }
+.ibr-risk__table tbody tr:last-child td { border-bottom: 0; }
+.ibr-risk__table tbody tr:hover td { background: #F8F9FF; }
+.ibr-risk__num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.ibr-risk__who { font-weight: 650; }

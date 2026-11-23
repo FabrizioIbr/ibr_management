@@ -1,17 +1,23 @@
+using Ibr.Application.Auth;
 using Ibr.Domain.Entities;
 using Ibr.Infrastructure.Auth;
 using Ibr.Infrastructure.Persistence;
-using Microsoft.AspNetCore.Identity;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Ibr.Tests;
 
 public sealed class AuthServiceTests : IAsyncLifetime
 {
+    private const string TenantId = "11111111-1111-1111-1111-111111111111";
+    private const string ObjectId = "22222222-2222-2222-2222-222222222222";
+    private const string CorporateEmail = "fabrizio.diaz@ibr.com.pe";
+
     private SqliteConnection _connection = null!;
     private IbrDbContext _dbContext = null!;
-    private IPasswordHasher<User> _passwordHasher = null!;
+    private DbContextOptions<IbrDbContext> _options = null!;
+    private FixedClock _clock = null!;
 
     public async Task InitializeAsync()
     {
@@ -21,33 +27,72 @@ public sealed class AuthServiceTests : IAsyncLifetime
         var options = new DbContextOptionsBuilder<IbrDbContext>()
             .UseSqlite(_connection)
             .Options;
+        _options = options;
 
         _dbContext = new IbrDbContext(options);
-        _passwordHasher = new PasswordHasher<User>();
+        _clock = new FixedClock(new DateTimeOffset(2026, 11, 11, 12, 0, 0, TimeSpan.Zero));
         await _dbContext.Database.EnsureCreatedAsync();
 
-        _dbContext.Positions.Add(new Position
+        var stamp = _clock.GetUtcNow().UtcDateTime;
+        _dbContext.Companies.Add(new Company
         {
-            PositionId = 1,
-            PositionName = "Developer"
+            CompanyId = 2,
+            Name = "IBR Perú",
+            IsActive = true,
+            CreatedAt = stamp,
+            UpdatedAt = stamp
+        });
+        _dbContext.Employees.Add(new Employee
+        {
+            EmployeeId = 10,
+            CompanyId = 2,
+            FullName = "Fabrizio Díaz",
+            Email = CorporateEmail,
+            LastSyncAt = stamp
         });
 
-        var validUser = CreateUser(1, "erick.escalante@ibr.com.pe", "Erick", "Escalante");
-        validUser.PasswordHash = _passwordHasher.HashPassword(validUser, "erickibr");
-
-        var inactiveUser = CreateUser(2, "inactive@example.test", "Inactive", "User");
-        inactiveUser.IsActive = false;
-        inactiveUser.PasswordHash = _passwordHasher.HashPassword(inactiveUser, "erickibr");
-
-        var deletedUser = CreateUser(3, "deleted@example.test", "Deleted", "User");
-        deletedUser.DeletedAt = DateTime.UtcNow;
-        deletedUser.PasswordHash = _passwordHasher.HashPassword(deletedUser, "erickibr");
-
-        _dbContext.Users.AddRange(
-            validUser,
-            inactiveUser,
-            deletedUser,
-            CreateUser(4, "nullhash@example.test", "Null", "Hash"));
+        _dbContext.AppUsers.AddRange(
+            new AppUser
+            {
+                UserId = 1,
+                EmployeeId = 10,
+                Email = CorporateEmail,
+                EmailCorporativo = CorporateEmail,
+                IsActive = true,
+                CanImpersonate = true,
+                AuthenticationSource = AppUserAuthentication.Local,
+                CreatedAt = stamp,
+                UpdatedAt = stamp
+            },
+            new AppUser
+            {
+                UserId = 2,
+                Email = "inactivo@ibr.com.pe",
+                EmailCorporativo = "inactivo@ibr.com.pe",
+                IsActive = false,
+                CreatedAt = DateTime.UtcNow,
+                UpdatedAt = DateTime.UtcNow
+            },
+            new AppUser
+            {
+                UserId = 3,
+                Email = "vinculado@ibr.com.pe",
+                EmailCorporativo = "vinculado@ibr.com.pe",
+                ExternalProvider = AuthService.EntraProvider,
+                ExternalSubject = $"{TenantId}:otro-sujeto",
+                IsActive = true,
+                CreatedAt = DateTime.UtcNow,
+                UpdatedAt = DateTime.UtcNow
+            },
+            new AppUser
+            {
+                UserId = 4,
+                Email = "solo-buk@ibr.com.pe",
+                EmailCorporativo = null,
+                IsActive = true,
+                CreatedAt = DateTime.UtcNow,
+                UpdatedAt = DateTime.UtcNow
+            });
 
         await _dbContext.SaveChangesAsync();
     }
@@ -59,75 +104,88 @@ public sealed class AuthServiceTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Valid_credentials_return_dto()
+    public async Task Entra_login_links_the_account_and_returns_session_data()
     {
-        var result = await CreateService().ValidateCredentialsAsync(
-            "erick.escalante@ibr.com.pe", "erickibr");
+        var result = await CreateService().ResolveEntraUserAsync(TenantId, ObjectId, CorporateEmail);
 
         Assert.NotNull(result);
         Assert.Equal(1, result.Id);
-        Assert.Equal("erick.escalante@ibr.com.pe", result.Email);
-        Assert.Equal("Erick Escalante", result.FullName);
+        Assert.Equal(10, result.EmployeeId);
+        Assert.Equal("Fabrizio Díaz", result.FullName);
+        Assert.True(result.CanImpersonate);
+        Assert.Equal(AuthUserStore.App, result.Store);
+
+        var stored = await _dbContext.AppUsers.AsNoTracking().SingleAsync(user => user.UserId == 1);
+        Assert.Equal(AuthService.EntraProvider, stored.ExternalProvider);
+        Assert.Equal($"{TenantId}:{ObjectId}", stored.ExternalSubject);
+        Assert.Equal(AppUserAuthentication.EntraId, stored.AuthenticationSource);
     }
 
     [Fact]
-    public async Task Invalid_password_returns_null()
+    public async Task Unknown_email_is_rejected()
     {
-        var result = await CreateService().ValidateCredentialsAsync(
-            "erick.escalante@ibr.com.pe", "wrong-password");
+        var result = await CreateService().ResolveEntraUserAsync(TenantId, ObjectId, "desconocido@ibr.com.pe");
 
         Assert.Null(result);
     }
 
     [Fact]
-    public async Task Deleted_user_returns_null()
+    public async Task Inactive_account_is_rejected()
     {
-        var result = await CreateService().ValidateCredentialsAsync(
-            "deleted@example.test", "erickibr");
+        var result = await CreateService().ResolveEntraUserAsync(TenantId, ObjectId, "inactivo@ibr.com.pe");
 
         Assert.Null(result);
     }
 
     [Fact]
-    public async Task Inactive_user_returns_null()
+    public async Task Account_linked_to_another_subject_is_rejected()
     {
-        var result = await CreateService().ValidateCredentialsAsync(
-            "inactive@example.test", "erickibr");
+        var result = await CreateService().ResolveEntraUserAsync(TenantId, ObjectId, "vinculado@ibr.com.pe");
 
         Assert.Null(result);
+
+        var stored = await _dbContext.AppUsers.AsNoTracking().SingleAsync(user => user.UserId == 3);
+        Assert.Equal($"{TenantId}:otro-sujeto", stored.ExternalSubject);
     }
 
     [Fact]
-    public async Task Null_password_hash_returns_null_without_exception()
+    public async Task Matches_by_buk_email_when_there_is_no_corporate_email()
     {
-        var result = await CreateService().ValidateCredentialsAsync(
-            "nullhash@example.test", "erickibr");
+        var result = await CreateService().ResolveEntraUserAsync(TenantId, ObjectId, "solo-buk@ibr.com.pe");
 
-        Assert.Null(result);
+        Assert.NotNull(result);
+        Assert.Equal(4, result.Id);
+        Assert.Equal("solo-buk@ibr.com.pe", result.Email);
     }
 
     [Fact]
-    public async Task Unknown_email_returns_null()
+    public async Task Duplicate_email_is_rejected_instead_of_guessed()
     {
-        var result = await CreateService().ValidateCredentialsAsync(
-            "unknown@example.test", "erickibr");
-
-        Assert.Null(result);
-    }
-
-    private AuthService CreateService() => new(_dbContext, _passwordHasher);
-
-    private static User CreateUser(int id, string email, string firstName, string lastName)
-    {
-        return new User
+        _dbContext.AppUsers.Add(new AppUser
         {
-            UserId = id,
-            Email = email,
-            FirstName = firstName,
-            LastName = lastName,
-            PositionId = 1,
+            UserId = 5,
+            Email = "otro-correo@ibr.com.pe",
+            EmailCorporativo = CorporateEmail,
             IsActive = true,
-            CreatedAt = DateTime.UtcNow
-        };
+            CreatedAt = DateTime.UtcNow,
+            UpdatedAt = DateTime.UtcNow
+        });
+        await _dbContext.SaveChangesAsync();
+
+        var result = await CreateService().ResolveEntraUserAsync(TenantId, ObjectId, CorporateEmail);
+
+        Assert.Null(result);
     }
+
+    [Fact]
+    public async Task Subject_without_tenant_or_object_id_is_rejected()
+    {
+        var service = CreateService();
+
+        Assert.Null(await service.ResolveEntraUserAsync(string.Empty, ObjectId, CorporateEmail));
+        Assert.Null(await service.ResolveEntraUserAsync(TenantId, string.Empty, CorporateEmail));
+    }
+
+    private AuthService CreateService() =>
+        new(new TestDbContextFactory(_options), _clock, NullLogger<AuthService>.Instance);
 }

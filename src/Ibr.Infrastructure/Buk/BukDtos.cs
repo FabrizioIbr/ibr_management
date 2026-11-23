@@ -56,6 +56,21 @@ internal sealed class BukArea
     public string? CostCenter { get; set; }
 }
 
+internal sealed class BukCompany
+{
+    [JsonPropertyName("id")]
+    public int Id { get; set; }
+
+    [JsonPropertyName("name")]
+    public string? Name { get; set; }
+
+    [JsonPropertyName("ruc")]
+    public string? Ruc { get; set; }
+
+    [JsonPropertyName("status")]
+    public string? Status { get; set; }
+}
+
 internal sealed class BukAreaParent
 {
     [JsonPropertyName("id")]
@@ -106,6 +121,12 @@ internal sealed class BukEmployee
     [JsonPropertyName("code_sheet")]
     public string? CodeSheet { get; set; }
 
+    [JsonPropertyName("document_type")]
+    public string? DocumentType { get; set; }
+
+    [JsonPropertyName("document_number")]
+    public string? DocumentNumber { get; set; }
+
     [JsonPropertyName("first_name")]
     public string? FirstName { get; set; }
 
@@ -151,6 +172,9 @@ internal sealed class BukEmployeeResponse
 
 internal sealed class BukEarnedVacation
 {
+    [JsonPropertyName("vacation_definition_id")]
+    public int? VacationDefinitionId { get; set; }
+
     [JsonPropertyName("period_start_date")]
     public string? PeriodStartDate { get; set; }
 
@@ -160,8 +184,38 @@ internal sealed class BukEarnedVacation
     [JsonPropertyName("proportional")]
     public bool? Proportional { get; set; }
 
+    [JsonPropertyName("earned_at")]
+    public string? EarnedAt { get; set; }
+
+    [JsonPropertyName("compensated")]
+    public bool? Compensated { get; set; }
+
     [JsonPropertyName("expiration_date")]
     public string? ExpirationDate { get; set; }
+}
+
+internal sealed class BukVacationDefinition
+{
+    [JsonPropertyName("id")]
+    public int Id { get; set; }
+
+    [JsonPropertyName("code")]
+    public string? Code { get; set; }
+
+    [JsonPropertyName("name")]
+    public string? Name { get; set; }
+
+    [JsonPropertyName("vacation_type")]
+    public BukVacationType? VacationType { get; set; }
+}
+
+internal sealed class BukVacationType
+{
+    [JsonPropertyName("code")]
+    public string? Code { get; set; }
+
+    [JsonPropertyName("name")]
+    public string? Name { get; set; }
 }
 
 internal sealed class BukVacationRequest
@@ -189,6 +243,10 @@ internal sealed class BukVacationRequest
 
     [JsonPropertyName("vacation_type_id")]
     public int? VacationTypeId { get; set; }
+
+    /// <summary>Tipo real del catálogo de Buk: legales, legales_vencidas, dias_administrativos…</summary>
+    [JsonPropertyName("type")]
+    public string? Type { get; set; }
 
     [JsonPropertyName("requested_at")]
     public DateTime? RequestedAt { get; set; }
@@ -237,4 +295,23 @@ internal sealed class BukEmployeeBoss
 {
     [JsonPropertyName("id")]
     public int? Id { get; set; }
+}
+
+// vacations_available responde plano: el objeto raíz es el propio saldo (no envuelto en "data").
+internal sealed class BukVacationsAvailable
+{
+    [JsonPropertyName("employee_id")]
+    public int? EmployeeId { get; set; }
+
+    [JsonPropertyName("vacations")]
+    public List<BukVacationStock>? Vacations { get; set; }
+}
+
+internal sealed class BukVacationStock
+{
+    [JsonPropertyName("name")]
+    public string? Name { get; set; }
+
+    [JsonPropertyName("stock")]
+    public decimal Stock { get; set; }
 }

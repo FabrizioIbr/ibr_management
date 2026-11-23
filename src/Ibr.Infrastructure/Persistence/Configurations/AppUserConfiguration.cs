@@ -15,7 +15,17 @@ public class AppUserConfiguration : IEntityTypeConfiguration<AppUser>
         builder.Property(user => user.Email).HasMaxLength(150);
         builder.HasIndex(user => user.Email).IsUnique();
         builder.Property(user => user.EmailCorporativo).HasMaxLength(150);
-        builder.Property(user => user.PasswordHash).HasMaxLength(255);
+        builder.Property(user => user.ExternalProvider).HasMaxLength(50).IsUnicode(false);
+        builder.Property(user => user.ExternalSubject).HasMaxLength(200).IsUnicode(false);
+        builder.Property(user => user.AuthenticationSource)
+            .HasMaxLength(20)
+            .IsUnicode(false)
+            .HasDefaultValue(AppUserAuthentication.Local);
+        builder.HasIndex(user => new { user.ExternalProvider, user.ExternalSubject })
+            .IsUnique()
+            .HasFilter("[ExternalProvider] IS NOT NULL AND [ExternalSubject] IS NOT NULL")
+            .HasDatabaseName("UX_Usuarios_IdentidadExterna");
+        builder.Property(user => user.CanImpersonate).HasDefaultValue(false);
         builder.Property(user => user.AppRole).HasMaxLength(50).IsUnicode(false).HasDefaultValue("Empleado");
         builder.Property(user => user.IsActive).HasDefaultValue(true);
         builder.Property(user => user.CreatedAt).HasDefaultValueSql("(getdate())");

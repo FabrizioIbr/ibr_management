@@ -2,30 +2,31 @@
    /portal/{PortalId} o cualquier ruta registrada en PortalSections.Route (y sus subrutas). El sidebar muestra solo
    las secciones de ese portal y la página solo se pinta si el usuario tiene acceso al portal. *@
 @inherits LayoutComponentBase
+@implements IAsyncDisposable
 @using Ibr.Application.Portals
 @inject NavigationManager Navigation
 @inject IPortalService PortalService
 @inject IJSRuntime JS
 
 <div class="portal-shell @(navOpen ? "portal-shell--nav-open" : null) @(collapsed ? "portal-shell--nav-collapsed" : null)">
-    <aside class="portal-sidebar">
+    <aside id="portal-sidebar" class="portal-sidebar" @ref="sidebar">
         <div class="portal-sidebar__brand">
-            <a href="/dashboard"><img src="/ibr_logo.png" alt="iBr Latam" /></a>
-            <button class="portal-sidebar__collapse" @onclick="ToggleCollapseAsync" title="Colapsar menú" aria-label="Colapsar menú"><RadzenIcon Icon="@(collapsed ? "chevron_right" : "chevron_left")" /></button>
-            <button class="portal-sidebar__close" @onclick="() => navOpen = false" aria-label="Cerrar menú"><RadzenIcon Icon="close" /></button>
+            <a href="/dashboard" aria-label="iBr Latam — ir al selector de portales"><img src="/img/brand/ibr-logo.png" alt="iBr Latam" /></a>
+            <button type="button" class="portal-sidebar__collapse" @onclick="ToggleCollapseAsync" title="@(collapsed ? "Expandir menú" : "Colapsar menú")" aria-label="@(collapsed ? "Expandir menú" : "Colapsar menú")" aria-expanded="@(collapsed ? "false" : "true")"><RadzenIcon Icon="@(collapsed ? "chevron_right" : "chevron_left")" /></button>
+            <button type="button" class="portal-sidebar__close" @onclick="() => CloseNav(restoreFocus: true)" aria-label="Cerrar menú"><RadzenIcon Icon="close" /></button>
         </div>
 
         <a class="portal-sidebar__back" href="/dashboard" title="Todos los portales"><RadzenIcon Icon="arrow_back" /><span>Todos los portales</span></a>
 
         @if (portal is not null)
         {
-            <div class="portal-sidebar__portal" style="@PortalUi.AccentStyle(portal.ColorHex)">
+            <div class="portal-sidebar__portal" style="@PortalUi.AccentStyle(portal.ColorHex)" title="@portal.Name">
                 <span class="portal-sidebar__portal-icon"><IconView Icon="@portal.Icon" /></span>
                 <span class="portal-sidebar__portal-name">@portal.Name</span>
             </div>
 
             <nav class="portal-nav" aria-label="@portal.Name">
-                <NavLink class="portal-nav__link" href="@portal.Href" Match="NavLinkMatch.All" title="Inicio" @onclick="() => navOpen = false"><RadzenIcon Icon="home" /><span>Inicio</span></NavLink>
+                <NavLink class="portal-nav__link" href="@portal.Href" Match="NavLinkMatch.All" title="Inicio" @onclick="() => CloseNav(restoreFocus: false)"><RadzenIcon Icon="home" /><span class="portal-nav__label">Inicio</span></NavLink>
 
                 @if (portal.Sections.Count > SearchThreshold)
                 {
@@ -42,11 +43,11 @@
                     {
                         @if (section.Available)
                         {
-                            <NavLink class="portal-nav__link portal-nav__link--sub" href="@section.Route" title="@section.Title" @onclick="() => navOpen = false"><IconView Icon="@SectionIcon(section)" /><span>@section.Title</span></NavLink>
+                            <NavLink class="portal-nav__link portal-nav__link--sub" href="@section.Route" title="@section.Title" @onclick="() => CloseNav(restoreFocus: false)"><IconView Icon="@SectionIcon(section)" /><span class="portal-nav__label">@section.Title</span></NavLink>
                         }
                         else
                         {
-                            <span class="portal-nav__link portal-nav__link--sub portal-nav__link--soon" title="@($"{section.Title} — próximamente")"><IconView Icon="@SectionIcon(section)" /><span>@section.Title</span><em>Pronto</em></span>
+                            <span class="portal-nav__link portal-nav__link--sub portal-nav__link--soon" title="@($"{section.Title} — próximamente")"><IconView Icon="@SectionIcon(section)" /><span class="portal-nav__label">@section.Title</span><em>Pronto</em></span>
                         }
                     }
                 }
@@ -61,27 +62,58 @@
         <div class="portal-sidebar__user"><UserMenu /></div>
     </aside>
 
-    <div class="portal-backdrop" @onclick="() => navOpen = false"></div>
+    <div class="portal-backdrop" @onclick="() => CloseNav(restoreFocus: true)" aria-hidden="true"></div>
 
     <div class="portal-main">
+        <ImpersonationBar />
         <header class="portal-topbar">
-            <button class="portal-topbar__menu" @onclick="() => navOpen = true" aria-label="Abrir menú"><RadzenIcon Icon="menu" /></button>
+            <button type="button" class="portal-topbar__menu" @ref="menuButton" @onclick="OpenNav" aria-label="Abrir menú" aria-controls="portal-sidebar" aria-expanded="@(navOpen ? "true" : "false")"><RadzenIcon Icon="menu" /></button>
             <span class="portal-topbar__title">@(portal?.Name ?? "iBr Latam")</span>
         </header>
         <main class="portal-content">
             @switch (state)
             {
                 case AccessState.Allowed:
-                    <CascadingValue Value="portal">@Body</CascadingValue>
+                    @if (refreshFailed)
+                    {
+                        <RadzenAlert AlertStyle="AlertStyle.Warning" AllowClose="false" Style="margin-bottom:1rem">
+                            <span>No se pudo actualizar el menú. Sigues viendo la última versión cargada.</span>
+                            <RadzenButton Text="Reintentar" Icon="refresh" ButtonStyle="ButtonStyle.Base"
+                                          Variant="Variant.Text" Click="RetryAsync" Disabled="@isLoading" />
+                        </RadzenAlert>
+                    }
+                    @* Una consulta lenta o caída no debe tumbar el circuito completo: la página
+                       muestra el error y permite reintentar sin volver a iniciar sesión. *@
+                    <ErrorBoundary @ref="pageError">
+                        <ChildContent>
+                            <CascadingValue Value="portal">@Body</CascadingValue>
+                        </ChildContent>
+                        <ErrorContent Context="exception">
+                            <div class="ibr-card ibr-empty">
+                                <RadzenIcon Icon="cloud_off" />
+                                <strong>No se pudo cargar esta página</strong>
+                                <span>La base de datos no respondió a tiempo. Vuelve a intentarlo.</span>
+                                <button type="button" class="ibr-popover__ok" @onclick="RecoverPage">Reintentar</button>
+                            </div>
+                        </ErrorContent>
+                    </ErrorBoundary>
                     break;
                 case AccessState.Loading:
                     <div class="ibr-loading"><RadzenProgressBarCircular ShowValue="false" Mode="ProgressBarMode.Indeterminate" Size="ProgressBarCircularSize.Medium" /></div>
                     break;
+                case AccessState.Error:
+                    <div class="ibr-card ibr-empty">
+                        <RadzenIcon Icon="cloud_off" />
+                        <strong>No se pudo cargar el portal</strong>
+                        <span>La base de datos no respondió a tiempo. El menú anterior sigue disponible.</span>
+                        <button type="button" class="ibr-popover__ok" @onclick="RetryAsync" disabled="@isLoading">Reintentar</button>
+                    </div>
+                    break;
                 default:
                     <div class="ibr-card ibr-empty">
-                        <RadzenIcon Icon="@(state == AccessState.Unavailable ? "construction" : "lock")" />
+                        <RadzenIcon Icon="@(state == AccessState.Unauthenticated ? "lock" : state == AccessState.Unavailable ? "construction" : "lock")" />
                         <strong>@Message</strong>
-                        <a href="/dashboard">Volver a los portales</a>
+                        <a href="@(state == AccessState.Unauthenticated ? "/login" : "/dashboard")">@(state == AccessState.Unauthenticated ? "Iniciar sesión" : "Volver a los portales")</a>
                     </div>
                     break;
             }
@@ -105,29 +137,93 @@
 
     [CascadingParameter] private Task<AuthenticationState> AuthState { get; set; } = null!;
 
-    private enum AccessState { Loading, Allowed, Denied, Unavailable, NotRegistered }
+    private enum AccessState { Loading, Allowed, Denied, Unavailable, NotRegistered, Unauthenticated, Error }
+
+    private CancellationTokenSource? loadCancellation;
 
     private bool navOpen;
     private bool collapsed;
+    private bool navTogglePending;
+    private bool restoreFocusOnClose;
+    private ElementReference sidebar;
+    private ElementReference menuButton;
+    private DotNetObjectReference<PortalLayout>? selfReference;
     private string search = string.Empty;
     private IReadOnlyList<PortalDto>? portals;
     private PortalDto? portal;
+    private ErrorBoundary? pageError;
     private AccessState state = AccessState.Loading;
+    private bool isLoading;
+    private bool refreshFailed;
+    private int loadGeneration;
+
+    private void RecoverPage() => pageError?.Recover();
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
-        if (!firstRender) return;
+        if (firstRender)
+        {
+            selfReference = DotNetObjectReference.Create(this);
+            try
+            {
+                await JS.InvokeVoidAsync("ibrPortalLayout.init", selfReference);
+
+                // Preferencia guardada; si no existe, en pantallas compactas (961–1199 px) el rail es el inicio natural.
+                var stored = await JS.InvokeAsync<string?>("localStorage.getItem", CollapseStorageKey);
+                if (stored == "1" || (string.IsNullOrEmpty(stored) && await JS.InvokeAsync<bool>("ibrPortalLayout.isCompactDesktop")))
+                {
+                    collapsed = true;
+                    StateHasChanged();
+                }
+            }
+            catch (JSDisconnectedException) { }
+            catch (InvalidOperationException) { }
+            catch (JSException) { }
+        }
+
+        if (!navTogglePending) return;
+        navTogglePending = false;
+
         try
         {
-            var stored = await JS.InvokeAsync<string?>("localStorage.getItem", CollapseStorageKey);
-            if (stored == "1")
-            {
-                collapsed = true;
-                StateHasChanged();
-            }
+            await JS.InvokeVoidAsync("ibrPortalLayout.applyNavState", navOpen, sidebar, menuButton, restoreFocusOnClose);
         }
         catch (JSDisconnectedException) { }
         catch (InvalidOperationException) { }
+        catch (JSException) { }
+    }
+
+    private void OpenNav()
+    {
+        if (navOpen) return;
+        navOpen = true;
+        restoreFocusOnClose = false;
+        navTogglePending = true;
+    }
+
+    private void CloseNav(bool restoreFocus)
+    {
+        if (!navOpen) return;
+        navOpen = false;
+        restoreFocusOnClose = restoreFocus;
+        navTogglePending = true;
+    }
+
+    // La gaveta móvil se cierra al salir de su rango de pantalla (no tiene sentido en escritorio).
+    [JSInvokable]
+    public void OnViewportExpanded()
+    {
+        if (!navOpen) return;
+        CloseNav(restoreFocus: false);
+        StateHasChanged();
+    }
+
+    [JSInvokable]
+    public void OnEscapePressed()
+    {
+        if (!navOpen) return;
+        CloseNav(restoreFocus: true);
+        StateHasChanged();
     }
 
     private async Task ToggleCollapseAsync()
@@ -139,17 +235,103 @@
         }
         catch (JSDisconnectedException) { }
         catch (InvalidOperationException) { }
+        catch (JSException) { }
     }
 
     // Se ejecuta en cada navegación: con los portales ya cargados se resuelve al instante (sin parpadeo)
     // y luego se refresca desde la BD para reflejar cambios hechos en Gestión Maestros.
     protected override async Task OnParametersSetAsync()
     {
+        // Al cambiar de página la gaveta móvil debe quedar cerrada.
+        if (navOpen) CloseNav(restoreFocus: false);
+
+        // El pre-render estático corre en el servidor antes de que exista el circuito. Ahí no se
+        // consulta la BD: el layout interactivo vuelve a ejecutar este método al conectarse y es
+        // el único que carga portales. Así una navegación no dispara la consulta dos veces y el
+        // pre-render no se queda esperando conexiones del pool.
+        if (RendererInfo is not { IsInteractive: true }) return;
+
         if (portals is not null) Resolve();
 
+        await LoadPortalsAsync();
+    }
+
+    private async Task LoadPortalsAsync()
+    {
         var user = (await AuthState).User;
-        portals = await PortalService.GetPortalsAsync(user.GetUserId());
-        Resolve();
+        if (user.Identity?.IsAuthenticated != true)
+        {
+            CancelLoad();
+            portals = [];
+            state = AccessState.Unauthenticated;
+            return;
+        }
+
+        var userId = user.GetUserId() ?? 0;
+        if (userId <= 0)
+        {
+            portals = [];
+            state = AccessState.Unauthenticated;
+            return;
+        }
+
+        // Una navegación rápida cancela la carga anterior: no se acumulan consultas esperando
+        // una conexión libre cuando la base está bloqueada.
+        CancelLoad();
+        var cancellation = new CancellationTokenSource();
+        loadCancellation = cancellation;
+        var generation = ++loadGeneration;
+
+        isLoading = true;
+        refreshFailed = false;
+
+        // Presupuesto de la UI con reintento automático; el CommandTimeout de 60 s queda para el cron.
+        try
+        {
+            var loaded = await UiTimeout.RunAsync(
+                token => PortalService.GetPortalsAsync(userId, token),
+                cancellation.Token);
+            if (generation != loadGeneration || cancellation.IsCancellationRequested) return;
+
+            portals = loaded;
+            Resolve();
+        }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
+        {
+            // Otra navegación reemplazó esta carga; su resultado es el vigente.
+        }
+        catch (OperationCanceledException)
+        {
+            // Se agotó el presupuesto (con reintento): se corta la espera y se conserva el menú ya cargado.
+            if (generation != loadGeneration) return;
+            refreshFailed = true;
+            if (portals is null) state = AccessState.Error;
+        }
+        catch (Exception)
+        {
+            // El layout no debe tumbar el circuito si la BD no responde. Se conserva el último
+            // menú válido y se ofrece reintentar sin volver a iniciar sesión.
+            if (generation != loadGeneration) return;
+            refreshFailed = true;
+            if (portals is null) state = AccessState.Error;
+        }
+        finally
+        {
+            if (generation == loadGeneration) isLoading = false;
+        }
+    }
+
+    private async Task RetryAsync()
+    {
+        await LoadPortalsAsync();
+        StateHasChanged();
+    }
+
+    private void CancelLoad()
+    {
+        loadCancellation?.Cancel();
+        loadCancellation?.Dispose();
+        loadCancellation = null;
     }
 
     private void Resolve()
@@ -176,12 +358,31 @@
 
     private string Message => state switch
     {
+        AccessState.Unauthenticated => "Tu sesión no está activa. Inicia sesión para continuar.",
         AccessState.Denied => "No tienes acceso a este portal.",
-        AccessState.Unavailable => $"{portal!.Name} está en estado «{portal.Status}». Vuelve a intentarlo más tarde.",
+        AccessState.Unavailable => portal is { } current
+            ? $"{current.Name} está en estado «{current.Status}». Vuelve a intentarlo más tarde."
+            : "No se pudo consultar la base de datos. Vuelve a intentarlo.",
         _ => "Esta página no está registrada como sección de ningún portal activo (Gestión Maestros → Secciones)."
     };
 
     private IEnumerable<PortalSectionGroup> FilteredGroups => portal is null ? [] : portal.Groups()
         .Select(group => group with { Items = group.Items.Where(section => TextSearch.Matches(search, section.Title, section.Description, group.Title)).ToList() })
         .Where(group => group.Items.Count > 0);
+
+    public async ValueTask DisposeAsync()
+    {
+        CancelLoad();
+
+        try
+        {
+            await JS.InvokeVoidAsync("ibrPortalLayout.dispose");
+        }
+        catch (Exception)
+        {
+            // El circuito ya cayó o el script no está disponible: nada que limpiar.
+        }
+
+        selfReference?.Dispose();
+    }
 }

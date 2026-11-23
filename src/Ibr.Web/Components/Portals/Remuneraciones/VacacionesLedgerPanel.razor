@@ -1,0 +1,413 @@
+@using System.Globalization
+@using Ibr.Application.Remuneraciones
+@inject IRemuneracionesWorkbenchService Workbench
+@inject NotificationService NotificationService
+
+@if (Empleado is null)
+{
+    <div class="ibr-card ibr-empty" style="margin-top:1rem">
+        <RadzenIcon Icon="table_view" />
+        <strong>Selecciona un colaborador</strong>
+        <span>El panel de control muestra su Ledger final y sus solicitudes de vacaciones.</span>
+    </div>
+}
+else if (loading)
+{
+    <div class="ibr-card ibr-loading" style="margin-top:1rem">
+        <RadzenProgressBarCircular ShowValue="false" Mode="ProgressBarMode.Indeterminate" Size="ProgressBarCircularSize.Medium" />
+        <span>Cargando ledger y solicitudes…</span>
+    </div>
+}
+else if (error is not null)
+{
+    <RadzenAlert AlertStyle="AlertStyle.Warning" AllowClose="false" Style="margin-top:1rem">
+        <span>@error</span>
+        <RadzenButton Text="Reintentar" Icon="refresh" ButtonStyle="ButtonStyle.Base"
+                      Variant="Variant.Text" Click="LoadAsync" />
+    </RadzenAlert>
+}
+else
+{
+    <div class="ibr-workbench-split" style="margin-top:1rem">
+        <section class="ibr-card ibr-card--flush ibr-workbench-panel">
+            <div class="ibr-card__toolbar">
+                <div class="ibr-workbench-panel__heading">
+                    <span class="ibr-section-title" style="margin:0">Historial de Vacaciones por Periodo</span>
+                    <small>Ganadas, tomadas, compensadas, vencidas y saldo. Las celdas grises se gestionan en Gestión Local.</small>
+                </div>
+                <div class="ibr-workbench-panel__meta">
+                    <span class="ibr-badge ibr-badge--info">@Rows.Count fila@(Rows.Count == 1 ? string.Empty : "s")</span>
+                    <span class="ibr-workbench-filters__hint" style="margin:0">Celdas numéricas editables</span>
+                    <RadzenButton Icon="refresh" ButtonStyle="ButtonStyle.Base" Variant="Variant.Text"
+                                  Size="ButtonSize.Small" title="Recargar ledger" Click="LoadAsync"
+                                  Disabled="@(savingLedgerId is not null)" />
+                </div>
+            </div>
+
+            <div class="ibr-workbench-scroll">
+                <RadzenDataGrid TItem="LedgerRowDto" Data="@Rows" AllowPaging="true" AllowSorting="true"
+                                PageSize="12" PagerHorizontalAlign="HorizontalAlign.Right"
+                                ShowPagingSummary="true" PagingSummaryFormat="Página {0} de {1}"
+                                Density="Density.Compact">
+                    <EmptyTemplate>
+                        <div class="ibr-empty">
+                            <RadzenIcon Icon="table_rows" />
+                            <strong>Sin filas en el ledger</strong>
+                            <span>
+                                No hay datos para @(string.IsNullOrWhiteSpace(Periodo) ? "este colaborador" : $"el periodo {Periodo}").
+                                Prueba con otro periodo o sincroniza al colaborador en la pestaña de conciliación.
+                            </span>
+                        </div>
+                    </EmptyTemplate>
+                    <Columns>
+                        <RadzenDataGridColumn TItem="LedgerRowDto" Title="Periodo" Property="Periodo" Width="115px" />
+                        <RadzenDataGridColumn TItem="LedgerRowDto" Title="Bolsa" Property="Bolsa" Width="125px" Sortable="false">
+                            <Template Context="row">
+                                <span class="ibr-badge ibr-badge--@BolsaTone(row.Bolsa)">@BolsaLabel(row.Bolsa)</span>
+                            </Template>
+                        </RadzenDataGridColumn>
+                        <RadzenDataGridColumn TItem="LedgerRowDto" Title="Ganadas" Width="92px" TextAlign="TextAlign.Right" Sortable="false">
+                            <Template Context="row">
+                                <EditableLedgerCell Value="@row.Ganadas" Disabled="@(savingLedgerId == row.LedgerId)"
+                                                    Label="@($"Ganadas de {row.Periodo}")"
+                                                    ValueChanged="@(async value => await SaveCellAsync(row, LedgerCampos.Ganadas, value))" />
+                            </Template>
+                        </RadzenDataGridColumn>
+                        <RadzenDataGridColumn TItem="LedgerRowDto" Title="Tomadas" Width="92px" TextAlign="TextAlign.Right" Sortable="false">
+                            <Template Context="row">
+                                <EditableLedgerCell Value="@row.Tomadas" Disabled="@(savingLedgerId == row.LedgerId)"
+                                                    Label="@($"Tomadas de {row.Periodo}")"
+                                                    ValueChanged="@(async value => await SaveCellAsync(row, LedgerCampos.Tomadas, value))" />
+                            </Template>
+                        </RadzenDataGridColumn>
+                        <RadzenDataGridColumn TItem="LedgerRowDto" Title="Compensadas" Width="105px" TextAlign="TextAlign.Right" Sortable="false">
+                            <Template Context="row">
+                                <EditableLedgerCell Value="@row.Compensadas"
+                                                    Disabled="@(savingLedgerId == row.LedgerId || row.TieneCompraLocal)"
+                                                    Tooltip="@(row.TieneCompraLocal ? "Este valor está gestionado en la pestaña 'Gestión Local'." : null)"
+                                                    Label="@($"Compensadas de {row.Periodo}")"
+                                                    ValueChanged="@(async value => await SaveCellAsync(row, LedgerCampos.Compensadas, value))" />
+                            </Template>
+                        </RadzenDataGridColumn>
+                        <RadzenDataGridColumn TItem="LedgerRowDto" Title="Adelantadas" Width="102px" TextAlign="TextAlign.Right" Sortable="false">
+                            <Template Context="row">
+                                <EditableLedgerCell Value="@row.Adelantadas" Disabled="@(savingLedgerId == row.LedgerId)"
+                                                    Label="@($"Adelantadas de {row.Periodo}")"
+                                                    ValueChanged="@(async value => await SaveCellAsync(row, LedgerCampos.Adelantadas, value))" />
+                            </Template>
+                        </RadzenDataGridColumn>
+                        <RadzenDataGridColumn TItem="LedgerRowDto" Title="Vencidas" Width="92px" TextAlign="TextAlign.Right" Sortable="false">
+                            <Template Context="row">
+                                <EditableLedgerCell Value="@row.Vencidas" Disabled="@(savingLedgerId == row.LedgerId)"
+                                                    Label="@($"Vencidas de {row.Periodo}")"
+                                                    ValueChanged="@(async value => await SaveCellAsync(row, LedgerCampos.Vencidas, value))" />
+                            </Template>
+                        </RadzenDataGridColumn>
+                        <RadzenDataGridColumn TItem="LedgerRowDto" Title="Truncas" Width="88px" TextAlign="TextAlign.Right" Sortable="false">
+                            <Template Context="row">
+                                <EditableLedgerCell Value="@row.Truncas" Disabled="@(savingLedgerId == row.LedgerId)"
+                                                    Label="@($"Truncas de {row.Periodo}")"
+                                                    ValueChanged="@(async value => await SaveCellAsync(row, LedgerCampos.Truncas, value))" />
+                            </Template>
+                        </RadzenDataGridColumn>
+                        <RadzenDataGridColumn TItem="LedgerRowDto" Title="Acumuladas" Width="100px" TextAlign="TextAlign.Right" Sortable="false">
+                            <Template Context="row">
+                                <EditableLedgerCell Value="@row.Acumuladas"
+                                                    Disabled="@(savingLedgerId == row.LedgerId || row.TieneConvenioLocal)"
+                                                    Tooltip="@(row.TieneConvenioLocal ? "Este valor está gestionado en la pestaña 'Gestión Local'." : null)"
+                                                    Label="@($"Acumuladas de {row.Periodo}")"
+                                                    ValueChanged="@(async value => await SaveCellAsync(row, LedgerCampos.Acumuladas, value))" />
+                            </Template>
+                        </RadzenDataGridColumn>
+                        <RadzenDataGridColumn TItem="LedgerRowDto" Title="Saldo" Width="88px" TextAlign="TextAlign.Right" Sortable="false">
+                            <Template Context="row">
+                                <EditableLedgerCell Value="@row.Saldo" Disabled="@(savingLedgerId == row.LedgerId)"
+                                                    Label="@($"Saldo de {row.Periodo}")"
+                                                    ValueChanged="@(async value => await SaveCellAsync(row, LedgerCampos.Saldo, value))" />
+                            </Template>
+                        </RadzenDataGridColumn>
+                        <RadzenDataGridColumn TItem="LedgerRowDto" Title="Máximo goce" Property="MaximoGoce" Width="125px">
+                            <Template Context="row">@Fecha(row.MaximoGoce)</Template>
+                        </RadzenDataGridColumn>
+                    </Columns>
+                </RadzenDataGrid>
+            </div>
+        </section>
+
+        <section class="ibr-card ibr-card--flush ibr-workbench-panel ibr-workbench-panel--requests">
+            <div class="ibr-card__toolbar">
+                <div class="ibr-workbench-panel__heading">
+                    <span class="ibr-section-title" style="margin:0">Solicitudes de Vacaciones</span>
+                    <small>Solicitudes registradas del colaborador.</small>
+                </div>
+                <span class="ibr-workbench-panel__meta">
+                    @SolicitudesFiltradas.Count de @Solicitudes.Count
+                </span>
+            </div>
+
+            <div class="ibr-request-filters">
+                <div class="ibr-field">
+                    <label class="ibr-field__label" for="req-estado">Estado</label>
+                    <RadzenDropDown id="req-estado" TValue="string" Data="@EstadoOptions"
+                                    @bind-Value="statusFilter" TextProperty="Label" ValueProperty="Value"
+                                    AllowClear="false" style="width:100%" />
+                </div>
+                <div class="ibr-request-filters__dates">
+                    <div class="ibr-field">
+                        <label class="ibr-field__label" for="req-desde">Desde</label>
+                        <RadzenDatePicker id="req-desde" TValue="DateOnly?" @bind-Value="desde"
+                                          DateFormat="dd/MM/yyyy" Placeholder="dd/mm/aaaa" style="width:100%" />
+                    </div>
+                    <div class="ibr-field">
+                        <label class="ibr-field__label" for="req-hasta">Hasta</label>
+                        <RadzenDatePicker id="req-hasta" TValue="DateOnly?" @bind-Value="hasta"
+                                          DateFormat="dd/MM/yyyy" Placeholder="dd/mm/aaaa" style="width:100%" />
+                    </div>
+                </div>
+                <div class="ibr-request-filters__actions">
+                    <RadzenButton Text="Limpiar filtros" Icon="filter_alt_off" ButtonStyle="ButtonStyle.Base"
+                                  Variant="Variant.Text" Size="ButtonSize.Small" Click="ClearRequestFilters"
+                                  Disabled="@(!HasRequestFilters)" />
+                </div>
+            </div>
+
+            <RadzenDataGrid TItem="SolicitudWorkbenchDto" Data="@SolicitudesFiltradas" AllowPaging="true"
+                            AllowSorting="true" PageSize="8" Density="Density.Compact"
+                            PagerHorizontalAlign="HorizontalAlign.Right" ShowPagingSummary="true"
+                            PagingSummaryFormat="Página {0} de {1}">
+                <EmptyTemplate>
+                    <div class="ibr-empty">
+                        <RadzenIcon Icon="event_available" />
+                        <strong>Sin solicitudes</strong>
+                        <span>No hay solicitudes que coincidan con los filtros de estado y fecha.</span>
+                    </div>
+                </EmptyTemplate>
+                <Columns>
+                    <RadzenDataGridColumn TItem="SolicitudWorkbenchDto" Title="Desde" Property="StartDate" Width="92px">
+                        <Template Context="row">@Fecha(row.StartDate)</Template>
+                    </RadzenDataGridColumn>
+                    <RadzenDataGridColumn TItem="SolicitudWorkbenchDto" Title="Hasta" Property="EndDate" Width="92px">
+                        <Template Context="row">@Fecha(row.EndDate)</Template>
+                    </RadzenDataGridColumn>
+                    <RadzenDataGridColumn TItem="SolicitudWorkbenchDto" Title="Estado" Property="Status" Width="108px">
+                        <Template Context="row">
+                            <span class="ibr-badge ibr-badge--@EstadoTone(row.Status)">@EstadoLabel(row.Status)</span>
+                        </Template>
+                    </RadzenDataGridColumn>
+                    <RadzenDataGridColumn TItem="SolicitudWorkbenchDto" Title="Días" Property="WorkingDays"
+                                          Width="64px" TextAlign="TextAlign.Right">
+                        <Template Context="row"><strong>@Dias(row.WorkingDays)</strong></Template>
+                    </RadzenDataGridColumn>
+                </Columns>
+            </RadzenDataGrid>
+        </section>
+    </div>
+}
+
+@code {
+    private static readonly CultureInfo Peru = CultureInfo.GetCultureInfo("es-PE");
+
+    private static readonly IReadOnlyList<EstadoOption> EstadoOptions =
+    [
+        new("approved", "Aprobada"),
+        new("pre_approved", "Preaprobada"),
+        new("submitted", "Submitted"),
+        new("rejected", "Rechazada"),
+        new("todos", "Todos")
+    ];
+
+    private EmpleadoWorkbenchDetalleDto? detalle;
+    private bool loading;
+    private string? error;
+    private int? savingLedgerId;
+    private string statusFilter = "todos";
+    private DateOnly? desde;
+    private DateOnly? hasta;
+    private int? lastEmployeeId;
+    private (int? EmployeeId, string? Period, int Token) lastKey;
+
+    [Parameter] public EmpleadoWorkbenchDto? Empleado { get; set; }
+    [Parameter] public string? Periodo { get; set; }
+    [Parameter] public int RefreshToken { get; set; }
+
+    private IReadOnlyList<LedgerRowDto> Rows => detalle?.Ledger ?? [];
+    private IReadOnlyList<SolicitudWorkbenchDto> Solicitudes => detalle?.Solicitudes ?? [];
+
+    private IReadOnlyList<SolicitudWorkbenchDto> SolicitudesFiltradas
+    {
+        get
+        {
+            IEnumerable<SolicitudWorkbenchDto> query = Solicitudes;
+
+            if (!string.Equals(statusFilter, "todos", StringComparison.OrdinalIgnoreCase))
+            {
+                query = query.Where(request =>
+                    string.Equals(request.Status, statusFilter, StringComparison.OrdinalIgnoreCase));
+            }
+
+            if (desde is { } from) query = query.Where(request => request.StartDate >= from);
+            if (hasta is { } to) query = query.Where(request => request.StartDate <= to);
+
+            return query.ToList();
+        }
+    }
+
+    private bool HasRequestFilters =>
+        !string.Equals(statusFilter, "todos", StringComparison.OrdinalIgnoreCase)
+        || desde is not null
+        || hasta is not null;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (Empleado?.EmployeeId != lastEmployeeId)
+        {
+            statusFilter = "todos";
+            desde = null;
+            hasta = null;
+            lastEmployeeId = Empleado?.EmployeeId;
+        }
+
+        var key = (Empleado?.EmployeeId, Periodo, RefreshToken);
+        if (key == lastKey) return;
+
+        lastKey = key;
+
+        if (Empleado is null)
+        {
+            detalle = null;
+            error = null;
+            loading = false;
+            return;
+        }
+
+        await LoadAsync();
+    }
+
+    private void ClearRequestFilters()
+    {
+        statusFilter = "todos";
+        desde = null;
+        hasta = null;
+    }
+
+    private async Task LoadAsync()
+    {
+        if (Empleado is null) return;
+
+        loading = true;
+        error = null;
+        using var timeout = UiTimeout.Create();
+
+        try
+        {
+            detalle = await Workbench.GetEmpleadoDetalleAsync(Empleado.EmployeeId, Periodo, timeout.Token);
+        }
+        catch (OperationCanceledException)
+        {
+            error = $"La consulta superó los {UiTimeout.Duration.TotalSeconds:0} segundos. La base de datos puede estar ocupada; vuelve a intentarlo.";
+        }
+        catch (Exception)
+        {
+            error = "No se pudo cargar el ledger del colaborador. Vuelve a intentarlo en unos segundos.";
+        }
+        finally
+        {
+            loading = false;
+        }
+    }
+
+    private async Task SaveCellAsync(LedgerRowDto row, string field, decimal newValue)
+    {
+        if (savingLedgerId is not null) return;
+
+        var previous = GetValue(row, field);
+        if (previous == newValue) return;
+
+        if (newValue < 0m)
+        {
+            NotificationService.Notify(NotificationSeverity.Warning, "Valor no válido", "Los días no pueden ser negativos.");
+            await LoadAsync();
+            return;
+        }
+
+        savingLedgerId = row.LedgerId;
+        try
+        {
+            var result = await Workbench.UpdateLedgerCellAsync(
+                row.LedgerId,
+                new LedgerCellUpdateRequest(field, newValue));
+
+            NotificationService.Notify(NotificationSeverity.Success, "Celda actualizada",
+                $"{field}: {result.ValorAnterior:0.##} → {result.ValorNuevo:0.##}. La edición se guardó correctamente.");
+            await LoadAsync();
+        }
+        catch (InvalidOperationException exception)
+        {
+            NotificationService.Notify(NotificationSeverity.Error, "No se pudo guardar la celda", exception.Message);
+            await LoadAsync();
+        }
+        catch (Exception)
+        {
+            NotificationService.Notify(NotificationSeverity.Error, "No se pudo guardar la celda",
+                "Vuelve a intentarlo en unos segundos.");
+            await LoadAsync();
+        }
+        finally
+        {
+            savingLedgerId = null;
+        }
+    }
+
+    private static decimal GetValue(LedgerRowDto row, string field) => field switch
+    {
+        LedgerCampos.Ganadas => row.Ganadas,
+        LedgerCampos.Tomadas => row.Tomadas,
+        LedgerCampos.Compensadas => row.Compensadas,
+        LedgerCampos.Adelantadas => row.Adelantadas,
+        LedgerCampos.Vencidas => row.Vencidas,
+        LedgerCampos.Truncas => row.Truncas,
+        LedgerCampos.Acumuladas => row.Acumuladas,
+        LedgerCampos.Saldo => row.Saldo,
+        _ => 0m
+    };
+
+    private static string Fecha(DateOnly? value) => value is { } date ? date.ToString("dd/MM/yyyy", Peru) : "—";
+
+    private static string Dias(decimal value) => value.ToString("0.##", Peru);
+
+    private static string BolsaLabel(string bolsa) => bolsa switch
+    {
+        "Legales" => "Legales",
+        "Legales_Vencidas" => "Vencidas",
+        "Legales_Acumuladas" => "Acumuladas",
+        _ => bolsa
+    };
+
+    private static string BolsaTone(string bolsa) => bolsa switch
+    {
+        "Legales" => "info",
+        "Legales_Vencidas" => "warning",
+        "Legales_Acumuladas" => "success",
+        _ => "neutral"
+    };
+
+    private static string EstadoTone(string status) => status.Trim().ToLowerInvariant() switch
+    {
+        "approved" or "pre_approved" or "aprobado" or "preaprobado" => "success",
+        "rejected" or "rechazado" or "cancelled" or "cancelado" or "anulado" => "danger",
+        _ => "neutral"
+    };
+
+    private static string EstadoLabel(string status) => status.Trim().ToLowerInvariant() switch
+    {
+        "approved" => "Aprobada",
+        "pre_approved" => "Preaprobada",
+        "requested" or "pending" => "Pendiente",
+        "submitted" => "Submitted",
+        "rejected" => "Rechazada",
+        "cancelled" or "canceled" => "Anulada",
+        _ => status
+    };
+
+    private sealed record EstadoOption(string Value, string Label);
+}

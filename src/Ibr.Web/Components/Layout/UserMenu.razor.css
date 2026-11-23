@@ -1,5 +1,11 @@
 .user-menu { display: flex; align-items: center; gap: .75rem; min-width: 0; }
 .user-menu__info { display: grid; min-width: 0; }
 .user-menu__name { color: var(--ibr-text); font-size: .85rem; font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.user-menu__logout { justify-self: start; padding: 0; border: 0; background: none; color: var(--ibr-text-muted); font-size: .78rem; cursor: pointer; }
-.user-menu__logout:hover { color: var(--ibr-blue); text-decoration: underline; }
+.user-menu__logout,
+.user-menu__action { display: inline-flex; align-items: center; gap: .35rem; justify-self: start; padding: 0; border: 0; background: none; font-size: .78rem; cursor: pointer; }
+.user-menu__logout .rz-icon,
+.user-menu__action .rz-icon { font-size: .95rem; }
+.user-menu__action { margin: .15rem 0; color: var(--ibr-text); font-weight: 650; }
+.user-menu__action:hover { color: var(--ibr-blue); text-decoration: underline; }
+.user-menu__logout { color: var(--ibr-danger); }
+.user-menu__logout:hover { color: var(--ibr-danger); text-decoration: underline; }

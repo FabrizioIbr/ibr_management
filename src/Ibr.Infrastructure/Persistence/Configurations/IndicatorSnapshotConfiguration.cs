@@ -1,0 +1,47 @@
+using Ibr.Domain.Entities;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Metadata.Builders;
+
+namespace Ibr.Infrastructure.Persistence.Configurations;
+
+public class IndicatorSnapshotConfiguration : IEntityTypeConfiguration<IndicatorSnapshot>
+{
+    public void Configure(EntityTypeBuilder<IndicatorSnapshot> builder)
+    {
+        builder.ToTable("Indicadores_Snapshot_Mensual");
+        builder.HasKey(snapshot => snapshot.SnapshotId).HasName("PK_Indicadores_Snapshot");
+        builder.Property(snapshot => snapshot.SnapshotId).HasColumnName("SnapshotID").ValueGeneratedOnAdd();
+        builder.Property(snapshot => snapshot.Anio).HasColumnType("smallint");
+        builder.Property(snapshot => snapshot.Mes).HasColumnType("tinyint");
+        builder.Property(snapshot => snapshot.EmployeeId).HasColumnName("EmployeeID");
+        builder.Property(snapshot => snapshot.AreaId).HasColumnName("AreaID");
+        builder.Property(snapshot => snapshot.CargoId).HasColumnName("CargoID");
+        builder.Property(snapshot => snapshot.BossEmployeeId).HasColumnName("BossEmployeeID");
+
+        builder.Property(snapshot => snapshot.DiasNecesarios).HasColumnType("decimal(10,2)");
+        builder.Property(snapshot => snapshot.DiasPlanificados).HasColumnType("decimal(10,2)");
+        builder.Property(snapshot => snapshot.DiasRegistrados).HasColumnType("decimal(10,2)");
+        builder.Property(snapshot => snapshot.DiasEjecutados).HasColumnType("decimal(10,2)");
+        builder.Property(snapshot => snapshot.DiasPlanificadosTotal).HasColumnType("decimal(10,2)");
+        builder.Property(snapshot => snapshot.DiasRegistradosTotal).HasColumnType("decimal(10,2)");
+        builder.Property(snapshot => snapshot.DiasEjecutadosTotal).HasColumnType("decimal(10,2)");
+        builder.Property(snapshot => snapshot.DiasCortadosPorVencimiento).HasColumnType("decimal(10,2)");
+        builder.Property(snapshot => snapshot.DiasRegistradosSinPlan).HasColumnType("decimal(10,2)");
+        builder.Property(snapshot => snapshot.DiasSinVencimiento).HasColumnType("decimal(10,2)");
+        builder.Property(snapshot => snapshot.SaldoDisponible).HasColumnType("decimal(10,2)");
+
+        builder.Property(snapshot => snapshot.OrigenCalculo).HasMaxLength(20).IsUnicode(false).HasDefaultValue("cron");
+
+        builder.HasIndex(snapshot => new { snapshot.Anio, snapshot.Mes, snapshot.EmployeeId })
+            .IsUnique()
+            .HasDatabaseName("UX_Indicadores_Periodo_Empleado");
+
+        builder.HasIndex(snapshot => new { snapshot.EmployeeId, snapshot.Anio, snapshot.Mes })
+            .HasDatabaseName("IX_Indicadores_Empleado");
+
+        builder.HasOne(snapshot => snapshot.Employee)
+            .WithMany()
+            .HasForeignKey(snapshot => snapshot.EmployeeId)
+            .OnDelete(DeleteBehavior.ClientSetNull);
+    }
+}

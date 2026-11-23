@@ -1,0 +1,22 @@
+C4Context
+    title Ibr.Management · Diagrama de Contexto (C4 · Nivel 1)
+
+    Person(colaborador, "Colaborador iBr", "Consulta sus vacaciones, saldos y solicitudes desde el portal interno")
+    Person(rrhh, "Analista de RRHH", "Gestiona periodos, solicitudes y planificación de vacaciones")
+    Person(admin, "Administrador del sistema", "Administra maestros, portales, conexiones y endpoints de integración")
+
+    System(ibr, "Ibr.Management", "Portal interno de seguridad, organización, maestros, control de vacaciones e integraciones sobre .NET 10")
+
+    System_Ext(buk, "Buk API", "Sistema de RRHH corporativo: empleados, áreas, cargos, empresas, periodos y solicitudes")
+    SystemDb_Ext(sql, "SQL Server · ibr_management", "Base de datos preexistente, con tablas y columnas en español que no se renombran")
+    System_Ext(kv, "Azure Key Vault", "Cadena de conexión y tokens de integración, leídos con Managed Identity")
+    System_Ext(entra, "Microsoft Entra ID", "Identidad corporativa externa: el modelo está listo, el proveedor OIDC aún no está cableado")
+
+    Rel(colaborador, ibr, "Consulta vacaciones", "HTTPS")
+    Rel(rrhh, ibr, "Gestiona solicitudes", "HTTPS")
+    Rel(admin, ibr, "Administra maestros", "HTTPS")
+
+    Rel(ibr, buk, "Sincroniza RRHH", "REST/JSON")
+    Rel(ibr, sql, "Lee y escribe", "EF Core 10")
+    Rel(ibr, kv, "Lee secretos", "HTTPS")
+    Rel(ibr, entra, "Identidad (previsto)", "OIDC")

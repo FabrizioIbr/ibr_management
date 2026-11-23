@@ -1,5 +1,7 @@
+@using Ibr.Application.Auth
 @inject IJSRuntime JS
 @inject NavigationManager Navigation
+@inject DialogService DialogService
 
 <AuthorizeView>
     <Authorized>
@@ -7,13 +9,40 @@
             <Avatar Name="@context.User.Identity?.Name" />
             <div class="user-menu__info">
                 <span class="user-menu__name">@context.User.Identity?.Name</span>
-                <button class="user-menu__logout" @onclick="LogoutAsync">Cerrar sesión</button>
+                @if (context.User.CanImpersonate() && !context.User.IsImpersonating())
+                {
+                    <button class="user-menu__action" @onclick="OpenImpersonationAsync">
+                        <RadzenIcon Icon="person_search" aria-hidden="true" />
+                        Ver como otro usuario
+                    </button>
+                }
+                <button class="user-menu__logout" @onclick="LogoutAsync">
+                    <RadzenIcon Icon="logout" aria-hidden="true" />
+                    Cerrar sesión
+                </button>
             </div>
         </div>
     </Authorized>
 </AuthorizeView>
 
 @code {
+    private async Task OpenImpersonationAsync()
+    {
+        var result = await DialogService.OpenAsync<ImpersonationPicker>(
+            "Ver como otro usuario",
+            new Dictionary<string, object?>(),
+            new DialogOptions
+            {
+                Width = "560px",
+                CloseDialogOnOverlayClick = false
+            });
+
+        if (result is true)
+        {
+            Navigation.NavigateTo("/dashboard", forceLoad: true);
+        }
+    }
+
     private async Task LogoutAsync()
     {
         await JS.InvokeVoidAsync("ibrAuth.logout");

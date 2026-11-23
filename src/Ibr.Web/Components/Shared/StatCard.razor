@@ -1,14 +1,26 @@
 <div class="ibr-card ibr-stat">
     <div class="ibr-stat__icon @(string.IsNullOrEmpty(Tone) ? null : $"ibr-stat__icon--{Tone}")"><RadzenIcon Icon="@Icon" /></div>
-    <div>
+    <div class="ibr-stat__content">
+        @if (!string.IsNullOrWhiteSpace(Title))
+        {
+            <div class="ibr-stat__title">@Title</div>
+        }
         <div class="ibr-stat__value">@Value</div>
         <div class="ibr-stat__label">@Label</div>
+        @if (!string.IsNullOrWhiteSpace(Hint))
+        {
+            <div class="ibr-stat__hint">@Hint</div>
+        }
     </div>
 </div>
 
 @code {
     [Parameter, EditorRequired] public string Label { get; set; } = string.Empty;
     [Parameter, EditorRequired] public string Value { get; set; } = string.Empty;
+    /// <summary>Opcional: título pequeño sobre el valor (para KPIs ejecutivos).</summary>
+    [Parameter] public string? Title { get; set; }
+    /// <summary>Opcional: texto gris bajo el título (aclaración de unidad o contexto).</summary>
+    [Parameter] public string? Hint { get; set; }
     [Parameter] public string Icon { get; set; } = "insights";
     /// <summary>Opcional: "success", "warning", "danger" o "muted". Vacío usa el azul de marca.</summary>
     [Parameter] public string? Tone { get; set; }

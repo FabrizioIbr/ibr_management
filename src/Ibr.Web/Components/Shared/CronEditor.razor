@@ -1,0 +1,129 @@
+@* Editor asistido de cron: presets, un campo por segmento, validación en vivo (Cronos) y próximas
+   ejecuciones en hora de Perú. Se usa desde SchemaFormDialog cuando un campo es FieldKind.Cron. *@
+@using Ibr.Web.Services
+
+<div class="ibr-cron">
+    <div class="ibr-cron__row">
+        <RadzenDropDown TValue="string" Data="@CronService.Presets" TextProperty="@nameof(CronService.Preset.Label)"
+                        ValueProperty="@nameof(CronService.Preset.Expression)" Placeholder="Aplicar un horario…" Style="flex:1"
+                        ValueChanged="@ApplyPreset" AllowClear="false" />
+        <RadzenButton Text="Sin cron" Icon="block" Variant="Variant.Text" ButtonStyle="ButtonStyle.Base" Click="@Clear" />
+    </div>
+
+    <div class="ibr-cron__grid">
+        @for (var index = 0; index < segments.Count; index++)
+        {
+            var i = index;
+            <label class="ibr-cron__field">
+                <span class="ibr-cron__field-label">@SegmentLabel(i)</span>
+                <RadzenTextBox Value="@segments[i]" ValueChanged="@((string value) => SetSegment(i, value))"
+                               placeholder="*" MaxLength="20" />
+            </label>
+        }
+    </div>
+
+    <div class="ibr-cron__expr">
+        <span class="ibr-cron__expr-label">Expresión</span>
+        <code class="ibr-cron__expr-value">@(string.IsNullOrWhiteSpace(Expression) ? "— (solo manual)" : Expression)</code>
+    </div>
+
+    @if (!validation.IsValid)
+    {
+        <div class="ibr-cron__error" role="alert"><RadzenIcon Icon="error" /> @validation.Error</div>
+    }
+    else if (!string.IsNullOrWhiteSpace(Expression))
+    {
+        <div class="ibr-cron__ok"><RadzenIcon Icon="check_circle" /> Cron válido.</div>
+        @if (preview.Count > 0)
+        {
+            <div class="ibr-cron__preview">
+                <span class="ibr-cron__preview-title">Próximas ejecuciones (hora de Perú)</span>
+                <ol class="ibr-cron__preview-list">
+                    @foreach (var run in preview)
+                    {
+                        <li>@run.ToString("ddd d MMM yyyy, HH:mm")</li>
+                    }
+                </ol>
+            </div>
+        }
+    }
+    else
+    {
+        <small class="ibr-cron__hint">Sin cron el endpoint solo se ejecuta a mano.</small>
+    }
+</div>
+
+@code {
+    [Parameter] public string? Value { get; set; }
+    [Parameter] public EventCallback<string?> ValueChanged { get; set; }
+
+    private List<string> segments = ["", "", "", "", ""];
+    private CronService.Validation validation = new(true, null);
+    private IReadOnlyList<DateTime> preview = [];
+    private string lastEmitted = string.Empty;
+
+    private string Expression => string.Join(' ', segments).Trim();
+
+    protected override void OnParametersSet()
+    {
+        var incoming = Value?.Trim() ?? string.Empty;
+        if (incoming == lastEmitted) return;
+
+        Build(incoming);
+        Recompute();
+    }
+
+    private void Build(string expression)
+    {
+        lastEmitted = expression;
+        if (string.IsNullOrEmpty(expression))
+        {
+            segments = ["", "", "", "", ""];
+            return;
+        }
+
+        var parts = expression.Split(' ', StringSplitOptions.RemoveEmptyEntries).ToList();
+        while (parts.Count < 5) parts.Add("");
+        segments = parts;
+    }
+
+    private async Task SetSegment(int index, string value)
+    {
+        segments[index] = value?.Trim() ?? string.Empty;
+        await Emit();
+    }
+
+    private async Task ApplyPreset(string expression)
+    {
+        Build(expression);
+        await Emit();
+    }
+
+    private async Task Clear()
+    {
+        Build(string.Empty);
+        await Emit();
+    }
+
+    private async Task Emit()
+    {
+        Recompute();
+        lastEmitted = Expression;
+        await ValueChanged.InvokeAsync(string.IsNullOrWhiteSpace(Expression) ? null : Expression);
+    }
+
+    private void Recompute()
+    {
+        validation = CronService.Validate(Expression);
+        preview = validation.IsValid ? CronService.NextRuns(Expression, 5) : [];
+    }
+
+    // Con 6 campos el primero son segundos; los demás se desplazan.
+    private string SegmentLabel(int index)
+    {
+        var labels = segments.Count == 6
+            ? new[] { "Segundos", "Minutos", "Horas", "Día del mes", "Mes", "Día de la semana" }
+            : new[] { "Minutos", "Horas", "Día del mes", "Mes", "Día de la semana" };
+        return index < labels.Length ? labels[index] : string.Empty;
+    }
+}

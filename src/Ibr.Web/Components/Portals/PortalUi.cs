@@ -1,5 +1,6 @@
 using System.Security.Claims;
 using System.Text.RegularExpressions;
+
 using Ibr.Application.Portals;
 
 namespace Ibr.Web.Components.Portals;
@@ -28,14 +29,6 @@ public static partial class PortalUi
         .GroupBy(section => section.Group ?? DefaultGroup)
         .Select(group => new PortalSectionGroup(group.Key, group.ToList()))
         .ToList();
-
-    /// <summary>UserID de la sesión (claim NameIdentifier) o 0 si no hay.</summary>
-    public static int GetUserId(this ClaimsPrincipal user) =>
-        int.TryParse(user.FindFirstValue(ClaimTypes.NameIdentifier), out var id) ? id : 0;
-
-    /// <summary>EmployeeID vinculado en Usuarios (claim employee_id) o 0 si el usuario no es colaborador.</summary>
-    public static int GetEmployeeId(this ClaimsPrincipal user) =>
-        int.TryParse(user.FindFirstValue("employee_id"), out var id) ? id : 0;
 
     /// <summary>Rol con alcance total sobre el portal de vacaciones.</summary>
     public static bool IsVacationAdmin(this ClaimsPrincipal user) =>

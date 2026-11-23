@@ -1,0 +1,20 @@
+.ibr-month-nav {
+    display: inline-flex;
+    align-items: center;
+    gap: .35rem;
+}
+
+.ibr-month-nav ::deep .rz-button {
+    min-width: 2.1rem;
+    padding-inline: .45rem;
+}
+
+.ibr-month-nav ::deep .rz-dropdown {
+    min-height: 2.35rem;
+}
+
+.ibr-month-nav__empty {
+    color: var(--ibr-text-subtle);
+    font-size: .8rem;
+    font-weight: 600;
+}

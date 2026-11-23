@@ -19,6 +19,9 @@ internal sealed class BukSyncService(
     ILogger<BukSyncService> logger,
     TimeProvider clock) : IBukSyncService
 {
+    /// <summary>Filas por transacción para no retener bloqueos de tabla durante toda la sincronización.</summary>
+    private const int SaveBatchSize = 100;
+
     public async Task<BukSyncResult> SyncAsync(int connectionId, CancellationToken cancellationToken = default)
     {
         var areas = await bukApiClient.GetAreasAsync(connectionId, cancellationToken);
@@ -26,17 +29,17 @@ internal sealed class BukSyncService(
         var employees = await bukApiClient.GetEmployeesAsync(connectionId, cancellationToken);
 
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
-        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
 
-        // Marca de auditoría de la corrida: UTC, no la hora del servidor.
+        // Antes esta pasada corría dentro de una única transacción. Mientras duraba, las filas de
+        // Usuarios y Empleados quedaban bloqueadas y cualquier consulta simple del portal (por
+        // ejemplo GetPortalsAsync) esperaba hasta el timeout. Los upserts son idempotentes: cada
+        // fase confirma por su cuenta y una corrida interrumpida se repara en la siguiente.
         var now = clock.UtcStamp();
         await UpsertAreasAsync(db, areas, now, options.Value.ExcludedAreaMarker, cancellationToken);
         var cargoAreas = await UpsertCargosAsync(db, cargos, now, cancellationToken);
         var employeesSaved = await UpsertEmployeesAsync(db, employees, options.Value.CompanyId, now, cancellationToken);
+        var deactivated = await DeactivateMissingEmployeesAsync(db, employees, options.Value.CompanyId, now, cancellationToken);
         var newUsers = await CreateUsersAsync(db, employees, options.Value.CompanyId, now, cancellationToken);
-
-        await db.SaveChangesAsync(cancellationToken);
-        await transaction.CommitAsync(cancellationToken);
 
         await BackfillEmployeeDetailsAsync(db, connectionId, now, cancellationToken);
 
@@ -46,12 +49,13 @@ internal sealed class BukSyncService(
             cargoAreas,
             employees.Count,
             employeesSaved,
+            deactivated,
             newUsers,
             DateTimeOffset.UtcNow);
 
         logger.LogInformation(
-            "Total de empleados leídos: {EmployeesRead}, Empleados de IBR Perú guardados/actualizados: {EmployeesSaved}, Usuarios nuevos creados: {NewUsers}",
-            result.EmployeesRead, result.EmployeesSaved, result.NewUsers);
+            "Total de empleados leídos: {EmployeesRead}, Empleados de IBR Perú guardados/actualizados: {EmployeesSaved}, dados de baja (desaparecieron de activos en Buk): {Deactivated}, Usuarios nuevos creados: {NewUsers}",
+            result.EmployeesRead, result.EmployeesSaved, result.EmployeesDeactivated, result.NewUsers);
 
         return result;
     }
@@ -71,7 +75,8 @@ internal sealed class BukSyncService(
                 || employee.DiasLaboralesSemana == null
                 || employee.DiasLaboralesDetalle == null
                 || employee.DiasVacacionesAnuales == null
-                || employee.VacacionesProgresivasDesde == null)
+                || employee.VacacionesProgresivasDesde == null
+                || employee.DocumentNumber == null)
             .OrderBy(employee => employee.EmployeeId)
             .ToListAsync(cancellationToken);
 
@@ -147,6 +152,19 @@ internal sealed class BukSyncService(
         };
 
         var fields = new List<string>();
+
+        // El detalle (GET /employees/{id}) si trae documento; la lista (/employees/active) no siempre
+        // lo incluye, por eso el backfill filtra por DocumentNumber == null. Solo se escribe cuando el
+        // detalle trae valor, para no pisar con null un documento que ya estaba correcto.
+        if (Truncate(source.DocumentType, 10) is { } documentType)
+        {
+            SetIfChanged(employee, nameof(Employee.DocumentType), documentType, fields);
+        }
+        if (Truncate(source.DocumentNumber, 20) is { } documentNumber)
+        {
+            SetIfChanged(employee, nameof(Employee.DocumentNumber), documentNumber, fields);
+        }
+
         SetIfChanged(employee, nameof(Employee.FechaCese), values["FechaCese"], fields);
         SetIfChanged(employee, nameof(Employee.MotivoCese), values["MotivoCese"], fields);
         SetIfChanged(employee, nameof(Employee.TipoContrato), values["TipoContrato"], fields);
@@ -205,6 +223,7 @@ internal sealed class BukSyncService(
             : await db.Employees
                 .Where(employee => ids.Contains(employee.EmployeeId))
                 .ToDictionaryAsync(employee => employee.EmployeeId, cancellationToken);
+        var pendientes = 0;
 
         foreach (var source in filtered)
         {
@@ -218,6 +237,8 @@ internal sealed class BukSyncService(
             employee.PersonId = source.PersonId;
             employee.CompanyId = job.CompanyId!.Value;
             employee.CodeSheet = Truncate(source.CodeSheet, 50);
+            if (Truncate(source.DocumentType, 10) is { } documentType) employee.DocumentType = documentType;
+            if (Truncate(source.DocumentNumber, 20) is { } documentNumber) employee.DocumentNumber = documentNumber;
             employee.FirstName = Truncate(source.FirstName, 100);
             employee.Surname = Truncate(source.Surname, 100);
             employee.SecondSurname = Truncate(source.SecondSurname, 100);
@@ -233,10 +254,68 @@ internal sealed class BukSyncService(
             employee.CargoId = job.Role?.Id;
             employee.BossId = job.Boss?.Id;
             employee.LastSyncAt = now;
+
+            pendientes++;
+            if (pendientes >= SaveBatchSize)
+            {
+                await db.SaveChangesAsync(cancellationToken);
+                pendientes = 0;
+            }
         }
 
-        await db.SaveChangesAsync(cancellationToken);
+        if (pendientes > 0)
+        {
+            await db.SaveChangesAsync(cancellationToken);
+        }
+
         return filtered.Count;
+    }
+
+    /// <summary>
+    /// Bajas: marca como inactivos a los empleados que la BD tiene activos pero que ya no aparecen
+    /// en la lista <c>employees/active</c> de Buk (cesaron). Si Buk devuelve la lista vacía se omite
+    /// todo, para no cesar a toda la plantilla ante un fallo de la API.
+    /// </summary>
+    private async Task<int> DeactivateMissingEmployeesAsync(
+        IbrDbContext db,
+        IReadOnlyList<BukEmployee> employees,
+        int companyId,
+        DateTime now,
+        CancellationToken cancellationToken)
+    {
+        var activeIds = employees
+            .Where(employee => employee.CurrentJob?.CompanyId == companyId)
+            .Select(employee => employee.Id)
+            .ToHashSet();
+
+        if (activeIds.Count == 0)
+        {
+            logger.LogWarning(
+                "Buk devolvió 0 empleados activos; se omite el marcado de bajas para no desactivar la nómina local por un fallo de la API.");
+            return 0;
+        }
+
+        var fechaCese = clock.PeruToday();
+        var activeIdsArray = activeIds.ToArray();
+        var cesados = await db.Employees
+            .Where(employee => employee.CompanyId == companyId
+                && employee.Status == "activo"
+                && !activeIdsArray.Contains(employee.EmployeeId))
+            .ToListAsync(cancellationToken);
+
+        foreach (var employee in cesados)
+        {
+            employee.Status = "inactivo";
+            employee.FechaCese ??= fechaCese;
+            employee.LastSyncAt = now;
+        }
+
+        if (cesados.Count > 0)
+        {
+            await db.SaveChangesAsync(cancellationToken);
+        }
+
+        return cesados.Count;
     }
 
     private static async Task<int> CreateUsersAsync(
@@ -267,6 +346,7 @@ internal sealed class BukSyncService(
             .Where(email => !string.IsNullOrWhiteSpace(email))
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
         var created = 0;
+        var pendientes = 0;
 
         foreach (var candidate in candidates)
         {
@@ -277,16 +357,27 @@ internal sealed class BukSyncService(
                 EmployeeId = candidate.Id,
                 Email = candidate.Email!,
                 EmailCorporativo = candidate.Email!,
-                PasswordHash = null,
+                AuthenticationSource = AppUserAuthentication.EntraId,
                 AppRole = "Empleado",
                 IsActive = true,
                 CreatedAt = now,
                 UpdatedAt = now
             });
             created++;
+
+            pendientes++;
+            if (pendientes >= SaveBatchSize)
+            {
+                await db.SaveChangesAsync(cancellationToken);
+                pendientes = 0;
+            }
         }
 
-        await db.SaveChangesAsync(cancellationToken);
+        if (pendientes > 0)
+        {
+            await db.SaveChangesAsync(cancellationToken);
+        }
+
         return created;
     }
 

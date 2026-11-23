@@ -1,3 +1,4 @@
+﻿using Ibr.Application.Time;
 using Ibr.Application.Vacations;
 using Ibr.Domain.Entities;
 using Ibr.Infrastructure.Persistence;
@@ -5,12 +6,13 @@ using Microsoft.EntityFrameworkCore;
 
 namespace Ibr.Infrastructure.Vacations;
 
-public sealed class VacationAdminService(IbrDbContext db) : IVacationAdminService
+public sealed class VacationAdminService(IDbContextFactory<IbrDbContext> dbContextFactory, TimeProvider clock) : IVacationAdminService
 {
     private static readonly string[] PendingStatuses = ["submitted", "pre_approved"];
 
     public async Task<VacationKpisDto> GetKpisAsync(CancellationToken cancellationToken = default)
     {
+        await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
         var counts = await db.VacationRequests
             .AsNoTracking()
             .GroupBy(request => request.Status)
@@ -29,6 +31,7 @@ public sealed class VacationAdminService(IbrDbContext db) : IVacationAdminServic
         VacationRequestFilterDto filter,
         CancellationToken cancellationToken = default)
     {
+        await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
         var query = db.VacationRequests
             .AsNoTracking()
             .Where(request => request.Employee.CompanyId == 2);
@@ -52,6 +55,7 @@ public sealed class VacationAdminService(IbrDbContext db) : IVacationAdminServic
             query = status switch
             {
                 "pending" => query.Where(request => PendingStatuses.Contains(request.Status)),
+                "eliminada" => query.Where(request => request.RequiereAuditoria == true),
                 _ => query.Where(request => request.Status == status)
             };
         }
@@ -71,12 +75,15 @@ public sealed class VacationAdminService(IbrDbContext db) : IVacationAdminServic
                 request.Status,
                 request.VacationTypeId,
                 request.RequestedAt,
-                request.ApprovedAt))
+                request.ApprovedAt,
+                request.RequiereAuditoria ?? false,
+                request.FechaDeteccionAnulacion))
             .ToListAsync(cancellationToken);
     }
 
     public async Task<IReadOnlyList<EmployeeSearchDto>> SearchEmployeesAsync(string term, CancellationToken cancellationToken = default)
     {
+        await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
         var query = db.Employees
             .AsNoTracking()
             .Where(employee => employee.CompanyId == 2);
@@ -98,43 +105,71 @@ public sealed class VacationAdminService(IbrDbContext db) : IVacationAdminServic
 
     public async Task<EmployeeVacationDto?> GetEmployeeVacationsAsync(int employeeId, CancellationToken cancellationToken = default)
     {
+        await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
         var employee = await db.Employees
             .AsNoTracking()
             .Where(candidate => candidate.EmployeeId == employeeId && candidate.CompanyId == 2)
-            .Select(candidate => new { candidate.EmployeeId, candidate.FullName, candidate.Email })
+            .Select(candidate => new
+            {
+                candidate.EmployeeId,
+                candidate.FullName,
+                candidate.Email,
+                candidate.SaldoActualBuk,
+                candidate.SaldoLegalesBuk,
+                candidate.SaldoLegalesVencidasBuk
+            })
             .FirstOrDefaultAsync(cancellationToken);
 
         if (employee is null) return null;
 
-        var periods = await db.VacationPeriods
+        // RESET 4 CAPAS: Vacaciones_Periodos y Vacaciones_MasterState ya no existen. El ledger de
+        // periodos se recablearÃ¡ sobre C1/C3/C4; por ahora se devuelve el saldo crudo de Buk sin
+        // desglose por periodo, para no consultar tablas inexistentes.
+        var periods = new List<VacationPeriod>();
+
+        var hasMasterLedger = false;
+
+        // Se conserva la foto completa para rescatar el histÃ³rico de vencidas de Buk cuando el
+        // ledger maestro no insertÃ³ una fila prioritaria (dÃ­as ya consumidos).
+        var allPeriods = periods.ToList();
+
+        // Con ledger maestro, las filas de Buk son histÃ³rico: no se mezclan con el ledger visible.
+        if (hasMasterLedger)
+        {
+            periods = periods
+                .Where(period => string.Equals(period.Origin, VacationPeriodOrigin.Master, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+        }
+
+        var requests = await db.VacationRequests
             .AsNoTracking()
-            .Where(period => period.EmployeeId == employeeId)
-            .OrderBy(period => period.PeriodStartDate)
+            .Where(request => request.EmployeeId == employeeId
+                && request.Status == "approved"
+                && request.RequiereAuditoria != true)
             .ToListAsync(cancellationToken);
 
-        var takenDays = await db.VacationRequests
+        var definitions = await db.VacationDefinitions
             .AsNoTracking()
-            .Where(request => request.EmployeeId == employeeId && request.Status == "approved")
-            .Select(request => request.CalendarDays)
-            .ToListAsync(cancellationToken);
+            .ToDictionaryAsync(definition => definition.DefinitionId, cancellationToken);
 
-        // FIFO: los días gozados se asignan al periodo más antiguo primero.
-        // Los periodos con días negativos son ajustes de RRHH: no aportan saldo y consumen
-        // el pool de días disponibles (equivalen a días ya gozados).
-        var pool = takenDays.Sum() + periods.Where(period => period.EarnedDays < 0).Sum(period => -period.EarnedDays);
+        // Dos bolsas: la Caja A (periodos normales) y la Caja B (Def-16 / legales vencidas).
+        // El motor reparte cada tipo de solicitud en su bolsa y deja los descuadres a la vista.
+        var today = clock.PeruToday();
+        var cutoff = await VacationMasterCutoff.GetAsync(db, cancellationToken);
+        var fifo = VacationFifoEngine.Compute(periods, requests, definitions, today, cutoff, hasMasterLedger);
         var result = new List<VacationPeriodDto>(periods.Count);
         foreach (var period in periods)
         {
-            decimal used;
-            if (period.EarnedDays <= 0)
-            {
-                used = period.EarnedDays;
-            }
-            else
-            {
-                used = Math.Min(Math.Max(pool, 0), period.EarnedDays);
-                pool -= used;
-            }
+            var row = fifo.Periods.First(candidate => ReferenceEquals(candidate.Period, period));
+            var used = row.EsAjuste ? period.EarnedDays : row.Consumed;
+            var remaining = row.EsAjuste ? 0 : row.Remaining;
+            var definition = definitions.GetValueOrDefault(period.VacationDefinitionId ?? 0);
+            var expiration = VacationFifoEngine.EffectiveExpiration(period);
+            var esTransferido = !hasMasterLedger
+                                && !row.EsVencida && !row.EsAjuste
+                                && remaining > 0
+                                && expiration is { } vencimiento
+                                && vencimiento < today;
 
             result.Add(new VacationPeriodDto(
                 period.PeriodId,
@@ -142,21 +177,167 @@ public sealed class VacationAdminService(IbrDbContext db) : IVacationAdminServic
                 period.PeriodEndDate,
                 period.EarnedDays,
                 used,
-                period.EarnedDays - used,
-                period.ExpirationDate,
-                period.IsProportional ?? false));
+                remaining,
+                expiration,
+                period.IsProportional ?? false,
+                period.VacationDefinitionId,
+                definition?.Name,
+                definition?.Code,
+                definition?.EsNoVencible ?? false,
+                period.VacationDefinitionId == VacationDefinition.DefinicionLegalesVencidasId
+                    || definition?.EsVencidasPorBuk == true,
+                esTransferido,
+                TipoBolsa: period.BagType));
         }
 
-        var totalEarned = periods.Sum(period => period.EarnedDays);
-        var totalTaken = takenDays.Sum();
+        // Trazabilidad exacta: cada periodo recibe las asignaciones reales del motor.
+        for (var index = 0; index < periods.Count; index++)
+        {
+            var allocations = fifo.Allocations
+                .Where(allocation => ReferenceEquals(allocation.Period, periods[index]))
+                .Select(MapAllocation)
+                .ToList();
+            if (allocations.Count > 0)
+            {
+                result[index] = result[index] with { Allocations = allocations };
+            }
+        }
+
+        // Caja A y Caja B SON los stocks exactos de Buk (diario): `legales` puede ser negativo
+        // porque Buk debita allÃ­ el consumo de vencidas y el traspaso. La suma real (A + B)
+        // es la Ãºnica cifra con sentido y debe cuadrar con las filas fÃ­sicas: si Î£ Def-16 no
+        // coincide con el stock se expone como descuadre de sincronizaciÃ³n, sin inventar ajustes.
+        var cajaALocal = result
+            .Where(period => !period.EsVencidasPorBuk && !period.EsTransferido)
+            .Sum(period => period.RemainingDays);
+        var cajaBLocal = result
+            .Where(period => period.EsVencidasPorBuk)
+            .Sum(period => period.RemainingDays);
+        var vencidasFisicas = periods
+            .Where(period => VacationFifoEngine.IsVencidaPeriod(period, definitions)
+                && period.EarnedDays > 0 && !period.Compensated)
+            .Sum(period => period.EarnedDays);
+        var cajaA = employee.SaldoLegalesBuk ?? cajaALocal;
+        var cajaB = employee.SaldoLegalesVencidasBuk ?? cajaBLocal;
+        var descuadre = employee.SaldoLegalesVencidasBuk is { } objetivoB
+            ? vencidasFisicas - objetivoB
+            : (decimal?)null;
+
+        // Ledger maestro: tres bolsas visibles. Cuando existe, manda sobre el stock de Buk;
+        // la diferencia con Buk se explica como reconciliaciÃ³n histÃ³rica, no como descuadre.
+        var masterRows = fifo.Periods
+            .Where(row => !row.EsAjuste
+                          && string.Equals(row.Period.Origin, VacationPeriodOrigin.Master, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+        var diasPrioritarios = masterRows
+            .Where(row => row.EsVencida || string.Equals(row.Period.BagType, VacationBagType.Priority, StringComparison.OrdinalIgnoreCase))
+            .Sum(row => row.Remaining);
+        var diasNormales = masterRows
+            .Where(row => !row.EsVencida && string.Equals(row.Period.BagType, VacationBagType.Normal, StringComparison.OrdinalIgnoreCase))
+            .Sum(row => row.Remaining);
+        var diasTruncas = masterRows
+            .Where(row => string.Equals(row.Period.BagType, VacationBagType.Truncated, StringComparison.OrdinalIgnoreCase))
+            .Sum(row => row.Remaining);
+        var historicosPrioritarios = masterRows
+            .Where(row => row.EsVencida || string.Equals(row.Period.BagType, VacationBagType.Priority, StringComparison.OrdinalIgnoreCase))
+            .Sum(row => row.Period.EarnedDays);
+
+        // Si el ledger no insertÃ³ prioritaria (dÃ­as histÃ³ricos ya consumidos), se recupera el
+        // total de las filas Def-16 de Buk para explicar la reconciliaciÃ³n sin inventar saldo.
+        if (hasMasterLedger && historicosPrioritarios == 0)
+        {
+            historicosPrioritarios = allPeriods
+                .Where(period => !string.Equals(period.Origin, VacationPeriodOrigin.Master, StringComparison.OrdinalIgnoreCase)
+                                 && VacationFifoEngine.IsVencidaPeriod(period, definitions)
+                                 && period.EarnedDays > 0
+                                 && !period.Compensated)
+                .Sum(period => period.EarnedDays);
+        }
+        var prioridadVence = masterRows
+            .Where(row => (row.EsVencida || string.Equals(row.Period.BagType, VacationBagType.Priority, StringComparison.OrdinalIgnoreCase))
+                          && row.Remaining > 0)
+            .Select(row => VacationFifoEngine.EffectiveExpiration(row.Period))
+            .Where(date => date is not null)
+            .Min();
+
+        if (hasMasterLedger)
+        {
+            cajaA = diasNormales + diasTruncas;
+            cajaB = diasPrioritarios;
+            descuadre = null;
+        }
+        else
+        {
+            // Sin ledger maestro se muestran las cajas locales como bolsas equivalentes.
+            diasPrioritarios = cajaBLocal;
+            diasNormales = cajaALocal;
+            diasTruncas = 0;
+        }
+
+        var currentBalance = hasMasterLedger
+            ? diasPrioritarios + diasNormales + diasTruncas
+            : employee.SaldoActualBuk is { } saldoBuk
+                ? saldoBuk
+                : cajaA + cajaB;
 
         return new EmployeeVacationDto(
             employee.EmployeeId,
             employee.FullName,
             employee.Email,
-            totalEarned,
-            totalTaken,
-            totalEarned - totalTaken,
-            result);
+            fifo.Generated,
+            fifo.Consumed,
+            currentBalance,
+            result,
+            employee.SaldoLegalesBuk,
+            employee.SaldoLegalesVencidasBuk,
+            cajaA,
+            cajaB,
+            descuadre,
+            diasPrioritarios,
+            diasNormales,
+            diasTruncas,
+            historicosPrioritarios,
+            prioridadVence,
+            hasMasterLedger);
     }
+
+    public async Task<IReadOnlyList<VacationAuditDto>> GetAuditoriaAsync(
+        int employeeId,
+        CancellationToken cancellationToken = default)
+    {
+        // RESET 4 CAPAS: Auditoria_Discrepancias fue eliminada (la reemplaza Vacaciones_Conciliacion).
+        // Se devuelve vacÃ­o hasta recablear la auditorÃ­a sobre las nuevas capas.
+        await Task.CompletedTask;
+        return [];
+    }
+
+    private static VacationFifoAllocationDto MapAllocation(VacationFifoAllocation allocation) =>
+        new(
+            allocation.Request?.VacationId ?? 0,
+            allocation.Request?.StartDate ?? allocation.StartDate,
+            allocation.Period.PeriodId,
+            PeriodLabel(allocation.Period),
+            allocation.Days,
+            allocation.Request is null ? allocation.TipoAjuste : RequestType(allocation.Request),
+            allocation.EsPartida,
+            allocation.DiasOtrosPeriodos,
+            allocation.Request?.CalendarDays ?? allocation.Days,
+            allocation.StartDate,
+            allocation.EndDate,
+            allocation.Request is null);
+
+    private static string PeriodLabel(VacationPeriod period) =>
+        PeriodLabel(period.PeriodStartDate, period.PeriodEndDate);
+
+    private static string PeriodLabel(DateOnly start, DateOnly end) =>
+        start.Year == end.Year
+            ? start.Year.ToString()
+            : $"{start.Year} - {end.Year}";
+
+    private static string RequestType(VacationRequest request) =>
+        !string.IsNullOrWhiteSpace(request.VacationTypeCode)
+            ? request.VacationTypeCode.Trim()
+            : VacationFifoEngine.IsVencidaRequest(request)
+                ? VacationDefinition.TipoLegalesVencidas
+                : VacationDefinition.TipoLegales;
 }

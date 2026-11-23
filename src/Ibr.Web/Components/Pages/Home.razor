@@ -1,8 +1,20 @@
-﻿@page "/"
+@* La raíz no consulta la base: deriva al selector de portales, que es la pantalla de inicio real.
+   Así un bloqueo de SQL nunca deja "/" en un spinner ni en un "Hello world" sin salida. *@
+@page "/"
 @attribute [Authorize]
+@inject NavigationManager Navigation
 
-<PageTitle>Home</PageTitle>
+<PageTitle>Inicio</PageTitle>
 
-<h1>Hello, world!</h1>
+<div class="ibr-loading">
+    <RadzenProgressBarCircular ShowValue="false" Mode="ProgressBarMode.Indeterminate" Size="ProgressBarCircularSize.Medium" />
+    <a href="/dashboard">Ir al selector de portales</a>
+</div>
 
-Welcome to your new app.
+@code {
+    protected override void OnAfterRender(bool firstRender)
+    {
+        if (!firstRender || RendererInfo is not { IsInteractive: true }) return;
+        Navigation.NavigateTo("/dashboard", replace: true);
+    }
+}

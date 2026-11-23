@@ -1,0 +1,45 @@
+@inject DialogService DialogService
+
+<div class="ibr-guide">
+    <p class="ibr-guide__intro">
+        El sistema clasifica a cada colaborador tomando siempre el <strong>peor caso</strong>.
+        El orden de prioridad es: <strong>Regularización → Crítico → Alto → Normal</strong>.
+    </p>
+
+    <div class="ibr-guide__item ibr-guide__item--normal">
+        <span class="ibr-guide__dot"></span>
+        <div>
+            <strong>Normal</strong>
+            <span>Días disponibles con más de 6 meses para vencer.</span>
+        </div>
+    </div>
+
+    <div class="ibr-guide__item ibr-guide__item--alto">
+        <span class="ibr-guide__dot"></span>
+        <div>
+            <strong>Alto</strong>
+            <span>Días por vencer entre 3 y 6 meses.</span>
+        </div>
+    </div>
+
+    <div class="ibr-guide__item ibr-guide__item--critico">
+        <span class="ibr-guide__dot"></span>
+        <div>
+            <strong>Crítico</strong>
+            <span>Días acumulados o por vencer en menos de 3 meses. ¡Última oportunidad de uso!</span>
+        </div>
+    </div>
+
+    <div class="ibr-guide__item ibr-guide__item--regularizacion">
+        <span class="ibr-guide__dot"></span>
+        <div>
+            <strong>Regularización</strong>
+            <span>Días vencidos sin convenio de acumulación.</span>
+        </div>
+    </div>
+
+    <div class="ibr-dialog__actions">
+        <RadzenButton Text="Entendido" Icon="check" ButtonStyle="ButtonStyle.Primary"
+                      Click="@(() => DialogService.Close(true))" />
+    </div>
+</div>

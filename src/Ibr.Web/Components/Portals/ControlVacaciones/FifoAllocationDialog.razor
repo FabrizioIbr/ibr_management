@@ -1,0 +1,122 @@
+@using System.Globalization
+@using Ibr.Application.Vacations
+
+<div class="ibr-trace">
+    <div class="ibr-trace__head">
+        <div>
+            <span class="ibr-trace__eyebrow">Trazabilidad FIFO</span>
+            <h3 class="ibr-trace__title">@PeriodLabel</h3>
+        </div>
+        <div class="ibr-trace__total">
+            <span>Consumo auditado</span>
+            <strong>@Days(TotalDays)</strong>
+        </div>
+    </div>
+
+    @if (Allocations.Count == 0)
+    {
+        <div class="ibr-empty">
+            <RadzenIcon Icon="search_off" />
+            <strong>Sin asignaciones</strong>
+            <span>Este periodo no tiene solicitudes que lo hayan consumido.</span>
+        </div>
+    }
+    else
+    {
+        <div class="ibr-trace__table-wrap">
+            <table class="ibr-period-table">
+                <thead>
+                    <tr>
+                        <th>Solicitud</th>
+                        <th>Tipo</th>
+                        <th class="is-right">Días asignados</th>
+                        <th>Trazabilidad</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var allocation in Allocations
+                        .OrderBy(allocation => allocation.RequestDate)
+                        .ThenBy(allocation => allocation.RequestId))
+                    {
+                        <tr class="@(allocation.IsSplit ? "ibr-trace__row--split" : null)">
+                            <td>
+                                @if (allocation.IsAdjustment)
+                                {
+                                    <strong>@TypeLabel(allocation.RequestType)</strong>
+                                    <div class="ibr-trace__id">
+                                        @(allocation.RequestType == "ajuste_buk"
+                                            ? "Conciliación con vacations_available"
+                                            : "Ajuste de RRHH consumido desde su periodo")
+                                    </div>
+                                }
+                                else
+                                {
+                                    <strong>@Format(allocation.RequestDate)</strong>
+                                    <div class="ibr-trace__id">Solicitud #@allocation.RequestId</div>
+                                }
+                            </td>
+                            <td>
+                                <span class="ibr-badge ibr-badge--@TypeBadge(allocation.RequestType)">@TypeLabel(allocation.RequestType)</span>
+                            </td>
+                            <td class="is-right"><strong>@Days(allocation.Days)</strong></td>
+                            <td>
+                                @if (allocation.IsAdjustment)
+                                {
+                                    <span class="ibr-text-muted">Diferencia entre el cálculo local y el saldo exacto de Buk.</span>
+                                }
+                                else if (allocation.IsSplit)
+                                {
+                                    <span class="ibr-trace__split">
+                                        <RadzenIcon Icon="call_split" />
+                                        Solicitud partida: @Days(allocation.Days) día(s) para este periodo
+                                        y @Days(allocation.OtherPeriodDays) para otro(s) periodo(s).
+                                    </span>
+                                }
+                                else
+                                {
+                                    <span class="ibr-text-muted">Solicitud completa en este periodo.</span>
+                                }
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+
+        <p class="ibr-trace__hint">
+            Cada fila es una asignación real del motor FIFO. Si una solicitud cruza un vencimiento,
+            aparece una fila por cada periodo que consumió.
+        </p>
+    }
+</div>
+
+@code {
+    [Parameter] public string PeriodLabel { get; set; } = string.Empty;
+    [Parameter] public IReadOnlyList<VacationFifoAllocationDto> Allocations { get; set; } = [];
+
+    private decimal TotalDays => Allocations.Sum(allocation => allocation.Days);
+
+    private static string Days(decimal value) => value.ToString("0.##", CultureInfo.InvariantCulture);
+
+    private static string Format(DateOnly value) => value.ToString("dd/MM/yyyy", CultureInfo.InvariantCulture);
+
+    private static string TypeLabel(string? type) => type?.ToLowerInvariant() switch
+    {
+        "legales" => "Legales",
+        "legales_vencidas" => "Legales vencidas",
+        "dias_administrativos" => "Días administrativos",
+        "ajuste_buk" => "Ajuste Buk",
+        "ajuste_cad" => "Ajuste RRHH (CAD)",
+        "ajuste_compensado" => "Compensación",
+        null or "" => "Sin tipo",
+        _ => type!
+    };
+
+    private static string TypeBadge(string? type) => type?.ToLowerInvariant() switch
+    {
+        "legales_vencidas" => "danger",
+        "dias_administrativos" => "info",
+        "ajuste_buk" or "ajuste_cad" or "ajuste_compensado" => "warning",
+        _ => "neutral"
+    };
+}

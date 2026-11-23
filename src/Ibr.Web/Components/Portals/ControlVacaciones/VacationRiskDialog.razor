@@ -1,0 +1,127 @@
+@using Ibr.Application.Vacations
+
+<div class="ibr-risk">
+    <div class="ibr-risk__hero ibr-risk__hero--@Tone">
+        <div class="ibr-risk__hero-text">
+            <span class="ibr-risk__hero-label">@MonthLabel</span>
+            <strong class="ibr-risk__hero-title">@StateLabel</strong>
+            <span class="ibr-risk__hero-hint">
+                La cobertura se calcula por tramos FIFO de vencimiento, no por el mes calendario de la vacación:
+                un plan de otro mes puede cubrir este vencimiento.
+            </span>
+        </div>
+        <span class="ibr-risk__hero-icon" aria-hidden="true"><RadzenIcon Icon="@HeroIcon" /></span>
+    </div>
+
+    <div class="ibr-risk__stats">
+        <div class="ibr-risk__stat">
+            <span class="ibr-risk__stat-label">Días en riesgo</span>
+            <strong class="ibr-risk__stat-value">@VacationUi.Days(ExpiringDays)</strong>
+        </div>
+        <div class="ibr-risk__stat">
+            <span class="ibr-risk__stat-label">Cubierto por planes</span>
+            <strong class="ibr-risk__stat-value">@VacationUi.Days(PlannedDays)</strong>
+        </div>
+        <div class="ibr-risk__stat">
+            <span class="ibr-risk__stat-label">Con solicitud en Buk</span>
+            <strong class="ibr-risk__stat-value">@VacationUi.Days(BukDays)</strong>
+        </div>
+        <div class="ibr-risk__stat @(RemainingDays > 0 ? "ibr-risk__stat--danger" : null)">
+            <span class="ibr-risk__stat-label">Falta planificar</span>
+            <strong class="ibr-risk__stat-value">@VacationUi.Days(RemainingDays)</strong>
+        </div>
+    </div>
+
+    @if (Details.Count == 0)
+    {
+        <div class="ibr-empty">
+            <RadzenIcon Icon="check_circle" />
+            <strong>Sin colaboradores con riesgo</strong>
+            <span>Ningún colaborador del filtro actual tiene días por vencer en @MonthLabel.</span>
+        </div>
+    }
+    else
+    {
+        <div class="ibr-risk__table-wrap">
+            <table class="ibr-risk__table">
+                <thead>
+                    <tr>
+                        <th>Colaborador</th>
+                        <th>Vence</th>
+                        <th class="ibr-risk__num">En riesgo</th>
+                        <th>Cobertura</th>
+                        <th>Estado</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var detail in Details)
+                    {
+                        <tr>
+                            <td class="ibr-risk__who">@detail.FullName</td>
+                            <td title="@TranchesTitle(detail)">@VacationUi.Date(detail.ExpirationDate)</td>
+                            <td class="ibr-risk__num">@VacationUi.Days(detail.ExpiringDays) d</td>
+                            <td>@Coverage(detail)</td>
+                            <td><span class="ibr-badge ibr-badge--@Badge(detail)">@StatusLabel(detail)</span></td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    }
+</div>
+
+@code {
+    [Parameter] public string MonthLabel { get; set; } = string.Empty;
+    [Parameter] public string StateLabel { get; set; } = string.Empty;
+    /// <summary><c>ok</c>, <c>warn</c> o <c>danger</c>; define el color del encabezado.</summary>
+    [Parameter] public string Tone { get; set; } = "ok";
+    [Parameter] public decimal ExpiringDays { get; set; }
+    [Parameter] public decimal PlannedDays { get; set; }
+    [Parameter] public decimal BukDays { get; set; }
+    [Parameter] public decimal RemainingDays { get; set; }
+    [Parameter] public IReadOnlyList<VacationMatrizRiskDetailDto> Details { get; set; } = [];
+
+    private string HeroIcon => Tone switch
+    {
+        "warn" => "warning",
+        "danger" => "error",
+        _ => "check_circle"
+    };
+
+    /// <summary>Texto de cobertura por colaborador: planificado, faltan días o falta subirlo a Buk.</summary>
+    private static string Coverage(VacationMatrizRiskDetailDto detail)
+    {
+        if (detail.BukDays >= detail.ExpiringDays)
+        {
+            return $"Solicitud en Buk · {VacationUi.Days(detail.BukDays)} d";
+        }
+
+        if (detail.RemainingDays > 0)
+        {
+            return $"Planificado {VacationUi.Days(detail.PlannedDays)} d · faltan {VacationUi.Days(detail.RemainingDays)} d";
+        }
+
+        var missingBuk = Math.Max(0, detail.ExpiringDays - detail.BukDays);
+        return $"Planificado {VacationUi.Days(detail.PlannedDays)} d · faltan {VacationUi.Days(missingBuk)} d en Buk";
+    }
+
+    private static string StatusLabel(VacationMatrizRiskDetailDto detail) => detail.Status switch
+    {
+        "cubierto" => "Cubierto",
+        "parcial" => "Parcial",
+        _ => "Sin cubrir"
+    };
+
+    private static string Badge(VacationMatrizRiskDetailDto detail) => detail.Status switch
+    {
+        "cubierto" => "success",
+        "parcial" => "orange",
+        _ => "danger"
+    };
+
+    private static string TranchesTitle(VacationMatrizRiskDetailDto detail) =>
+        detail.Tranches.Count <= 1
+            ? $"Vence el {VacationUi.Date(detail.ExpirationDate)}"
+            : string.Join(" · ", detail.Tranches.Select(tranche =>
+                $"{VacationUi.Date(tranche.Date)}: {VacationUi.Days(tranche.Days)} d (faltan {VacationUi.Days(tranche.RemainingDays)})"));
+}

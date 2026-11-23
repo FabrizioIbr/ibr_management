@@ -1,0 +1,652 @@
+@page "/control-vacaciones/dashboard"
+@layout PortalLayout
+@attribute [Authorize]
+@using System.Globalization
+@using System.Text
+@using Ibr.Application.Time
+@using Ibr.Application.Vacations
+@inject IVacationTeamService TeamService
+@inject NavigationManager Navigation
+@inject ILogger<VacationDashboard> Logger
+@inject TimeProvider Clock
+@inject DialogService DialogService
+
+<PageTitle>Dashboard de vacaciones</PageTitle>
+
+<nav class="ibr-breadcrumb" aria-label="Ruta">
+    <a href="/dashboard">Portales</a><RadzenIcon Icon="chevron_right" /><span>Control de vacaciones</span><RadzenIcon Icon="chevron_right" /><span>Dashboard</span>
+</nav>
+
+<PageHeader Eyebrow="Control de vacaciones" Title="Dashboard del equipo" Subtitle="Estado de los saldos vacacionales del equipo a tu cargo.">
+    <Actions>
+        <RadzenButton Text="Actualizar" Icon="refresh" ButtonStyle="ButtonStyle.Base" Variant="Variant.Outlined" Click="@LoadAsync" Disabled="@loading" />
+        <RadzenButton Text="Ir a planificación" Icon="calendar_month" ButtonStyle="ButtonStyle.Primary" Click="@GoToPlanning" Disabled="@(loading || noAccess)" />
+    </Actions>
+</PageHeader>
+
+@if (error is not null && dashboard is not null)
+{
+    <RadzenAlert AlertStyle="AlertStyle.Warning" AllowClose="false" Style="margin-bottom:1rem">
+        <span>@error</span>
+        <RadzenButton Text="Reintentar" Icon="refresh" ButtonStyle="ButtonStyle.Base" Variant="Variant.Text" Click="@LoadAsync" />
+    </RadzenAlert>
+}
+
+@if (!noAccess)
+{
+    <div class="ibr-card" style="margin-bottom:1.25rem">
+        <div class="ibr-filterbar">
+            <div class="ibr-field">
+                <label class="ibr-field__label">Área</label>
+                <RadzenDropDown @bind-Value="areaId" @bind-Value:after="LoadAsync" Data="@AreaOptions" Disabled="@loading"
+                                TextProperty="Name" ValueProperty="Id" style="width:100%" />
+            </div>
+            <div class="ibr-field">
+                <label class="ibr-field__label">Cargo</label>
+                <RadzenDropDown @bind-Value="cargoId" @bind-Value:after="LoadAsync" Data="@CargoOptions" Disabled="@loading"
+                                TextProperty="Name" ValueProperty="Id" style="width:100%" />
+            </div>
+            <div class="ibr-field">
+                <label class="ibr-field__label">Grupo / responsable</label>
+                <RadzenDropDown @bind-Value="groupId" @bind-Value:after="LoadAsync" Data="@GroupOptions" Disabled="@loading"
+                                TextProperty="Name" ValueProperty="Id" style="width:100%" />
+            </div>
+            <div class="ibr-filterbar__actions">
+                <RadzenButton Text="Limpiar filtros" Icon="filter_alt_off" ButtonStyle="ButtonStyle.Base"
+                              Variant="Variant.Outlined" Click="@ClearFiltersAsync"
+                              Disabled="@(loading || !HasFilters)" />
+            </div>
+        </div>
+    </div>
+}
+
+@if (noAccess)
+{
+    <div class="ibr-card ibr-empty">
+        <RadzenIcon Icon="link_off" />
+        <strong>Tu usuario no está vinculado a un empleado</strong>
+        <span>Pide a un administrador vincular tu cuenta de <code>Usuarios</code> con tu ficha de <code>Empleados</code>.</span>
+    </div>
+}
+else if (loading)
+{
+    <div class="ibr-stats">
+        <div class="ibr-skeleton"></div><div class="ibr-skeleton"></div><div class="ibr-skeleton"></div><div class="ibr-skeleton"></div>
+    </div>
+    <div class="ibr-dash-grid">
+        <div class="ibr-skeleton" style="min-height:320px"></div>
+        <div class="ibr-skeleton" style="min-height:320px"></div>
+    </div>
+}
+else if (dashboard is null && error is not null)
+{
+    <div class="ibr-card ibr-empty">
+        <RadzenIcon Icon="cloud_off" />
+        <strong>No se pudo cargar el dashboard</strong>
+        <span>@error</span>
+        <RadzenButton Text="Reintentar" Icon="refresh" ButtonStyle="ButtonStyle.Primary" Click="@LoadAsync" />
+    </div>
+}
+else if (dashboard is not null)
+{
+    <div class="ibr-stats">
+        @{
+            var vencidos = dashboard.DaysRiskCounts.GetValueOrDefault("vencido");
+            var porVencer = dashboard.TotalSoonToExpireDays;
+        }
+        <StatCard Label="Colaboradores" Value="@dashboard.TeamSize.ToString()" Icon="groups" />
+        <StatCard Label="@(vencidos == 1m ? "Día prioritario" : "Días prioritarios")"
+                  Hint="Acumuladas/Vencidas · consumir primero"
+                  Value="@VacationUi.Days(vencidos)" Icon="low_priority" Tone="@(vencidos > 0 ? "warning" : "success")" />
+        <StatCard Label="@(porVencer == 1m ? "Día por vencer" : "Días por vencer")"
+                  Hint="@dashboard.SoonToExpireWindowText"
+                  Value="@VacationUi.Days(porVencer)" Icon="event_upcoming" Tone="@(porVencer > 0 ? "warning" : "success")" />
+        <StatCard Label="@(dashboard.MembersAtRisk == 1 ? "Colaborador en riesgo" : "Colaboradores en riesgo")"
+                  Hint="@dashboard.AtRiskBreakdown"
+                  Value="@dashboard.MembersAtRisk.ToString()" Icon="local_fire_department" Tone="@(dashboard.MembersAtRisk > 0 ? "danger" : "success")" />
+    </div>
+
+    @if (dashboard.TeamSize == 0)
+    {
+        <div class="ibr-card ibr-empty">
+            <RadzenIcon Icon="@(HasFilters ? "filter_alt_off" : "groups")" />
+            <strong>@(HasFilters ? "Sin colaboradores con esos filtros" : "Tu equipo aún no tiene colaboradores")</strong>
+            <span>@(HasFilters ? "Prueba ampliar el área, cargo o grupo seleccionado." : "Cuando tengas subordinados activos en Buk aparecerán aquí.")</span>
+        </div>
+    }
+    else
+    {
+        <div class="ibr-callout @(dashboard.MembersAtRisk > 0 ? "ibr-callout--danger" : "ibr-callout--success")">
+            <span class="ibr-callout__icon"><RadzenIcon Icon="@(dashboard.MembersAtRisk > 0 ? "priority_high" : "verified")" /></span>
+            <div class="ibr-callout__text">
+                @if (dashboard.MembersAtRisk > 0)
+                {
+                    <strong>@dashboard.MembersAtRisk de @dashboard.TeamSize colaboradores necesitan planificar sus vacaciones</strong>
+                    <span>Tienen días por vencer, prioritarios o en riesgo inminente. Prográmalos en la matriz de planificación para evitar que se pierdan.</span>
+                }
+                else
+                {
+                    <strong>Sin días por vencer ni críticos</strong>
+                    <span>Nadie tiene días por vencer o en riesgo crítico. Promedio de @VacationUi.Days(AveragePending) días pendientes por colaborador.</span>
+                }
+            </div>
+            @if (dashboard.MembersAtRisk > 0)
+            {
+                <RadzenButton Text="Guía de Clasificación" Icon="help_outline" ButtonStyle="ButtonStyle.Base"
+                              Variant="Variant.Outlined" Click="OpenClassificationGuide" />
+            }
+        </div>
+
+        @if (PriorityMembersList.Count > 0)
+        {
+            <div class="ibr-card" style="margin-bottom:1.25rem">
+                <h2 class="ibr-section-title">Bolsa prioritaria por consumir</h2>
+                <p class="ibr-text-muted" style="margin-top:-.5rem">
+                    El motor FIFO consume primero estos días (acumulados/vencidos) antes de la bolsa normal y la trunca.
+                </p>
+                <div style="overflow-x:auto">
+                    <table class="ibr-period-table">
+                        <thead>
+                            <tr>
+                                <th>Colaborador</th>
+                                <th class="is-right">Días prioritarios</th>
+                                <th>Vence</th>
+                                <th>Acción</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var member in PriorityMembersList.Take(8))
+                            {
+                                <tr>
+                                    <td>@member.FullName</td>
+                                    <td class="is-right"><strong>@VacationUi.Days(member.DiasPrioritarios)</strong></td>
+                                    <td>@PriorityExpiration(member)</td>
+                                    <td>
+                                        @if (member.PrioridadVencimiento is { } vence && vence >= Clock.PeruToday())
+                                        {
+                                            <span class="ibr-badge ibr-badge--warning">Debe consumir @VacationUi.Days(member.DiasPrioritarios) días prioritarios antes de que venzan (@VacationUi.Date(vence))</span>
+                                        }
+                                        else
+                                        {
+                                            <span class="ibr-badge ibr-badge--info">Debe consumir @VacationUi.Days(member.DiasPrioritarios) días prioritarios (acumulados/vencidos) antes de la bolsa normal</span>
+                                        }
+                                    </td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+                @if (PriorityMembersList.Count > 8)
+                {
+                    <p class="ibr-text-muted">y @(PriorityMembersList.Count - 8) colaboradores más.</p>
+                }
+            </div>
+        }
+
+        <div class="ibr-dash-grid">
+            <div class="ibr-card">
+                <h2 class="ibr-section-title">Distribución por prioridad del empleado</h2>
+                <div class="ibr-risk">
+                    <div class="ibr-donut" style="@PriorityDonutStyle()" role="img" aria-label="@PriorityAriaLabel()">
+                        <div class="ibr-donut__hole">
+                            <div>
+                                <div class="ibr-donut__value">@NormalPriorityPercent%</div>
+                                <div class="ibr-donut__label">normal</div>
+                            </div>
+                        </div>
+                    </div>
+                    <ul class="ibr-risk__list">
+                        @foreach (var (priority, color) in PriorityLegend)
+                        {
+                            var count = dashboard.PriorityCounts.GetValueOrDefault(priority);
+                            var percent = PercentOf(count, PriorityTotal);
+                            <li class="ibr-risk__item @(count == 0 ? "is-empty" : null) @(priorityTip == priority ? "is-active" : null)"
+                                tabindex="0"
+                                @onmouseenter="() => HoverPriority(priority)"
+                                @onmouseleave="() => HoverPriority(null)"
+                                @onfocus="() => HoverPriority(priority)"
+                                @onblur="() => HoverPriority(null)">
+                                <div class="ibr-risk__head">
+                                    <span class="ibr-legend__dot" style="background:@color"></span>
+                                    <span class="ibr-risk__label">@VacationUi.Priority(priority).Label</span>
+                                    <span class="ibr-risk__count">@count</span>
+                                    <span class="ibr-risk__percent">@percent%</span>
+                                </div>
+                                <div class="ibr-progress ibr-risk__bar">
+                                    <div class="ibr-progress__fill" style="width:@percent%;background:@color"></div>
+                                </div>
+                            </li>
+                        }
+                    </ul>
+                    <div class="ibr-chart-detail" aria-live="polite">
+                        @if (priorityTip is null)
+                        {
+                            <span class="ibr-chart-detail__hint">Pasa el mouse por una prioridad para ver qué colaboradores la componen.</span>
+                        }
+                        else if (PriorityMembers(priorityTip).Count == 0)
+                        {
+                            <span class="ibr-chart-detail__hint">Sin colaboradores en «@VacationUi.Priority(priorityTip).Label».</span>
+                        }
+                        else
+                        {
+                            <div class="ibr-chart-detail__head">
+                                <strong>@VacationUi.Priority(priorityTip).Label</strong>
+                                <span>@PriorityMembers(priorityTip).Count colaborador(es)</span>
+                            </div>
+                            <ul class="ibr-chart-detail__list">
+                                @foreach (var member in PriorityMembers(priorityTip).Take(6))
+                                {
+                                    <li>
+                                        <span>@member.FullName</span>
+                                        <span>@VacationUi.Days(member.DaysPending) días@(member.NextExpiration is { } vence ? $" · vence {VacationUi.Date(vence)}" : "")</span>
+                                    </li>
+                                }
+                            </ul>
+                            @if (PriorityMembers(priorityTip).Count > 6)
+                            {
+                                <span class="ibr-chart-detail__hint">y @(PriorityMembers(priorityTip).Count - 6) más</span>
+                            }
+                        }
+                    </div>
+                </div>
+            </div>
+
+            <div class="ibr-card">
+                <h2 class="ibr-section-title">Distribución por nivel de riesgo en días</h2>
+                <div class="ibr-risk">
+                    <div class="ibr-donut" style="@DaysDonutStyle()" role="img" aria-label="@DaysAriaLabel()">
+                        <div class="ibr-donut__hole">
+                            <div>
+                                <div class="ibr-donut__value">@NormalDaysPercent%</div>
+                                <div class="ibr-donut__label">vigentes</div>
+                            </div>
+                        </div>
+                    </div>
+                    <ul class="ibr-risk__list">
+                        @foreach (var (level, color) in DaysLegend)
+                        {
+                            var days = dashboard.DaysRiskCounts.GetValueOrDefault(level);
+                            var percent = PercentOf(days, DaysTotal);
+                            <li class="ibr-risk__item @(days == 0 ? "is-empty" : null) @(daysTip == level ? "is-active" : null)"
+                                tabindex="0"
+                                @onmouseenter="() => HoverDays(level)"
+                                @onmouseleave="() => HoverDays(null)"
+                                @onfocus="() => HoverDays(level)"
+                                @onblur="() => HoverDays(null)">
+                                <div class="ibr-risk__head">
+                                    <span class="ibr-legend__dot" style="background:@color"></span>
+                                    <span class="ibr-risk__label">@DayLabel(level)</span>
+                                    <span class="ibr-risk__count">@VacationUi.Days(days)</span>
+                                    <span class="ibr-risk__percent">@percent%</span>
+                                </div>
+                                <div class="ibr-progress ibr-risk__bar">
+                                    <div class="ibr-progress__fill" style="width:@percent%;background:@color"></div>
+                                </div>
+                            </li>
+                        }
+                    </ul>
+                    <div class="ibr-chart-detail" aria-live="polite">
+                        @if (daysTip is null)
+                        {
+                            <span class="ibr-chart-detail__hint">Pasa el mouse por un nivel para ver de qué colaboradores salen esos días.</span>
+                        }
+                        else if (DaysMembers(daysTip).Count == 0)
+                        {
+                            <span class="ibr-chart-detail__hint">Sin días en «@DayLabel(daysTip)».</span>
+                        }
+                        else
+                        {
+                            <div class="ibr-chart-detail__head">
+                                <strong>@DayLabel(daysTip)</strong>
+                                <span>@VacationUi.Days(dashboard.DaysRiskCounts.GetValueOrDefault(daysTip!)) días · @DaysMembers(daysTip).Count colaborador(es)</span>
+                            </div>
+                            <ul class="ibr-chart-detail__list">
+                                @foreach (var member in DaysMembers(daysTip).Take(6))
+                                {
+                                    <li>
+                                        <span>@member.FullName</span>
+                                        <span>@VacationUi.Days(DaysOf(member, daysTip!)) días@(member.NextExpiration is { } vence ? $" · vence {VacationUi.Date(vence)}" : "")</span>
+                                    </li>
+                                }
+                            </ul>
+                            @if (DaysMembers(daysTip).Count > 6)
+                            {
+                                <span class="ibr-chart-detail__hint">y @(DaysMembers(daysTip).Count - 6) más</span>
+                            }
+                        }
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <div class="ibr-card" style="margin-top:1.25rem">
+            <div class="ibr-dash-card__head">
+                <h2 class="ibr-section-title">Prioridad de planificación <span>Top @dashboard.TopCritical.Count</span></h2>
+                @if (dashboard.TopCritical.Count > 0)
+                {
+                    <RadzenButton Text="Ver todos" Icon="chevron_right" IconPosition="IconPosition.Right" ButtonStyle="ButtonStyle.Base" Variant="Variant.Text" Size="ButtonSize.Small" Click="@GoToPlanning" />
+                }
+            </div>
+            @if (dashboard.TopCritical.Count == 0)
+            {
+                <div class="ibr-empty">
+                    <RadzenIcon Icon="verified" />
+                    <strong>Sin días por vencer ni críticos</strong>
+                    <span>Ningún colaborador tiene días por vencer o en riesgo crítico.</span>
+                </div>
+            }
+            else
+            {
+                <ol class="ibr-rank">
+                    @foreach (var (member, index) in dashboard.TopCritical.Select((member, index) => (member, index)))
+                    {
+                        <li class="ibr-rank__item">
+                            <span class="ibr-rank__pos">@(index + 1)</span>
+                            <Avatar Name="@member.FullName" />
+                            <div class="ibr-rank__who">
+                                <span class="ibr-rank__name" title="@member.FullName">@member.FullName</span>
+                                <span class="ibr-rank__detail">
+                                    @if (member.DaysCritico + member.DaysAlerta > 0)
+                                    {
+                                        <span class="ibr-rank__chip ibr-rank__chip--warning">@VacationUi.Days(member.DaysCritico + member.DaysAlerta) por vencer</span>
+                                    }
+                                    else if (member.DaysToNextExpiration is { } faltan)
+                                    {
+                                        <span class="ibr-rank__chip ibr-rank__chip--orange" title="@($"Días que faltan para el próximo vencimiento del saldo")">vence en @faltan d</span>
+                                    }
+                                    @if (member.DaysVencido > 0)
+                                    {
+                                        <span class="ibr-rank__chip ibr-rank__chip--danger">@VacationUi.Days(member.DaysVencido) vencidos</span>
+                                    }
+                                    @if (member.DiasPrioritarios > 0)
+                                    {
+                                        <span class="ibr-rank__chip ibr-rank__chip--warning">@VacationUi.Days(member.DiasPrioritarios) prioritarios</span>
+                                    }
+                                    @if (member.NextExpiration is { } vence)
+                                    {
+                                        <span class="ibr-rank__date">Vence @VacationUi.Date(vence)</span>
+                                    }
+                                </span>
+                            </div>
+                            <span class="ibr-badge ibr-badge--@VacationUi.Priority(member.Priority).BadgeClass">@VacationUi.Priority(member.Priority).Label</span>
+                        </li>
+                    }
+                </ol>
+            }
+        </div>
+    }
+}
+
+@code {
+    [CascadingParameter] private Task<AuthenticationState> AuthState { get; set; } = null!;
+
+    private static readonly (string Key, string Color)[] PriorityLegend =
+    [
+        ("regularizacion", VacationUi.ColorRegularizacion),
+        ("critico", VacationUi.ColorPrioridadCritica),
+        ("alto", VacationUi.ColorPrioridadAlta),
+        ("normal", VacationUi.ColorNormal)
+    ];
+
+    private static readonly (string Key, string Color)[] DaysLegend =
+    [
+        ("vencido", VacationUi.ColorVencido),
+        ("por_vencer", VacationUi.ColorAlerta),
+        ("normal", VacationUi.ColorNormal)
+    ];
+
+    private VacationDashboardDto? dashboard;
+    private VacationDashboardFiltersDto? filters;
+    private string? error;
+    private bool loading = true;
+
+    /// <summary>Guardia de reentrada: un filtro o clic no puede solapar dos cargas sobre el DbContext del circuito.</summary>
+    private bool loadInFlight;
+    private bool noAccess;
+
+    private int areaId;
+    private int cargoId;
+    private int groupId;
+
+    /// <summary>Bucket resaltado en la leyenda de prioridad (hover o foco).</summary>
+    private string? priorityTip;
+
+    /// <summary>Bucket resaltado en la leyenda de días (hover o foco).</summary>
+    private string? daysTip;
+
+    private bool HasFilters => areaId != 0 || cargoId != 0 || groupId != 0;
+
+    private IReadOnlyList<VacationFilterOptionDto> AreaOptions =>
+        [new VacationFilterOptionDto(0, "Todas las áreas"), ..(filters?.Areas ?? [])];
+
+    private IReadOnlyList<VacationFilterOptionDto> CargoOptions =>
+        [new VacationFilterOptionDto(0, "Todos los cargos"), ..(filters?.Cargos ?? [])];
+
+    private IReadOnlyList<VacationFilterOptionDto> GroupOptions =>
+        [new VacationFilterOptionDto(0, "Todo mi equipo"), ..(filters?.Groups ?? [])];
+
+    protected override async Task OnInitializedAsync()
+    {
+        var user = (await AuthState).User;
+        if ((user.GetCurrentEmployeeId() ?? 0) <= 0)
+        {
+            noAccess = true;
+            loading = false;
+            return;
+        }
+
+        try
+        {
+            using var timeout = UiTimeout.Create();
+            await LoadFiltersAsync(timeout.Token);
+            await LoadAsyncCore(timeout.Token);
+        }
+        catch (OperationCanceledException)
+        {
+            error = TimeoutMessage;
+            loading = false;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            Logger.LogError(ex, "No se pudieron cargar los filtros del dashboard de vacaciones.");
+            error = ErrorMessage;
+            loading = false;
+        }
+    }
+
+    private async Task LoadFiltersAsync(CancellationToken cancellationToken)
+    {
+        var user = (await AuthState).User;
+        filters = await TeamService.GetDashboardFiltersAsync(user.GetCurrentEmployeeId() ?? 0, unrestricted: false, cancellationToken);
+    }
+
+    private Task LoadAsync() => LoadAsyncCore(CancellationToken.None);
+
+    private async Task LoadAsyncCore(CancellationToken cancellationToken)
+    {
+        // Reentrada: dos filtros rápidos o un clic sobre una carga en vuelo no pueden solapar
+        // dos consultas del DbContext del circuito ("A second operation was started...").
+        if (loadInFlight) return;
+        loadInFlight = true;
+        loading = true;
+        error = null;
+        var user = (await AuthState).User;
+
+        // Si la llamada viene de una carga que ya abrió su presupuesto, se reutiliza; si no,
+        // se abre uno nuevo de 5 s para no colgar la pantalla.
+        using CancellationTokenSource? ownTimeout = cancellationToken.CanBeCanceled ? null : UiTimeout.Create();
+        var token = ownTimeout?.Token ?? cancellationToken;
+
+        try
+        {
+            dashboard = await TeamService.GetDashboardAsync(user.GetCurrentEmployeeId() ?? 0, unrestricted: false,
+                new VacationDashboardFilterDto(
+                    areaId > 0 ? areaId : null,
+                    cargoId > 0 ? cargoId : null,
+                    groupId > 0 ? groupId : null), token);
+        }
+        catch (OperationCanceledException)
+        {
+            // Un timeout no debe tumbar el circuito de Blazor: se muestra y se permite reintentar.
+            error = TimeoutMessage;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            Logger.LogError(ex, "No se pudo cargar el dashboard de vacaciones del empleado {EmployeeId}.",
+                user.GetCurrentEmployeeId());
+            error = ErrorMessage;
+        }
+        finally
+        {
+            loading = false;
+            loadInFlight = false;
+        }
+    }
+
+    private const string ErrorMessage =
+        "La base de datos no respondió a tiempo. Vuelve a intentarlo en unos segundos.";
+
+    private static readonly string TimeoutMessage =
+        $"La consulta superó los {UiTimeout.Duration.TotalSeconds:0} segundos. Vuelve a intentarlo en unos segundos.";
+
+    private async Task ClearFiltersAsync()
+    {
+        if (loadInFlight) return;
+        areaId = cargoId = groupId = 0;
+        await LoadAsync();
+    }
+
+    private void GoToPlanning() => Navigation.NavigateTo("/control-vacaciones/planificacion");
+
+    private Task OpenClassificationGuide() =>
+        DialogService.OpenAsync<ClassificationGuideDialog>(
+            "¿Cómo se clasifican las vacaciones?",
+            new Dictionary<string, object?>(),
+            new DialogOptions
+            {
+                Width = "min(640px, 94vw)",
+                Resizable = true,
+                Draggable = true,
+                ShowClose = true,
+                CssClass = "ibr-dialog"
+            });
+
+    private decimal AveragePending => dashboard is { TeamSize: > 0 } ? dashboard.TotalPendingDays / dashboard.TeamSize : 0;
+
+    private IReadOnlyList<VacationDashboardMemberDto> PriorityMembersList => dashboard?.Members
+        .Where(member => member.DiasPrioritarios > 0)
+        .OrderByDescending(member => member.DiasPrioritarios)
+        .ThenBy(member => member.FullName, StringComparer.CurrentCultureIgnoreCase)
+        .ToList() ?? [];
+
+    private static string DayLabel(string? level) => level == "vencido"
+        ? "Prioritarios (acumuladas/vencidas)"
+        : VacationUi.DayClassification(level).Label;
+
+    private string PriorityExpiration(VacationDashboardMemberDto member) =>
+        member.PrioridadVencimiento is { } vence && vence >= Clock.PeruToday()
+            ? VacationUi.Date(vence)
+            : "Acumuladas / vencidas";
+
+    private int PriorityTotal => dashboard is null
+        ? 0
+        : PriorityLegend.Sum(item => dashboard.PriorityCounts.GetValueOrDefault(item.Key));
+
+    private decimal DaysTotal => dashboard is null
+        ? 0
+        : DaysLegend.Sum(item => dashboard.DaysRiskCounts.GetValueOrDefault(item.Key));
+
+    private int NormalPriorityPercent =>
+        PercentOf(dashboard?.PriorityCounts.GetValueOrDefault("normal") ?? 0, PriorityTotal);
+
+    private int NormalDaysPercent =>
+        PercentOf(dashboard?.DaysRiskCounts.GetValueOrDefault("normal") ?? 0, DaysTotal);
+
+    private static int PercentOf(decimal value, decimal total) =>
+        total > 0 ? (int)Math.Round(value * 100m / total) : 0;
+
+    private static string Donut(IReadOnlyList<(string Key, string Color)> legend, IReadOnlyList<decimal> values)
+    {
+        var total = values.Sum();
+        if (total <= 0) return "background: conic-gradient(var(--ibr-border) 0deg 360deg);";
+
+        var segments = new StringBuilder();
+        decimal accumulated = 0;
+        for (var index = 0; index < legend.Count; index++)
+        {
+            var value = values[index];
+            if (value <= 0) continue;
+
+            var start = accumulated * 360m / total;
+            accumulated += value;
+            var end = accumulated * 360m / total;
+            segments.Append(CultureInfo.InvariantCulture, $"{legend[index].Color} {start:0.###}deg {end:0.###}deg, ");
+        }
+
+        return $"background: conic-gradient({segments.ToString().TrimEnd(' ', ',')});";
+    }
+
+    private string PriorityDonutStyle() => dashboard is null
+        ? "background: conic-gradient(var(--ibr-border) 0deg 360deg);"
+        : Donut(PriorityLegend, PriorityLegend.Select(item => (decimal)dashboard.PriorityCounts.GetValueOrDefault(item.Key)).ToList());
+
+    private string DaysDonutStyle() => dashboard is null
+        ? "background: conic-gradient(var(--ibr-border) 0deg 360deg);"
+        : Donut(DaysLegend, DaysLegend.Select(item => dashboard.DaysRiskCounts.GetValueOrDefault(item.Key)).ToList());
+
+    private string PriorityAriaLabel() => dashboard is null
+        ? "Distribución por prioridad del empleado"
+        : "Distribución por prioridad: " + string.Join(", ", PriorityLegend.Select(item =>
+            $"{VacationUi.Priority(item.Key).Label} {dashboard.PriorityCounts.GetValueOrDefault(item.Key)}"));
+
+    private string DaysAriaLabel() => dashboard is null
+        ? "Distribución por nivel de riesgo en días"
+        : "Distribución de riesgo en días: " + string.Join(", ", DaysLegend.Select(item =>
+            $"{DayLabel(item.Key)} {VacationUi.Days(dashboard.DaysRiskCounts.GetValueOrDefault(item.Key))}"));
+
+    private void HoverPriority(string? priority)
+    {
+        priorityTip = priority;
+        if (priority is not null) daysTip = null;
+    }
+
+    private void HoverDays(string? level)
+    {
+        daysTip = level;
+        if (level is not null) priorityTip = null;
+    }
+
+    /// <summary>Colaboradores que componen una prioridad, de más urgente a menos.</summary>
+    private IReadOnlyList<VacationDashboardMemberDto> PriorityMembers(string? priority)
+    {
+        if (dashboard is null || priority is null) return Array.Empty<VacationDashboardMemberDto>();
+
+        return dashboard.Members
+            .Where(member => member.Priority == priority)
+            .OrderByDescending(member => member.DaysPorVencer)
+            .ThenByDescending(member => member.DaysVencido)
+            .ThenBy(member => member.FullName, StringComparer.CurrentCultureIgnoreCase)
+            .ToList();
+    }
+
+    /// <summary>Colaboradores con días en el nivel de riesgo indicado.</summary>
+    private IReadOnlyList<VacationDashboardMemberDto> DaysMembers(string? level)
+    {
+        if (dashboard is null || level is null) return Array.Empty<VacationDashboardMemberDto>();
+
+        return dashboard.Members
+            .Where(member => DaysOf(member, level) > 0)
+            .OrderByDescending(member => DaysOf(member, level))
+            .ThenBy(member => member.FullName, StringComparer.CurrentCultureIgnoreCase)
+            .ToList();
+    }
+
+    /// <summary>Días que aporta un colaborador al nivel: vencido, por vencer o normal.</summary>
+    private static decimal DaysOf(VacationDashboardMemberDto member, string level) => level switch
+    {
+        "vencido" => member.DaysVencido,
+        "por_vencer" => member.DaysPorVencer,
+        // DaysPending es el saldo oficial de Buk (A + B); lo que no está en alerta se cuenta como normal.
+        _ => Math.Max(0, member.DaysPending - member.DaysPorVencer)
+    };
+}

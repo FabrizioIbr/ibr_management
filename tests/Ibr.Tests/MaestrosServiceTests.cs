@@ -1,10 +1,12 @@
 using Ibr.Application.Maestros;
 using Ibr.Domain.Entities;
+using Ibr.Infrastructure.Auth;
 using Ibr.Infrastructure.Maestros;
 using Ibr.Infrastructure.Persistence;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Ibr.Tests;
@@ -39,9 +41,10 @@ public sealed class MaestrosServiceTests : IAsyncLifetime
 
         var services = new ServiceCollection()
             .AddSingleton<IPasswordHasher<User>, PasswordHasher<User>>()
+            .AddSingleton<Ibr.Application.Auth.IPasswordPolicy, PasswordPolicy>()
             .AddSingleton(TimeProvider.System)
             .BuildServiceProvider();
-        _service = new MaestrosService(_dbContext, services);
+        _service = new MaestrosService(new TestDbContextFactory(options), services, new MemoryCache(new MemoryCacheOptions()));
     }
 
     public async Task DisposeAsync()
@@ -86,7 +89,7 @@ public sealed class MaestrosServiceTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Save_creates_user_with_hashed_password_and_roles()
+    public async Task Save_creates_user_with_roles()
     {
         var result = await _service.SaveAsync("usuarios", new Dictionary<string, object?>
         {
@@ -95,32 +98,36 @@ public sealed class MaestrosServiceTests : IAsyncLifetime
             [nameof(User.Email)] = "grace@example.test",
             [nameof(User.PositionId)] = 1,
             [nameof(User.IsActive)] = true,
-            [nameof(User.Roles)] = new List<object> { 2 },
-            ["__password"] = "S3cret!"
+            [nameof(User.Roles)] = new List<object> { 2 }
         });
 
         Assert.True(result.Succeeded, result.Error);
         var grace = await _dbContext.Users.Include(user => user.Roles).SingleAsync(user => user.Email == "grace@example.test");
-        Assert.False(string.IsNullOrEmpty(grace.PasswordHash));
         Assert.Equal("Reader", Assert.Single(grace.Roles).RoleName);
     }
 
     [Fact]
-    public async Task Save_rejects_missing_required_fields_and_password_on_create()
+    public void Catalogs_no_longer_expose_a_password_field()
+    {
+        foreach (var slug in new[] { "usuarios", "usuarios-app" })
+        {
+            var schema = _service.FindCatalog(slug);
+
+            Assert.NotNull(schema);
+            Assert.DoesNotContain(schema!.Fields, field => field.Kind == FieldKind.Password);
+        }
+    }
+
+    [Fact]
+    public async Task Save_rejects_missing_required_fields_on_create()
     {
         var missingEmail = await _service.SaveAsync("usuarios", new Dictionary<string, object?>
         {
-            [nameof(User.FirstName)] = "Grace", [nameof(User.LastName)] = "Hopper", [nameof(User.PositionId)] = 1, ["__password"] = "x"
-        });
-        var missingPassword = await _service.SaveAsync("usuarios", new Dictionary<string, object?>
-        {
-            [nameof(User.FirstName)] = "Grace", [nameof(User.LastName)] = "Hopper", [nameof(User.Email)] = "g@example.test", [nameof(User.PositionId)] = 1
+            [nameof(User.FirstName)] = "Grace", [nameof(User.LastName)] = "Hopper", [nameof(User.PositionId)] = 1
         });
 
         Assert.False(missingEmail.Succeeded);
         Assert.Contains("Correo", missingEmail.Error);
-        Assert.False(missingPassword.Succeeded);
-        Assert.Contains("Contraseña", missingPassword.Error);
     }
 
     [Fact]

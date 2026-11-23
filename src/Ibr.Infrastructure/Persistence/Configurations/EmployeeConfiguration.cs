@@ -14,6 +14,8 @@ public class EmployeeConfiguration : IEntityTypeConfiguration<Employee>
         builder.Property(employee => employee.PersonId).HasColumnName("PersonID");
         builder.Property(employee => employee.CompanyId).HasColumnName("CompanyID");
         builder.Property(employee => employee.CodeSheet).HasColumnName("CodeSheet").HasMaxLength(50).IsUnicode(false);
+        builder.Property(employee => employee.DocumentType).HasColumnName("TipoDocumento").HasMaxLength(10).IsUnicode(false);
+        builder.Property(employee => employee.DocumentNumber).HasColumnName("NumeroDocumento").HasMaxLength(20).IsUnicode(false);
         builder.Property(employee => employee.FirstName).HasMaxLength(100);
         builder.Property(employee => employee.Surname).HasMaxLength(100);
         builder.Property(employee => employee.SecondSurname).HasMaxLength(100);
@@ -35,6 +37,8 @@ public class EmployeeConfiguration : IEntityTypeConfiguration<Employee>
         builder.Property(employee => employee.DiasVacacionesAnuales).HasColumnType("decimal(5,2)");
         builder.Property(employee => employee.VacacionesProgresivasDesde).HasColumnType("date");
         builder.Property(employee => employee.SaldoActualBuk).HasColumnType("decimal(10,2)");
+        builder.Property(employee => employee.SaldoLegalesBuk).HasColumnType("decimal(10,2)");
+        builder.Property(employee => employee.SaldoLegalesVencidasBuk).HasColumnType("decimal(10,2)");
         builder.Property(employee => employee.BukEmployeeId).HasColumnName("BukEmployeeID");
         builder.Property(employee => employee.SourceHash).HasColumnType("char(64)").IsUnicode(false);
         builder.Property(employee => employee.LastChangedAt).HasColumnType("datetime2");
@@ -44,6 +48,14 @@ public class EmployeeConfiguration : IEntityTypeConfiguration<Employee>
             .HasDatabaseName("UX_EMPLEADOS_BukEmployeeID")
             .IsUnique()
             .HasFilter("[BukEmployeeID] IS NOT NULL");
+
+        // Buscador del modo Camaleón (ImpersonationService.SearchAsync): WHERE CompanyID + LIKE sobre
+        // FullName/Email ordenado por FullName. El índice cubre las tres columnas del SELECT y evita
+        // el escaneo del clúster ancho. Nombre y definición coinciden con
+        // sql/2026-11-19_empleados_indices_busqueda_camaleon.sql.
+        builder.HasIndex(employee => new { employee.CompanyId, employee.FullName })
+            .HasDatabaseName("IX_Empleados_CompanyID_FullName")
+            .IncludeProperties(employee => employee.Email);
 
         builder.HasOne(employee => employee.Boss)
             .WithMany()

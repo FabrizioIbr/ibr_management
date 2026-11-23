@@ -1,3 +1,15 @@
 namespace Ibr.Application.Buk;
 
-public sealed record VacationSyncResult(int Periods, int Requests);
+/// <summary>
+/// Resultado de una sincronización de vacaciones. <see cref="Missing"/> cuenta las solicitudes
+/// locales que ya no vienen de Buk (fueron eliminadas), no las rechazadas. <see cref="LedgerUpdated"/>
+/// cuenta los colaboradores cuyo C4 (<c>Vacaciones_LedgerFinal</c>) se refrescó con las truncas
+/// y compensaciones vigentes de la API (con el Saldo recalculado).
+/// </summary>
+public sealed record VacationSyncResult(
+    int Periods,
+    int Requests,
+    int Missing = 0,
+    int LedgerUpdated = 0,
+    int Failed = 0,
+    string? FailedIds = null);

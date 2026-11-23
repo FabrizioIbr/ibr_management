@@ -6,6 +6,7 @@ using Ibr.Infrastructure.Portals;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Ibr.Tests;
@@ -15,6 +16,7 @@ public sealed class PortalServiceTests : IAsyncLifetime
     private const int AdminId = 1;
     private const int CollaboratorId = 2;
     private const int GuestId = 3;
+    private const int NoRolesId = 4;
 
     private SqliteConnection _connection = null!;
     private DbContextOptions<IbrDbContext> _options = null!;
@@ -30,14 +32,29 @@ public sealed class PortalServiceTests : IAsyncLifetime
         await using var db = new IbrDbContext(_options);
         await db.Database.EnsureCreatedAsync();
 
-        var admin = new Role { RoleId = 1, RoleName = "System_Admin" };
-        var collaborator = new Role { RoleId = 3, RoleName = "Collaborator" };
-        db.Positions.Add(new Position { PositionId = 1, PositionName = "Developer" });
-        db.Users.AddRange(
-            new User { UserId = AdminId, FirstName = "Ada", LastName = "Admin", Email = "ada@example.test", PositionId = 1, IsActive = true, Roles = [admin] },
-            new User { UserId = CollaboratorId, FirstName = "Carl", LastName = "Collab", Email = "carl@example.test", PositionId = 1, IsActive = true, Roles = [collaborator] },
-            new User { UserId = GuestId, FirstName = "Gus", LastName = "Guest", Email = "gus@example.test", PositionId = 1, IsActive = true });
-        db.AppUsers.Add(new AppUser { UserId = GuestId, Email = "gus@example.test", EmailCorporativo = "gus@example.test", IsActive = true, CreatedAt = DateTime.Now, UpdatedAt = DateTime.Now });
+        var adminRole = new Role { RoleId = 1, RoleName = "System_Admin" };
+        var collaboratorRole = new Role { RoleId = 3, RoleName = "Collaborator" };
+        db.AppUsers.AddRange(
+            new AppUser
+            {
+                UserId = AdminId, Email = "ada@example.test", EmailCorporativo = "ada@example.test",
+                IsActive = true, CreatedAt = DateTime.Now, UpdatedAt = DateTime.Now, Roles = [adminRole]
+            },
+            new AppUser
+            {
+                UserId = CollaboratorId, Email = "carl@example.test", EmailCorporativo = "carl@example.test",
+                IsActive = true, CreatedAt = DateTime.Now, UpdatedAt = DateTime.Now, Roles = [collaboratorRole]
+            },
+            new AppUser
+            {
+                UserId = GuestId, Email = "gus@example.test", EmailCorporativo = "gus@example.test",
+                IsActive = true, CreatedAt = DateTime.Now, UpdatedAt = DateTime.Now
+            },
+            new AppUser
+            {
+                UserId = NoRolesId, Email = "sin.roles@example.test", EmailCorporativo = "sin.roles@example.test",
+                IsActive = true, CreatedAt = DateTime.Now, UpdatedAt = DateTime.Now
+            });
         await db.SaveChangesAsync();
 
         var appGuest = await db.AppUsers.FindAsync(GuestId);
@@ -66,7 +83,7 @@ public sealed class PortalServiceTests : IAsyncLifetime
             new Portal { PortalId = 7, Name = "Borrado", ColorHex = "#000000", Status = "Disponible", DeletedAt = DateTime.Now });
         await db.SaveChangesAsync();
 
-        _service = new PortalService(new TestDbContextFactory(_options));
+        _service = new PortalService(new TestDbContextFactory(_options), new MemoryCache(new MemoryCacheOptions()));
     }
 
     public async Task DisposeAsync() => await _connection.DisposeAsync();
@@ -89,6 +106,16 @@ public sealed class PortalServiceTests : IAsyncLifetime
         var portals = await _service.GetPortalsAsync(userId);
 
         Assert.Equal(expected, portals.Where(portal => portal.HasAccess).Select(portal => portal.Name));
+    }
+
+    [Fact]
+    public async Task Active_user_without_roles_does_not_throw()
+    {
+        var exception = await Record.ExceptionAsync(() => _service.GetPortalsAsync(NoRolesId));
+
+        Assert.Null(exception);
+        var portals = await _service.GetPortalsAsync(NoRolesId);
+        Assert.DoesNotContain(portals, portal => portal.HasAccess);
     }
 
     [Fact]
@@ -126,9 +153,9 @@ public sealed class PortalServiceTests : IAsyncLifetime
     public async Task Portals_are_managed_from_maestros_catalogs()
     {
         await using var db = new IbrDbContext(_options);
-        var maestros = new MaestrosService(db, new ServiceCollection()
+        var maestros = new MaestrosService(new TestDbContextFactory(_options), new ServiceCollection()
             .AddSingleton<IPasswordHasher<User>, PasswordHasher<User>>()
-            .BuildServiceProvider());
+            .BuildServiceProvider(), new MemoryCache(new MemoryCacheOptions()));
 
         var created = await maestros.SaveAsync("portales", new Dictionary<string, object?>
         {

@@ -10,11 +10,20 @@
 
 <PageHeader Eyebrow="Centro de control" Title="@($"¡Hola, {firstName}!")" Subtitle="Selecciona un portal para comenzar tu jornada." />
 
-@if (portals is null)
+@if (loading)
 {
     <div class="ibr-loading"><RadzenProgressBarCircular ShowValue="false" Mode="ProgressBarMode.Indeterminate" Size="ProgressBarCircularSize.Medium" /></div>
 }
-else if (portals.Count == 0)
+else if (loadError is not null)
+{
+    <div class="ibr-card ibr-empty">
+        <RadzenIcon Icon="cloud_off" />
+        <strong>No se pudieron cargar tus portales</strong>
+        <span>@loadError</span>
+        <RadzenButton Text="Reintentar" Icon="refresh" ButtonStyle="ButtonStyle.Primary" Click="RetryAsync" />
+    </div>
+}
+else if (portals is null || portals.Count == 0)
 {
     <div class="ibr-card ibr-empty">
         <RadzenIcon Icon="dashboard" />
@@ -36,10 +45,16 @@ else
 }
 
 @code {
+    private static readonly string TimeoutMessage =
+        $"La base de datos no respondió en {UiTimeout.Duration.TotalSeconds:0} segundos. Vuelve a intentarlo con Reintentar.";
+
     [SupplyParameterFromQuery(Name = "login")] public string? LoginStatus { get; set; }
     [CascadingParameter] private Task<AuthenticationState> AuthState { get; set; } = null!;
 
     private bool _toastShown;
+    private bool loading = true;
+    private string? loadError;
+    private int currentUserId;
     private string firstName = "de nuevo";
     private List<PortalDto>? portals;
 
@@ -48,10 +63,46 @@ else
         var user = (await AuthState).User;
         firstName = user.Identity?.Name?.Split(' ', StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? firstName;
 
-        portals = (await PortalService.GetPortalsAsync(user.GetUserId()))
-            .Where(portal => portal.HasAccess)
-            .ToList();
+        // El pre-render estático no consulta la BD: la lista se carga al conectar el circuito.
+        if (RendererInfo is not { IsInteractive: true }) return;
+        if (user.Identity?.IsAuthenticated != true)
+        {
+            loading = false;
+            return;
+        }
+
+        currentUserId = user.GetUserId() ?? 0;
+        await LoadAsync();
     }
+
+    private async Task LoadAsync()
+    {
+        loading = true;
+        loadError = null;
+
+        try
+        {
+            portals = (await UiTimeout.RunAsync(
+                    token => PortalService.GetPortalsAsync(currentUserId, token)))
+                .Where(portal => portal.HasAccess)
+                .ToList();
+        }
+        catch (OperationCanceledException)
+        {
+            // Se agotó el presupuesto (con reintento automático); no se espera al CommandTimeout de 60 s.
+            loadError = TimeoutMessage;
+        }
+        catch (Exception)
+        {
+            loadError = "No se pudo consultar la base de datos. Vuelve a intentarlo en unos segundos.";
+        }
+        finally
+        {
+            loading = false;
+        }
+    }
+
+    private Task RetryAsync() => LoadAsync();
 
     private static IReadOnlyList<string> Meta(PortalDto portal)
     {

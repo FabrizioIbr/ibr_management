@@ -7,4 +7,7 @@ public interface IPortalService
     /// el portal no tiene restricción, el usuario tiene el rol del portal (Portals.RoleID) o está asignado en UserPortals.
     /// </summary>
     Task<IReadOnlyList<PortalDto>> GetPortalsAsync(int userId, CancellationToken cancellationToken = default);
+
+    /// <summary>Quita el menú cacheado del usuario para forzar una lectura fresca en su próxima carga.</summary>
+    void InvalidateCache(int userId);
 }

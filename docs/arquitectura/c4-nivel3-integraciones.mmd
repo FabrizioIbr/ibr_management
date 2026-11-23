@@ -1,0 +1,41 @@
+C4Component
+    title Módulo de integraciones · Componentes (C4 · Nivel 3)
+
+    Person(admin, "Administrador del sistema", "Aprueba conexiones y dispara corridas manuales")
+    Person(cron, "Reloj / cron", "Dispara las corridas programadas")
+
+    Container_Boundary(host, "Ibr.Web") {
+        Component(ctrl, "IntegrationsController", "ASP.NET Core MVC", "POST /api/integrations/connections/{id}/test y /endpoints/{id}/run")
+        Component(sched, "IntegrationSchedulerService", "BackgroundService · Cronos", "Cada minuto evalúa CronExpression + TimeZoneId de cada endpoint")
+    }
+
+    Container_Boundary(infra, "Ibr.Infrastructure") {
+        Component(runner, "IntegrationRunner", "IIntegrationRunner", "Valida endpoint y conexión, evita corridas concurrentes y escribe la bitácora")
+        Component(jobs, "IIntegrationJob · 5 jobs de Buk", "Provider + Code", "employees, vacations, companies, vacation-definitions, vacation-employee")
+        Component(sync, "BukSyncService · VacationSyncService · CompanySyncService", "Servicios de sincronización", "Upsert de áreas, cargos, empleados, usuarios, empresas, periodos y solicitudes")
+        Component(bukApi, "BukApiClient", "IBukApiClient", "Paginación y reintentos; recibe ConnectionId, nunca un token ni una URL")
+        Component(factory, "IntegrationClientFactory", "IIntegrationClientFactory", "Un HttpClient por conexión, apuntado y autenticado con los datos de esa fila")
+        Component(auth, "IIntegrationAuthenticator", "ApiKeyHeader · OAuth2RefreshToken · None", "Aplica la credencial de la conexión")
+        Component(secret, "ConnectionSecretResolver", "IConnectionSecretResolver", "Resuelve el nombre de clave en User Secrets / Key Vault")
+        Component(tester, "IntegrationConnectionTester", "IIntegrationConnectionTester", "Diagnóstico de conectividad sin exponer el secreto")
+    }
+
+    ContainerDb(db, "SQL Server", "IntegrationConnections · IntegrationEndpoints · IntegrationRuns", "Configuración y bitácora")
+    System_Ext(buk, "Buk API", "REST/JSON")
+    System_Ext(kv, "Configuración de secretos", "User Secrets · Azure Key Vault")
+
+    Rel(admin, ctrl, "Prueba / ejecuta", "HTTPS")
+    Rel(cron, sched, "Tick 1 min", "PeriodicTimer")
+    Rel(ctrl, runner, "Trigger manual", "en proceso")
+    Rel(sched, runner, "Trigger cron", "en proceso")
+    Rel(ctrl, tester, "Diagnostica", "en proceso")
+    Rel(runner, jobs, "Provider + Code", "en proceso")
+    Rel(runner, db, "Bitácora", "EF Core")
+    Rel(jobs, sync, "Sincroniza", "en proceso")
+    Rel(sync, bukApi, "Pide páginas", "en proceso")
+    Rel(bukApi, factory, "Pide cliente", "en proceso")
+    Rel(factory, auth, "Aplica credencial", "en proceso")
+    Rel(auth, secret, "Resuelve clave", "en proceso")
+    Rel(secret, kv, "Lee secreto", "HTTPS")
+    Rel(factory, buk, "Llama API", "HTTPS REST")
+    Rel(tester, factory, "Reutiliza", "en proceso")

@@ -1,6 +1,7 @@
 using Ibr.Application.Buk;
 using Ibr.Application.Integrations;
 using Ibr.Domain.Entities;
+using System.Text.Json;
 
 namespace Ibr.Infrastructure.Buk;
 
@@ -36,10 +37,110 @@ internal sealed class BukVacationsJob(IVacationSyncService sync) : IIntegrationJ
 
     public async Task<IntegrationJobResult> RunAsync(IntegrationJobContext context, CancellationToken cancellationToken)
     {
+        // La conciliación de planes y el snapshot de indicadores NO se disparan aquí: el snapshot
+        // corre por su propio cron (indicators-snapshot) para no solaparse con la sincronización.
         var result = await sync.SyncAsync(context.ConnectionId, cancellationToken);
+
+        // Los empleados que fallaron no abortan la corrida: viajan en Notes y quedan en la
+        // bitácora (IntegrationRuns.ErrorMessage) para reintentarlos con «vacation-employee».
+        var notes = result.Failed > 0
+            ? $"Fallidos: {result.Failed} de la nómina objetivo. IDs: {result.FailedIds}"
+            : null;
 
         return new IntegrationJobResult(
             Fetched: result.Periods + result.Requests,
-            Updated: result.Periods + result.Requests);
+            Updated: result.Periods + result.Requests,
+            Missing: result.Missing,
+            Notes: notes);
+    }
+}
+
+/// <summary>Job del endpoint <c>companies</c> de Buk: upsert de la tabla local <c>Companies</c>.</summary>
+internal sealed class BukCompaniesJob(ICompanySyncService sync) : IIntegrationJob
+{
+    public const string JobCode = "companies";
+
+    public string Provider => IntegrationProvider.Buk;
+
+    public string Code => JobCode;
+
+    public async Task<IntegrationJobResult> RunAsync(IntegrationJobContext context, CancellationToken cancellationToken)
+    {
+        var result = await sync.SyncAsync(context.ConnectionId, cancellationToken);
+
+        return new IntegrationJobResult(
+            Fetched: result.Fetched,
+            Inserted: result.Inserted,
+            Updated: result.Updated,
+            Unchanged: result.Unchanged);
+    }
+}
+
+/// <summary>Job del endpoint <c>vacation-definitions</c>: catálogo de definiciones de vacaciones de Buk.</summary>
+internal sealed class BukVacationDefinitionsJob(IVacationSyncService sync) : IIntegrationJob
+{
+    public const string JobCode = "vacation-definitions";
+
+    public string Provider => IntegrationProvider.Buk;
+
+    public string Code => JobCode;
+
+    public async Task<IntegrationJobResult> RunAsync(IntegrationJobContext context, CancellationToken cancellationToken)
+    {
+        var count = await sync.SyncDefinitionsAsync(context.ConnectionId, cancellationToken);
+
+        return new IntegrationJobResult(
+            Fetched: count,
+            Updated: count);
+    }
+}
+
+/// <summary>
+/// Job del endpoint <c>vacation-employee</c>: sincroniza las vacaciones de UN colaborador.
+/// El Id de Buk del colaborador va en <c>IntegrationEndpoints.SettingsJson</c>, ej. <c>{"employeeId": 1234}</c>.
+/// </summary>
+internal sealed class BukVacationEmployeeJob(IVacationSyncService sync) : IIntegrationJob
+{
+    public const string JobCode = "vacation-employee";
+
+    public string Provider => IntegrationProvider.Buk;
+
+    public string Code => JobCode;
+
+    public async Task<IntegrationJobResult> RunAsync(IntegrationJobContext context, CancellationToken cancellationToken)
+    {
+        var employeeId = ReadEmployeeId(context.SettingsJson);
+        var result = await sync.SyncEmployeeAsync(context.ConnectionId, employeeId, cancellationToken);
+
+        return new IntegrationJobResult(
+            Fetched: result.Periods + result.Requests,
+            Updated: result.Periods + result.Requests,
+            Missing: result.Missing);
+    }
+
+    private static int ReadEmployeeId(string? settingsJson)
+    {
+        if (string.IsNullOrWhiteSpace(settingsJson))
+        {
+            throw new InvalidOperationException(
+                "Falta el Id del colaborador: configura «Opciones del endpoint (JSON)» con {\"employeeId\": 1234}.");
+        }
+
+        try
+        {
+            using var document = JsonDocument.Parse(settingsJson);
+            if (document.RootElement.TryGetProperty("employeeId", out var value) && value.TryGetInt32(out var employeeId) && employeeId > 0)
+            {
+                return employeeId;
+            }
+        }
+        catch (JsonException exception)
+        {
+            throw new InvalidOperationException(
+                "«Opciones del endpoint (JSON)» no es un JSON válido; usa {\"employeeId\": 1234}.", exception);
+        }
+
+        throw new InvalidOperationException(
+            "«Opciones del endpoint (JSON)» debe traer un «employeeId» entero mayor que 0, ej. {\"employeeId\": 1234}.");
     }
 }

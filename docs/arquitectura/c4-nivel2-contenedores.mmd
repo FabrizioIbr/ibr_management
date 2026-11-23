@@ -1,0 +1,27 @@
+C4Container
+    title Ibr.Management · Diagrama de Contenedores (C4 · Nivel 2)
+
+    Person(usuario, "Usuario interno", "Colaborador, analista de RRHH o administrador autenticado por cookie")
+
+    System_Boundary(ibr, "Ibr.Management · un único proceso de aplicación") {
+        Container(web, "Ibr.Web", "ASP.NET Core 10 · Blazor Server · Radzen", "Host único: UI interactiva, pipeline HTTP, autenticación por cookie, rate limiting y servicios en segundo plano")
+        Container(api, "Ibr.Api", "Biblioteca de controladores MVC", "8 controladores REST montados dentro del host: auth, usuarios, vacaciones, planificación, integraciones y health")
+        Container(infra, "Ibr.Infrastructure", "Biblioteca .NET 10 · EF Core 10 · Argon2id", "Persistencia, servicios de negocio, autenticación local, integraciones y jobs de Buk")
+        Container(app, "Ibr.Application", "Biblioteca .NET 10", "Contratos de casos de uso, DTOs, políticas y reloj de Perú")
+        Container(domain, "Ibr.Domain", "Biblioteca .NET 10", "Entidades POCO del negocio, sin dependencias externas")
+    }
+
+    ContainerDb(db, "SQL Server · ibr_management", "SQL Server", "18 DbSet mapeados a tablas reales, en su mayoría en español")
+    System_Ext(buk, "Buk API", "REST/JSON · paginación y token en header")
+    System_Ext(kv, "Azure Key Vault", "Secretos de conexión y de integraciones")
+
+    Rel(usuario, web, "Usa el portal", "HTTPS")
+    Rel(web, api, "Hospeda /api", "en proceso")
+    Rel(web, infra, "Compone DI", "AddInfrastructure")
+    Rel(api, infra, "Resuelve contratos", "DI")
+    Rel(infra, app, "Implementa", "referencia .NET")
+    Rel(app, domain, "Expone DTOs", "referencia .NET")
+    Rel(infra, domain, "Persiste entidades", "referencia .NET")
+    Rel(infra, db, "EF Core", "TDS")
+    Rel(infra, buk, "Sincroniza", "HTTPS REST")
+    Rel(web, kv, "Carga secretos", "HTTPS")

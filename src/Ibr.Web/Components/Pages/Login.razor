@@ -1,8 +1,8 @@
-@page "/login"
+﻿@page "/login"
 @layout EmptyLayout
-@inject IJSRuntime JS
+@attribute [AllowAnonymous]
 @inject NavigationManager Navigation
-@inject NotificationService NotificationService
+@using Microsoft.AspNetCore.WebUtilities
 
 <PageTitle>Iniciar sesión</PageTitle>
 
@@ -12,7 +12,7 @@
         <div class="login-brand-panel-glow login-brand-panel-glow-bottom"></div>
 
         <div class="login-brand-panel-logo">
-            <img src="/ibr_logo.png" alt="iBr Latam" />
+            <img src="/img/brand/ibr-logo.png" alt="iBr Latam" />
             <p>Gestión empresarial inteligente</p>
         </div>
 
@@ -32,13 +32,13 @@
     <section class="login-form-panel">
         <div class="login-card">
             <div class="login-mobile-brand">
-                <img src="/ibr_logo.png" alt="iBr Latam" />
+                <img src="/img/brand/ibr-logo.png" alt="iBr Latam" />
             </div>
 
             <div class="login-heading">
                 <p class="login-kicker">PORTAL CORPORATIVO</p>
                 <h1>Bienvenido</h1>
-                <p>Ingresa tus credenciales para continuar</p>
+                <p>Inicia sesión con tu cuenta corporativa de Microsoft</p>
             </div>
 
             @if (_error is not null)
@@ -47,53 +47,20 @@
             }
 
             <div class="login-form">
-                <div class="login-field">
-                    <label for="email">Usuario</label>
-                    <div class="login-suffix-group">
-                        <RadzenTextBox @bind-Value="_emailLocal"
-                                       Name="Email"
-                                       InputId="email"
-                                        Placeholder="nombre.apellido o correo completo"
-                                        Class="login-input login-input-suffix"
-                                        Style="width:100%" />
-                         @if (string.IsNullOrWhiteSpace(_emailLocal) || !_emailLocal.Contains('@'))
-                         {
-                             <span class="login-suffix">&#64;ibr.com.pe</span>
-                         }
-                    </div>
-                </div>
+                <a class="login-microsoft-btn" href="@MicrosoftUrl">
+                    <svg width="20" height="20" viewBox="0 0 21 21" aria-hidden="true" focusable="false">
+                        <rect x="1" y="1" width="9" height="9" fill="#F25022" />
+                        <rect x="11" y="1" width="9" height="9" fill="#7FBA00" />
+                        <rect x="1" y="11" width="9" height="9" fill="#00A4EF" />
+                        <rect x="11" y="11" width="9" height="9" fill="#FFB900" />
+                    </svg>
+                    <span>Iniciar sesión con Microsoft</span>
+                </a>
 
-                <div class="login-field">
-                    <div class="login-label-row">
-                        <label for="password">Contraseña</label>
-                        <a href="#" @onclick:preventDefault="true">¿La olvidaste?</a>
-                    </div>
-                    <div class="login-password-wrap">
-                        <input @bind="_password"
-                               id="password"
-                               name="Password"
-                               type="@(_showPassword ? "text" : "password")"
-                               placeholder="Ingresa tu contraseña"
-                               class="login-input login-input-password" />
-                        <button type="button"
-                                class="login-password-toggle"
-                                aria-label="@(_showPassword ? "Ocultar contraseña" : "Mostrar contraseña")"
-                                @onclick="() => _showPassword = !_showPassword">
-                            <RadzenIcon Icon="@(_showPassword ? "visibility_off" : "visibility")" />
-                        </button>
-                    </div>
-                </div>
-
-                <label class="login-check">
-                    <input type="checkbox" />
-                    <span>Recordarme en este dispositivo</span>
-                </label>
-
-                <RadzenButton Text="Iniciar sesión"
-                              ButtonStyle="ButtonStyle.Primary"
-                              Click="LoginAsync"
-                              Class="login-submit"
-                              Style="width:100%" />
+                <p class="login-microsoft-hint">
+                    Usaremos tu cuenta de Microsoft Entra ID con la seguridad y el MFA de la organización.
+                    No necesitas una contraseña del portal.
+                </p>
             </div>
 
             <p class="login-footer">¿No puedes acceder? Contacta al administrador.</p>
@@ -102,53 +69,46 @@
 </main>
 
 @code {
-    private string _emailLocal = string.Empty;
-    private string _password = string.Empty;
+    [CascadingParameter] private Task<AuthenticationState>? AuthState { get; set; }
+
     private string? _error;
-    private bool _showPassword;
+    private string _returnUrl = "/dashboard";
 
-    private string Email => string.IsNullOrWhiteSpace(_emailLocal)
-        ? string.Empty
-        : _emailLocal.Contains('@') ? _emailLocal.Trim() : $"{_emailLocal.Trim()}@ibr.com.pe";
-
-    private async Task LoginAsync()
+    protected override async Task OnInitializedAsync()
     {
-        _error = null;
+        var absolute = Navigation.ToAbsoluteUri(Navigation.Uri);
+        var query = QueryHelpers.ParseQuery(absolute.Query);
 
-        if (string.IsNullOrWhiteSpace(_emailLocal) || string.IsNullOrWhiteSpace(_password))
+        if (query.TryGetValue("error", out var error))
         {
-            _error = "Ingresa tu usuario y contraseña.";
-            NotificationService.Notify(new NotificationMessage
-            {
-                Severity = NotificationSeverity.Error,
-                Summary = "Error al iniciar sesión",
-                Detail = "Ingresa tu usuario y contraseña.",
-                Duration = 4000
-            });
-            return;
+            _error = ErrorMessage(error.ToString());
         }
 
-        var result = await JS.InvokeAsync<LoginResult>("ibrAuth.login", Email, _password);
-        if (result?.Ok == true)
+        var returnUrl = query.TryGetValue("returnUrl", out var value)
+            ? value.ToString()
+            : query.TryGetValue("ReturnUrl", out var cookieValue) ? cookieValue.ToString() : null;
+
+        if (!string.IsNullOrWhiteSpace(returnUrl)
+            && returnUrl.StartsWith('/')
+            && !returnUrl.StartsWith("//"))
         {
-            Navigation.NavigateTo("/dashboard?login=success", forceLoad: true);
-            return;
+            _returnUrl = returnUrl;
         }
 
-        var reason = string.IsNullOrWhiteSpace(result?.Message) ? "Las credenciales no son válidas." : result.Message;
-        _error = reason;
-        NotificationService.Notify(new NotificationMessage
+        if (AuthState is not null && (await AuthState).User.Identity?.IsAuthenticated == true)
         {
-            Severity = NotificationSeverity.Error,
-            Summary = "No se pudo iniciar sesión",
-            Detail = reason,
-            Duration = 5000
-        });
+            Navigation.NavigateTo(_returnUrl, replace: true);
+        }
     }
 
-    private class LoginResult
+    private string MicrosoftUrl => $"/api/auth/microsoft?returnUrl={Uri.EscapeDataString(_returnUrl)}";
+
+    private static string ErrorMessage(string code) => code switch
     {
-        public bool Ok { get; set; }
-        public string? Message { get; set; }
-    }
+        "not_registered" =>
+            "Tu cuenta de Microsoft no está registrada en el portal o está desactivada. Contacta al administrador.",
+        "cancelled" => "Cancelaste el inicio de sesión con Microsoft.",
+        "wrong_tenant" => "Esa cuenta pertenece a otra organización. Usa tu cuenta corporativa de iBr.",
+        _ => "No se pudo completar el inicio de sesión con Microsoft. Inténtalo nuevamente."
+    };
 }

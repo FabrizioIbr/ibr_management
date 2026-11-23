@@ -1,0 +1,298 @@
+@using System.Globalization
+@using System.Security.Claims
+@using Microsoft.JSInterop
+@using Ibr.Application.Time
+@using Ibr.Application.Vacations
+@inject IVacationTeamService TeamService
+@inject TimeProvider Clock
+@inject DialogService DialogService
+@inject IJSRuntime JS
+
+<div class="ibr-plan" @ref="root">
+    <p class="ibr-plan__hint">
+        Registra las fechas propuestas de vacaciones de <strong>@EmployeeName</strong>.
+        El plan quedará <strong>Pendiente</strong> y pasará a <strong>Confirmado</strong> cuando en Buk se registre
+        una solicitud con estas mismas fechas.
+    </p>
+
+    <div class="ibr-plan__fields">
+        <div class="ibr-field">
+            <label class="ibr-field__label">Inicio</label>
+            <RadzenDatePicker TValue="DateOnly?" @bind-Value="start" Min="@minDate"
+                              InitialViewDate="@startViewDate" Change="@(() => OnDatesChanged())"
+                              DateFormat="dd/MM/yyyy" Placeholder="dd/mm/aaaa" />
+        </div>
+        <div class="ibr-field">
+            <label class="ibr-field__label">Fin</label>
+            <RadzenDatePicker TValue="DateOnly?" @bind-Value="end" Min="@minEnd" Max="@maxEnd"
+                              InitialViewDate="@endViewDate" Change="@(() => OnDatesChanged())"
+                              DateFormat="dd/MM/yyyy" Placeholder="dd/mm/aaaa" />
+        </div>
+        <div class="ibr-field ibr-field--wide">
+            <label class="ibr-field__label">Observaciones <span class="ibr-field__hint">(opcional)</span></label>
+            <RadzenTextArea @bind-Value="notes" MaxLength="500" Rows="2" Placeholder="Ej.: coordinado con el colaborador" style="width:100%" />
+        </div>
+    </div>
+
+    @if (DayCount > 0)
+    {
+        <div class="ibr-plan__days">
+            <span>Total: <strong>@FormatDays(DayCount) @DayWord(DayCount)</strong></span>
+        </div>
+    }
+
+    @if (InvalidRange)
+    {
+        <div class="ibr-plan__error"><RadzenIcon Icon="error" /><span>La fecha de fin no puede ser anterior al inicio.</span></div>
+    }
+    else if (context is not null && DayCount > 0)
+    {
+        var allocations = Allocations.Where(allocation => allocation.Days > 0).ToList();
+        <div class="ibr-plan__breakdown @BreakdownTone" aria-live="polite">
+            <div class="ibr-plan__breakdown-title">Según el saldo actual, se descontará de:</div>
+            @foreach (var allocation in allocations)
+            {
+                <div class="ibr-plan__breakdown-row @(allocation.IsRisk ? "is-risk" : null)">
+                    <span>@allocation.Label</span>
+                    <span class="ibr-plan__breakdown-value">
+                        <strong>@FormatDays(allocation.Days) @DayWord(allocation.Days)</strong>
+                        @if (allocation.Expiration is { } expiration)
+                        {
+                            <span class="ibr-plan__expiration">· vence @expiration.ToString("dd/MM/yyyy")</span>
+                        }
+                    </span>
+                </div>
+            }
+        </div>
+    }
+
+    @if (context is null && contextError is not null)
+    {
+        <div class="ibr-plan__warn"><RadzenIcon Icon="warning" /><span>@contextError</span></div>
+    }
+
+    @if (ExceedsLimit)
+    {
+        <div class="ibr-plan__error"><RadzenIcon Icon="event_busy" /><span>@LimitMessage</span></div>
+    }
+    else if (ExceedsBalance)
+    {
+        <div class="ibr-plan__error"><RadzenIcon Icon="event_busy" /><span>@BalanceMessage</span></div>
+    }
+
+    @if (context is not null && HasValidRange && RiskTotal > 0)
+    {
+        <div class="ibr-plan__progress">
+            <div class="ibr-plan__progress-head">
+                <span>Progreso del riesgo</span>
+                <strong>@FormatDays(PlannedAfter) / @FormatDays(RiskTotal) @DayWord(RiskTotal)</strong>
+            </div>
+            <div class="ibr-plan__bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="@ProgressPercent">
+                <span class="ibr-plan__bar-fill @(RemainingToPlan <= 0 ? "is-complete" : null)" style="width:@(ProgressPercent)%"></span>
+            </div>
+            <div class="ibr-plan__progress-note">
+                @if (RemainingToPlan > 0)
+                {
+                    <span>Faltan @FormatDays(RemainingToPlan) @DayWord(RemainingToPlan) por planificar.</span>
+                }
+                else
+                {
+                    <span>Riesgo cubierto por completo.</span>
+                }
+                @if (CriticalDate is { } critical)
+                {
+                    <span>Fecha crítica: @critical.ToString("dd/MM/yyyy").</span>
+                }
+            </div>
+            <div class="ibr-plan__meta">
+                <span>Pendientes: <strong>@FormatDays(context.PendingToPlan) @DayWord(context.PendingToPlan)</strong></span>
+                <span>Por vencer: <strong>@FormatDays(PorVencerDays) @DayWord(PorVencerDays)</strong></span>
+                <button type="button" class="ibr-plan__link" @onclick="OpenFifoHistoryAsync">Ver historial FIFO</button>
+            </div>
+        </div>
+    }
+    else if (context is not null)
+    {
+        <div class="ibr-plan__meta">
+            <button type="button" class="ibr-plan__link" @onclick="OpenFifoHistoryAsync">Ver historial FIFO</button>
+        </div>
+    }
+
+    @if (error is not null)
+    {
+        <div class="ibr-plan__error"><RadzenIcon Icon="error" /><span>@error</span></div>
+    }
+
+    <div class="ibr-plan__footer">
+        <RadzenButton Text="Cancelar" ButtonStyle="ButtonStyle.Base" Variant="Variant.Outlined" Click="@(() => DialogService.Close(false))" Disabled="@saving" />
+        <RadzenButton Text="Guardar plan" Icon="event_available" ButtonStyle="ButtonStyle.Primary" Click="SaveAsync"
+                      IsBusy="@saving" BusyText="Guardando…" Disabled="@(!CanSave)" />
+    </div>
+</div>
+
+@code {
+    [CascadingParameter] private Task<AuthenticationState>? AuthState { get; set; }
+
+    [Parameter] public int EmployeeId { get; set; }
+    [Parameter] public string EmployeeName { get; set; } = string.Empty;
+    [Parameter] public int BossEmployeeId { get; set; }
+    /// <summary>Admin/RRHH: usa el alcance sin restricción del árbol del jefe.</summary>
+    [Parameter] public bool Unrestricted { get; set; }
+    /// <summary>Fecha de inicio sugerida (p. ej. el mes de la matriz donde se hizo clic).</summary>
+    [Parameter] public DateOnly? InitialStart { get; set; }
+
+    /// <summary>Respaldo cuando el contexto no se pudo cargar.</summary>
+    [Parameter] public DateOnly? LimitExpiration { get; set; }
+
+    private DateOnly today;
+    private DateOnly? start;
+    private DateOnly? end;
+    private string? notes;
+    private bool saving;
+    private bool loaded;
+    private string? error;
+    private string? contextError;
+    private VacationPlanContextDto? context;
+    private ElementReference root;
+
+    private DateTime? startViewDate => (start ?? InitialStart ?? today).ToDateTime(TimeOnly.MinValue);
+
+    private DateTime? endViewDate => (end ?? start ?? InitialStart ?? today).ToDateTime(TimeOnly.MinValue);
+
+    private DateTime? minDate => today.ToDateTime(TimeOnly.MinValue);
+
+    private DateTime? minEnd => start is { } from && from > today ? from.ToDateTime(TimeOnly.MinValue) : today.ToDateTime(TimeOnly.MinValue);
+
+    private DateTime? maxEnd => CriticalDate?.ToDateTime(TimeOnly.MinValue);
+
+    private DateOnly? CriticalDate => context?.CriticalDate ?? LimitExpiration;
+
+    private int DayCount => start is { } from && end is { } to && to >= from ? to.DayNumber - from.DayNumber + 1 : 0;
+
+    private bool InvalidRange => start is { } from && end is { } to && to < from;
+
+    private bool HasValidRange => start is not null && end is not null && !InvalidRange;
+
+    private decimal RiskTotal => context?.DaysInRisk ?? 0m;
+
+    private decimal PorVencerDays => context?.Buckets.FirstOrDefault(bucket => bucket.Kind == "por_vencer")?.AvailableDays ?? 0m;
+
+    private IReadOnlyList<VacationPlanAllocationDto> Allocations =>
+        context is null ? [] : VacationPlanFifo.Project(context, DayCount);
+
+    /// <summary>Días del nuevo plan que cubren riesgo: solo si el goce termina antes de la fecha crítica.</summary>
+    private decimal CoveredByNewPlan
+    {
+        get
+        {
+            if (context is null || RiskTotal <= 0m) return 0m;
+            if (CriticalDate is { } critical && end is { } to && to > critical) return 0m;
+            return Math.Min(DayCount, context.PendingToPlan);
+        }
+    }
+
+    private decimal PlannedAfter => Math.Min(RiskTotal, (context?.DaysPlanned ?? 0m) + CoveredByNewPlan);
+
+    private decimal RemainingToPlan => Math.Max(0m, RiskTotal - PlannedAfter);
+
+    private int ProgressPercent => RiskTotal <= 0m ? 0 : (int)Math.Round(PlannedAfter / RiskTotal * 100m, MidpointRounding.AwayFromZero);
+
+    private bool UsesRiskBucket => Allocations.Any(allocation => allocation.IsRisk && allocation.Days > 0m);
+
+    private bool ExceedsLimit => end is { } to && CriticalDate is { } limit && to > limit;
+
+    private bool ExceedsBalance => context is { } current && DayCount > 0 && DayCount > current.TotalBalance;
+
+    private string BreakdownTone => ExceedsLimit || ExceedsBalance ? "is-danger" : UsesRiskBucket ? "is-warning" : "is-ok";
+
+    private bool CanSave => !saving && loaded && start is not null && end is not null && !InvalidRange && !ExceedsLimit && !ExceedsBalance;
+
+    private string LimitMessage => CriticalDate is { } limit
+        ? $"No puedes planificar vacaciones después del {limit:dd/MM/yyyy} para este periodo. Los días se perderán."
+        : string.Empty;
+
+    private string BalanceMessage =>
+        $"El plan excede el saldo total por {FormatDays(DayCount - (context?.TotalBalance ?? 0m))} {DayWord(DayCount - (context?.TotalBalance ?? 0m))}.";
+
+    private static string FormatDays(decimal value) => value.ToString("0.##", CultureInfo.InvariantCulture);
+
+    private static string DayWord(decimal value) => value == 1m ? "día" : "días";
+
+    protected override async Task OnInitializedAsync()
+    {
+        today = Clock.PeruToday();
+        if (InitialStart is { } initial && initial >= today) start = initial;
+
+        try
+        {
+            context = await TeamService.GetPlanContextAsync(BossEmployeeId, EmployeeId, Unrestricted);
+            if (context is null) contextError = "No se pudo cargar el saldo del colaborador.";
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            contextError = "No se pudo cargar el saldo del colaborador.";
+        }
+        finally
+        {
+            loaded = true;
+        }
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender) return;
+
+        try
+        {
+            await JS.InvokeVoidAsync("ibrPlan.focusFirst", root);
+        }
+        catch (Exception exception) when (exception is JSDisconnectedException or InvalidOperationException)
+        {
+            // El circuito se cerró mientras se abría el modal: no hay nada que enfocar.
+        }
+    }
+
+    private void OnDatesChanged()
+    {
+        error = null;
+    }
+
+    private async Task OpenFifoHistoryAsync()
+    {
+        await DialogService.OpenAsync<CollaboratorDetailDialog>(
+            $"Detalle de {EmployeeName}",
+            new Dictionary<string, object?>
+            {
+                [nameof(CollaboratorDetailDialog.EmployeeId)] = EmployeeId,
+                [nameof(CollaboratorDetailDialog.BossEmployeeId)] = BossEmployeeId,
+                [nameof(CollaboratorDetailDialog.Unrestricted)] = Unrestricted,
+                [nameof(CollaboratorDetailDialog.InitialTab)] = 2
+            },
+            new DialogOptions { Width = "min(1080px, 96vw)", Resizable = true, Draggable = true, ShowClose = true, CssClass = "ibr-dialog" });
+    }
+
+    private async Task SaveAsync()
+    {
+        if (start is not { } from || end is not { } to || !CanSave) return;
+
+        saving = true;
+        error = null;
+        try
+        {
+            var email = AuthState is null ? null : (await AuthState).User.FindFirstValue(ClaimTypes.Email);
+            var result = await TeamService.PlanificarAsync(BossEmployeeId, EmployeeId, from, to, Unrestricted, notes, email);
+            if (result.Succeeded)
+            {
+                DialogService.Close(true);
+            }
+            else
+            {
+                error = result.Error ?? "No se pudo guardar el plan.";
+            }
+        }
+        finally
+        {
+            saving = false;
+        }
+    }
+}

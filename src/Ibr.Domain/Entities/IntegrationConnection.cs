@@ -9,6 +9,9 @@ public static class IntegrationProvider
     public const string Buk = "Buk";
     public const string GoogleDrive = "GoogleDrive";
     public const string Gmail = "Gmail";
+
+    /// <summary>Procesos internos (sin API externa): indicadores, mantenimiento. Se ejecutan con <c>AuthType = None</c>.</summary>
+    public const string Internal = "Internal";
 }
 
 /// <summary>

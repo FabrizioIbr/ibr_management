@@ -6,6 +6,8 @@ public class Employee
     public int? PersonId { get; set; }
     public int CompanyId { get; set; }
     public string? CodeSheet { get; set; }
+    public string? DocumentType { get; set; }
+    public string? DocumentNumber { get; set; }
     public string? FirstName { get; set; }
     public string? Surname { get; set; }
     public string? SecondSurname { get; set; }
@@ -27,6 +29,10 @@ public class Employee
     public decimal? DiasVacacionesAnuales { get; set; }
     public DateOnly? VacacionesProgresivasDesde { get; set; }
     public decimal? SaldoActualBuk { get; set; }
+    /// <summary>Saldo exacto de la bolsa <c>legales</c> en <c>vacations_available</c>.</summary>
+    public decimal? SaldoLegalesBuk { get; set; }
+    /// <summary>Saldo exacto de la bolsa <c>legales_vencidas</c> en <c>vacations_available</c>.</summary>
+    public decimal? SaldoLegalesVencidasBuk { get; set; }
 
     /// <summary>Id del empleado en Buk (único cuando existe): ancla la sincronización aunque cambie el correo.</summary>
     public int? BukEmployeeId { get; set; }

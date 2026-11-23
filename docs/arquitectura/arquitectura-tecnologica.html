@@ -1,0 +1,695 @@
+<!DOCTYPE html>
+<html lang="es" data-theme="light">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Ibr.Management — Arquitectura tecnológica</title>
+<style>
+  :root{
+    --bg:#f6f8fb; --card:#ffffff; --card-2:#f9fafb; --line:#e3e8ef;
+    --text:#0f172a; --muted:#64748b; --accent:#2563eb; --accent-2:#1d4ed8;
+    --accent-soft:#eff4ff; --ok:#059669; --warn:#ea580c; --radius:14px;
+    --shadow:0 1px 2px rgba(15,23,42,.06),0 8px 24px -12px rgba(15,23,42,.18);
+    --mono:ui-monospace,SFMono-Regular,"Cascadia Code",Consolas,monospace;
+  }
+  [data-theme="dark"]{
+    --bg:#0a1120; --card:#111a2b; --card-2:#0e1727; --line:#22304a;
+    --text:#e6edf7; --muted:#93a4bd; --accent:#60a5fa; --accent-2:#93c5fd;
+    --accent-soft:#152441; --shadow:0 1px 2px rgba(0,0,0,.4),0 10px 30px -14px rgba(0,0,0,.7);
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;padding:0}
+  body{
+    background:radial-gradient(1200px 600px at 15% -10%,var(--accent-soft),transparent 60%),var(--bg);
+    color:var(--text); min-height:100vh;
+    font-family:"Segoe UI Variable Text","Segoe UI",system-ui,-apple-system,Roboto,Helvetica,Arial,sans-serif;
+    font-size:14px; line-height:1.5;
+  }
+  .wrap{max-width:1500px;margin:0 auto;padding:26px 22px 60px}
+
+  header.top{display:flex;flex-wrap:wrap;align-items:flex-start;gap:16px;justify-content:space-between;margin-bottom:22px}
+  .brand{display:flex;gap:14px;align-items:center}
+  .logo{
+    width:46px;height:46px;border-radius:13px;display:grid;place-items:center;color:#fff;font-weight:800;font-size:17px;letter-spacing:.5px;
+    background:linear-gradient(135deg,#2563eb,#7c3aed);box-shadow:0 6px 18px -6px rgba(37,99,235,.7);
+  }
+  h1{font-size:20px;line-height:1.2;margin:0;letter-spacing:-.2px}
+  .sub{color:var(--muted);font-size:12.5px;margin-top:3px}
+  .chips{display:flex;flex-wrap:wrap;gap:7px;margin-top:8px}
+  .chip{
+    font-size:11px;font-weight:600;padding:3px 9px;border-radius:999px;
+    background:var(--accent-soft);color:var(--accent-2);border:1px solid color-mix(in srgb,var(--accent) 20%,transparent);
+  }
+  .chip.gray{background:transparent;color:var(--muted);border-color:var(--line)}
+  .actions{display:flex;gap:8px;align-items:center}
+
+  button, .btn{
+    font:inherit;font-size:12.5px;font-weight:600;cursor:pointer;border-radius:10px;
+    border:1px solid var(--line);background:var(--card);color:var(--text);
+    padding:7px 12px;display:inline-flex;align-items:center;gap:6px;transition:.15s;text-decoration:none;
+  }
+  button:hover,.btn:hover{border-color:var(--accent);color:var(--accent-2)}
+  button.icon{padding:7px 10px}
+  button.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+  button.primary:hover{background:var(--accent-2);color:#fff}
+
+  .tabs{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:14px;border-bottom:1px solid var(--line);padding-bottom:10px}
+  .tab{
+    border:1px solid transparent;background:transparent;color:var(--muted);
+    padding:9px 14px;border-radius:10px;font-weight:600;font-size:13px;cursor:pointer;
+  }
+  .tab small{display:block;font-weight:500;font-size:10.5px;opacity:.75;letter-spacing:.2px;text-transform:uppercase}
+  .tab:hover{color:var(--text);background:var(--card-2)}
+  .tab[aria-selected="true"]{background:var(--card);border-color:var(--line);color:var(--accent-2);box-shadow:var(--shadow)}
+
+  .panel{display:none}
+  .panel.active{display:block;animation:fade .22s ease}
+  @keyframes fade{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
+
+  .card{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow)}
+  .toolbar{
+    display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;
+    padding:10px 12px;border-bottom:1px solid var(--line);background:var(--card-2);
+    border-radius:var(--radius) var(--radius) 0 0;
+  }
+  .toolbar .group{display:flex;gap:6px;align-items:center}
+  .zoomval{font-family:var(--mono);font-size:11.5px;color:var(--muted);min-width:44px;text-align:center}
+
+  .canvas{
+    overflow:auto;padding:26px;min-height:420px;max-height:72vh;
+    background:
+      linear-gradient(90deg,color-mix(in srgb,var(--line) 55%,transparent) 1px,transparent 1px) 0 0/22px 22px,
+      linear-gradient(color-mix(in srgb,var(--line) 55%,transparent) 1px,transparent 1px) 0 0/22px 22px;
+    cursor:grab;border-radius:0 0 var(--radius) var(--radius);
+  }
+  .canvas.dragging{cursor:grabbing}
+  .zoom{transform-origin:0 0;transition:transform .12s ease;display:inline-block;min-width:100%}
+  .zoom svg{max-width:none!important;height:auto}
+
+  .source{margin-top:10px}
+  .source pre{
+    margin:0;padding:16px;border:1px solid var(--line);border-radius:12px;background:var(--card-2);
+    overflow:auto;max-height:340px;font-family:var(--mono);font-size:12px;line-height:1.55;color:var(--text);
+    white-space:pre;
+  }
+  details summary{
+    cursor:pointer;font-size:12.5px;font-weight:600;color:var(--muted);
+    padding:8px 2px;list-style:none;display:flex;align-items:center;gap:7px;
+  }
+  details summary::-webkit-details-marker{display:none}
+  details summary::before{content:"▸";transition:.2s;display:inline-block}
+  details[open] summary::before{transform:rotate(90deg)}
+  details summary:hover{color:var(--accent-2)}
+
+  .grid2{display:grid;grid-template-columns:1.15fr .85fr;gap:18px;margin-top:18px}
+  @media (max-width:980px){.grid2{grid-template-columns:1fr}}
+  .sect{padding:18px 20px}
+  .sect h2{font-size:13px;text-transform:uppercase;letter-spacing:.7px;color:var(--muted);margin:0 0 12px}
+  .sect p{margin:0 0 10px}
+  .legend{display:grid;gap:10px}
+  .legend .row{display:flex;align-items:center;gap:12px;font-size:12.5px}
+  .legend svg{flex:0 0 54px}
+  .legend .k{color:var(--muted)}
+
+  table.meta{width:100%;border-collapse:collapse;font-size:12.5px}
+  table.meta th,table.meta td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+  table.meta th{color:var(--muted);font-weight:600;font-size:11px;text-transform:uppercase;letter-spacing:.5px}
+  table.meta tr:last-child td{border-bottom:none}
+  code{font-family:var(--mono);font-size:11.5px;background:var(--accent-soft);color:var(--accent-2);padding:1px 6px;border-radius:6px}
+  .dot{display:inline-block;width:9px;height:9px;border-radius:3px;margin-right:7px;vertical-align:baseline}
+
+  .error{
+    padding:18px;border:1px solid #fca5a5;background:#fef2f2;color:#991b1b;border-radius:12px;
+    font-size:13px;margin:12px;
+  }
+  [data-theme="dark"] .error{background:#2a1215;border-color:#7f1d1d;color:#fca5a5}
+
+  .toast{
+    position:fixed;bottom:24px;left:50%;transform:translate(-50%,20px);opacity:0;pointer-events:none;
+    background:#0f172a;color:#fff;padding:9px 16px;border-radius:10px;font-size:12.5px;font-weight:600;
+    transition:.25s;z-index:99;box-shadow:0 12px 30px -10px rgba(0,0,0,.5);
+  }
+  .toast.show{opacity:1;transform:translate(-50%,0)}
+  footer{margin-top:26px;color:var(--muted);font-size:11.5px;text-align:center}
+  kbd{font-family:var(--mono);font-size:10.5px;border:1px solid var(--line);border-bottom-width:2px;border-radius:5px;padding:1px 5px;color:var(--muted)}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <header class="top">
+    <div class="brand">
+      <div class="logo">iBr</div>
+      <div>
+        <h1>Ibr.Management · Arquitectura tecnológica</h1>
+        <div class="sub">Diagramas C4 generados a partir del código real del repositorio · <span id="stamp"></span></div>
+        <div class="chips">
+          <span class="chip">.NET 10</span>
+          <span class="chip">Blazor Server</span>
+          <span class="chip">EF Core 10</span>
+          <span class="chip">SQL Server</span>
+          <span class="chip gray">6 proyectos</span>
+          <span class="chip gray">8 controladores</span>
+          <span class="chip gray">18 entidades</span>
+        </div>
+      </div>
+    </div>
+    <div class="actions">
+      <button id="themeBtn" class="icon" title="Cambiar tema">◐ Tema</button>
+      <a class="btn" href="./README.md" title="Documento con los diagramas en Markdown">Documentación</a>
+    </div>
+  </header>
+
+  <nav class="tabs" role="tablist">
+    <button class="tab" role="tab" aria-selected="true" data-tab="ctx">Contexto<small>C4 · Nivel 1</small></button>
+    <button class="tab" role="tab" aria-selected="false" data-tab="cont">Contenedores<small>C4 · Nivel 2</small></button>
+    <button class="tab" role="tab" aria-selected="false" data-tab="comp">Integraciones<small>C4 · Nivel 3</small></button>
+    <button class="tab" role="tab" aria-selected="false" data-tab="flow">Flujo técnico<small>Componentes y estilo de línea</small></button>
+  </nav>
+
+  <section class="panel active" data-panel="ctx">
+    <div class="card">
+      <div class="toolbar">
+        <div class="group">
+          <button class="icon" data-zoom="out" title="Alejar">−</button>
+          <span class="zoomval" data-zoomval>100%</span>
+          <button class="icon" data-zoom="in" title="Acercar">+</button>
+          <button data-zoom="reset">Ajustar</button>
+        </div>
+        <div class="group">
+          <button data-act="copy">Copiar Mermaid</button>
+          <button data-act="svg">Descargar SVG</button>
+          <a class="btn" href="./c4-nivel1-contexto.mmd" target="_blank" rel="noopener">.mmd</a>
+        </div>
+      </div>
+      <div class="canvas" data-canvas><div class="zoom" data-zoombox></div></div>
+    </div>
+    <details class="source"><summary>Ver código Mermaid</summary><pre data-src></pre></details>
+  </section>
+
+  <section class="panel" data-panel="cont">
+    <div class="card">
+      <div class="toolbar">
+        <div class="group">
+          <button class="icon" data-zoom="out" title="Alejar">−</button>
+          <span class="zoomval" data-zoomval>100%</span>
+          <button class="icon" data-zoom="in" title="Acercar">+</button>
+          <button data-zoom="reset">Ajustar</button>
+        </div>
+        <div class="group">
+          <button data-act="copy">Copiar Mermaid</button>
+          <button data-act="svg">Descargar SVG</button>
+          <a class="btn" href="./c4-nivel2-contenedores.mmd" target="_blank" rel="noopener">.mmd</a>
+        </div>
+      </div>
+      <div class="canvas" data-canvas><div class="zoom" data-zoombox></div></div>
+    </div>
+    <details class="source"><summary>Ver código Mermaid</summary><pre data-src></pre></details>
+  </section>
+
+  <section class="panel" data-panel="comp">
+    <div class="card">
+      <div class="toolbar">
+        <div class="group">
+          <button class="icon" data-zoom="out" title="Alejar">−</button>
+          <span class="zoomval" data-zoomval>100%</span>
+          <button class="icon" data-zoom="in" title="Acercar">+</button>
+          <button data-zoom="reset">Ajustar</button>
+        </div>
+        <div class="group">
+          <button data-act="copy">Copiar Mermaid</button>
+          <button data-act="svg">Descargar SVG</button>
+          <a class="btn" href="./c4-nivel3-integraciones.mmd" target="_blank" rel="noopener">.mmd</a>
+        </div>
+      </div>
+      <div class="canvas" data-canvas><div class="zoom" data-zoombox></div></div>
+    </div>
+    <details class="source"><summary>Ver código Mermaid</summary><pre data-src></pre></details>
+  </section>
+
+  <section class="panel" data-panel="flow">
+    <div class="card">
+      <div class="toolbar">
+        <div class="group">
+          <button class="icon" data-zoom="out" title="Alejar">−</button>
+          <span class="zoomval" data-zoomval>100%</span>
+          <button class="icon" data-zoom="in" title="Acercar">+</button>
+          <button data-zoom="reset">Ajustar</button>
+        </div>
+        <div class="group">
+          <button data-act="copy">Copiar Mermaid</button>
+          <button data-act="svg">Descargar SVG</button>
+          <a class="btn" href="./flujo-tecnologico.mmd" target="_blank" rel="noopener">.mmd</a>
+        </div>
+      </div>
+      <div class="canvas" data-canvas><div class="zoom" data-zoombox></div></div>
+    </div>
+    <details class="source"><summary>Ver código Mermaid</summary><pre data-src></pre></details>
+  </section>
+
+  <div class="grid2">
+    <div class="card sect">
+      <h2>Leyenda</h2>
+      <div class="legend">
+        <div class="row">
+          <svg width="54" height="12"><line x1="2" y1="6" x2="52" y2="6" stroke="#2563eb" stroke-width="2"/><polygon points="52,6 45,2.5 45,9.5" fill="#2563eb"/></svg>
+          <span><strong>Línea continua</strong> · llamada síncrona: en proceso, inyección de dependencias o request/response HTTP.</span>
+        </div>
+        <div class="row">
+          <svg width="54" height="12"><line x1="2" y1="6" x2="52" y2="6" stroke="#7c3aed" stroke-width="2" stroke-dasharray="6 4"/><polygon points="52,6 45,2.5 45,9.5" fill="#7c3aed"/></svg>
+          <span><strong>Línea discontinua</strong> · flujo asíncrono o de arranque: <code>BackgroundService</code>, cron, <code>IHostedService</code>. Nadie espera la respuesta.</span>
+        </div>
+        <div class="row">
+          <svg width="54" height="12"><line x1="2" y1="6" x2="52" y2="6" stroke="#dc2626" stroke-width="4"/><polygon points="52,6 44,2 44,10" fill="#dc2626"/></svg>
+          <span><strong>Línea gruesa</strong> · persistencia: lectura/escritura de datos vía EF Core contra SQL Server.</span>
+        </div>
+        <div class="row"><span><span class="dot" style="background:#2563eb"></span>Host de aplicación · <span class="dot" style="background:#7c3aed"></span>Contratos y dominio · <span class="dot" style="background:#059669"></span>Infraestructura · <span class="dot" style="background:#ea580c"></span>Externo</span></div>
+      </div>
+    </div>
+
+    <div class="card sect">
+      <h2>Qué muestra el diagrama</h2>
+      <p>Refleja la arquitectura <strong>real</strong> detectada en el repositorio: una aplicación Blazor Server con capas <em>Domain → Application → Infrastructure → Web/Api</em>, donde <code>Ibr.Api</code> es una biblioteca de controladores hospedada dentro de <code>Ibr.Web</code>, no un servicio aparte.</p>
+      <p>Los puntos más críticos son el <strong>host único</strong> (UI + API + dos <code>BackgroundService</code> en el mismo proceso), el <strong>modelo de datos heredado</strong> (tablas y columnas en español mapeadas en las configuraciones EF) y el <strong>motor de integraciones genérico</strong>, que resuelve el job por <code>Provider + Code</code> y toma URL y credencial de la fila de <code>IntegrationConnections</code>.</p>
+    </div>
+  </div>
+
+  <div class="card sect" style="margin-top:18px">
+    <h2>Inventario detectado</h2>
+    <table class="meta">
+      <thead><tr><th>Proyecto</th><th>Tipo</th><th>Rol en la arquitectura</th><th>Depende de</th></tr></thead>
+      <tbody>
+        <tr><td><code>src/Ibr.Domain</code></td><td>Biblioteca</td><td>18 entidades POCO; no referencia EF Core</td><td>—</td></tr>
+        <tr><td><code>src/Ibr.Application</code></td><td>Biblioteca</td><td>Contratos, DTOs, políticas de auth y <code>PeruTime</code></td><td>Domain</td></tr>
+        <tr><td><code>src/Ibr.Infrastructure</code></td><td>Biblioteca</td><td>EF Core, servicios de negocio, autenticación, integraciones y jobs de Buk</td><td>Application, Domain</td></tr>
+        <tr><td><code>src/Ibr.Api</code></td><td>Biblioteca (no ejecutable)</td><td>8 controladores MVC montados por <code>Ibr.Web</code></td><td>Application, Infrastructure</td></tr>
+        <tr><td><code>src/Ibr.Web</code></td><td>App ASP.NET Core</td><td>Host único: Blazor Server, cookie auth, scheduler y limpieza en segundo plano</td><td>Application, Infrastructure, Api</td></tr>
+        <tr><td><code>tests/Ibr.Tests</code></td><td>xUnit</td><td>Pruebas con SQLite en memoria y <code>FixedClock</code></td><td>Application, Infrastructure</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <footer>
+    Generado por análisis estático del repositorio · <span id="stamp2"></span> · Atajos: <kbd>1</kbd>–<kbd>4</kbd> cambian de diagrama.
+  </footer>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script type="module">
+const DIAGRAMS = {
+  ctx: `C4Context
+    title Ibr.Management · Diagrama de Contexto (C4 · Nivel 1)
+
+    Person(colaborador, "Colaborador iBr", "Consulta sus vacaciones, saldos y solicitudes desde el portal interno")
+    Person(rrhh, "Analista de RRHH", "Gestiona periodos, solicitudes y planificación de vacaciones")
+    Person(admin, "Administrador del sistema", "Administra maestros, portales, conexiones y endpoints de integración")
+
+    System(ibr, "Ibr.Management", "Portal interno de seguridad, organización, maestros, control de vacaciones e integraciones sobre .NET 10")
+
+    System_Ext(buk, "Buk API", "Sistema de RRHH corporativo: empleados, áreas, cargos, empresas, periodos y solicitudes")
+    SystemDb_Ext(sql, "SQL Server · ibr_management", "Base de datos preexistente, con tablas y columnas en español que no se renombran")
+    System_Ext(kv, "Azure Key Vault", "Cadena de conexión y tokens de integración, leídos con Managed Identity")
+    System_Ext(entra, "Microsoft Entra ID", "Único proveedor de identidad: OIDC con MFA corporativo. Sin contraseña local")
+
+    Rel(colaborador, ibr, "Consulta vacaciones", "HTTPS")
+    Rel(rrhh, ibr, "Gestiona solicitudes", "HTTPS")
+    Rel(admin, ibr, "Administra maestros", "HTTPS")
+
+    Rel(ibr, buk, "Sincroniza RRHH", "REST/JSON")
+    Rel(ibr, sql, "Lee y escribe", "EF Core 10")
+    Rel(ibr, kv, "Lee secretos", "HTTPS")
+    Rel(ibr, entra, "Autentica usuarios", "OIDC + PKCE")`,
+
+  cont: `C4Container
+    title Ibr.Management · Diagrama de Contenedores (C4 · Nivel 2)
+
+    Person(usuario, "Usuario interno", "Colaborador, analista de RRHH o administrador autenticado por cookie")
+
+    System_Boundary(ibr, "Ibr.Management · un único proceso de aplicación") {
+        Container(web, "Ibr.Web", "ASP.NET Core 10 · Blazor Server · Radzen", "Host único: UI interactiva, pipeline HTTP, autenticación por cookie, rate limiting y servicios en segundo plano")
+        Container(api, "Ibr.Api", "Biblioteca de controladores MVC", "8 controladores REST montados dentro del host: auth, usuarios, vacaciones, planificación, integraciones y health")
+        Container(infra, "Ibr.Infrastructure", "Biblioteca .NET 10 · EF Core 10 · Argon2id", "Persistencia, servicios de negocio, autenticación local, integraciones y jobs de Buk")
+        Container(app, "Ibr.Application", "Biblioteca .NET 10", "Contratos de casos de uso, DTOs, políticas y reloj de Perú")
+        Container(domain, "Ibr.Domain", "Biblioteca .NET 10", "Entidades POCO del negocio, sin dependencias externas")
+    }
+
+    ContainerDb(db, "SQL Server · ibr_management", "SQL Server", "18 DbSet mapeados a tablas reales, en su mayoría en español")
+    System_Ext(buk, "Buk API", "REST/JSON · paginación y token en header")
+    System_Ext(kv, "Azure Key Vault", "Secretos de conexión y de integraciones")
+
+    Rel(usuario, web, "Usa el portal", "HTTPS")
+    Rel(web, api, "Hospeda /api", "en proceso")
+    Rel(web, infra, "Compone DI", "AddInfrastructure")
+    Rel(api, infra, "Resuelve contratos", "DI")
+    Rel(infra, app, "Implementa", "referencia .NET")
+    Rel(app, domain, "Expone DTOs", "referencia .NET")
+    Rel(infra, domain, "Persiste entidades", "referencia .NET")
+    Rel(infra, db, "EF Core", "TDS")
+    Rel(infra, buk, "Sincroniza", "HTTPS REST")
+    Rel(web, kv, "Carga secretos", "HTTPS")`,
+
+  comp: `C4Component
+    title Módulo de integraciones · Componentes (C4 · Nivel 3)
+
+    Person(admin, "Administrador del sistema", "Aprueba conexiones y dispara corridas manuales")
+    Person(cron, "Reloj / cron", "Dispara las corridas programadas")
+
+    Container_Boundary(host, "Ibr.Web") {
+        Component(ctrl, "IntegrationsController", "ASP.NET Core MVC", "POST /api/integrations/connections/{id}/test y /endpoints/{id}/run")
+        Component(sched, "IntegrationSchedulerService", "BackgroundService · Cronos", "Cada minuto evalúa CronExpression + TimeZoneId de cada endpoint")
+    }
+
+    Container_Boundary(infra, "Ibr.Infrastructure") {
+        Component(runner, "IntegrationRunner", "IIntegrationRunner", "Valida endpoint y conexión, evita corridas concurrentes y escribe la bitácora")
+        Component(jobs, "IIntegrationJob · 5 jobs de Buk", "Provider + Code", "employees, vacations, companies, vacation-definitions, vacation-employee")
+        Component(sync, "BukSyncService · VacationSyncService · CompanySyncService", "Servicios de sincronización", "Upsert de áreas, cargos, empleados, usuarios, empresas, periodos y solicitudes")
+        Component(bukApi, "BukApiClient", "IBukApiClient", "Paginación y reintentos; recibe ConnectionId, nunca un token ni una URL")
+        Component(factory, "IntegrationClientFactory", "IIntegrationClientFactory", "Un HttpClient por conexión, apuntado y autenticado con los datos de esa fila")
+        Component(auth, "IIntegrationAuthenticator", "ApiKeyHeader · OAuth2RefreshToken · None", "Aplica la credencial de la conexión")
+        Component(secret, "ConnectionSecretResolver", "IConnectionSecretResolver", "Resuelve el nombre de clave en User Secrets / Key Vault")
+        Component(tester, "IntegrationConnectionTester", "IIntegrationConnectionTester", "Diagnóstico de conectividad sin exponer el secreto")
+    }
+
+    ContainerDb(db, "SQL Server", "IntegrationConnections · IntegrationEndpoints · IntegrationRuns", "Configuración y bitácora")
+    System_Ext(buk, "Buk API", "REST/JSON")
+    System_Ext(kv, "Configuración de secretos", "User Secrets · Azure Key Vault")
+
+    Rel(admin, ctrl, "Prueba / ejecuta", "HTTPS")
+    Rel(cron, sched, "Tick 1 min", "PeriodicTimer")
+    Rel(ctrl, runner, "Trigger manual", "en proceso")
+    Rel(sched, runner, "Trigger cron", "en proceso")
+    Rel(ctrl, tester, "Diagnostica", "en proceso")
+    Rel(runner, jobs, "Provider + Code", "en proceso")
+    Rel(runner, db, "Bitácora", "EF Core")
+    Rel(jobs, sync, "Sincroniza", "en proceso")
+    Rel(sync, bukApi, "Pide páginas", "en proceso")
+    Rel(bukApi, factory, "Pide cliente", "en proceso")
+    Rel(factory, auth, "Aplica credencial", "en proceso")
+    Rel(auth, secret, "Resuelve clave", "en proceso")
+    Rel(secret, kv, "Lee secreto", "HTTPS")
+    Rel(factory, buk, "Llama API", "HTTPS REST")
+    Rel(tester, factory, "Reutiliza", "en proceso")`,
+
+  flow: `%%{init: {"flowchart": {"defaultRenderer": "elk", "htmlLabels": true}, "theme": "base", "themeVariables": {"fontFamily": "Segoe UI, system-ui, sans-serif", "fontSize": "14px"}} }%%
+flowchart TB
+
+  subgraph ACT["Usuarios internos"]
+    A1["Colaborador"]
+    A2["Analista RRHH"]
+    A3["Administrador"]
+  end
+
+  subgraph HOST["Ibr.Web · host único Blazor Server"]
+    UI["UI Blazor + Radzen<br/>HubLayout · PortalLayout<br/>SchemaDataGrid · SchemaForm"]
+    PIPE["Pipeline HTTP<br/>Routing · Antiforgery<br/>RateLimiter"]
+    AUTH["Autenticación<br/>Cookie __Host- · Argon2id<br/>revalidación de sesión"]
+    API["Ibr.Api · 8 controladores<br/>auth · users · vacaciones<br/>planificación · integrations"]
+    SCHED["IntegrationScheduler<br/>BackgroundService<br/>tick 1 min · Cronos"]
+    CLEAN["StaleRunsCleanup<br/>IHostedService (arranque)<br/>cierra corridas huérfanas"]
+  end
+
+  subgraph CORE["Contratos y dominio"]
+    APP["Ibr.Application<br/>contratos · DTOs<br/>AuthPolicies · PeruTime"]
+    DOM["Ibr.Domain<br/>18 entidades POCO<br/>sin dependencias"]
+  end
+
+  subgraph INFRA["Ibr.Infrastructure"]
+    SVC["Servicios de negocio<br/>Auth · Maestros · Portales<br/>Users · Vacaciones"]
+    INTEG["Motor de integraciones<br/>IntegrationRunner<br/>5 jobs Buk · BukApiClient"]
+    HTTPF["IntegrationClientFactory<br/>un HttpClient<br/>por conexión"]
+    SEC["ConnectionSecretResolver<br/>User Secrets · Key Vault<br/>resuelve por nombre"]
+    EF["IbrDbContext<br/>EF Core 10<br/>18 DbSet · configuraciones"]
+  end
+
+  subgraph EXT["Datos y sistemas externos"]
+    DB[("SQL Server<br/>ibr_management")]
+    BUK["Buk API<br/>employees · vacations<br/>companies"]
+    KV["Azure Key Vault<br/>secretos"]
+    CFG["appsettings.json<br/>Auth · Buk<br/>Integrations"]
+  end
+
+  A1 -->|"Consulta"| UI
+  A2 -->|"Gestiona"| UI
+  A3 -->|"Configura"| UI
+
+  UI -->|"HTTP"| PIPE
+  PIPE -->|"Cookie"| AUTH
+  AUTH -->|"Sesión"| API
+  UI -->|"Servicios"| SVC
+
+  API -->|"Casos de uso"| SVC
+  API -->|"Integración"| INTEG
+  API -->|"Contratos"| APP
+  SVC -->|"Contratos"| APP
+
+  SVC -->|"EF Core"| EF
+  INTEG -->|"Bitácora"| EF
+  INTEG -->|"HttpClient"| HTTPF
+  HTTPF -->|"Credencial"| SEC
+
+  APP -->|"DTOs"| DOM
+  EF -->|"Entidades"| DOM
+
+  EF ==>|"TDS"| DB
+  HTTPF -->|"REST"| BUK
+  SEC -->|"Lee clave"| KV
+  SEC -->|"Lee config"| CFG
+
+  SCHED -.->|"Cron"| INTEG
+  CLEAN -.->|"Arranque"| EF
+
+  classDef actor fill:#eef2ff,stroke:#4338ca,stroke-width:1.5px,color:#1e1b4b
+  classDef host fill:#eff6ff,stroke:#2563eb,stroke-width:1.5px,color:#0c2d57
+  classDef core fill:#f5f3ff,stroke:#7c3aed,stroke-width:1.5px,color:#2e1065
+  classDef infra fill:#ecfdf5,stroke:#059669,stroke-width:1.5px,color:#064e3b
+  classDef ext fill:#fff7ed,stroke:#ea580c,stroke-width:1.5px,color:#7c2d12
+  classDef store fill:#fef2f2,stroke:#dc2626,stroke-width:1.5px,color:#7f1d1d
+
+  class A1,A2,A3 actor
+  class UI,PIPE,AUTH,API,SCHED,CLEAN host
+  class APP,DOM core
+  class SVC,INTEG,HTTPF,SEC,EF infra
+  class BUK,KV,CFG ext
+  class DB store`
+};
+
+const ORDER = ['ctx','cont','comp','flow'];
+const state = { current: 'ctx', scale: {}, mermaid: null, rendered: {} };
+
+document.getElementById('stamp').textContent = new Date().toLocaleDateString('es-PE', { year:'numeric', month:'long', day:'numeric' });
+document.getElementById('stamp2').textContent = new Date().toLocaleDateString('es-PE', { year:'numeric', month:'long', day:'numeric' });
+
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
+
+function themeVars(dark){
+  return dark
+    ? { background:'#111a2b', primaryColor:'#152441', primaryTextColor:'#e6edf7', primaryBorderColor:'#3b82f6',
+        lineColor:'#7c8db5', secondaryColor:'#16233a', tertiaryColor:'#0e1727', fontFamily:'"Segoe UI",system-ui,sans-serif',
+        textColor:'#e6edf7', nodeTextColor:'#e6edf7', edgeLabelBackground:'#111a2b' }
+    : { background:'#ffffff', primaryColor:'#eff4ff', primaryTextColor:'#0f172a', primaryBorderColor:'#93b4f8',
+        lineColor:'#64748b', secondaryColor:'#f5f3ff', tertiaryColor:'#f8fafc', fontFamily:'"Segoe UI",system-ui,sans-serif',
+        textColor:'#0f172a', nodeTextColor:'#0f172a', edgeLabelBackground:'#ffffff' };
+}
+
+async function boot(){
+  const dark = document.documentElement.dataset.theme === 'dark';
+  try {
+    const mod = await import('https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs');
+    state.mermaid = mod.default;
+    // Layout ELK (el mismo que pide el diagrama de flujo). Si el CDN no lo entrega,
+    // el render cae al motor estándar quitando la directiva init.
+    try {
+      const elk = await import('https://cdn.jsdelivr.net/npm/@mermaid-js/layout-elk/+esm');
+      state.mermaid.registerLayoutLoaders(elk.default ?? elk);
+      state.elk = true;
+    } catch (elkError) {
+      console.warn('ELK no disponible, se usa el layout estándar.', elkError);
+      state.elk = false;
+    }
+    state.mermaid.initialize({
+      startOnLoad: false,
+      securityLevel: 'loose',
+      theme: 'base',
+      fontFamily: '"Segoe UI",system-ui,sans-serif',
+      themeVariables: themeVars(dark),
+      flowchart: { htmlLabels: true, curve: 'basis', padding: 14, nodeSpacing: 42, rankSpacing: 56 },
+      c4: { diagramMarginX: 26, diagramMarginY: 18, c4ShapeMargin: 22, c4ShapePadding: 16,
+            boxMargin: 12, boxPadding: 10, useMaxWidth: false }
+    });
+    renderAll();
+  } catch (err) {
+    console.error(err);
+    showOffline();
+  }
+}
+
+function showOffline(){
+  $$('[data-canvas]').forEach(canvas => {
+    canvas.innerHTML = '<div class="error"><strong>No se pudo cargar Mermaid desde el CDN.</strong><br>' +
+      'Abre el archivo con conexión a internet, o pega el contenido de los archivos <code>.mmd</code> en ' +
+      'cualquier visor compatible (VS Code + extensión Markdown Preview Mermaid, mermaid.live, GitHub, Azure DevOps).</div>';
+  });
+  $$('[data-src]').forEach(pre => pre.textContent = DIAGRAMS[pre.closest('.panel').dataset.panel] || '');
+}
+
+async function renderAll(){
+  for (const key of ORDER) {
+    await renderOne(key);
+  }
+  fitAll();
+}
+
+async function renderOne(key){
+  const panel = document.querySelector(`.panel[data-panel="${key}"]`);
+  if (!panel) return;
+  const box = $('[data-zoombox]', panel);
+  const src = $('[data-src]', panel);
+  if (src) src.textContent = DIAGRAMS[key];
+  try {
+    const id = 'mmd-' + key + '-' + Math.random().toString(36).slice(2, 8);
+    const source = state.elk ? DIAGRAMS[key] : DIAGRAMS[key].replace(/^\s*%%\{init:[\s\S]*?\}%%\s*\n/, '');
+    const { svg } = await state.mermaid.render(id, source);
+    box.innerHTML = svg;
+    const el = box.querySelector('svg');
+    if (el) { el.removeAttribute('height'); el.style.maxWidth = 'none'; }
+    state.rendered[key] = true;
+  } catch (err) {
+    console.error('Mermaid error en ' + key, err);
+    box.innerHTML = '<div class="error">No se pudo renderizar este diagrama: ' +
+      String(err && err.message ? err.message : err).replace(/</g,'&lt;') + '</div>';
+  }
+}
+
+/* ── Zoom y arrastre ───────────────────────────────────────── */
+function setScale(key, value, panel){
+  const v = Math.min(2.4, Math.max(.35, value));
+  state.scale[key] = v;
+  const box = $('[data-zoombox]', panel);
+  if (box) box.style.transform = `scale(${v})`;
+  const label = $('[data-zoomval]', panel);
+  if (label) label.textContent = Math.round(v * 100) + '%';
+}
+
+function fitAll(){
+  for (const key of ORDER) {
+    const panel = document.querySelector(`.panel[data-panel="${key}"]`);
+    if (panel) fit(panel, key);
+  }
+}
+
+function fit(panel, key){
+  const box = $('[data-zoombox]', panel);
+  const canvas = $('[data-canvas]', panel);
+  if (!box || !canvas) return;
+  if (canvas.clientWidth < 50) return;
+  const svg = box.querySelector('svg');
+  if (!svg) return;
+  const natural = svg.getBoundingClientRect().width / (state.scale[key] || 1);
+  const avail = canvas.clientWidth - 56;
+  if (!natural || !avail) return;
+  const scale = Math.min(1.25, Math.max(.4, avail / natural));
+  setScale(key, scale, panel);
+}
+
+$$('.panel').forEach(panel => {
+  const key = panel.dataset.panel;
+  $$('[data-zoom]', panel).forEach(btn => btn.addEventListener('click', () => {
+    const mode = btn.dataset.zoom;
+    if (mode === 'reset') fit(panel, key);
+    else setScale(key, (state.scale[key] || 1) + (mode === 'in' ? .15 : -.15), panel);
+  }));
+
+  const canvas = $('[data-canvas]', panel);
+  let drag = null;
+  canvas.addEventListener('mousedown', e => {
+    drag = { x: e.clientX, y: e.clientY, l: canvas.scrollLeft, t: canvas.scrollTop };
+    canvas.classList.add('dragging');
+  });
+  window.addEventListener('mousemove', e => {
+    if (!drag) return;
+    canvas.scrollLeft = drag.l - (e.clientX - drag.x);
+    canvas.scrollTop = drag.t - (e.clientY - drag.y);
+  });
+  window.addEventListener('mouseup', () => { drag = null; canvas.classList.remove('dragging'); });
+  canvas.addEventListener('wheel', e => {
+    if (!e.ctrlKey) return;
+    e.preventDefault();
+    setScale(key, (state.scale[key] || 1) + (e.deltaY < 0 ? .08 : -.08), panel);
+  }, { passive: false });
+});
+
+/* ── Copiar y descargar ────────────────────────────────────── */
+$$('[data-act]').forEach(btn => btn.addEventListener('click', async () => {
+  const panel = btn.closest('.panel');
+  const key = panel.dataset.panel;
+  if (btn.dataset.act === 'copy') {
+    try {
+      await navigator.clipboard.writeText(DIAGRAMS[key]);
+      toast('Código Mermaid copiado');
+    } catch { toast('No se pudo copiar al portapapeles'); }
+  } else {
+    const svg = $('[data-zoombox] svg', panel);
+    if (!svg) return toast('El diagrama aún no está listo');
+    const clone = svg.cloneNode(true);
+    clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+    const blob = new Blob([new XMLSerializer().serializeToString(clone)], { type: 'image/svg+xml;charset=utf-8' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `${key}-ibr-management.svg`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+    toast('SVG descargado');
+  }
+}));
+
+/* ── Pestañas ──────────────────────────────────────────────── */
+function activate(key){
+  state.current = key;
+  $$('.tab').forEach(t => t.setAttribute('aria-selected', String(t.dataset.tab === key)));
+  $$('.panel').forEach(p => p.classList.toggle('active', p.dataset.panel === key));
+  const panel = document.querySelector(`.panel[data-panel="${key}"]`);
+  if (panel) requestAnimationFrame(() => fit(panel, key));
+}
+$$('.tab').forEach(t => t.addEventListener('click', () => activate(t.dataset.tab)));
+window.addEventListener('keydown', e => {
+  if (e.target instanceof Element && e.target.matches('input,textarea,select,[contenteditable]')) return;
+  const i = ORDER.indexOf(state.current);
+  if (e.key === 'ArrowRight') activate(ORDER[(i + 1) % ORDER.length]);
+  if (e.key === 'ArrowLeft') activate(ORDER[(i - 1 + ORDER.length) % ORDER.length]);
+  const n = Number(e.key);
+  if (n >= 1 && n <= ORDER.length) activate(ORDER[n - 1]);
+});
+
+/* ── Tema ──────────────────────────────────────────────────── */
+$('#themeBtn').addEventListener('click', async () => {
+  const dark = document.documentElement.dataset.theme !== 'dark';
+  document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+  if (!state.mermaid) return;
+  state.mermaid.initialize({
+    startOnLoad: false, securityLevel: 'loose', theme: 'base',
+    fontFamily: '"Segoe UI",system-ui,sans-serif', themeVariables: themeVars(dark),
+    flowchart: { htmlLabels: true, curve: 'basis', padding: 14, nodeSpacing: 42, rankSpacing: 56 },
+    c4: { diagramMarginX: 26, diagramMarginY: 18, c4ShapeMargin: 22, c4ShapePadding: 16, boxMargin: 12, boxPadding: 10, useMaxWidth: false }
+  });
+  await renderAll();
+});
+
+/* ── Toast ─────────────────────────────────────────────────── */
+let toastTimer;
+function toast(message){
+  const el = $('#toast');
+  el.textContent = message;
+  el.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove('show'), 2200);
+}
+
+let resizeTimer;
+window.addEventListener('resize', () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(fitAll, 180); });
+
+boot();
+</script>
+</body>
+</html>

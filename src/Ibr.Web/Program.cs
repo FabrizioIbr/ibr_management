@@ -2,28 +2,59 @@ using Azure.Extensions.AspNetCore.Configuration.Secrets;
 using Azure.Identity;
 using Ibr.Api.Controllers;
 using Ibr.Application;
+using Ibr.Application.Auth;
 using Ibr.Infrastructure;
-using Ibr.Web;
+using Ibr.Web.Auth;
 using Ibr.Web.Components;
 using Ibr.Web.Services;
 using Microsoft.AspNetCore.Authentication.Cookies;
+using Microsoft.AspNetCore.Authentication.OpenIdConnect;
+using Microsoft.AspNetCore.HttpOverrides;
+using Microsoft.AspNetCore.Mvc.Authorization;
+using Microsoft.Extensions.Logging.EventLog;
 using Radzen;
 
 var builder = WebApplication.CreateBuilder(args);
+
+// ClosedXML/OpenXml 3.x crea un archivo temporal incluso cuando solo lee el Excel. En algunas
+// máquinas la cuenta de la app no puede escribir en %TEMP% (Permission denied) y la validación
+// de la Base Maestra falla. Se redirige el temporal del proceso a una carpeta propia y escribible.
+// Si no se puede preparar, se deja el %TEMP% del sistema (comportamiento anterior).
+var appTempPath = TryPrepareTempDirectory(builder.Environment.ContentRootPath)
+    ?? TryPrepareTempDirectory(AppContext.BaseDirectory);
+if (appTempPath is not null)
+{
+    Environment.SetEnvironmentVariable("TMP", appTempPath);
+    Environment.SetEnvironmentVariable("TEMP", appTempPath);
+    // En Linux/macOS .NET resuelve Path.GetTempPath con TMPDIR.
+    Environment.SetEnvironmentVariable("TMPDIR", appTempPath);
+}
+
+// Dev Tunnels y App Service terminan TLS y envían X-Forwarded-Proto/Host/For. Sin esto, la app
+// cree que el usuario entró por http://localhost:5231 y genera redirecciones a localhost.
+builder.Services.Configure<ForwardedHeadersOptions>(options =>
+{
+    options.ForwardedHeaders = ForwardedHeaders.XForwardedFor
+        | ForwardedHeaders.XForwardedProto
+        | ForwardedHeaders.XForwardedHost;
+
+    // La app solo es alcanzable a través del túnel/proxy: se confía en sus cabeceras.
+    options.KnownIPNetworks.Clear();
+    options.KnownProxies.Clear();
+});
+
+// El host registra el proveedor EventLog de Windows, que exige privilegios para escribir en el
+// origen ".NET Runtime". Sin ellos, el primer error registrado —no el error original— tumba el
+// arranque con "Acceso denegado". La aplicación registra a consola; este proveedor se silencia.
+if (OperatingSystem.IsWindows())
+{
+    builder.Logging.AddFilter<EventLogLoggerProvider>(null, LogLevel.None);
+}
 
 var keyVaultUri = builder.Configuration["KeyVault:Uri"];
 if (!string.IsNullOrWhiteSpace(keyVaultUri))
 {
     builder.Configuration.AddAzureKeyVault(new Uri(keyVaultUri), new DefaultAzureCredential());
-}
-
-// Compatibilidad: AUTH_TOKEN del .env sigue publicándose como "Buk:Token" para que una conexión
-// con SecretKey = "Buk:Token" funcione sin reconfigurar nada. Se quita cuando la ruta nueva
-// (Integrations:{Proveedor}:{Nombre}:Token) esté confirmada en todos los entornos.
-var dotEnv = DotEnv.Read(builder.Environment.ContentRootPath);
-if (dotEnv.TryGetValue("AUTH_TOKEN", out var authToken) && !string.IsNullOrWhiteSpace(authToken))
-{
-    builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?> { ["Buk:Token"] = authToken });
 }
 
 builder.Services
@@ -32,32 +63,109 @@ builder.Services
 
 builder.Services.AddApplication();
 builder.Services.AddInfrastructure(builder.Configuration, builder.Environment.ContentRootPath);
+// Los IHostedService arrancan en secuencia (ServicesStartConcurrently no está activo):
+// primero se calienta modelo/conexión, luego las consultas de portales, y al final el scheduler.
+builder.Services.AddHostedService<StaleIntegrationRunsCleanup>();
+builder.Services.AddHostedService<DatabaseWarmupService>();
 builder.Services.AddHostedService<IntegrationSchedulerService>();
 builder.Services.AddScoped<DialogService>();
 builder.Services.AddScoped<NotificationService>();
 builder.Services.AddScoped<TooltipService>();
 builder.Services.AddScoped<ContextMenuService>();
 
+// Todo controlador exige sesión salvo que lleve [AllowAnonymous] (AuthController).
 builder.Services
-    .AddControllers()
+    .AddControllers(options => options.Filters.Add(new AuthorizeFilter()))
     .AddApplicationPart(typeof(UsersController).Assembly);
 
+var security = builder.Configuration.GetSection(SecurityOptions.SectionName).Get<SecurityOptions>()
+    ?? new SecurityOptions();
+
+builder.Services.Configure<SecurityOptions>(builder.Configuration.GetSection(SecurityOptions.SectionName));
+builder.Services.AddMemoryCache();
+builder.Services.AddScoped<ConfiguredCookieEvents>();
+
+// Microsoft Entra ID es el único proveedor de identidad. Los valores no secretos viven en
+// appsettings y el ClientSecret en User Secrets (o Key Vault en producción). Un mismo App
+// registration multinquilino puede atender varios directorios: TenantId es el principal y
+// AdditionalTenants los demás.
+var entra = builder.Configuration.GetSection(EntraOptions.SectionName).Get<EntraOptions>()
+    ?? new EntraOptions();
+
+if (!entra.IsConfigured)
+{
+    throw new InvalidOperationException(
+        "Falta la configuración de Microsoft Entra ID: define Auth:EntraId:TenantId (y, si hay " +
+        "más de un directorio, Auth:EntraId:AdditionalTenants) y Auth:EntraId:ClientId. El secreto " +
+        "va en Auth:EntraId:ClientSecret (User Secrets o Key Vault).");
+}
+
+builder.Services.Configure<EntraOptions>(builder.Configuration.GetSection(EntraOptions.SectionName));
+
 builder.Services
-    .AddAuthentication(options =>
-    {
-        options.DefaultAuthenticateScheme = CookieAuthenticationDefaults.AuthenticationScheme;
-        options.DefaultChallengeScheme = CookieAuthenticationDefaults.AuthenticationScheme;
-        options.DefaultSignInScheme = CookieAuthenticationDefaults.AuthenticationScheme;
-    })
+    .AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme)
     .AddCookie(CookieAuthenticationDefaults.AuthenticationScheme, options =>
     {
         options.LoginPath = "/login";
         options.AccessDeniedPath = "/login";
+
+        // Endurecimiento de la cookie (OWASP ASVS 3.4): __Host- obliga a Secure, Path=/ y sin Domain.
+        // En Development el perfil "http" no sirve HTTPS, así que appsettings.Development.json usa
+        // otro nombre de cookie y SecurePolicy se relaja a SameAsRequest.
+        options.Cookie.Name = security.CookieName;
+        options.Cookie.HttpOnly = true;
+        options.Cookie.Path = "/";
+        options.Cookie.SameSite = SameSiteMode.Lax;
+        options.Cookie.SecurePolicy = builder.Environment.IsDevelopment()
+            ? CookieSecurePolicy.SameAsRequest
+            : CookieSecurePolicy.Always;
+
+        // Caducidad por inactividad; la absoluta la aplica ConfiguredCookieEvents.
+        options.ExpireTimeSpan = TimeSpan.FromMinutes(Math.Max(1, security.IdleMinutes));
+        options.SlidingExpiration = true;
+        options.EventsType = typeof(ConfiguredCookieEvents);
+    })
+    .AddOpenIdConnect(AuthSchemes.Entra, options =>
+    {
+        options.Authority = entra.Authority;
+        options.ClientId = entra.ClientId;
+        options.ClientSecret = entra.ClientSecret;
+        options.CallbackPath = entra.CallbackPath;
+        options.ResponseType = "code";
+        options.UsePkce = true;
+
+        // No se guardan tokens: la app solo necesita la identidad, no llamar a Graph.
+        options.SaveTokens = false;
+        options.GetClaimsFromUserInfoEndpoint = false;
+        options.TokenValidationParameters.NameClaimType = "name";
+
+        // Con más de un inquilino la autoridad es organizations y el documento publica la
+        // plantilla {tenantid} como emisor; se exige que el emisor real sea el de un tenant permitido.
+        options.TokenValidationParameters.IssuerValidator = EntraIssuerValidator.Create(entra);
+
+        options.Scope.Clear();
+        foreach (var scope in entra.Scopes.Split(
+            ' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            options.Scope.Add(scope);
+        }
+
+        options.Events = new OpenIdConnectEvents
+        {
+            OnRedirectToIdentityProvider = EntraOidcEvents.OnRedirectToIdentityProvider,
+            OnTokenValidated = EntraOidcEvents.OnTokenValidated,
+            OnRemoteFailure = EntraOidcEvents.OnRemoteFailure
+        };
     });
 
 builder.Services.AddAuthorization();
 
 var app = builder.Build();
+
+// Debe ser lo primero: corrige esquema y host antes de HSTS, redirección a HTTPS, cookies y OIDC.
+app.UseForwardedHeaders();
+// Mantiene coherente el origen localhost/túnel y reescribe redirecciones absolutas a localhost.
+app.UseMiddleware<Ibr.Web.Auth.PublicOriginMiddleware>();
 
 // Configure the HTTP request pipeline.
 if (!app.Environment.IsDevelopment())
@@ -69,9 +177,12 @@ if (!app.Environment.IsDevelopment())
 app.UseStatusCodePagesWithReExecute("/not-found", createScopeForStatusCodePages: true);
 app.UseHttpsRedirection();
 
+app.UseRouting();
+app.UseAuthentication();
+app.UseAuthorization();
 app.UseAntiforgery();
 
-app.MapStaticAssets();
+app.MapStaticAssets().AllowAnonymous();
 
 app.MapControllers();
 
@@ -79,3 +190,23 @@ app.MapRazorComponents<App>()
     .AddInteractiveServerRenderMode();
 
 app.Run();
+
+// Crea y comprueba {base}/App_Data/temp. Devuelve la ruta solo si puede escribir un archivo de
+// prueba; si no, null para que el llamador use el temporal del sistema.
+static string? TryPrepareTempDirectory(string basePath)
+{
+    try
+    {
+        var directory = Path.Combine(basePath, "App_Data", "temp");
+        Directory.CreateDirectory(directory);
+
+        var probe = Path.Combine(directory, $"write-test-{Guid.NewGuid():N}.tmp");
+        File.WriteAllText(probe, "ok");
+        File.Delete(probe);
+        return directory;
+    }
+    catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+    {
+        return null;
+    }
+}

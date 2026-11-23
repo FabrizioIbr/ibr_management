@@ -16,6 +16,9 @@ public class VacationPlanConfiguration : IEntityTypeConfiguration<VacationPlan>
         builder.Property(plan => plan.FechaFinPropuesta).HasColumnType("date");
         builder.Property(plan => plan.DiasPropuestos).HasColumnType("decimal(10,2)");
         builder.Property(plan => plan.Estado).HasMaxLength(50).IsUnicode(false).HasDefaultValueSql("('Planificado')");
+        // Sin tipo explícito: en SQL Server el string libre mapea a nvarchar(max) (la columna
+        // real del script 2026-11-20) y en SQLite a TEXT, igual que Observaciones.
+        builder.Property(plan => plan.DesgloseBolsas).HasColumnName("DesgloseBolsas");
         builder.Property(plan => plan.CreatedAt).HasDefaultValueSql("(getdate())");
         builder.Property(plan => plan.UpdatedAt).HasDefaultValueSql("(getdate())");
         builder.Property(plan => plan.CreatedByEmail).HasMaxLength(150).IsUnicode(false);

@@ -21,9 +21,16 @@ public sealed class BukOptions
     /// <summary>Pausa entre consultas individuales de detalle de empleados.</summary>
     public int EmployeeDetailDelayMilliseconds { get; set; } = 200;
 
-    /// <summary>Máximo de reintentos para 429 y errores 5xx al consultar empleados.</summary>
-    public int EmployeeDetailMaxRetries { get; set; } = 3;
+    /// <summary>
+    /// Empleados procesados en paralelo por la pasada de vacaciones (cada uno con su DbContext).
+    /// Limitar si Buk responde 429 incluso con el rate limiter por debajo de su tope real.
+    /// </summary>
+    public int MaxDegreeOfParallelism { get; set; } = 5;
 
-    /// <summary>Pausa entre llamadas paginadas a Buk.</summary>
-    public int RequestDelayMilliseconds { get; set; } = 200;
+    /// <summary>
+    /// Peticiones por segundo permitidas a Buk (token bucket compartido por el pipeline HTTP).
+    /// Sustituye las pausas fijas entre llamadas: solo se espera cuando se agota la bolsa.
+    /// Ajustar al rate limit real de Buk (documentación o soporte).
+    /// </summary>
+    public int RequestsPerSecond { get; set; } = 10;
 }

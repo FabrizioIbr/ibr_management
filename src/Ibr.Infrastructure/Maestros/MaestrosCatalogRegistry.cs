@@ -1,7 +1,6 @@
 using Ibr.Application.Maestros;
 using Ibr.Application.Portals;
 using Ibr.Domain.Entities;
-using Microsoft.AspNetCore.Identity;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Ibr.Infrastructure.Maestros;
@@ -28,9 +27,7 @@ internal static class MaestrosCatalogRegistry
             .Field(nameof(User.Email), "Correo", FieldKind.Email)
             .Field(nameof(User.PositionId), "Posición")
             .Many(nameof(User.Roles), "Roles")
-            .Field(nameof(User.IsActive), "Activo")
-            .Password("Contraseña", (user, password, services) =>
-                user.PasswordHash = services.GetRequiredService<IPasswordHasher<User>>().HashPassword(user, password)),
+            .Field(nameof(User.IsActive), "Activo"),
 
         new CatalogDefinition<Role>
         {
@@ -72,6 +69,8 @@ internal static class MaestrosCatalogRegistry
             Description = "Directorio de empleados sincronizados desde Buk.",
             Display = employee => employee.FullName,
             TitleLabel = "Empleado",
+            // El buscador solo evalúa el nombre del empleado: ignorar Correo Buk, Área, Cargo y Jefe.
+            SearchField = nameof(Employee.FullName),
             CanDelete = false
         }
             .Field(nameof(Employee.FullName), "Nombre completo", grid: false, section: "Información general")
@@ -81,7 +80,7 @@ internal static class MaestrosCatalogRegistry
             .Field(nameof(Employee.AreaId), "Área", section: "Ubicación organizacional")
             .Field(nameof(Employee.CargoId), "Cargo", section: "Ubicación organizacional")
             .Field(nameof(Employee.BossId), "Jefe", section: "Ubicación organizacional")
-            .Field(nameof(Employee.Status), "Estado", grid: false, section: "Ubicación organizacional")
+            .Field(nameof(Employee.Status), "Estado", grid: false, section: "Ubicación organizacional", options: ["activo", "inactivo"], def: "activo")
             .Field(nameof(Employee.TipoContrato), "Tipo de contrato", grid: false, section: "Datos contractuales")
             .Field(nameof(Employee.RegimenLaboral), "Régimen laboral", grid: false, section: "Datos contractuales")
             .Field(nameof(Employee.JornadaHorasSemana), "Horas semanales", grid: false, section: "Datos contractuales")
@@ -104,12 +103,10 @@ internal static class MaestrosCatalogRegistry
         }
             .Field(nameof(AppUser.EmailCorporativo), "Correo corporativo", FieldKind.Email, grid: false, section: "Cuenta")
             .Field(nameof(AppUser.Email), "Correo Buk", FieldKind.Email, section: "Cuenta")
-            .Password("Contraseña", (appUser, password, services) =>
-                appUser.PasswordHash = services.GetRequiredService<IPasswordHasher<User>>().HashPassword(
-                    new User { UserId = appUser.UserId, Email = appUser.EmailCorporativo ?? appUser.Email }, password), section: "Cuenta")
             .Field(nameof(AppUser.EmployeeId), "Empleado", grid: false, section: "Empleado vinculado")
             .Field(nameof(AppUser.AppRole), "Rol de aplicación", section: "Acceso")
             .Many(nameof(AppUser.Roles), "Roles", section: "Acceso")
+            .Field(nameof(AppUser.CanImpersonate), "Puede suplantar", section: "Acceso")
             .Field(nameof(AppUser.IsActive), "Activo", section: "Acceso"),
 
         new CatalogDefinition<Area>
@@ -222,19 +219,35 @@ internal static class MaestrosCatalogRegistry
             Display = endpoint => endpoint.Code,
             TitleLabel = "Código",
             StatusField = nameof(IntegrationEndpoint.IsEnabled),
-            SubtitleField = nameof(IntegrationEndpoint.Path)
+            SubtitleField = nameof(IntegrationEndpoint.Path),
+            RowActionText = "Ejecutar"
         }
             .Field(nameof(IntegrationEndpoint.Code), "Código (enlaza con el job en código)", grid: false, section: "Identificación")
             .Field(nameof(IntegrationEndpoint.ConnectionId), "Conexión", section: "Identificación")
             .Field(nameof(IntegrationEndpoint.Path), "Ruta relativa a la URL base", grid: false, section: "Identificación")
-            .Field(nameof(IntegrationEndpoint.CronExpression), "Cron (vacío = solo manual)", section: "Programación")
-            .Field(nameof(IntegrationEndpoint.TimeZoneId), "Zona horaria del cron", grid: false, section: "Programación")
+            .Field(nameof(IntegrationEndpoint.CronExpression), "Cron (vacío = solo manual)", FieldKind.Cron, section: "Programación")
+            // El cron siempre se interpreta en hora de Perú; la zona queda fijada en America/Lima.
+            .Field(nameof(IntegrationEndpoint.TimeZoneId), "Zona horaria del cron", grid: false, form: false, section: "Programación")
             .Field(nameof(IntegrationEndpoint.AllowManualRun), "Permite ejecución manual", section: "Programación")
             .Field(nameof(IntegrationEndpoint.PageSize), "Tamaño de página", grid: false, section: "Programación")
-            .Field(nameof(IntegrationEndpoint.SettingsJson), "Opciones del endpoint (JSON)", FieldKind.LongText, grid: false, section: "Avanzado")
+            .Field(nameof(IntegrationEndpoint.SettingsJson), "Opciones del endpoint (JSON)", FieldKind.Json, grid: false, section: "Avanzado")
             .Field(nameof(IntegrationEndpoint.IsEnabled), "Habilitado", section: "Estado")
             .Field(nameof(IntegrationEndpoint.CreatedAt), "Creado", FieldKind.DateTime, grid: false, form: false, section: "Auditoría")
             .Field(nameof(IntegrationEndpoint.UpdatedAt), "Actualizado", FieldKind.DateTime, grid: false, form: false, section: "Auditoría"),
+
+        new CatalogDefinition<VacationDefinition>
+        {
+            Slug = "definiciones-vacaciones", Label = "Definiciones de vacaciones", Singular = "definición", Feminine = true, Icon = "event_repeat", Group = "Integraciones",
+            Description = "Catálogo de definiciones de vacaciones de Buk (sincronizado): explica qué tipo de días es cada periodo.",
+            Display = definition => definition.Name,
+            CanDelete = false
+        }
+            .Field(nameof(VacationDefinition.DefinitionId), "Id en Buk", grid: false)
+            .Field(nameof(VacationDefinition.Code), "Código", grid: false)
+            .Field(nameof(VacationDefinition.Name), "Nombre", grid: false)
+            .Field(nameof(VacationDefinition.VacationTypeCode), "Código de tipo")
+            .Field(nameof(VacationDefinition.VacationTypeName), "Tipo de vacaciones")
+            .Field(nameof(VacationDefinition.LastSyncAt), "Última sincronización", FieldKind.DateTime, grid: false, form: false),
     ];
 
     private static readonly Dictionary<Type, CatalogDefinition> ByEntity = All.ToDictionary(catalog => catalog.EntityType);

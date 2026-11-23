@@ -1,15 +1,17 @@
 using System.Globalization;
 using System.Reflection;
+using Ibr.Application.Auth;
 using Ibr.Application.Maestros;
 using Ibr.Application.Time;
 using Ibr.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata;
+using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Ibr.Infrastructure.Maestros;
 
-internal sealed record CatalogContext(IbrDbContext Db, IServiceProvider Services);
+internal sealed record CatalogContext(IbrDbContext Db, IServiceProvider Services, IMemoryCache Cache);
 
 /// <summary>Contrato no genérico para que el servicio y los lookups operen sobre cualquier catálogo.</summary>
 internal abstract class CatalogDefinition
@@ -80,15 +82,21 @@ internal sealed class CatalogDefinition<TEntity> : CatalogDefinition where TEnti
 
     public string? RowLinkText { get; init; }
 
+    /// <summary>Texto de la acción especial por fila que las páginas deben ofrecer (ej. "Ejecutar" en Endpoints).</summary>
+    public string? RowActionText { get; init; }
+
     /// <summary>Campo cuyo texto se muestra bajo el título en la columna principal (ej. el empleado vinculado a un usuario).</summary>
     public string? SubtitleField { get; init; }
+
+    /// <summary>Campo que evalúa en exclusiva la barra de búsqueda del listado (si es null, se busca en todas las columnas visibles).</summary>
+    public string? SearchField { get; init; }
 
     public override Type EntityType => typeof(TEntity);
 
     /// <summary>Campo de la entidad. Con <paramref name="options"/> se edita como lista fija (<see cref="FieldKind.Choice"/>).</summary>
-    public CatalogDefinition<TEntity> Field(string property, string label, FieldKind? kind = null, bool grid = true, bool form = true, IReadOnlyList<string>? options = null, string? section = null, bool hideWhenActive = false)
+    public CatalogDefinition<TEntity> Field(string property, string label, FieldKind? kind = null, bool grid = true, bool form = true, IReadOnlyList<string>? options = null, string? section = null, bool hideWhenActive = false, string? def = null)
     {
-        _fields.Add(new FieldDeclaration(property, label, options is null ? kind : FieldKind.Choice, grid, form, IsMany: false, options, section, hideWhenActive));
+        _fields.Add(new FieldDeclaration(property, label, options is null ? kind : FieldKind.Choice, grid, form, IsMany: false, options, section, hideWhenActive, def));
         return this;
     }
 
@@ -126,7 +134,15 @@ internal sealed class CatalogDefinition<TEntity> : CatalogDefinition where TEnti
         var texts = new Dictionary<string, IReadOnlyDictionary<object, string>>();
         foreach (var field in schema.Fields.Where(field => field.Kind is FieldKind.Lookup or FieldKind.MultiLookup))
         {
-            var options = await TargetCatalog(entityType, field).GetOptionsAsync(context, cancellationToken);
+            var target = TargetCatalog(entityType, field);
+            // Lookup sobre la propia entidad (p. ej. Jefe en Empleados): se reutilizan los
+            // registros ya cargados en vez de volver a consultar la tabla completa.
+            var options = target.EntityType == EntityType
+                ? entities
+                    .Select(entity => new LookupOption(keyProperty.PropertyInfo!.GetValue(entity)!, Display(entity)))
+                    .OrderBy(option => option.Text)
+                    .ToList()
+                : await target.GetOptionsAsync(context, cancellationToken);
             texts[field.Name] = options.ToDictionary(option => option.Value, option => option.Text);
         }
 
@@ -165,13 +181,26 @@ internal sealed class CatalogDefinition<TEntity> : CatalogDefinition where TEnti
 
     public override async Task<IReadOnlyList<LookupOption>> GetOptionsAsync(CatalogContext context, CancellationToken cancellationToken)
     {
+        // Las opciones de un catálogo se repiten en cada carga de registros y de lookups del
+        // formulario: se cachean brevemente y se invalidan al guardar o eliminar.
+        var cacheKey = $"maestros:options:{Slug}";
+        if (context.Cache.TryGetValue(cacheKey, out IReadOnlyList<LookupOption>? cached) && cached is not null)
+        {
+            return cached;
+        }
+
         var keyProperty = KeyProperty(EntityMetadata(context.Db.Model)).PropertyInfo!;
         var entities = await Query(context.Db).AsNoTracking().ToListAsync(cancellationToken);
-        return entities
+        var options = entities
             .Select(entity => new LookupOption(keyProperty.GetValue(entity)!, Display(entity)))
             .OrderBy(option => option.Text)
             .ToList();
+
+        context.Cache.Set(cacheKey, (IReadOnlyList<LookupOption>)options, OptionsCacheDuration);
+        return options;
     }
+
+    private static readonly TimeSpan OptionsCacheDuration = TimeSpan.FromSeconds(30);
 
     public override async Task<SaveResult> SaveAsync(CatalogContext context, IDictionary<string, object?> values, CancellationToken cancellationToken)
     {
@@ -217,6 +246,15 @@ internal sealed class CatalogDefinition<TEntity> : CatalogDefinition where TEnti
                 case FieldKind.Password:
                     if (raw is string password && !string.IsNullOrWhiteSpace(password))
                     {
+                        // La política se aplica aquí para que también valga cuando la contraseña
+                        // la fija un administrador desde Gestión Maestros (ASVS 2.1.1).
+                        var policy = context.Services.GetRequiredService<IPasswordPolicy>();
+                        var policyResult = policy.Validate(password);
+                        if (!policyResult.IsValid)
+                        {
+                            return SaveResult.Fail(policyResult.Error!);
+                        }
+
                         _applyPassword!(entity, password, context.Services);
                     }
                     break;
@@ -251,7 +289,13 @@ internal sealed class CatalogDefinition<TEntity> : CatalogDefinition where TEnti
             db.Add(entity);
         }
 
-        return await SaveChangesAsync(db, cancellationToken);
+        var saveResult = await SaveChangesAsync(db, cancellationToken);
+        if (saveResult.Succeeded)
+        {
+            context.Cache.Remove($"maestros:options:{Slug}");
+        }
+
+        return saveResult;
     }
 
     public override async Task<SaveResult> DeleteAsync(CatalogContext context, object key, CancellationToken cancellationToken)
@@ -288,7 +332,13 @@ internal sealed class CatalogDefinition<TEntity> : CatalogDefinition where TEnti
             }
         }
 
-        return await SaveChangesAsync(db, cancellationToken);
+        var deleteResult = await SaveChangesAsync(db, cancellationToken);
+        if (deleteResult.Succeeded)
+        {
+            context.Cache.Remove($"maestros:options:{Slug}");
+        }
+
+        return deleteResult;
     }
 
     private IQueryable<TEntity> Query(IbrDbContext db) => SoftDeleteField is null
@@ -338,7 +388,7 @@ internal sealed class CatalogDefinition<TEntity> : CatalogDefinition where TEnti
 
             fields.Add(new FieldSchema(property.Name, declaration.Label, kind, property.ClrType,
                 Required: required, MaxLength: property.GetMaxLength(), ShowInGrid: declaration.Grid, ShowInForm: declaration.Form, Options: declaration.Options,
-                ReferenceSlug: referenceSlug, Section: declaration.Section, HideWhenActive: declaration.HideWhenActive));
+                ReferenceSlug: referenceSlug, Section: declaration.Section, HideWhenActive: declaration.HideWhenActive, DefaultValue: declaration.Default));
         }
 
         if (SubtitleField is { } subtitle && fields.All(field => field.Name != subtitle))
@@ -346,8 +396,13 @@ internal sealed class CatalogDefinition<TEntity> : CatalogDefinition where TEnti
             throw new InvalidOperationException($"{Slug}: SubtitleField «{subtitle}» debe declararse con .Field(...).");
         }
 
+        if (SearchField is { } search && fields.All(field => field.Name != search && field.DisplayKey != search))
+        {
+            throw new InvalidOperationException($"{Slug}: SearchField «{search}» debe declararse con .Field(...).");
+        }
+
         return new CatalogSchema(Slug, Label, Singular, Icon, Group, Description, keyProperty.Name, TitleLabel, StatusField, fields, Feminine, CanDelete,
-            GroupField, GroupOrder, GroupEmptyLabel, RowLinkText, RowLinkIcon, RowLinkHref, SubtitleField);
+            GroupField, GroupOrder, GroupEmptyLabel, RowLinkText, RowLinkIcon, RowLinkHref, SubtitleField, RowActionText, SearchField);
     }
 
     private static string? Validate(CatalogSchema schema, IDictionary<string, object?> values, bool isNew)
@@ -478,5 +533,5 @@ internal sealed class CatalogDefinition<TEntity> : CatalogDefinition where TEnti
         }
     }
 
-    private sealed record FieldDeclaration(string Name, string Label, FieldKind? Kind, bool Grid, bool Form, bool IsMany, IReadOnlyList<string>? Options = null, string? Section = null, bool HideWhenActive = false);
+    private sealed record FieldDeclaration(string Name, string Label, FieldKind? Kind, bool Grid, bool Form, bool IsMany, IReadOnlyList<string>? Options = null, string? Section = null, bool HideWhenActive = false, string? Default = null);
 }

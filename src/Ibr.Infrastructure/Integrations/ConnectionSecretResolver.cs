@@ -7,14 +7,15 @@ using Microsoft.Extensions.Configuration;
 namespace Ibr.Infrastructure.Integrations;
 
 /// <summary>
-/// La BD dice qué clave buscar; <see cref="IConfiguration"/> (appsettings, .env, User Secrets,
+/// La BD dice qué clave buscar; <see cref="IConfiguration"/> (appsettings, User Secrets,
 /// Key Vault) tiene el valor. Aquí nunca se registra ni se devuelve el valor de un secreto.
 /// </summary>
-internal sealed class ConnectionSecretResolver(IbrDbContext db, IConfiguration configuration) : IConnectionSecretResolver
+internal sealed class ConnectionSecretResolver(IDbContextFactory<IbrDbContext> dbContextFactory, IConfiguration configuration) : IConnectionSecretResolver
 {
     public async Task<string> GetRequiredAsync(int connectionId, string? suffix = null, CancellationToken cancellationToken = default)
     {
-        var (name, key) = await KeyAsync(connectionId, suffix, cancellationToken);
+        await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
+        var (name, key) = await KeyAsync(db, connectionId, suffix, cancellationToken);
         var value = configuration[key];
 
         return string.IsNullOrWhiteSpace(value)
@@ -24,19 +25,22 @@ internal sealed class ConnectionSecretResolver(IbrDbContext db, IConfiguration c
 
     public async Task<string?> FindAsync(int connectionId, string? suffix = null, CancellationToken cancellationToken = default)
     {
-        var (_, key) = await KeyAsync(connectionId, suffix, cancellationToken);
+        await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
+        var (_, key) = await KeyAsync(db, connectionId, suffix, cancellationToken);
         var value = configuration[key];
         return string.IsNullOrWhiteSpace(value) ? null : value;
     }
 
     public async Task<ConnectionSecretStatus> GetStatusAsync(int connectionId, CancellationToken cancellationToken = default)
     {
-        var (_, key) = await KeyAsync(connectionId, suffix: null, cancellationToken);
+        await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
+        var (_, key) = await KeyAsync(db, connectionId, suffix: null, cancellationToken);
         return new ConnectionSecretStatus(connectionId, key, !string.IsNullOrWhiteSpace(configuration[key]));
     }
 
     public async Task<IReadOnlyDictionary<int, ConnectionSecretStatus>> GetAllStatusesAsync(CancellationToken cancellationToken = default)
     {
+        await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
         var connections = await db.IntegrationConnections
             .AsNoTracking()
             .Select(connection => new { connection.ConnectionId, connection.SecretKey, connection.AuthType })
@@ -60,7 +64,7 @@ internal sealed class ConnectionSecretResolver(IbrDbContext db, IConfiguration c
             });
     }
 
-    private async Task<(string Name, string Key)> KeyAsync(int connectionId, string? suffix, CancellationToken cancellationToken)
+    private static async Task<(string Name, string Key)> KeyAsync(IbrDbContext db, int connectionId, string? suffix, CancellationToken cancellationToken)
     {
         var connection = await db.IntegrationConnections
             .AsNoTracking()

@@ -1,0 +1,341 @@
+@using System.Globalization
+@using Ibr.Application.Remuneraciones
+@inject IRemuneracionesWorkbenchService Workbench
+@inject DialogService DialogService
+@inject NotificationService NotificationService
+
+@if (Empleado is null)
+{
+    <div class="ibr-card ibr-empty" style="margin-top:1rem">
+        <RadzenIcon Icon="rule" />
+        <strong>Selecciona un colaborador</strong>
+        <span>La conciliación compara el Historial Corregido contra Buk y los registros locales de Remuneraciones.</span>
+    </div>
+}
+else if (loading)
+{
+    <div class="ibr-card ibr-loading" style="margin-top:1rem">
+        <RadzenProgressBarCircular ShowValue="false" Mode="ProgressBarMode.Indeterminate" Size="ProgressBarCircularSize.Medium" />
+        <span>Leyendo los 5 filtros de conciliación…</span>
+    </div>
+}
+else if (error is not null)
+{
+    <RadzenAlert AlertStyle="AlertStyle.Warning" AllowClose="false" Style="margin-top:1rem">
+        <span>@error</span>
+        <RadzenButton Text="Reintentar" Icon="refresh" ButtonStyle="ButtonStyle.Base"
+                      Variant="Variant.Text" Click="LoadAsync" />
+    </RadzenAlert>
+}
+else if (conciliacion is not null)
+{
+    <div class="ibr-card" style="margin-top:1rem">
+        <div class="ibr-workbench-head">
+            <div class="ibr-workbench-panel__heading">
+                <span class="ibr-section-title" style="margin:0">Conciliación detallada · el Fixer</span>
+                <small>
+                    Historial Corregido vs Buk vs registros locales de Remuneraciones. Cada filtro debe quedar en 0
+                    para poder retirar la auditoría del colaborador.
+                </small>
+            </div>
+            <div class="ibr-workbench-head__actions">
+                @if (syncing)
+                {
+                    <span class="ibr-workbench-panel__meta">
+                        <RadzenProgressBarCircular ShowValue="false" Mode="ProgressBarMode.Indeterminate"
+                                                   Size="ProgressBarCircularSize.Small" />
+                        Sincronizando y auditando…
+                    </span>
+                }
+                <RadzenButton Text="Sincronizar empleado" Icon="sync" ButtonStyle="ButtonStyle.Primary"
+                              Click="SyncAsync" IsBusy="@syncing" BusyText="Sincronizando…"
+                              Disabled="@(syncing || deleting)" />
+                <RadzenButton Text="Eliminar auditoría" Icon="delete_sweep" ButtonStyle="ButtonStyle.Danger"
+                              Variant="Variant.Outlined" Click="DeleteAuditAsync"
+                              Disabled="@(!conciliacion.PuedeEliminarAuditoria || deleting || syncing)"
+                              title="@(conciliacion.PuedeEliminarAuditoria
+                                       ? "Borra las filas de Vacaciones_Conciliacion del colaborador"
+                                       : "Solo se habilita cuando los 5 filtros están en 0")" />
+            </div>
+        </div>
+
+        @if (conciliacion.PuedeEliminarAuditoria)
+        {
+            <div class="ibr-workbench-note" style="margin-top:1rem">
+                <RadzenIcon Icon="verified" />
+                <span>
+                    Los 5 filtros están en <strong>0</strong>. Puedes eliminar la auditoría del colaborador:
+                    se borrarán sus registros de auditoría y el badge de alerta desaparecerá.
+                </span>
+            </div>
+        }
+        else
+        {
+            <div class="ibr-workbench-note ibr-workbench-note--warning" style="margin-top:1rem">
+                <RadzenIcon Icon="warning" />
+                <span>
+                    Hay <strong>@conciliacion.Total</strong> diferencia@(conciliacion.Total == 1 ? string.Empty : "s")
+                    por revisar. Revisa el detalle y resuelve o sincroniza antes de eliminar la auditoría.
+                </span>
+            </div>
+        }
+
+        <div class="ibr-check-grid">
+            @for (var index = 0; index < conciliacion.Filtros.Count; index++)
+            {
+                var filterIndex = index;
+                var filtro = conciliacion.Filtros[index];
+                <button type="button"
+                        class="ibr-check-card @(filtro.Cuadra ? "ibr-check-card--ok" : "ibr-check-card--warning") @(selectedFilter == filterIndex ? "is-active" : null)"
+                        @onclick="@(() => selectedFilter = selectedFilter == filterIndex ? -1 : filterIndex)"
+                        title="Clic para ver solo este filtro; vuelve a hacer clic para ver todos">
+                    <span class="ibr-check-card__top">
+                        <span class="ibr-check-card__label">@filtro.Label</span>
+                        <span class="ibr-check-card__icon @(filtro.Cuadra ? null : "ibr-check-card__icon--warning")">
+                            <RadzenIcon Icon="@(filtro.Cuadra ? "check_circle" : "error")" />
+                        </span>
+                    </span>
+                    <span class="ibr-check-card__desc">@filtro.Descripcion</span>
+                    <span class="ibr-check-card__count @(filtro.Cuadra ? null : "ibr-check-card__count--warning")">
+                        @filtro.Estado
+                    </span>
+                </button>
+            }
+        </div>
+
+        <div class="ibr-card ibr-card--flush ibr-workbench-detail">
+            <div class="ibr-card__toolbar">
+                <div class="ibr-workbench-panel__heading">
+                    <span class="ibr-section-title" style="margin:0">Detalle de diferencias</span>
+                    <small>
+                        @(selectedFilter >= 0 && selectedFilter < conciliacion.Filtros.Count
+                            ? $"Mostrando el filtro {conciliacion.Filtros[selectedFilter].Label}."
+                            : "Mostrando los 5 filtros. Haz clic en una tarjeta para aislar uno.")
+                    </small>
+                </div>
+                <div class="ibr-workbench-panel__meta">
+                    <span class="ibr-badge ibr-badge--@(conciliacion.Total == 0 ? "success" : "danger")">
+                        @Filas.Count diferencia@(Filas.Count == 1 ? string.Empty : "s")
+                    </span>
+                    <RadzenButton Icon="refresh" ButtonStyle="ButtonStyle.Base" Variant="Variant.Text"
+                                  Size="ButtonSize.Small" title="Recargar conciliación" Click="LoadAsync"
+                                  Disabled="@(loading || deleting || syncing)" />
+                </div>
+            </div>
+
+            <RadzenDataGrid TItem="FilaVm" Data="@Filas" AllowPaging="true" AllowSorting="true"
+                            PageSize="12" Density="Density.Compact" PagerHorizontalAlign="HorizontalAlign.Right"
+                            ShowPagingSummary="true" PagingSummaryFormat="Página {0} de {1}">
+                <EmptyTemplate>
+                    <div class="ibr-empty">
+                        <RadzenIcon Icon="task_alt" />
+                        <strong>Sin diferencias en los 5 filtros</strong>
+                        <span>El Historial Corregido coincide con Buk y con los registros locales.</span>
+                    </div>
+                </EmptyTemplate>
+                <Columns>
+                    <RadzenDataGridColumn TItem="FilaVm" Title="Filtro" Width="118px" Sortable="false">
+                        <Template Context="row">
+                            <span class="ibr-badge ibr-badge--warning">@row.Filtro</span>
+                        </Template>
+                    </RadzenDataGridColumn>
+                    <RadzenDataGridColumn TItem="FilaVm" Title="Periodo" Width="100px" Sortable="false">
+                        <Template Context="row">@(row.Fila.Periodo ?? "—")</Template>
+                    </RadzenDataGridColumn>
+                    <RadzenDataGridColumn TItem="FilaVm" Title="Historial Corregido" Width="128px" TextAlign="TextAlign.Right" Sortable="false">
+                        <Template Context="row">@Dias(row.Fila.ValorC4)</Template>
+                    </RadzenDataGridColumn>
+                    <RadzenDataGridColumn TItem="FilaVm" Title="Datos de Buk" Width="110px" TextAlign="TextAlign.Right" Sortable="false">
+                        <Template Context="row">@Dias(row.Fila.ValorApi)</Template>
+                    </RadzenDataGridColumn>
+                    <RadzenDataGridColumn TItem="FilaVm" Title="Registro Local (RH)" Width="128px" TextAlign="TextAlign.Right" Sortable="false">
+                        <Template Context="row">@Dias(row.Fila.ValorLocal)</Template>
+                    </RadzenDataGridColumn>
+                    <RadzenDataGridColumn TItem="FilaVm" Title="Diferencia" Width="128px" TextAlign="TextAlign.Right" Sortable="false">
+                        <Template Context="row">
+                            <span class="ibr-delta ibr-delta--@DeltaTone(row.Fila.Delta)">@DeltaTexto(row.Fila.Delta)</span>
+                        </Template>
+                    </RadzenDataGridColumn>
+                    <RadzenDataGridColumn TItem="FilaVm" Title="Detalle" MinWidth="360px" Sortable="false">
+                        <Template Context="row">
+                            <span class="ibr-detail-text">@(row.Fila.Detalle ?? "—")</span>
+                        </Template>
+                    </RadzenDataGridColumn>
+                </Columns>
+            </RadzenDataGrid>
+        </div>
+    </div>
+}
+
+@code {
+    private static readonly CultureInfo Peru = CultureInfo.GetCultureInfo("es-PE");
+
+    private ConciliacionEmpleadoDto? conciliacion;
+    private bool loading;
+    private bool syncing;
+    private bool deleting;
+    private string? error;
+    private int selectedFilter = -1;
+    private (int? EmployeeId, int Token) lastKey;
+
+    [Parameter] public EmpleadoWorkbenchDto? Empleado { get; set; }
+    [Parameter] public int RefreshToken { get; set; }
+    [Parameter] public EventCallback OnDatosActualizados { get; set; }
+    [Parameter] public EventCallback OnAuditoriaEliminada { get; set; }
+
+    private sealed record FilaVm(string Filtro, ConciliacionFilaDto Fila);
+
+    private IReadOnlyList<FilaVm> Filas
+    {
+        get
+        {
+            if (conciliacion is null) return [];
+
+            if (selectedFilter >= 0 && selectedFilter < conciliacion.Filtros.Count)
+            {
+                var filtro = conciliacion.Filtros[selectedFilter];
+                return filtro.Filas.Select(fila => new FilaVm(filtro.Label, fila)).ToList();
+            }
+
+            return conciliacion.Filtros
+                .SelectMany(filtro => filtro.Filas.Select(fila => new FilaVm(filtro.Label, fila)))
+                .ToList();
+        }
+    }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        var key = (Empleado?.EmployeeId, RefreshToken);
+        if (key == lastKey) return;
+
+        lastKey = key;
+
+        if (Empleado is null)
+        {
+            conciliacion = null;
+            error = null;
+            loading = false;
+            return;
+        }
+
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        if (Empleado is null) return;
+
+        loading = true;
+        error = null;
+        using var timeout = UiTimeout.Create();
+
+        try
+        {
+            conciliacion = await Workbench.GetConciliacionAsync(Empleado.EmployeeId, timeout.Token);
+            if (selectedFilter >= (conciliacion?.Filtros.Count ?? 0)) selectedFilter = -1;
+        }
+        catch (OperationCanceledException)
+        {
+            error = $"La consulta de conciliación superó los {UiTimeout.Duration.TotalSeconds:0} segundos. Vuelve a intentarlo.";
+        }
+        catch (Exception)
+        {
+            error = "No se pudo cargar la conciliación del colaborador. Vuelve a intentarlo en unos segundos.";
+        }
+        finally
+        {
+            loading = false;
+        }
+    }
+
+    private async Task SyncAsync()
+    {
+        if (Empleado is null || syncing) return;
+
+        var confirmed = await DialogService.Confirm(
+            "Se descargarán las solicitudes y periodos más recientes de este empleado directamente desde Buk. Luego, el sistema validará esta nueva información contra nuestro Historial Corregido. ¿Deseas continuar?",
+            "Sincronizar Empleado desde Buk",
+            new ConfirmOptions
+            {
+                OkButtonText = "Sincronizar y Auditar",
+                CancelButtonText = "Cancelar",
+                CssClass = "ibr-dialog"
+            });
+
+        if (confirmed != true) return;
+
+        syncing = true;
+        error = null;
+        try
+        {
+            var result = await Workbench.SyncEmployeeAsync(Empleado.EmployeeId);
+            var detail = result.DiscrepanciasRestantes == 0
+                ? "Los 5 filtros quedaron en 0."
+                : $"Quedan {result.DiscrepanciasRestantes} discrepancia(s) por revisar.";
+            NotificationService.Notify(NotificationSeverity.Success,
+                "Empleado Conciliado exitosamente", detail);
+            await OnDatosActualizados.InvokeAsync();
+            await LoadAsync();
+        }
+        catch (InvalidOperationException exception)
+        {
+            NotificationService.Notify(NotificationSeverity.Error, "No se pudo sincronizar", exception.Message);
+        }
+        catch (Exception)
+        {
+            NotificationService.Notify(NotificationSeverity.Error, "No se pudo sincronizar",
+                "Revisa la conexión de Buk y vuelve a intentarlo en unos segundos.");
+        }
+        finally
+        {
+            syncing = false;
+        }
+    }
+
+    private async Task DeleteAuditAsync()
+    {
+        if (Empleado is null || conciliacion is null || deleting || !conciliacion.PuedeEliminarAuditoria) return;
+
+        var confirmed = await DialogService.Confirm(
+            "¿Eliminar la auditoría de este colaborador? Se borrarán sus registros de auditoría y el badge de alerta desaparecerá.",
+            "Eliminar auditoría",
+            new ConfirmOptions
+            {
+                OkButtonText = "Eliminar auditoría",
+                CancelButtonText = "Cancelar",
+                CssClass = "ibr-dialog"
+            });
+
+        if (confirmed != true) return;
+
+        deleting = true;
+        try
+        {
+            var result = await Workbench.DeleteAuditoriaAsync(Empleado.EmployeeId);
+            NotificationService.Notify(NotificationSeverity.Success, "Auditoría eliminada", result.Mensaje);
+            selectedFilter = -1;
+            await LoadAsync();
+            await OnAuditoriaEliminada.InvokeAsync();
+        }
+        catch (Exception)
+        {
+            NotificationService.Notify(NotificationSeverity.Error, "No se pudo eliminar la auditoría",
+                "Vuelve a intentarlo en unos segundos.");
+        }
+        finally
+        {
+            deleting = false;
+        }
+    }
+
+    private static string Dias(decimal? value) => value is { } days ? days.ToString("0.##", Peru) : "—";
+
+    private static string DeltaTexto(decimal value)
+    {
+        if (value == 0) return "Sin diferencia";
+        var abs = Math.Abs(value).ToString("0.##", Peru);
+        return value < 0 ? $"Faltan {abs} días" : $"+{abs} días";
+    }
+
+    private static string DeltaTone(decimal value) => value > 0 ? "positive" : value < 0 ? "negative" : "zero";
+}

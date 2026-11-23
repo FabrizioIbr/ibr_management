@@ -10,13 +10,18 @@ public sealed record IntegrationJobContext(
     int PageSize,
     string? SettingsJson);
 
-/// <summary>Conteos de una ejecución, tal como se guardan en <c>IntegrationRuns</c>.</summary>
+/// <summary>
+/// Conteos de una ejecución, tal como se guardan en <c>IntegrationRuns</c>. <paramref name="Notes"/>
+/// es información de una corrida que terminó OK pero con detalles (p. ej. empleados fallidos):
+/// se escribe en <c>ErrorMessage</c> sin cambiar el estado.
+/// </summary>
 public sealed record IntegrationJobResult(
     int Fetched = 0,
     int Inserted = 0,
     int Updated = 0,
     int Unchanged = 0,
-    int Missing = 0);
+    int Missing = 0,
+    string? Notes = null);
 
 /// <summary>
 /// Trabajo de sincronización de un endpoint. Se resuelve por <see cref="Provider"/> + <see cref="Code"/>,

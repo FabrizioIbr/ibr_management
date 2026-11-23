@@ -1,0 +1,103 @@
+@using Ibr.Application.Maestros
+@using Ibr.Application.Remuneraciones
+@inject IRemuneracionesWorkbenchService Workbench
+
+@if (loading)
+{
+    <div class="ibr-card ibr-loading" style="margin-top:1rem">
+        <RadzenProgressBarCircular ShowValue="false" Mode="ProgressBarMode.Indeterminate" Size="ProgressBarCircularSize.Medium" />
+        <span>Cargando la auditoría global…</span>
+    </div>
+}
+else if (error is not null)
+{
+    <RadzenAlert AlertStyle="AlertStyle.Warning" AllowClose="false" Style="margin-top:1rem">
+        <span>@error</span>
+        <RadzenButton Text="Reintentar" Icon="refresh" ButtonStyle="ButtonStyle.Base"
+                      Variant="Variant.Text" Click="LoadAsync" />
+    </RadzenAlert>
+}
+else
+{
+    <div class="ibr-workbench-note" style="margin-top:1rem">
+        <RadzenIcon Icon="fact_check" />
+        <span>
+            Vista de <strong>solo lectura</strong> con todas las diferencias registradas por la auditoría
+            de vacaciones. Usa el buscador para encontrar a un colaborador, un filtro o un periodo.
+        </span>
+    </div>
+
+    <SchemaDataGrid Schema="@schema" Records="@rows" Loading="@loading"
+                    CanEdit="false" ShowDetailsAction="false"
+                    FilterExclude="@(new[] { "Detalle" })" />
+}
+
+@code {
+    private static readonly CatalogSchema schema = new(
+        Slug: "auditoria-vacaciones",
+        Label: "Auditoría global",
+        Singular: "diferencia",
+        Icon: "fact_check",
+        Group: "Remuneraciones",
+        Description: "Diferencias de vacaciones registradas para todos los colaboradores.",
+        KeyField: "Id",
+        TitleLabel: "Empleado",
+        StatusField: null,
+        Fields:
+        [
+            new("Id", "Código", FieldKind.Integer, typeof(int), IsKey: true, ShowInGrid: false, ShowInForm: false),
+            new("Empleado", "Empleado", FieldKind.Text, typeof(string), ShowInGrid: false, ShowInForm: false),
+            new("Filtro", "Tipo de filtro", FieldKind.Text, typeof(string), ShowInForm: false),
+            new("Periodo", "Periodo", FieldKind.Text, typeof(string), ShowInForm: false),
+            new("Detalle", "Detalle", FieldKind.LongText, typeof(string), ShowInForm: false)
+        ],
+        Feminine: true,
+        CanDelete: false);
+
+    private IReadOnlyList<CatalogRow> rows = [];
+    private bool loading = true;
+    private string? error;
+    private int lastToken = int.MinValue;
+
+    [Parameter] public int RefreshToken { get; set; }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (lastToken == RefreshToken) return;
+        lastToken = RefreshToken;
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        loading = true;
+        error = null;
+        using var timeout = UiTimeout.Create();
+
+        try
+        {
+            var data = await Workbench.GetAuditoriaGlobalAsync(timeout.Token);
+            rows = data.Select(row => (CatalogRow)new Dictionary<string, object?>
+            {
+                ["Id"] = row.Id,
+                ["Empleado"] = row.NombreCompleto,
+                ["Filtro"] = row.Filtro,
+                ["Periodo"] = row.Periodo ?? "—",
+                ["Detalle"] = row.Detalle,
+                [CatalogSchema.TitleKey] = row.NombreCompleto
+            }).ToList();
+        }
+        catch (OperationCanceledException)
+        {
+            error = $"La consulta superó los {UiTimeout.Duration.TotalSeconds:0} segundos. La base de datos puede estar ocupada; vuelve a intentarlo.";
+        }
+        catch (Exception)
+        {
+            error = "No se pudo cargar la auditoría global. Vuelve a intentarlo en unos segundos.";
+        }
+        finally
+        {
+            loading = false;
+        }
+    }
+}

@@ -51,29 +51,41 @@
             </RadzenDataGridColumn>
         }
 
-        <RadzenDataGridColumn TItem="CatalogRow" Title="" Width="@(ActionsWidth)" Sortable="false" TextAlign="TextAlign.Right">
-            <Template Context="row">
-                <div class="ibr-row-actions">
-                    @if (ShowDetailsAction)
-                    {
-                        <RadzenButton Icon="visibility" ButtonStyle="ButtonStyle.Base" Variant="Variant.Text" Size="ButtonSize.Small"
-                                      title="Ver detalle" Click="@(() => OnDetails.InvokeAsync(row))" />
-                    }
-                    <RadzenButton Icon="edit" ButtonStyle="ButtonStyle.Base" Variant="Variant.Text" Size="ButtonSize.Small"
-                                  title="Editar" Click="@(() => OnEdit.InvokeAsync(row))" />
-                    @if (Schema.RowLinkHref is { } href)
-                    {
-                        <RadzenButton Icon="@(Schema.RowLinkIcon ?? "link")" ButtonStyle="ButtonStyle.Base" Variant="Variant.Text" Size="ButtonSize.Small"
-                                      title="@Schema.RowLinkText" Click="@(() => OpenRowLink(href, row))" />
-                    }
-                    @if (Schema.CanDelete)
-                    {
-                        <RadzenButton Icon="delete" ButtonStyle="ButtonStyle.Danger" Variant="Variant.Text" Size="ButtonSize.Small"
-                                      title="Eliminar" Click="@(() => OnDelete.InvokeAsync(row))" />
-                    }
-                </div>
-            </Template>
-        </RadzenDataGridColumn>
+        @if (HasActions)
+        {
+            <RadzenDataGridColumn TItem="CatalogRow" Title="" Width="@(ActionsWidth)" Sortable="false" TextAlign="TextAlign.Right">
+                <Template Context="row">
+                    <div class="ibr-row-actions">
+                        @if (ShowDetailsAction)
+                        {
+                            <RadzenButton Icon="visibility" ButtonStyle="ButtonStyle.Base" Variant="Variant.Text" Size="ButtonSize.Small"
+                                          title="Ver detalle" Click="@(() => OnDetails.InvokeAsync(row))" />
+                        }
+                        @if (CanEdit)
+                        {
+                            <RadzenButton Icon="edit" ButtonStyle="ButtonStyle.Base" Variant="Variant.Text" Size="ButtonSize.Small"
+                                          title="Editar" Click="@(() => OnEdit.InvokeAsync(row))" />
+                        }
+                        @if (Schema.RowLinkHref is { } href)
+                        {
+                            <RadzenButton Icon="@(Schema.RowLinkIcon ?? "link")" ButtonStyle="ButtonStyle.Base" Variant="Variant.Text" Size="ButtonSize.Small"
+                                          title="@Schema.RowLinkText" Click="@(() => OpenRowLink(href, row))" />
+                        }
+                        @if (Schema.RowActionText is { } actionText && OnExecute.HasDelegate)
+                        {
+                            <button type="button" class="ibr-row-execute"
+                                    title="@($"{actionText} ahora: {CatalogUiText.Display(row[CatalogSchema.TitleKey] as string)}")"
+                                    @onclick="@(() => OnExecute.InvokeAsync(row))">@RefreshIcon</button>
+                        }
+                        @if (Schema.CanDelete)
+                        {
+                            <RadzenButton Icon="delete" ButtonStyle="ButtonStyle.Danger" Variant="Variant.Text" Size="ButtonSize.Small"
+                                          title="Eliminar" Click="@(() => OnDelete.InvokeAsync(row))" />
+                        }
+                    </div>
+                </Template>
+            </RadzenDataGridColumn>
+        }
     </Columns>
 </RadzenDataGrid>
 
@@ -82,15 +94,28 @@
     [Parameter, EditorRequired] public IEnumerable<CatalogRow> Rows { get; set; } = [];
     [Parameter] public bool HasQuery { get; set; }
     [Parameter] public bool ShowDetailsAction { get; set; } = true;
+    /// <summary>Muestra el botón de edición (falso en listados de solo lectura, como reportes).</summary>
+    [Parameter] public bool CanEdit { get; set; } = true;
     [Parameter] public EventCallback<CatalogRow> OnEdit { get; set; }
     [Parameter] public EventCallback<CatalogRow> OnDetails { get; set; }
     [Parameter] public EventCallback<CatalogRow> OnDelete { get; set; }
+    [Parameter] public EventCallback<CatalogRow> OnExecute { get; set; }
 
-    private string ActionsWidth => ((ShowDetailsAction ? 1 : 0) + 1 + (Schema.RowLinkHref is null ? 0 : 1) + (Schema.CanDelete ? 1 : 0)) switch
+    /// <summary>Ícono Tabler "refresh" para la acción por fila (RowActionText).</summary>
+    private static readonly MarkupString RefreshIcon = SvgIcon.Sanitize(
+        """<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="icon icon-tabler icons-tabler-outline icon-tabler-refresh"><path stroke="none" d="M0 0h24v24H0z" fill="none"/><path d="M20 11a8.1 8.1 0 0 0 -15.5 -2m-.5 -4v4h4"/><path d="M4 13a8.1 8.1 0 0 0 15.5 2m.5 4v-4h-4"/></svg>""") ?? new MarkupString("<i class=\"rzi rzi-refresh\"></i>");
+
+    private bool HasActions =>
+        ShowDetailsAction || CanEdit || Schema.RowLinkHref is not null ||
+        (Schema.RowActionText is not null && OnExecute.HasDelegate) || Schema.CanDelete;
+
+    private string ActionsWidth => ((ShowDetailsAction ? 1 : 0) + (CanEdit ? 1 : 0) + (Schema.RowLinkHref is null ? 0 : 1) + (Schema.CanDelete ? 1 : 0) + (Schema.RowActionText is not null ? 1 : 0)) switch
     {
-        >= 4 => "160px",
-        3 => "120px",
-        _ => "88px"
+        >= 5 => "250px",
+        4 => "200px",
+        3 => "150px",
+        2 => "110px",
+        _ => "70px"
     };
 
     private FieldSchema? SubtitleColumn => Schema.SubtitleField is { } name ? Schema.Fields.FirstOrDefault(column => column.Name == name) : null;

@@ -1,0 +1,183 @@
+@implements IDisposable
+@using Ibr.Application.Auth
+@inject IImpersonationService ImpersonationService
+@inject DialogService DialogService
+@inject IJSRuntime JS
+@inject NotificationService NotificationService
+
+<div class="ibr-impersonation-picker">
+    <p class="ibr-impersonation-picker__help">
+        <RadzenIcon Icon="lock" class="ibr-impersonation-picker__help-icon" aria-hidden="true" />
+        <span>
+            Busca a la persona cuya vista quieres adoptar. Al aplicar, tu sesión de Microsoft sigue
+            siendo la tuya y queda un registro en la auditoría.
+        </span>
+    </p>
+
+    <RadzenTextBox Value="@_term"
+                   Change="@(async text => await OnSearchChangedAsync(text))"
+                   Immediate="true"
+                   Placeholder="Nombre o correo… (mínimo 3 caracteres)"
+                   Style="width: 100%" />
+
+    @if (_error is not null)
+    {
+        <p class="ibr-impersonation-picker__error" role="status">
+            <RadzenIcon Icon="cloud_off" aria-hidden="true" />
+            <span>@_error</span>
+        </p>
+    }
+
+    @if (_loading)
+    {
+        <div class="ibr-loading">
+            <RadzenProgressBarCircular ShowValue="false" Mode="ProgressBarMode.Indeterminate" Size="ProgressBarCircularSize.Small" />
+        </div>
+    }
+    else if (_results.Count == 0)
+    {
+        <p class="ibr-impersonation-picker__empty">
+            @(_term.Trim().Length < MinSearchLength
+                  ? "Escribe al menos 3 caracteres para buscar."
+                  : "No se encontraron colaboradores con ese criterio.")
+        </p>
+    }
+    else
+    {
+        <div class="ibr-impersonation-list" role="listbox" aria-label="Colaboradores">
+            @foreach (var employee in _results)
+            {
+                <button type="button"
+                        class="ibr-impersonation-option @(_selected?.EmployeeId == employee.EmployeeId ? "is-selected" : null)"
+                        role="option"
+                        aria-selected="@(_selected?.EmployeeId == employee.EmployeeId ? "true" : "false")"
+                        @onclick="() => _selected = employee">
+                    <span class="ibr-impersonation-option__name">@employee.FullName</span>
+                    <span class="ibr-impersonation-option__email">@employee.Email</span>
+                </button>
+            }
+        </div>
+    }
+
+    <div class="ibr-impersonation-picker__actions">
+        <RadzenButton Text="Cancelar"
+                      ButtonStyle="ButtonStyle.Base"
+                      Variant="Variant.Outlined"
+                      Click="@(() => DialogService.Close(false))" />
+        <RadzenButton Text="Aplicar"
+                      Icon="@(_selected is null ? null : "check")"
+                      ButtonStyle="ButtonStyle.Primary"
+                      Variant="@(_selected is null ? Variant.Outlined : Variant.Filled)"
+                      Disabled="@(_selected is null || _applying)"
+                      Click="@ApplyAsync" />
+    </div>
+</div>
+
+@code {
+    private const int MinSearchLength = 3;
+    private const int DebounceMilliseconds = 300;
+
+    private string _term = string.Empty;
+    private bool _loading;
+    private bool _applying;
+    private string? _error;
+    private IReadOnlyList<ImpersonationEmployeeDto> _results = [];
+    private ImpersonationEmployeeDto? _selected;
+    private CancellationTokenSource? _searchCts;
+
+    private async Task OnSearchChangedAsync(string? text)
+    {
+        _term = text ?? string.Empty;
+        var term = _term.Trim();
+        _error = null;
+        _selected = null;
+
+        // Tira la búsqueda en curso o pendiente del rebote anterior: solo gana la última tecla.
+        _searchCts?.Cancel();
+
+        if (term.Length < MinSearchLength)
+        {
+            _results = [];
+            _loading = false;
+            return;
+        }
+
+        _loading = true;
+        var cts = _searchCts = UiTimeout.Create();
+
+        try
+        {
+            await Task.Delay(DebounceMilliseconds, cts.Token);
+            var results = await ImpersonationService.SearchAsync(term, cts.Token);
+
+            if (ReferenceEquals(cts, _searchCts))
+            {
+                _results = results;
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Cancelada por una tecla más reciente: silencio. Si sigue vigente, habló el tope de 5 s
+            // del UiTimeout: la base está ocupada y se muestran los últimos resultados válidos.
+            if (ReferenceEquals(cts, _searchCts))
+            {
+                _error = "Servidor ocupado: la búsqueda tardó demasiado. Reintenta en unos segundos.";
+            }
+        }
+        catch (Exception)
+        {
+            if (ReferenceEquals(cts, _searchCts))
+            {
+                _error = "No se pudo consultar la base de datos. Reintenta en unos segundos.";
+            }
+        }
+        finally
+        {
+            if (ReferenceEquals(cts, _searchCts))
+            {
+                _loading = false;
+                StateHasChanged();
+            }
+        }
+    }
+
+    private async Task ApplyAsync()
+    {
+        if (_selected is null || _applying)
+        {
+            return;
+        }
+
+        _applying = true;
+
+        try
+        {
+            var applied = await JS.InvokeAsync<bool>("ibrAuth.impersonate", _selected.EmployeeId);
+
+            if (applied)
+            {
+                DialogService.Close(true);
+                return;
+            }
+
+            NotificationService.Notify(new NotificationMessage
+            {
+                Severity = NotificationSeverity.Error,
+                Summary = "No se pudo aplicar",
+                Detail = "No se pudo iniciar la suplantación. Vuelve a intentarlo.",
+                Duration = 5000
+            });
+        }
+        finally
+        {
+            _applying = false;
+        }
+    }
+
+    public void Dispose()
+    {
+        _searchCts?.Cancel();
+        _searchCts?.Dispose();
+        _searchCts = null;
+    }
+}

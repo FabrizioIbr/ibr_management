@@ -104,6 +104,63 @@ public sealed class BukSyncServiceTests : IAsyncLifetime
         Assert.Equal(42, _client.ReceivedConnectionId);
     }
 
+    [Fact]
+    public async Task SyncAsync_deactivates_local_active_employees_missing_from_buk_active_list()
+    {
+        // Adriana: activa en la BD pero ya no aparece en employees/active de Buk (cesó).
+        await using (var seed = new IbrDbContext(_options))
+        {
+            seed.Employees.Add(new Employee
+            {
+                EmployeeId = 15336,
+                CompanyId = 2,
+                FullName = "Adriana Rengifo Mera",
+                Email = "adriana@example.test",
+                Status = "activo",
+                LastSyncAt = DateTime.Now
+            });
+            await seed.SaveChangesAsync();
+        }
+
+        var service = CreateService();
+        var result = await service.SyncAsync(connectionId: 1);
+
+        Assert.Equal(1, result.EmployeesDeactivated);
+
+        await using var db = new IbrDbContext(_options);
+        var adriana = await db.Employees.SingleAsync(employee => employee.EmployeeId == 15336);
+        Assert.Equal("inactivo", adriana.Status);
+        Assert.Equal(new DateOnly(2026, 6, 15), adriana.FechaCese);
+    }
+
+    [Fact]
+    public async Task SyncAsync_does_not_deactivate_when_buk_returns_no_active_employees()
+    {
+        await using (var seed = new IbrDbContext(_options))
+        {
+            seed.Employees.Add(new Employee
+            {
+                EmployeeId = 15336,
+                CompanyId = 2,
+                FullName = "Adriana Rengifo Mera",
+                Email = "adriana@example.test",
+                Status = "activo",
+                LastSyncAt = DateTime.Now
+            });
+            await seed.SaveChangesAsync();
+        }
+
+        var service = CreateService();
+        _client.Employees.Clear();
+
+        var result = await service.SyncAsync(connectionId: 1);
+
+        Assert.Equal(0, result.EmployeesDeactivated);
+
+        await using var db = new IbrDbContext(_options);
+        Assert.Equal("activo", (await db.Employees.SingleAsync(employee => employee.EmployeeId == 15336)).Status);
+    }
+
     private BukSyncService CreateService() => new(
         new TestDbContextFactory(_options),
         _client,
@@ -195,6 +252,14 @@ public sealed class BukSyncServiceTests : IAsyncLifetime
 
         public Task<IReadOnlyList<BukVacationRequest>> GetRequestedVacationsAsync(int connectionId, CancellationToken cancellationToken) =>
             Task.FromResult<IReadOnlyList<BukVacationRequest>>([]);
+
+        public Task<IReadOnlyList<BukCompany>> GetCompaniesAsync(int connectionId, CancellationToken cancellationToken) =>
+            Task.FromResult<IReadOnlyList<BukCompany>>([]);
+
+        public Task<BukVacationsAvailable?> GetAvailableVacationsAsync(int connectionId, int employeeId, CancellationToken cancellationToken) =>
+            Task.FromResult<BukVacationsAvailable?>(null);
+
+        public Task<IReadOnlyList<BukVacationDefinition>> GetVacationDefinitionsAsync(int connectionId, CancellationToken cancellationToken) =>
+            Task.FromResult<IReadOnlyList<BukVacationDefinition>>([]);
     }
 }
-

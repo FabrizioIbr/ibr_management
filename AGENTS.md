@@ -15,13 +15,15 @@ Ejemplo real (`EmployeeConfiguration`): la entidad `Employee` → tabla `Emplead
 
 | Tabla real | Entidad | Notas |
 |---|---|---|
-| `Empleados` | `Employee` | `EmployeeID`, `PersonID`, `CompanyID`, `AreaID`, `CargoID`, `BossID`, `BukEmployeeID`; columnas en español (`FechaCese`, `TipoContrato`…) |
+| `Empleados` | `Employee` | `EmployeeID` (id de Buk), `PersonID`, `CompanyID`, `AreaID`, `CargoID`, `BossID`, `BukEmployeeID`; columnas en español (`FechaCese`, `TipoContrato`…) |
 | `Usuarios` | `AppUser` | `UserID`, `EmployeeID` |
 | `Areas` | `Area` | `AreaID`, `ParentAreaID`, `DepartmentID`, `DivisionID` |
 | `Cargos` | `Cargo` | `CargoID`, `RoleFamilyID` |
 | `Cargos_Areas` | — | N:N `Cargos`↔`Areas` (`UsingEntity`, sin entidad CLR) |
 | `Companies` | `Company` | `CompanyID`, `RUC` |
-| `Vacaciones_Periodos` | `VacationPeriod` | `PeriodID`, `EmployeeID` |
+| `Vacaciones_Periodos` | `VacationPeriod` | `PeriodID`, `EmployeeID`; `Origen` (`api`/`master`/`excel`) y `TipoBolsa` (`prioritaria`/`normal`/`compra`/`trunca`) |
+| `Vacaciones_MasterSnapshot`, `Vacaciones_MasterState` | `VacationMasterSnapshot`, `VacationMasterState` | Cabecera del lote del Excel maestro y estado aplicado por empleado; fechas de auditoría en UTC |
+| `Auditoria_Discrepancias` | `AuditDiscrepancy` | Incongruencias Buk vs. data maestra; `Fecha` en UTC |
 | `Solicitudes_Vacaciones` | `VacationRequest` | `VacationID`, `EmployeeID`, `VacationTypeID` |
 | `Planificacion_Vacaciones` | `VacationPlan` | `EmployeeID`, `CreatedByEmployeeID`; columnas en español (`FechaInicioPropuesta`, `DiasPropuestos`, `Estado`…) |
 | `Portals`, `PortalSections`, `UserPortals` | `Portal`, `PortalSection`, — | `UserPortals` es N:N sin entidad CLR |
@@ -47,7 +49,7 @@ Reglas:
 **Ningún proveedor es especial.** El código no trae URLs ni tokens: la fila de `IntegrationConnections` es la fuente de verdad.
 
 - **La conexión manda**: `BaseUrl`, `AuthType`, `AuthHeaderName` y `SecretKey` salen de esa fila. Un cliente de proveedor recibe el **`ConnectionID`** del endpoint que se está ejecutando, nunca un token ni un proveedor. Dos conexiones del mismo proveedor con tokens distintos no se mezclan.
-- **Los secretos nunca están en la BD.** `SecretKey` guarda el **nombre** de la clave de configuración; el valor vive en User Secrets / `.env` / Key Vault y lo resuelve `IConnectionSecretResolver`. Si falta, el error nombra la **clave**, nunca el valor. Formato de la clave:
+- **Los secretos nunca están en la BD.** `SecretKey` guarda el **nombre** de la clave de configuración; el valor vive en User Secrets (o Key Vault en producción) y lo resuelve `IConnectionSecretResolver`. Si falta, el error nombra la **clave**, nunca el valor. Formato de la clave:
 
   ```
   Integrations:{Proveedor}:{Nombre}:Token        (en Azure: Integrations--Proveedor--Nombre--Token)
@@ -63,10 +65,10 @@ Reglas:
 ## Reglas de UI (resumen; el detalle está en docs/ui-standards.md)
 
 - Solo **Radzen**; no agregar otras librerías de componentes ni clases de Bootstrap.
-- Listados: **`<SchemaDataGrid>`**. Crear/editar: **`SchemaForm.OpenAsync(...)`** (popup). Vista de referencia: `src/Ibr.Web/Components/Pages/MasterData.razor`.
+- Listados: **`<SchemaDataGrid>`**. Crear/editar: **`SchemaForm.OpenAsync(...)`** (popup). Vista de referencia: `src/Ibr.Web/Components/Portals/GestionMaestros/MasterData.razor`.
 - **Portales y secciones viven en la BD** (tablas `Portals`, `PortalSections`, `UserPortals`; se administran en Gestión Maestros → Portales / Secciones). No los declares en código.
 - `/dashboard` = selector de portales (`HubLayout`, sin sidebar). Cada página de un portal usa `@layout PortalLayout`, que arma su **propio sidebar** y aplica el acceso (rol del portal o asignación en `UserPortals`).
-- **"Crear un nuevo portal X"** = registrar el portal y sus secciones (con su `Route`) en la BD + crear el diseño de cada página en `Components/Pages/Portals/X/` con `@page` igual a esa `Route`. Receta completa: sección "Receta P" de `docs/ui-standards.md`.
+- **"Crear un nuevo portal X"** = registrar el portal y sus secciones (con su `Route`) en la BD + crear el diseño de cada página en `Components/Portals/X/` con `@page` igual a esa `Route`. Receta completa: sección "Receta P" de `docs/ui-standards.md`.
 - Toda página empieza con `<PageHeader>`.
 - Tabla maestra nueva = entidad + configuración EF + una entrada en `src/Ibr.Infrastructure/Maestros/MaestrosCatalogRegistry.cs`. No crear páginas por tabla.
 - Estilos compartidos solo en `src/Ibr.Web/wwwroot/css/ibr-theme.css` (prefijo `ibr-`, variables `--ibr-*`). Los `.razor.css` son aislados por componente.
