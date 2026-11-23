@@ -106,7 +106,7 @@ public sealed class BukSyncServiceTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task SyncAsync_deactivates_local_active_employees_missing_from_buk_active_list()
+    public async Task SyncAsync_deactivates_after_three_consecutive_misses()
     {
         // Adriana: activa en la BD pero ya no aparece en employees/active de Buk (cesó).
         await using (var seed = new IbrDbContext(_options))
@@ -123,15 +123,159 @@ public sealed class BukSyncServiceTests : IAsyncLifetime
             await seed.SaveChangesAsync();
         }
 
-        var service = CreateService();
-        var result = await service.SyncAsync(connectionId: 1);
+        // Nómina mínima: el breaker porcentual se desactiva para probar el umbral de 3 corridas.
+        var service = CreateService(maxMissingRatio: 1.0);
 
-        Assert.Equal(1, result.EmployeesDeactivated);
+        var first = await service.SyncAsync(connectionId: 1);
+        var second = await service.SyncAsync(connectionId: 1);
+        var third = await service.SyncAsync(connectionId: 1);
+
+        Assert.Equal(0, first.EmployeesDeactivated);
+        Assert.Equal(1, first.EmployeesMissingPending);
+        Assert.Equal(0, second.EmployeesDeactivated);
+        Assert.Equal(1, third.EmployeesDeactivated);
 
         await using var db = new IbrDbContext(_options);
         var adriana = await db.Employees.SingleAsync(employee => employee.EmployeeId == 15336);
         Assert.Equal("inactivo", adriana.Status);
+        Assert.Equal(3, adriana.MissingSyncs);
         Assert.Equal(new DateOnly(2026, 6, 15), adriana.FechaCese);
+    }
+
+    [Fact]
+    public async Task SyncAsync_resets_the_missing_counter_when_the_link_reappears()
+    {
+        await using (var seed = new IbrDbContext(_options))
+        {
+            seed.Employees.Add(new Employee
+            {
+                EmployeeId = 100,
+                PersonId = 200,
+                CompanyId = 2,
+                FullName = "Boris Abad",
+                Email = "boris@example.test",
+                Status = "activo",
+                MissingSyncs = 2,
+                LastSyncAt = DateTime.Now
+            });
+            await seed.SaveChangesAsync();
+        }
+
+        await CreateService(maxMissingRatio: 1.0).SyncAsync(connectionId: 1);
+
+        await using var db = new IbrDbContext(_options);
+        var boris = await db.Employees.SingleAsync(employee => employee.EmployeeId == 100);
+        Assert.Equal(0, boris.MissingSyncs);
+        Assert.Equal("active", boris.Status);
+    }
+
+    [Fact]
+    public async Task SyncAsync_reconciles_a_new_link_of_the_same_person_and_inactivates_the_previous_one()
+    {
+        await using (var seed = new IbrDbContext(_options))
+        {
+            seed.Employees.Add(new Employee
+            {
+                EmployeeId = 900,
+                PersonId = 200,
+                CompanyId = 2,
+                FullName = "Boris Abad",
+                Email = "boris@example.test",
+                Status = "activo",
+                LastSyncAt = DateTime.Now
+            });
+            await seed.SaveChangesAsync();
+        }
+
+        // El mismo PersonID (200) llega con un EmployeeID nuevo.
+        _client.Employees[0].Id = 901;
+        _client.Employees[0].CurrentJob!.Boss = null;
+
+        var result = await CreateService(maxMissingRatio: 1.0).SyncAsync(connectionId: 1);
+
+        Assert.Equal(1, result.PersonLinksReconciled);
+
+        await using var db = new IbrDbContext(_options);
+        var previous = await db.Employees.SingleAsync(employee => employee.EmployeeId == 900);
+        Assert.Equal("inactivo", previous.Status);
+        Assert.NotNull(previous.FechaCese);
+
+        var current = await db.Employees.SingleAsync(employee => employee.EmployeeId == 901);
+        Assert.Equal("active", current.Status);
+        Assert.Equal(200, current.PersonId);
+    }
+
+    [Fact]
+    public async Task SyncAsync_does_not_change_more_than_the_missing_ratio()
+    {
+        await using (var seed = new IbrDbContext(_options))
+        {
+            for (var id = 1000; id < 1040; id++)
+            {
+                seed.Employees.Add(new Employee
+                {
+                    EmployeeId = id,
+                    CompanyId = 2,
+                    FullName = $"Empleado {id}",
+                    Email = $"empleado{id}@example.test",
+                    Status = "activo",
+                    LastSyncAt = DateTime.Now
+                });
+            }
+
+            await seed.SaveChangesAsync();
+        }
+
+        var result = await CreateService().SyncAsync(connectionId: 1);
+
+        Assert.True(result.MissingDeactivationSkipped);
+        Assert.Equal(0, result.EmployeesDeactivated);
+
+        await using var db = new IbrDbContext(_options);
+        Assert.Equal(40, await db.Employees.CountAsync(employee =>
+            employee.EmployeeId >= 1000 && employee.Status == "activo"));
+        Assert.Equal(0, await db.Employees.CountAsync(employee =>
+            employee.EmployeeId >= 1000 && employee.MissingSyncs > 0));
+
+        var log = await db.SyncBukLogs.OrderByDescending(item => item.SyncBukLogId).FirstAsync();
+        Assert.Equal(SyncBukStatus.Aborted, log.Status);
+        Assert.Contains("Circuit breaker", log.Detail);
+    }
+
+    [Fact]
+    public async Task SyncAsync_keeps_the_local_hire_date_and_alerts_when_buk_changes_it()
+    {
+        await using (var seed = new IbrDbContext(_options))
+        {
+            seed.Employees.Add(new Employee
+            {
+                EmployeeId = 100,
+                PersonId = 200,
+                CompanyId = 2,
+                FullName = "Boris Abad",
+                Email = "boris@example.test",
+                HireDate = new DateOnly(2021, 11, 9),
+                Status = "activo",
+                LastSyncAt = DateTime.Now
+            });
+            await seed.SaveChangesAsync();
+        }
+
+        _client.Employees[0].ActiveSince = "2024-01-01";
+
+        var result = await CreateService(maxMissingRatio: 1.0).SyncAsync(connectionId: 1);
+
+        Assert.Equal(1, result.HireDateAnomalies);
+
+        await using var db = new IbrDbContext(_options);
+        var boris = await db.Employees.SingleAsync(employee => employee.EmployeeId == 100);
+        Assert.Equal(new DateOnly(2021, 11, 9), boris.HireDate);
+
+        var log = await db.SyncBukLogs.OrderByDescending(item => item.SyncBukLogId).FirstAsync();
+        Assert.Equal(SyncBukStatus.Completed, log.Status);
+        Assert.Contains("HireDate", log.Detail);
+        Assert.Equal(1, log.Alerts);
+        Assert.NotNull(log.FinishedAt);
     }
 
     [Fact]
@@ -192,10 +336,12 @@ public sealed class BukSyncServiceTests : IAsyncLifetime
         Assert.False(await db.AppUsers.AnyAsync(user => user.EmailCorporativo == "boris@example.test"));
     }
 
-    private BukSyncService CreateService(DbContextOptions<IbrDbContext>? options = null) => new(
+    private BukSyncService CreateService(
+        DbContextOptions<IbrDbContext>? options = null,
+        double maxMissingRatio = 0.05) => new(
         new TestDbContextFactory(options ?? _options),
         _client,
-        Options.Create(new BukOptions { CompanyId = 2 }),
+        Options.Create(new BukOptions { CompanyId = 2, MaxMissingRatio = maxMissingRatio }),
         NullLogger<BukSyncService>.Instance,
         new FixedClock(new DateTimeOffset(2026, 6, 15, 17, 0, 0, TimeSpan.Zero)));
 

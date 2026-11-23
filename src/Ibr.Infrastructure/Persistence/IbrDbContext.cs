@@ -33,6 +33,7 @@ public class IbrDbContext(DbContextOptions<IbrDbContext> options) : DbContext(op
     public DbSet<PortalSection> PortalSections => Set<PortalSection>();
     public DbSet<Position> Positions => Set<Position>();
     public DbSet<Role> Roles => Set<Role>();
+    public DbSet<SyncBukLog> SyncBukLogs => Set<SyncBukLog>();
     public DbSet<User> Users => Set<User>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)

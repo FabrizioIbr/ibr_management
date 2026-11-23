@@ -33,4 +33,16 @@ public sealed class BukOptions
     /// Ajustar al rate limit real de Buk (documentación o soporte).
     /// </summary>
     public int RequestsPerSecond { get; set; } = 10;
+
+    /// <summary>
+    /// Bajas consecutivas (ausencias en <c>employees/active</c>) necesarias para inactivar un
+    /// vínculo. Evita cesar a alguien por una corrida parcial de Buk.
+    /// </summary>
+    public int MissingSyncsBeforeInactive { get; set; } = 3;
+
+    /// <summary>
+    /// Circuit breaker de bajas: si la proporción de vínculos activos ausentes del payload supera
+    /// este valor (0.05 = 5 %), no se marca ninguna baja en esa corrida.
+    /// </summary>
+    public double MaxMissingRatio { get; set; } = 0.05;
 }

@@ -15,7 +15,7 @@ Ejemplo real (`EmployeeConfiguration`): la entidad `Employee` → tabla `Emplead
 
 | Tabla real | Entidad | Notas |
 |---|---|---|
-| `Empleados` | `Employee` | `EmployeeID` (id de Buk), `PersonID`, `CompanyID`, `AreaID`, `CargoID`, `BossID`, `BukEmployeeID`; columnas en español (`FechaCese`, `TipoContrato`…) |
+| `Empleados` | `Employee` | `EmployeeID` (id de Buk), `PersonID`, `CompanyID`, `AreaID`, `CargoID`, `BossID`, `MissingSyncs`; columnas en español (`FechaCese`, `TipoContrato`…) |
 | `Usuarios` | `AppUser` | `UserID`, `EmployeeID` |
 | `Areas` | `Area` | `AreaID`, `ParentAreaID`, `DepartmentID`, `DivisionID` |
 | `Cargos` | `Cargo` | `CargoID`, `RoleFamilyID` |
@@ -28,6 +28,7 @@ Ejemplo real (`EmployeeConfiguration`): la entidad `Employee` → tabla `Emplead
 | `Planificacion_Vacaciones` | `VacationPlan` | `EmployeeID`, `CreatedByEmployeeID`; columnas en español (`FechaInicioPropuesta`, `DiasPropuestos`, `Estado`…) |
 | `Portals`, `PortalSections`, `UserPortals` | `Portal`, `PortalSection`, — | `UserPortals` es N:N sin entidad CLR |
 | `IntegrationConnections`, `IntegrationEndpoints`, `IntegrationRuns` | `IntegrationConnection`, `IntegrationEndpoint`, `IntegrationRun` | Configuración y bitácora de integraciones. En inglés y con fechas en **UTC** (`SYSUTCDATETIME()`). `SecretKey` guarda el **nombre** de la clave del token, nunca el token. `TriggerType` y `Status` tienen `CHECK`: usa las constantes `IntegrationTrigger` / `IntegrationRunStatus` del dominio |
+| `SyncBukLog` | `SyncBukLog` | Bitácora del sync de empleados: una fila por corrida, fechas UTC y `Status` con `CHECK` (`SyncBukStatus`). `Detail` guarda una línea por anomalía |
 | `Users`, `Roles`, `UserRoles`, `Permissions`, `Positions` | `User`, `Role`, —, `Permission`, `Position` | ya están en inglés; `UserRoles` es N:N sin entidad CLR |
 
 Reglas:

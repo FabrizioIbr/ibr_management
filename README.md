@@ -273,7 +273,7 @@ Después define en App Service la configuración **no secreta** `KeyVault__Uri` 
 
 | Job | Qué hace |
 |---|---|
-| `employees` | Consulta `employees/active` y solo guarda empleados cuyo `current_job.company_id` sea `2` (IBR Perú). Upsert de áreas, cargos, relaciones y empleados; crea usuarios nuevos por correo. No toca `Companies` ni elimina registros locales. |
+| `employees` | Consulta `employees/active` y solo guarda empleados cuyo `current_job.company_id` sea `2` (IBR Perú). Upsert de áreas, cargos, relaciones y empleados; crea usuarios nuevos por correo. Un vínculo ausente acumula `MissingSyncs` y se inactiva a la tercera corrida (circuit breaker si faltan más del 5 %). Un `EmployeeID` nuevo de una persona ya presente inactiva el vínculo anterior (reconciliación por `PersonID`/documento, sin mover historial). Cada corrida queda en `SyncBukLog`. No toca `Companies` ni elimina registros locales. |
 | `vacations` | Sincroniza periodos y solicitudes. |
 | `companies` | Upsert de la tabla local `Companies`. |
 | `vacation-definitions` | Catálogo de definiciones de vacaciones. |

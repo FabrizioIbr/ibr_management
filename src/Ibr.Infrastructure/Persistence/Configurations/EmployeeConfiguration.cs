@@ -23,6 +23,7 @@ public class EmployeeConfiguration : IEntityTypeConfiguration<Employee>
         builder.Property(employee => employee.Email).HasMaxLength(150);
         builder.Property(employee => employee.HireDate).HasColumnType("date");
         builder.Property(employee => employee.Status).HasMaxLength(50).IsUnicode(false);
+        builder.Property(employee => employee.MissingSyncs).HasDefaultValue(0);
         builder.Property(employee => employee.AreaId).HasColumnName("AreaID");
         builder.Property(employee => employee.CargoId).HasColumnName("CargoID");
         builder.Property(employee => employee.BossId).HasColumnName("BossID");
@@ -48,6 +49,11 @@ public class EmployeeConfiguration : IEntityTypeConfiguration<Employee>
         builder.HasIndex(employee => new { employee.CompanyId, employee.FullName })
             .HasDatabaseName("IX_Empleados_CompanyID_FullName")
             .IncludeProperties(employee => employee.Email);
+
+        // Reconocimiento de la persona entre vínculos (reconciliación del sync y resolución de cuenta).
+        builder.HasIndex(employee => employee.PersonId)
+            .HasDatabaseName("IX_Empleados_PersonID")
+            .IncludeProperties(employee => new { employee.CompanyId, employee.Status });
 
         builder.HasOne(employee => employee.Boss)
             .WithMany()

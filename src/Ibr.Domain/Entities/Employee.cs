@@ -15,6 +15,13 @@ public class Employee
     public string Email { get; set; } = null!;
     public DateOnly? HireDate { get; set; }
     public string? Status { get; set; }
+
+    /// <summary>
+    /// Corridas consecutivas del sync en las que el vínculo estuvo activo en la BD pero ausente de
+    /// <c>employees/active</c>. Al llegar a <c>Buk:MissingSyncsBeforeInactive</c> se inactiva.
+    /// </summary>
+    public int MissingSyncs { get; set; }
+
     public int? AreaId { get; set; }
     public int? CargoId { get; set; }
     public int? BossId { get; set; }

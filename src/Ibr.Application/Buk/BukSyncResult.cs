@@ -8,4 +8,8 @@ public sealed record BukSyncResult(
     int EmployeesSaved,
     int EmployeesDeactivated,
     int NewUsers,
-    DateTimeOffset SyncedAt);
+    DateTimeOffset SyncedAt,
+    int EmployeesMissingPending = 0,
+    int PersonLinksReconciled = 0,
+    int HireDateAnomalies = 0,
+    bool MissingDeactivationSkipped = false);
