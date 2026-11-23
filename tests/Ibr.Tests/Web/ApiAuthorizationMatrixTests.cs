@@ -217,19 +217,89 @@ public sealed class ApiAuthorizationMatrixTests : IAsyncLifetime
     public async Task Actor_can_start_and_stop_impersonation()
     {
         using var client = ClientFor(userId: 1, employeeId: 40);
+        var token = await GetAntiforgeryTokenAsync(client);
 
-        using var start = await client.PostAsJsonAsync("/api/impersonation", new { employeeId = 11 });
-        Assert.Equal(HttpStatusCode.OK, start.StatusCode);
+        using var startRequest = new HttpRequestMessage(HttpMethod.Post, "/api/impersonation")
+        {
+            Content = JsonContent.Create(new { employeeId = 11 })
+        };
+        startRequest.Headers.Add("RequestVerificationToken", token);
+        using var start = await client.SendAsync(startRequest);
+        Assert.True(start.IsSuccessStatusCode, await start.Content.ReadAsStringAsync());
 
         using var stopRequest = new HttpRequestMessage(HttpMethod.Post, "/api/impersonation/stop");
         stopRequest.Headers.Add(TestAuthHandler.UserIdHeader, "1");
         stopRequest.Headers.Add(TestAuthHandler.EmployeeIdHeader, "40");
         stopRequest.Headers.Add("X-Test-ImpersonatedEmployeeId", "11");
         stopRequest.Headers.Add("X-Test-ImpersonationLogId", "1");
+        stopRequest.Headers.Add("RequestVerificationToken", token);
         using var stop = await client.SendAsync(stopRequest);
 
         Assert.True(stop.IsSuccessStatusCode);
     }
+
+    [Fact]
+    public async Task Impersonation_start_stop_and_renew_without_token_are_400()
+    {
+        using var client = ClientFor(userId: 1, employeeId: 40);
+
+        using var start = await client.PostAsJsonAsync("/api/impersonation", new { employeeId = 11 });
+        Assert.Equal(HttpStatusCode.BadRequest, start.StatusCode);
+
+        using var stop = new HttpRequestMessage(HttpMethod.Post, "/api/impersonation/stop");
+        AddImpersonationHeaders(stop, userId: 1, employeeId: 40, impersonatedEmployeeId: 11, logId: 1);
+        using var stopResponse = await client.SendAsync(stop);
+        Assert.Equal(HttpStatusCode.BadRequest, stopResponse.StatusCode);
+
+        using var renew = new HttpRequestMessage(HttpMethod.Post, "/api/impersonation/renew");
+        AddImpersonationHeaders(renew, userId: 1, employeeId: 40, impersonatedEmployeeId: 11, logId: 1);
+        using var renewResponse = await client.SendAsync(renew);
+        Assert.Equal(HttpStatusCode.BadRequest, renewResponse.StatusCode);
+    }
+
+    [Fact]
+    public async Task Renew_with_a_valid_token_succeeds()
+    {
+        using var scope = _factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<IbrDbContext>();
+        var log = new ImpersonationLog
+        {
+            AdminUserId = 1,
+            ImpersonatedEmployeeId = 11,
+            StartedAt = DateTime.UtcNow
+        };
+        db.ImpersonationLogs.Add(log);
+        await db.SaveChangesAsync();
+
+        using var client = ClientFor(userId: 1, employeeId: 40);
+        var token = await GetAntiforgeryTokenAsync(client);
+
+        using var renew = new HttpRequestMessage(HttpMethod.Post, "/api/impersonation/renew");
+        AddImpersonationHeaders(renew, userId: 1, employeeId: 40, impersonatedEmployeeId: 11, logId: log.ImpersonationId);
+        renew.Headers.Add("RequestVerificationToken", token);
+        using var response = await client.SendAsync(renew);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+    }
+
+    private static async Task<string> GetAntiforgeryTokenAsync(HttpClient client)
+    {
+        var response = await client.GetAsync("/api/impersonation/antiforgery");
+        response.EnsureSuccessStatusCode();
+        var dto = await response.Content.ReadFromJsonAsync<TokenDto>();
+        return dto?.Token ?? throw new InvalidOperationException("Sin token antiforgery.");
+    }
+
+    private static void AddImpersonationHeaders(
+        HttpRequestMessage request, int userId, int employeeId, int impersonatedEmployeeId, int logId)
+    {
+        request.Headers.Add(TestAuthHandler.UserIdHeader, userId.ToString());
+        request.Headers.Add(TestAuthHandler.EmployeeIdHeader, employeeId.ToString());
+        request.Headers.Add("X-Test-ImpersonatedEmployeeId", impersonatedEmployeeId.ToString());
+        request.Headers.Add("X-Test-ImpersonationLogId", logId.ToString());
+    }
+
+    private sealed record TokenDto(string Token);
 
     [Fact]
     public async Task Effective_roles_are_used_under_impersonation()

@@ -3,6 +3,7 @@ using Ibr.Api.Auth;
 using Ibr.Application.Auth;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
+using Microsoft.AspNetCore.Antiforgery;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Logging;
@@ -18,11 +19,12 @@ namespace Ibr.Api.Controllers;
 [Route("api/impersonation")]
 public sealed class ImpersonationController(
     IImpersonationService impersonation,
+    IAntiforgery antiforgery,
     TimeProvider clock,
     ILogger<ImpersonationController> logger) : ControllerBase
 {
     [HttpPost]
-    [IgnoreAntiforgeryToken]
+    [Ibr.Api.Auth.ValidateAntiforgeryHeader]
     public async Task<IActionResult> Start(
         [FromBody] ImpersonationRequest request,
         CancellationToken cancellationToken)
@@ -62,7 +64,7 @@ public sealed class ImpersonationController(
 
     /// <summary>Renueva la ventana vigente; el tope absoluto y las renovaciones se validan en el log.</summary>
     [HttpPost("renew")]
-    [IgnoreAntiforgeryToken]
+    [Ibr.Api.Auth.ValidateAntiforgeryHeader]
     public async Task<IActionResult> Renew(CancellationToken cancellationToken)
     {
         var adminUserId = User.GetUserId();
@@ -107,6 +109,13 @@ public sealed class ImpersonationController(
         return Ok(new { expiresAtUtc = result.ExpiresAtUtc, renewals = result.Renewals });
     }
 
+    [HttpGet("antiforgery")]
+    public IActionResult AntiforgeryToken()
+    {
+        var tokens = antiforgery.GetAndStoreTokens(HttpContext);
+        return Ok(new { token = tokens.RequestToken });
+    }
+
     [HttpGet("status")]
     public async Task<IActionResult> Status(CancellationToken cancellationToken)
     {
@@ -132,7 +141,7 @@ public sealed class ImpersonationController(
     }
 
     [HttpPost("stop")]
-    [IgnoreAntiforgeryToken]
+    [Ibr.Api.Auth.ValidateAntiforgeryHeader]
     public async Task<IActionResult> Stop(CancellationToken cancellationToken)
     {
         if (!User.IsImpersonating())
