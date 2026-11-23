@@ -158,7 +158,36 @@ builder.Services
         };
     });
 
-builder.Services.AddAuthorization();
+builder.Services.AddHttpContextAccessor();
+builder.Services.AddScoped<ICurrentUserAccessor, Ibr.Web.Auth.CurrentUserAccessor>();
+builder.Services.AddScoped<Microsoft.AspNetCore.Authorization.IAuthorizationHandler, Ibr.Web.Auth.PortalAccessHandler>();
+
+builder.Services.AddAuthorization(options =>
+{
+    // Denegar por defecto: cualquier endpoint sin política explícita exige sesión. La prueba de
+    // arquitectura exige además una política por portal en cada controlador/endpoint.
+    options.FallbackPolicy = new Microsoft.AspNetCore.Authorization.AuthorizationPolicyBuilder()
+        .RequireAuthenticatedUser()
+        .Build();
+
+    options.AddPolicy(PortalPolicies.ControlVacaciones, policy =>
+        policy.Requirements.Add(new Ibr.Web.Auth.PortalAccessRequirement(PortalArea.ControlVacaciones)));
+
+    options.AddPolicy(PortalPolicies.GestionMaestros, policy =>
+        policy.Requirements.Add(new Ibr.Web.Auth.PortalAccessRequirement(PortalArea.GestionMaestros)));
+
+    options.AddPolicy(PortalPolicies.RemuneracionesRead, policy =>
+        policy.Requirements.Add(new Ibr.Web.Auth.PortalAccessRequirement(PortalArea.Remuneraciones)));
+
+    options.AddPolicy(PortalPolicies.RemuneracionesWrite, policy =>
+        policy.Requirements.Add(new Ibr.Web.Auth.PortalAccessRequirement(PortalArea.Remuneraciones)));
+
+    options.AddPolicy(PortalPolicies.RemuneracionesAdmin, policy =>
+    {
+        policy.Requirements.Add(new Ibr.Web.Auth.PortalAccessRequirement(PortalArea.Remuneraciones));
+        policy.RequireRole(PortalPolicies.HighestRole);
+    });
+});
 
 var app = builder.Build();
 
@@ -211,6 +240,6 @@ static string? TryPrepareTempDirectory(string basePath)
     }
 }
 
-// Expone el host de la aplicaci�n a las pruebas de integraci�n (WebApplicationFactory<Program>).
+// Expone el host de la aplicaci�n a las pruebas de integraci�n (WebApplicationFactory<Program>).
 public partial class Program { }
 

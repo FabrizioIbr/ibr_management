@@ -1,4 +1,5 @@
 using Ibr.Infrastructure.Persistence;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -6,6 +7,7 @@ using Microsoft.EntityFrameworkCore;
 namespace Ibr.Api.Controllers;
 
 [ApiController]
+[AllowAnonymous]
 [Route("health")]
 public sealed class HealthController(IbrDbContext db) : ControllerBase
 {
