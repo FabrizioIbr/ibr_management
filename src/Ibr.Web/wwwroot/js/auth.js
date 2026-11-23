@@ -21,6 +21,19 @@ window.ibrAuth = {
         }
     },
 
+    renewImpersonation: async () => {
+        try {
+            const response = await fetch('/api/impersonation/renew', {
+                method: 'POST',
+                credentials: 'include'
+            });
+
+            return response.ok;
+        } catch {
+            return false;
+        }
+    },
+
     stopImpersonation: async () => {
         try {
             await fetch('/api/impersonation/stop', {

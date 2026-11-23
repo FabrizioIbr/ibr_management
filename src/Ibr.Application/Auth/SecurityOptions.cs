@@ -27,6 +27,12 @@ public sealed class SecurityOptions
     /// </summary>
     public int EffectiveContextSeconds { get; set; } = 60;
 
+    /// <summary>Minutos de cada ventana de suplantación antes de renovar.</summary>
+    public int ImpersonationWindowMinutes { get; set; } = 30;
+
+    /// <summary>Renovaciones máximas; con 30 min y 2, el tope absoluto es 90 min.</summary>
+    public int ImpersonationMaxRenewals { get; set; } = 2;
+
     /// <summary>Minutos entre revalidaciones de la cuenta contra la base de datos.</summary>
     public int RevalidationMinutes { get; set; } = 5;
 

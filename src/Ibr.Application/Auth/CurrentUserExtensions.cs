@@ -38,6 +38,16 @@ public static class CurrentUserExtensions
     public static bool CanImpersonate(this ClaimsPrincipal user) =>
         string.Equals(Value(user, AuthClaims.CanImpersonate), "true", StringComparison.OrdinalIgnoreCase);
 
+    public static DateTime? GetImpersonationExpiresAt(this ClaimsPrincipal user) =>
+        DateTime.TryParse(Value(user, AuthClaims.ImpersonationExpiresAt), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var parsed)
+            ? parsed
+            : null;
+
+    public static int GetImpersonationRenewals(this ClaimsPrincipal user) =>
+        int.TryParse(Value(user, AuthClaims.ImpersonationRenewals), NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed) && parsed > 0
+            ? parsed
+            : 0;
+
     public static int? GetImpersonationLogId(this ClaimsPrincipal user) =>
         Parse(Value(user, AuthClaims.ImpersonationLogId));
 

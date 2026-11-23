@@ -19,6 +19,8 @@ public sealed class ImpersonationLogConfiguration : IEntityTypeConfiguration<Imp
         builder.Property(log => log.Ip).HasColumnName("Ip").HasMaxLength(45).IsUnicode(false);
         builder.Property(log => log.StartedAt).HasColumnName("StartedAt");
         builder.Property(log => log.EndedAt).HasColumnName("EndedAt");
+        builder.Property(log => log.Renewals).HasColumnName("Renewals").HasDefaultValue(0);
+        builder.Property(log => log.CloseReason).HasColumnName("CloseReason").HasMaxLength(20).IsUnicode(false);
 
         builder.HasIndex(log => new { log.AdminUserId, log.StartedAt })
             .HasDatabaseName("IX_Log_Impersonation_Admin");

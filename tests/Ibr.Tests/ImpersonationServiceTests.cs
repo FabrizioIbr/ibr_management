@@ -1,8 +1,10 @@
+using Ibr.Application.Auth;
 using Ibr.Domain.Entities;
 using Ibr.Infrastructure.Auth;
 using Ibr.Infrastructure.Persistence;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
 
 namespace Ibr.Tests;
 
@@ -65,6 +67,79 @@ public sealed class ImpersonationServiceTests : IAsyncLifetime
     {
         await _dbContext.DisposeAsync();
         await _connection.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task Session_expires_after_thirty_minutes_and_closes_the_log()
+    {
+        var started = await CreateService().StartAsync(adminUserId: 1, employeeId: 20);
+        Assert.True(started.Success);
+        Assert.Equal(_clock.GetUtcNow().UtcDateTime.AddMinutes(30), started.ExpiresAtUtc);
+        Assert.Equal(0, started.Renewals);
+
+        _clock.Advance(TimeSpan.FromMinutes(30));
+
+        var state = await CreateService().ValidateSessionAsync(1, started.LogId, 20);
+
+        Assert.False(state.IsActive);
+        var log = await _dbContext.ImpersonationLogs.AsNoTracking().SingleAsync();
+        Assert.NotNull(log.EndedAt);
+        Assert.Equal(ImpersonationCloseReasons.Expired, log.CloseReason);
+    }
+
+    [Fact]
+    public async Task Renewals_extend_the_window_until_the_ninety_minute_cap()
+    {
+        var started = await CreateService().StartAsync(adminUserId: 1, employeeId: 20);
+
+        _clock.Advance(TimeSpan.FromMinutes(20));
+        var first = await CreateService().RenewAsync(1, started.LogId, 20);
+        Assert.True(first.Success);
+        Assert.Equal(1, first.Renewals);
+        Assert.Equal(_clock.GetUtcNow().UtcDateTime.AddMinutes(40), first.ExpiresAtUtc);
+
+        _clock.Advance(TimeSpan.FromMinutes(20));
+        var second = await CreateService().RenewAsync(1, started.LogId, 20);
+        Assert.True(second.Success);
+        Assert.Equal(2, second.Renewals);
+        Assert.Equal(_clock.GetUtcNow().UtcDateTime.AddMinutes(50), second.ExpiresAtUtc);
+
+        _clock.Advance(TimeSpan.FromMinutes(50));
+        var third = await CreateService().RenewAsync(1, started.LogId, 20);
+        Assert.False(third.Success);
+        Assert.True(third.Expired);
+
+        var log = await _dbContext.ImpersonationLogs.AsNoTracking().SingleAsync();
+        Assert.Equal(ImpersonationCloseReasons.Expired, log.CloseReason);
+    }
+
+    [Fact]
+    public async Task Renewal_after_the_absolute_cap_closes_the_log_as_expired()
+    {
+        var started = await CreateService().StartAsync(adminUserId: 1, employeeId: 20);
+
+        _clock.Advance(TimeSpan.FromMinutes(90));
+
+        var result = await CreateService().RenewAsync(1, started.LogId, 20);
+
+        Assert.False(result.Success);
+        Assert.True(result.Expired);
+
+        var log = await _dbContext.ImpersonationLogs.AsNoTracking().SingleAsync();
+        Assert.NotNull(log.EndedAt);
+        Assert.Equal(ImpersonationCloseReasons.Expired, log.CloseReason);
+    }
+
+    [Fact]
+    public async Task Manual_stop_closes_the_log_with_the_manual_reason()
+    {
+        var started = await CreateService().StartAsync(adminUserId: 1, employeeId: 20);
+
+        await CreateService().EndAsync(started.LogId);
+
+        var log = await _dbContext.ImpersonationLogs.AsNoTracking().SingleAsync();
+        Assert.NotNull(log.EndedAt);
+        Assert.Equal(ImpersonationCloseReasons.Manual, log.CloseReason);
     }
 
     [Fact]
@@ -169,6 +244,7 @@ public sealed class ImpersonationServiceTests : IAsyncLifetime
     private ImpersonationService CreateService() => new(
         new TestDbContextFactory(_options),
         new Ibr.Infrastructure.Auth.AppUserDirectory(new TestDbContextFactory(_options)),
+        Options.Create(new SecurityOptions()),
         _clock);
 
     private sealed class TestDbContextFactory(DbContextOptions<IbrDbContext> options) : IDbContextFactory<IbrDbContext>

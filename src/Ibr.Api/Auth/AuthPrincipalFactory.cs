@@ -46,13 +46,21 @@ public static class AuthPrincipalFactory
         ClaimsPrincipal current,
         int employeeId,
         string employeeName,
-        int logId)
+        int logId,
+        DateTime? expiresAtUtc = null,
+        int renewals = 0)
     {
         var claims = CopyWithoutImpersonation(current);
 
         claims.Add(new Claim(AuthClaims.ImpersonatedEmployeeId, employeeId.ToString(CultureInfo.InvariantCulture)));
         claims.Add(new Claim(AuthClaims.ImpersonatedName, employeeName));
         claims.Add(new Claim(AuthClaims.ImpersonationLogId, logId.ToString(CultureInfo.InvariantCulture)));
+        claims.Add(new Claim(AuthClaims.ImpersonationRenewals, renewals.ToString(CultureInfo.InvariantCulture)));
+
+        if (expiresAtUtc is { } expires)
+        {
+            claims.Add(new Claim(AuthClaims.ImpersonationExpiresAt, expires.ToString("O", CultureInfo.InvariantCulture)));
+        }
 
         return new ClaimsPrincipal(new ClaimsIdentity(claims, CookieAuthenticationDefaults.AuthenticationScheme));
     }
@@ -65,7 +73,9 @@ public static class AuthPrincipalFactory
         current.Claims
             .Where(claim => claim.Type != AuthClaims.ImpersonatedEmployeeId
                 && claim.Type != AuthClaims.ImpersonatedName
-                && claim.Type != AuthClaims.ImpersonationLogId)
+                && claim.Type != AuthClaims.ImpersonationLogId
+                && claim.Type != AuthClaims.ImpersonationExpiresAt
+                && claim.Type != AuthClaims.ImpersonationRenewals)
             .Select(claim => new Claim(claim.Type, claim.Value, claim.ValueType, claim.Issuer))
             .ToList();
 }

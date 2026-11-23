@@ -26,4 +26,10 @@ public static class AuthClaims
 
     /// <summary>Id del registro de auditoría en <c>Log_Impersonation</c>.</summary>
     public const string ImpersonationLogId = "impersonation_log_id";
+
+    /// <summary>Fin de la ventana vigente, en UTC (solo caché para la UI; el log manda).</summary>
+    public const string ImpersonationExpiresAt = "impersonation_expires_at";
+
+    /// <summary>Renovaciones concedidas (solo caché para la UI; el log manda).</summary>
+    public const string ImpersonationRenewals = "impersonation_renewals";
 }

@@ -30,6 +30,12 @@ public class ImpersonationLog
     /// <summary>IP de origen del inicio de la suplantación.</summary>
     public string? Ip { get; set; }
 
+    /// <summary>Renovaciones concedidas (0 a <c>Auth:ImpersonationMaxRenewals</c>).</summary>
+    public int Renewals { get; set; }
+
+    /// <summary>Motivo del cierre: manual, expirada o huerfana. NULL mientras sigue activa.</summary>
+    public string? CloseReason { get; set; }
+
     /// <summary>Fin de la suplantación, en UTC. NULL mientras sigue activa.</summary>
     public DateTime? EndedAt { get; set; }
 }
