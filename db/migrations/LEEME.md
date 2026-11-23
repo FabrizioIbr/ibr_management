@@ -33,5 +33,7 @@ Scripts SQL idempotentes y transaccionales. Se ejecutan a mano, en orden, **ante
 | 27 | 27_2026-11-22_bloque3a_portals_code.sql | Requerido antes de este build |
 | 28 | 28_2026-11-22_bloque3b_log_impersonation.sql | Requerido antes de este build |
 | 29 | 29_2026-11-22_bloque3c_ttl_suplantacion.sql | Requerido antes de este build |
+| 30 | 30_2026-11-23_empleado_periodos.sql | Requerido antes de este build |
+| 31 | 31_2026-11-23_remuneraciones_importacion_staging.sql | Requerido antes de este build |
 
 > Estado de ejecucion: verificar contra el entorno destino. Los scripts 3A/3B/3C de esta rama son los pendientes habituales.
