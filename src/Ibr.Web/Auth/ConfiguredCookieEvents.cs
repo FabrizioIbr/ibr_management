@@ -15,6 +15,7 @@ namespace Ibr.Web.Auth;
 public sealed class ConfiguredCookieEvents(
     IOptions<SecurityOptions> options,
     IUserSessionValidator sessionValidator,
+    IImpersonationService impersonation,
     IMemoryCache cache,
     TimeProvider clock) : CookieAuthenticationEvents
 {
@@ -44,6 +45,32 @@ public sealed class ConfiguredCookieEvents(
             return;
         }
 
+        if (principal.GetImpersonationLogId() is { } logId
+            && principal.GetImpersonatedEmployeeId() is { } impersonatedEmployeeId)
+        {
+            var state = await impersonation.ValidateSessionAsync(
+                userId.Value, logId, impersonatedEmployeeId, context.HttpContext.RequestAborted);
+
+            if (!state.IsActive)
+            {
+                var clean = WithoutImpersonation(principal);
+                var properties = context.Properties;
+
+                context.Principal = clean;
+                principal = clean;
+
+                await context.HttpContext.SignInAsync(
+                    CookieAuthenticationDefaults.AuthenticationScheme,
+                    clean,
+                    new AuthenticationProperties
+                    {
+                        IsPersistent = properties.IsPersistent,
+                        IssuedUtc = properties.IssuedUtc,
+                        ExpiresUtc = properties.ExpiresUtc
+                    });
+            }
+        }
+
         var cacheKey = $"ibr-session:{userId.Value}";
         if (cache.TryGetValue(cacheKey, out bool known) && known)
         {
@@ -66,6 +93,17 @@ public sealed class ConfiguredCookieEvents(
         context.RejectPrincipal();
         await context.HttpContext.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
     }
+
+    /// <summary>Devuelve el principal del actor sin ningún claim del modo Camaleón.</summary>
+    private static ClaimsPrincipal WithoutImpersonation(ClaimsPrincipal current) =>
+        new(new ClaimsIdentity(
+            current.Claims.Where(claim => claim.Type is not (
+                AuthClaims.ImpersonatedEmployeeId
+                or AuthClaims.ImpersonatedName
+                or AuthClaims.ImpersonationLogId
+                or AuthClaims.ImpersonationExpiresAt
+                or AuthClaims.ImpersonationRenewals)),
+            CookieAuthenticationDefaults.AuthenticationScheme));
 
     /// <summary>
     /// En <c>/api</c> no se redirige al login: 401 sin sesión y 403 con sesión sin permiso, para

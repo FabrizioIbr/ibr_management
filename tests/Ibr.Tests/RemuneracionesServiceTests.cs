@@ -1,3 +1,4 @@
+using Ibr.Application.Auth;
 using Ibr.Application.Remuneraciones;
 using Ibr.Domain.Entities;
 using Ibr.Infrastructure.Persistence;
@@ -73,13 +74,27 @@ public sealed class RemuneracionesServiceTests : IAsyncLifetime
         await _db.SaveChangesAsync();
         _db.ChangeTracker.Clear();
 
-        _service = new RemuneracionesService(new TestDbContextFactory(options), new FixedClock(Now));
+        _service = new RemuneracionesService(new TestDbContextFactory(options), new AllowAllWriteGuard(), new FixedClock(Now));
     }
 
     public async Task DisposeAsync()
     {
         await _db.DisposeAsync();
         await _connection.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task Write_is_denied_under_impersonation()
+    {
+        var options = new DbContextOptionsBuilder<IbrDbContext>().UseSqlite(_connection).Options;
+        var service = new RemuneracionesService(
+            new TestDbContextFactory(options), new DenyWriteGuard(), new FixedClock(Now));
+
+        var input = new ConvenioAcumulacionInput(
+            null, 10, "2024-2025", 14m, new DateOnly(2025, 1, 15), false, false, "Activo");
+
+        await Assert.ThrowsAsync<ImpersonationWriteDeniedException>(
+            () => service.SaveConvenioAsync(input));
     }
 
     [Fact]

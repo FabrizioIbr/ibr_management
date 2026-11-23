@@ -21,12 +21,12 @@ internal static class TeamHierarchy
             {recursive} Jerarquia AS (
                 SELECT EmployeeID, BossID, 1 AS NivelJerarquico
                 FROM Empleados
-                WHERE BossID = @bossId AND Status = 'activo' AND EmployeeID <> @bossId
+                WHERE BossID = @bossId AND Status = 'activo' AND CompanyID = 2 AND EmployeeID <> @bossId
                 UNION ALL
                 SELECT e.EmployeeID, e.BossID, j.NivelJerarquico + 1
                 FROM Empleados e
                 INNER JOIN Jerarquia j ON e.BossID = j.EmployeeID
-                WHERE e.Status = 'activo'
+                WHERE e.Status = 'activo' AND e.CompanyID = 2
             )
             SELECT EmployeeID FROM Jerarquia
             """;

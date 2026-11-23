@@ -174,6 +174,7 @@ public static class DependencyInjection
             provider.GetRequiredService<IDbContextFactory<IbrDbContext>>(),
             provider.GetRequiredService<TimeProvider>(),
             provider.GetRequiredService<IConfiguration>(),
+            provider.GetService<IImpersonationWriteGuard>(),
             contentRootPath));
         // Snapshot mensual del embudo: lo dispara el cron (barrido diario) y el endpoint interno.
         services.AddScoped<IIndicatorSnapshotService, IndicatorSnapshotService>();

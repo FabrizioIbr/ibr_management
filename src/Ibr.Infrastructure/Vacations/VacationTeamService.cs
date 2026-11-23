@@ -1,5 +1,6 @@
 using System.Globalization;
 using Ibr.Application.Time;
+using Ibr.Application.Auth;
 using Ibr.Application.Vacations;
 using Ibr.Application.Vacations.Indicators;
 using Ibr.Domain.Entities;
@@ -19,7 +20,8 @@ public sealed class VacationTeamService(
     IMemoryCache cache,
     IServiceScopeFactory scopeFactory,
     ILogger<VacationTeamService> logger,
-    bool enableRegularizacion = true) : IVacationTeamService
+    bool enableRegularizacion = true,
+    IImpersonationWriteGuard? writeGuard = null) : IVacationTeamService
 {
     public const string LevelNormal = "normal";
     public const string LevelAlerta = "alerta";
@@ -752,6 +754,7 @@ public sealed class VacationTeamService(
         string? createdByEmail = null,
         CancellationToken cancellationToken = default)
     {
+        if (writeGuard is not null) await writeGuard.EnsureCanWriteAsync(cancellationToken);
         if (targetEmployeeId <= 0) return new VacationPlanResult(false, null, "Colaborador no válido.");
 
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
@@ -848,6 +851,7 @@ public sealed class VacationTeamService(
 
     public async Task<VacationPlanResult> EliminarPlanAsync(int bossEmployeeId, int planId, bool unrestricted, CancellationToken cancellationToken = default)
     {
+        if (writeGuard is not null) await writeGuard.EnsureCanWriteAsync(cancellationToken);
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
         var plan = await db.VacationPlans.FirstOrDefaultAsync(candidate => candidate.Id == planId, cancellationToken);
         if (plan is null) return new VacationPlanResult(false, null, "El plan ya no existe.");
@@ -929,6 +933,7 @@ public sealed class VacationTeamService(
         bool unrestricted,
         CancellationToken cancellationToken = default)
     {
+        if (writeGuard is not null) await writeGuard.EnsureCanWriteAsync(cancellationToken);
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
         var plan = await db.VacationPlans.FirstOrDefaultAsync(candidate => candidate.Id == planId, cancellationToken);
         if (plan is null) return new VacationPlanResult(false, null, "El plan ya no existe.");
@@ -978,6 +983,7 @@ public sealed class VacationTeamService(
         string? createdByEmail = null,
         CancellationToken cancellationToken = default)
     {
+        if (writeGuard is not null) await writeGuard.EnsureCanWriteAsync(cancellationToken);
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
         var request = await db.VacationRequests
             .AsNoTracking()
@@ -1904,7 +1910,7 @@ public sealed class VacationTeamService(
 
         return await db.Employees
             .AsNoTracking()
-            .Where(employee => ids.Contains(employee.EmployeeId) && employee.Status == "activo")
+            .Where(employee => ids.Contains(employee.EmployeeId) && employee.Status == "activo" && employee.CompanyId == 2)
             .ToListAsync(cancellationToken);
     }
 

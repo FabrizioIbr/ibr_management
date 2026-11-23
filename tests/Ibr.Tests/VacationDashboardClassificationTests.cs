@@ -29,7 +29,7 @@ public sealed class VacationDashboardClassificationTests : IAsyncLifetime
         _db = new IbrDbContext(options);
         await _db.Database.EnsureCreatedAsync();
 
-        _db.Companies.Add(new Company { CompanyId = 1, Name = "IBR", IsActive = true });
+        _db.Companies.Add(new Company { CompanyId = 2, Name = "IBR", IsActive = true });
         _db.Employees.AddRange(
             Employee(1, "Jefa Uno", bossId: null),
             Employee(2, "Crítico Dos", bossId: 1),
@@ -134,7 +134,7 @@ public sealed class VacationDashboardClassificationTests : IAsyncLifetime
     private static Employee Employee(int id, string name, int? bossId) => new()
     {
         EmployeeId = id,
-        CompanyId = 1,
+        CompanyId = 2,
         FullName = name,
         Email = $"user{id}@example.test",
         Status = "activo",

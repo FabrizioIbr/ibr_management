@@ -72,7 +72,7 @@
             <button type="button" class="portal-topbar__menu" @ref="menuButton" @onclick="OpenNav" aria-label="Abrir menú" aria-controls="portal-sidebar" aria-expanded="@(navOpen ? "true" : "false")"><RadzenIcon Icon="menu" /></button>
             <span class="portal-topbar__title">@(portal?.Name ?? "iBr Latam")</span>
         </header>
-        <main class="portal-content">
+        <main class="portal-content @(readOnly ? "ibr-readonly" : null)">
             @switch (state)
             {
                 case AccessState.Allowed:
@@ -152,6 +152,7 @@
     private CancellationTokenSource? loadCancellation;
 
     private bool navOpen;
+    private bool readOnly;
     private bool collapsed;
     private bool navTogglePending;
     private bool restoreFocusOnClose;
@@ -278,6 +279,7 @@
         }
 
         var effective = await CurrentUserAccessor.ResolveAsync(user);
+        readOnly = effective.IsImpersonating;
         if (effective.IsImpersonating && effective.UserId is null)
         {
             CancelLoad();

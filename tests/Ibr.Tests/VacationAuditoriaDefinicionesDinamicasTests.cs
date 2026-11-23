@@ -105,7 +105,7 @@ public sealed class VacationAuditoriaDefinicionesDinamicasTests : IAsyncLifetime
         await _db.SaveChangesAsync();
         _db.ChangeTracker.Clear();
 
-        _consolidator = new VacationLedgerConsolidatorService(new TestDbContextFactory(options), new FixedClock(Now));
+        _consolidator = new VacationLedgerConsolidatorService(new TestDbContextFactory(options), new AllowAllWriteGuard(), new FixedClock(Now));
     }
 
     public async Task DisposeAsync()

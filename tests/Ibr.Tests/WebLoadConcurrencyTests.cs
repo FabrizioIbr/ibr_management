@@ -57,6 +57,7 @@ public sealed class WebLoadConcurrencyTests : IDisposable
 
                 services.AddDbContextFactory<IbrDbContext>(options => options.UseSqlite(connectionString));
                 services.AddScoped(provider => provider.GetRequiredService<IDbContextFactory<IbrDbContext>>().CreateDbContext());
+                services.AddScoped<Ibr.Application.Auth.IImpersonationWriteGuard, AllowAllWriteGuard>();
 
                 // El filtro global exige sesiÃ³n; la sonda de carga no navega el login Entra.
                 services.Configure<MvcOptions>(options => options.Filters.Clear());

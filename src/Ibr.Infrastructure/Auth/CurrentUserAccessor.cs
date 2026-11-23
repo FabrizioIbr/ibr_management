@@ -15,6 +15,7 @@ namespace Ibr.Infrastructure.Auth;
 public sealed class CurrentUserAccessor(
     IAppUserDirectory directory,
     IPortalService portals,
+    IImpersonationService impersonation,
     IMemoryCache cache,
     IOptions<SecurityOptions> options) : ICurrentUserAccessor
 {
@@ -25,6 +26,12 @@ public sealed class CurrentUserAccessor(
         var impersonating = principal.GetImpersonatedEmployeeId();
         var employeeId = impersonating ?? principal.GetRealEmployeeId();
         var isImpersonating = impersonating is not null;
+
+        if (isImpersonating && !await IsImpersonationActiveAsync(principal, impersonating!.Value, cancellationToken))
+        {
+            employeeId = principal.GetRealEmployeeId();
+            isImpersonating = false;
+        }
 
         if (employeeId is null)
         {
@@ -53,5 +60,36 @@ public sealed class CurrentUserAccessor(
 
         cache.Set(key, context, TimeSpan.FromSeconds(Math.Max(1, options.Value.EffectiveContextSeconds)));
         return context;
+    }
+
+    /// <summary>
+    /// Valida el log de suplantación como máximo una vez por <see cref="SecurityOptions.EffectiveContextSeconds"/>.
+    /// Así un circuito Blazor abierto deja de usar al sujeto aunque su principal siga con los claims.
+    /// </summary>
+    private async Task<bool> IsImpersonationActiveAsync(
+        ClaimsPrincipal principal,
+        int employeeId,
+        CancellationToken cancellationToken)
+    {
+        var actorId = principal.GetUserId();
+        var logId = principal.GetImpersonationLogId();
+
+        if (actorId is null || logId is null)
+        {
+            return false;
+        }
+
+        var key = $"impersonation-session:{logId.Value}";
+        if (cache.TryGetValue(key, out bool active))
+        {
+            return active;
+        }
+
+        var state = await impersonation.ValidateSessionAsync(
+            actorId.Value, logId.Value, employeeId, cancellationToken);
+        var ttl = TimeSpan.FromSeconds(Math.Max(1, options.Value.EffectiveContextSeconds));
+        cache.Set(key, state.IsActive, ttl);
+
+        return state.IsActive;
     }
 }

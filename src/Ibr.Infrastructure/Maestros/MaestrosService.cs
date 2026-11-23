@@ -1,3 +1,4 @@
+using Ibr.Application.Auth;
 using Ibr.Application.Maestros;
 using Ibr.Infrastructure.Persistence;
 using Ibr.Infrastructure.Portals;
@@ -10,7 +11,11 @@ namespace Ibr.Infrastructure.Maestros;
 /// Crea un DbContext por operación (fábrica): en Blazor Server el contexto Scoped vive todo el
 /// circuito y dos esperas entrelazadas (cuadrícula + formulario + detalle) lo usaban a la vez.
 /// </summary>
-public sealed class MaestrosService(IDbContextFactory<IbrDbContext> dbContextFactory, IServiceProvider services, IMemoryCache cache) : IMaestrosService
+public sealed class MaestrosService(
+    IDbContextFactory<IbrDbContext> dbContextFactory,
+    IServiceProvider services,
+    IMemoryCache cache,
+    IImpersonationWriteGuard? writeGuard = null) : IMaestrosService
 {
     public IReadOnlyList<CatalogSchema> GetCatalogs()
     {
@@ -58,6 +63,7 @@ public sealed class MaestrosService(IDbContextFactory<IbrDbContext> dbContextFac
 
     public async Task<SaveResult> SaveAsync(string slug, IDictionary<string, object?> values, CancellationToken cancellationToken = default)
     {
+        if (writeGuard is not null) await writeGuard.EnsureCanWriteAsync(cancellationToken);
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
         var result = await Catalog(slug).SaveAsync(new CatalogContext(db, services, cache), values, cancellationToken);
         if (result.Succeeded) PortalCache.Invalidate();
@@ -66,6 +72,7 @@ public sealed class MaestrosService(IDbContextFactory<IbrDbContext> dbContextFac
 
     public async Task<SaveResult> DeleteAsync(string slug, object key, CancellationToken cancellationToken = default)
     {
+        if (writeGuard is not null) await writeGuard.EnsureCanWriteAsync(cancellationToken);
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
         var result = await Catalog(slug).DeleteAsync(new CatalogContext(db, services, cache), key, cancellationToken);
         if (result.Succeeded) PortalCache.Invalidate();

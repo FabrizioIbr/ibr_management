@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text;
 using ClosedXML.Excel;
+using Ibr.Application.Auth;
 using Ibr.Application.MasterData;
 using Ibr.Application.Time;
 using Ibr.Domain.Entities;
@@ -27,16 +28,19 @@ public sealed class ReporteExcelImportService : IReporteExcelImportService
     private readonly TimeProvider _clock;
     private readonly IConfiguration _configuration;
     private readonly string _contentRoot;
+    private readonly IImpersonationWriteGuard? _writeGuard;
 
     public ReporteExcelImportService(
         IDbContextFactory<IbrDbContext> dbContextFactory,
         TimeProvider clock,
         IConfiguration configuration,
+        IImpersonationWriteGuard? writeGuard = null,
         string? contentRootPath = null)
     {
         _dbContextFactory = dbContextFactory;
         _clock = clock;
         _configuration = configuration;
+        _writeGuard = writeGuard;
         _contentRoot = string.IsNullOrWhiteSpace(contentRootPath)
             ? Directory.GetCurrentDirectory()
             : contentRootPath;
@@ -67,6 +71,7 @@ public sealed class ReporteExcelImportService : IReporteExcelImportService
         DateOnly fechaCorte,
         CancellationToken cancellationToken = default)
     {
+        if (_writeGuard is not null) await _writeGuard.EnsureCanWriteAsync(cancellationToken);
         var path = ResolveExcelPath();
         var fileName = Path.GetFileName(path);
 

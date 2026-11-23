@@ -1,10 +1,12 @@
 @using Ibr.Application.Auth
+@implements IAsyncDisposable
 @inject IJSRuntime JS
 @inject NavigationManager Navigation
+@inject TimeProvider Clock
 
 <AuthorizeView>
     <Authorized>
-        @if (context.User.IsImpersonating())
+        @if (_visible && context.User.IsImpersonating())
         {
             <div class="ibr-impersonation-bar" role="status" aria-live="polite">
                 <span class="ibr-impersonation-bar__icon" aria-hidden="true">
@@ -12,7 +14,27 @@
                 </span>
                 <span class="ibr-impersonation-bar__text">
                     Estás viendo el sistema como <strong>@context.User.GetImpersonatedName()</strong>.
+                    @{
+                        var expiresAt = context.User.GetImpersonationExpiresAt();
+                        var remaining = expiresAt is { } expires
+                            ? Math.Max(0, (int)Math.Ceiling((expires - Clock.GetUtcNow().UtcDateTime).TotalMinutes))
+                            : (int?)null;
+                    }
+                    @if (remaining is { } minutes)
+                    {
+                        <span>La suplantación expira en ~@minutes min.</span>
+                    }
                 </span>
+                @if (context.User.GetImpersonationRenewals() < 2)
+                {
+                    <button type="button"
+                            class="ibr-impersonation-bar__action"
+                            disabled="@_busy"
+                            @onclick="RenewAsync">
+                        <RadzenIcon Icon="schedule" aria-hidden="true" />
+                        Renovar
+                    </button>
+                }
                 <button type="button"
                         class="ibr-impersonation-bar__action"
                         disabled="@_busy"
@@ -27,6 +49,85 @@
 
 @code {
     private bool _busy;
+    private bool _visible = true;
+    private readonly CancellationTokenSource _pollCancellation = new();
+
+    protected override void OnInitialized()
+    {
+        _ = PollStatusAsync(_pollCancellation.Token);
+    }
+
+    /// <summary>
+    /// Cada 30 s consulta el estado real (el GET revalida la cookie y cierra el log si expiró).
+    /// Al dejar de estar activa, oculta la barra y recarga una vez para refrescar el contexto.
+    /// </summary>
+    private async Task PollStatusAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            while (!cancellationToken.IsCancellationRequested && _visible)
+            {
+                await Task.Delay(TimeSpan.FromSeconds(30), cancellationToken);
+
+                if (!await JS.InvokeAsync<bool>("ibrAuth.impersonationActive"))
+                {
+                    _visible = false;
+                    await InvokeAsync(StateHasChanged);
+                    Navigation.Refresh();
+                    return;
+                }
+            }
+        }
+        catch (Exception exception) when (exception is JSDisconnectedException
+            or InvalidOperationException
+            or JSException
+            or TaskCanceledException)
+        {
+            // El circuito se cerró o el navegador ya no responde: la revalidación de la cookie
+            // seguirá protegiendo las peticiones HTTP.
+        }
+    }
+
+    public ValueTask DisposeAsync()
+    {
+        _pollCancellation.Cancel();
+        _pollCancellation.Dispose();
+        return ValueTask.CompletedTask;
+    }
+
+    private async Task RenewAsync()
+    {
+        if (_busy)
+        {
+            return;
+        }
+
+        _busy = true;
+
+        try
+        {
+            if (await JS.InvokeAsync<bool>("ibrAuth.renewImpersonation"))
+            {
+                Navigation.NavigateTo(Navigation.Uri, forceLoad: true);
+                return;
+            }
+
+            _busy = false;
+            StateHasChanged();
+        }
+        catch (JSDisconnectedException)
+        {
+            _busy = false;
+        }
+        catch (InvalidOperationException)
+        {
+            _busy = false;
+        }
+        catch (JSException)
+        {
+            _busy = false;
+        }
+    }
 
     private async Task StopAsync()
     {

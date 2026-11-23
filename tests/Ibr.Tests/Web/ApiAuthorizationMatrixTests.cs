@@ -217,32 +217,161 @@ public sealed class ApiAuthorizationMatrixTests : IAsyncLifetime
     public async Task Actor_can_start_and_stop_impersonation()
     {
         using var client = ClientFor(userId: 1, employeeId: 40);
+        var token = await GetAntiforgeryTokenAsync(client);
 
-        using var start = await client.PostAsJsonAsync("/api/impersonation", new { employeeId = 11 });
-        Assert.Equal(HttpStatusCode.OK, start.StatusCode);
+        using var startRequest = new HttpRequestMessage(HttpMethod.Post, "/api/impersonation")
+        {
+            Content = JsonContent.Create(new { employeeId = 11 })
+        };
+        startRequest.Headers.Add("RequestVerificationToken", token);
+        using var start = await client.SendAsync(startRequest);
+        Assert.True(start.IsSuccessStatusCode, await start.Content.ReadAsStringAsync());
 
         using var stopRequest = new HttpRequestMessage(HttpMethod.Post, "/api/impersonation/stop");
         stopRequest.Headers.Add(TestAuthHandler.UserIdHeader, "1");
         stopRequest.Headers.Add(TestAuthHandler.EmployeeIdHeader, "40");
         stopRequest.Headers.Add("X-Test-ImpersonatedEmployeeId", "11");
         stopRequest.Headers.Add("X-Test-ImpersonationLogId", "1");
+        stopRequest.Headers.Add("RequestVerificationToken", token);
         using var stop = await client.SendAsync(stopRequest);
 
         Assert.True(stop.IsSuccessStatusCode);
     }
 
     [Fact]
+    public async Task Impersonation_start_stop_and_renew_without_token_are_400()
+    {
+        using var client = ClientFor(userId: 1, employeeId: 40);
+
+        using var start = await client.PostAsJsonAsync("/api/impersonation", new { employeeId = 11 });
+        Assert.Equal(HttpStatusCode.BadRequest, start.StatusCode);
+
+        using var stop = new HttpRequestMessage(HttpMethod.Post, "/api/impersonation/stop");
+        AddImpersonationHeaders(stop, userId: 1, employeeId: 40, impersonatedEmployeeId: 11, logId: 1);
+        using var stopResponse = await client.SendAsync(stop);
+        Assert.Equal(HttpStatusCode.BadRequest, stopResponse.StatusCode);
+
+        using var renew = new HttpRequestMessage(HttpMethod.Post, "/api/impersonation/renew");
+        AddImpersonationHeaders(renew, userId: 1, employeeId: 40, impersonatedEmployeeId: 11, logId: 1);
+        using var renewResponse = await client.SendAsync(renew);
+        Assert.Equal(HttpStatusCode.BadRequest, renewResponse.StatusCode);
+    }
+
+    [Fact]
+    public async Task Renew_with_a_valid_token_succeeds()
+    {
+        using var scope = _factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<IbrDbContext>();
+        var log = new ImpersonationLog
+        {
+            AdminUserId = 1,
+            ImpersonatedEmployeeId = 11,
+            StartedAt = DateTime.UtcNow
+        };
+        db.ImpersonationLogs.Add(log);
+        await db.SaveChangesAsync();
+
+        using var client = ClientFor(userId: 1, employeeId: 40);
+        var token = await GetAntiforgeryTokenAsync(client);
+
+        using var renew = new HttpRequestMessage(HttpMethod.Post, "/api/impersonation/renew");
+        AddImpersonationHeaders(renew, userId: 1, employeeId: 40, impersonatedEmployeeId: 11, logId: log.ImpersonationId);
+        renew.Headers.Add("RequestVerificationToken", token);
+        using var response = await client.SendAsync(renew);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+    }
+
+    private static async Task<string> GetAntiforgeryTokenAsync(HttpClient client)
+    {
+        var response = await client.GetAsync("/api/impersonation/antiforgery");
+        response.EnsureSuccessStatusCode();
+        var dto = await response.Content.ReadFromJsonAsync<TokenDto>();
+        return dto?.Token ?? throw new InvalidOperationException("Sin token antiforgery.");
+    }
+
+    private static void AddImpersonationHeaders(
+        HttpRequestMessage request, int userId, int employeeId, int impersonatedEmployeeId, int logId)
+    {
+        request.Headers.Add(TestAuthHandler.UserIdHeader, userId.ToString());
+        request.Headers.Add(TestAuthHandler.EmployeeIdHeader, employeeId.ToString());
+        request.Headers.Add("X-Test-ImpersonatedEmployeeId", impersonatedEmployeeId.ToString());
+        request.Headers.Add("X-Test-ImpersonationLogId", logId.ToString());
+    }
+
+    private sealed record TokenDto(string Token);
+
+    [Fact]
     public async Task Effective_roles_are_used_under_impersonation()
     {
+        using var scope = _factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<IbrDbContext>();
+        var log = new ImpersonationLog
+        {
+            AdminUserId = 1,
+            ImpersonatedEmployeeId = 11,
+            StartedAt = DateTime.UtcNow
+        };
+        db.ImpersonationLogs.Add(log);
+        await db.SaveChangesAsync();
+
         using var admin = ClientFor(userId: 1, employeeId: 40);
         using var impersonating = ClientFor(userId: 1, employeeId: 40);
         impersonating.DefaultRequestHeaders.Add("X-Test-ImpersonatedEmployeeId", "11");
+        impersonating.DefaultRequestHeaders.Add("X-Test-ImpersonationLogId", log.ImpersonationId.ToString());
 
         using var adminResponse = await admin.GetAsync("/api/base-maestra/previsualizar");
         using var impersonatedResponse = await impersonating.GetAsync("/api/base-maestra/previsualizar");
 
         Assert.NotEqual(HttpStatusCode.Forbidden, adminResponse.StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, impersonatedResponse.StatusCode);
+    }
+
+    [Fact]
+    public async Task Effective_employee_from_another_company_gets_404()
+    {
+        using var client = ClientFor(userId: 5, employeeId: 30);
+
+        using var matriz = await client.GetAsync("/api/planificacion/matriz");
+        using var dashboard = await client.GetAsync("/api/vacaciones/dashboard");
+        using var periods = await client.GetAsync("/api/vacaciones/periodos/30");
+
+        Assert.Equal(HttpStatusCode.NotFound, matriz.StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, dashboard.StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, periods.StatusCode);
+    }
+
+    [Fact]
+    public async Task Team_scope_excludes_other_company_employees()
+    {
+        using var client = ClientFor(userId: 4, employeeId: 10);
+
+        var body = await client.GetStringAsync("/api/vacaciones/saldos");
+
+        Assert.DoesNotContain("Externo Treinta", body);
+    }
+
+    [Fact]
+    public async Task Foreign_target_is_404_even_for_an_admin()
+    {
+        using var client = ClientFor(userId: 1, employeeId: 40);
+
+        using var periods = await client.GetAsync("/api/vacaciones/periodos/30");
+
+        Assert.Equal(HttpStatusCode.NotFound, periods.StatusCode);
+    }
+
+    [Fact]
+    public async Task Integrations_require_the_effective_admin_role()
+    {
+        using var portalUser = ClientFor(userId: 4, employeeId: 10);
+        using var admin = ClientFor(userId: 1, employeeId: 40);
+
+        using var denied = await portalUser.PostAsync("/api/integrations/connections/1/test", null);
+        using var allowed = await admin.PostAsync("/api/integrations/connections/1/test", null);
+
+        Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
+        Assert.NotEqual(HttpStatusCode.Forbidden, allowed.StatusCode);
     }
 
     private HttpClient ClientFor(int userId, int employeeId)
@@ -252,6 +381,42 @@ public sealed class ApiAuthorizationMatrixTests : IAsyncLifetime
         client.DefaultRequestHeaders.Add(TestAuthHandler.EmployeeIdHeader, employeeId.ToString());
         return client;
     }
+
+    [Theory]
+    [InlineData("POST", "/api/remuneraciones/sync-empleado/10")]
+    [InlineData("PUT", "/api/remuneraciones/ledger/1/celda")]
+    [InlineData("DELETE", "/api/remuneraciones/auditoria/10")]
+    public async Task Writes_under_impersonation_are_403(string method, string path)
+    {
+        using var client = ImpersonatingClient(userId: 1, employeeId: 40, impersonatedEmployeeId: 40);
+
+        using var response = await SendAsync(client, method, path);
+
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        Assert.Equal(
+            "Modo lectura: no se permiten cambios durante la suplantación.",
+            (await response.Content.ReadFromJsonAsync<MessageDto>())?.Message);
+    }
+
+    [Fact]
+    public async Task Reads_under_impersonation_still_work()
+    {
+        using var client = ImpersonatingClient(userId: 4, employeeId: 10, impersonatedEmployeeId: 20);
+
+        using var response = await client.GetAsync("/api/vacaciones/dashboard");
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+    }
+
+    private HttpClient ImpersonatingClient(int userId, int employeeId, int impersonatedEmployeeId)
+    {
+        var client = ClientFor(userId, employeeId);
+        client.DefaultRequestHeaders.Add("X-Test-ImpersonatedEmployeeId", impersonatedEmployeeId.ToString());
+        client.DefaultRequestHeaders.Add("X-Test-ImpersonationLogId", "1");
+        return client;
+    }
+
+    private sealed record MessageDto(string Message);
 
     private static async Task<HttpResponseMessage> SendAsync(HttpClient client, string method, string path) =>
         method switch
@@ -274,7 +439,7 @@ public sealed class ApiAuthorizationMatrixTests : IAsyncLifetime
             Employee(10, 2, "Jefe Diez", bossId: null, stamp),
             Employee(11, 2, "Miembro Once", bossId: 10, stamp),
             Employee(20, 2, "Ajeno Veinte", bossId: null, stamp),
-            Employee(30, 3, "Externo Treinta", bossId: null, stamp),
+            Employee(30, 3, "Externo Treinta", bossId: 10, stamp),
             Employee(40, 2, "Admin Cuarenta", bossId: null, stamp));
 
         var adminRole = new Role { RoleId = 1, RoleName = "System_Admin" };
@@ -299,6 +464,11 @@ public sealed class ApiAuthorizationMatrixTests : IAsyncLifetime
             {
                 UserId = 4, EmployeeId = 10, EmailCorporativo = "jefe@ibr.com.pe", IsActive = true,
                 CreatedAt = stamp, UpdatedAt = stamp
+            },
+            new AppUser
+            {
+                UserId = 5, EmployeeId = 30, EmailCorporativo = "externo2@ibr.com.pe", IsActive = true,
+                CreatedAt = stamp, UpdatedAt = stamp
             });
 
         var vacaciones = Portal(100, "Control de vacaciones", "#123456", stamp, "/control-vacaciones/dashboard", 1);
@@ -312,7 +482,8 @@ public sealed class ApiAuthorizationMatrixTests : IAsyncLifetime
             new Dictionary<string, object> { ["UserId"] = 1, ["PortalId"] = 100, ["AssignedAt"] = stamp },
             new Dictionary<string, object> { ["UserId"] = 1, ["PortalId"] = 200, ["AssignedAt"] = stamp },
             new Dictionary<string, object> { ["UserId"] = 1, ["PortalId"] = 300, ["AssignedAt"] = stamp },
-            new Dictionary<string, object> { ["UserId"] = 4, ["PortalId"] = 100, ["AssignedAt"] = stamp });
+            new Dictionary<string, object> { ["UserId"] = 4, ["PortalId"] = 100, ["AssignedAt"] = stamp },
+            new Dictionary<string, object> { ["UserId"] = 5, ["PortalId"] = 100, ["AssignedAt"] = stamp });
 
         await db.SaveChangesAsync();
     }

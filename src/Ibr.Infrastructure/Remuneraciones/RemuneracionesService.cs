@@ -1,3 +1,4 @@
+using Ibr.Application.Auth;
 using Ibr.Application.Maestros;
 using Ibr.Application.Remuneraciones;
 using Ibr.Application.Time;
@@ -12,7 +13,10 @@ namespace Ibr.Infrastructure.Remuneraciones;
 /// (Lima); <c>CreatedAt</c> es una marca de auditoría en UTC. Cada alta, edición o baja sobrescribe
 /// el Historial Corregido (C4) del periodo en la misma transacción.
 /// </summary>
-public sealed class RemuneracionesService(IDbContextFactory<IbrDbContext> dbContextFactory, TimeProvider clock) : IRemuneracionesService
+public sealed class RemuneracionesService(
+    IDbContextFactory<IbrDbContext> dbContextFactory,
+    IImpersonationWriteGuard writeGuard,
+    TimeProvider clock) : IRemuneracionesService
 {
     private const decimal MaxDias = 999.99m;
     private const decimal MaxMonto = 99_999_999.99m;
@@ -103,6 +107,7 @@ public sealed class RemuneracionesService(IDbContextFactory<IbrDbContext> dbCont
 
     public async Task<SaveResult> SaveConvenioAsync(ConvenioAcumulacionInput input, CancellationToken cancellationToken = default)
     {
+        await writeGuard.EnsureCanWriteAsync(cancellationToken);
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
         var error = await ValidateAsync(
             db,
@@ -183,6 +188,7 @@ public sealed class RemuneracionesService(IDbContextFactory<IbrDbContext> dbCont
 
     public async Task<SaveResult> SaveAcuerdoAsync(AcuerdoCompraInput input, CancellationToken cancellationToken = default)
     {
+        await writeGuard.EnsureCanWriteAsync(cancellationToken);
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
         var error = await ValidateAsync(
             db,
@@ -274,6 +280,7 @@ public sealed class RemuneracionesService(IDbContextFactory<IbrDbContext> dbCont
 
     public async Task<SaveResult> DeleteConvenioAsync(int id, CancellationToken cancellationToken = default)
     {
+        await writeGuard.EnsureCanWriteAsync(cancellationToken);
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
         var convenio = await db.ConveniosAcumulacion.FirstOrDefaultAsync(item => item.Id == id, cancellationToken);
         if (convenio is null) return SaveResult.Fail("El convenio ya no existe. Actualiza el listado e inténtalo de nuevo.");
@@ -290,6 +297,7 @@ public sealed class RemuneracionesService(IDbContextFactory<IbrDbContext> dbCont
 
     public async Task<SaveResult> DeleteAcuerdoAsync(int id, CancellationToken cancellationToken = default)
     {
+        await writeGuard.EnsureCanWriteAsync(cancellationToken);
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
         var acuerdo = await db.AcuerdosCompra.FirstOrDefaultAsync(item => item.Id == id, cancellationToken);
         if (acuerdo is null) return SaveResult.Fail("El acuerdo de compra ya no existe. Actualiza el listado e inténtalo de nuevo.");
