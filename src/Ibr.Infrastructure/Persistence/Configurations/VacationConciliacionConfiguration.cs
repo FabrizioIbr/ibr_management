@@ -26,6 +26,7 @@ public class VacationConciliacionConfiguration : IEntityTypeConfiguration<Vacati
         builder.Property(e => e.Detail).HasColumnName("Detalle").HasMaxLength(1000);
         builder.Property(e => e.Date).HasColumnName("Fecha").HasColumnType("datetime2")
             .HasDefaultValueSql("(sysutcdatetime())");
+        builder.Property(e => e.EvidenceJson).HasColumnName("EvidenciaJSON");
 
         builder.HasIndex(e => new { e.EmployeeId, e.Period }).HasDatabaseName("IX_Conciliacion_Empleado");
 

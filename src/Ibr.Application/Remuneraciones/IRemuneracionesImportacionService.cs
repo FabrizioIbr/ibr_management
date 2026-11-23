@@ -26,6 +26,21 @@ public interface IRemuneracionesImportacionService
         int loteId,
         string periodo,
         CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Paso 3a: valida que cada fila con días Compensados tenga un acuerdo de compra que lo respalde.
+    /// Las filas sin respaldo quedan marcadas con <c>EstadoValidacion = Error_Compra</c>.
+    /// </summary>
+    Task<ImportacionValidacionComprasDto> ValidarComprasAsync(int loteId, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Paso 3b: convierte filas de <c>Legales vencidas</c> seleccionadas por el usuario a
+    /// <c>Legales_Acumuladas</c>, moviendo sus días de Vencidas a Acumuladas y dejando evidencia.
+    /// </summary>
+    Task<ImportacionAcumuladasDto> ProcesarAcumuladasAsync(
+        int loteId,
+        IReadOnlyList<int> filasStagingSeleccionadas,
+        CancellationToken cancellationToken = default);
 }
 
 /// <summary>Archivo Excel recibido por el endpoint (se lee del stream, no se guarda en disco).</summary>
@@ -81,10 +96,35 @@ public sealed record ImportacionMapeoEmpleadoDto(
     decimal DiasPendientes,
     string Resumen);
 
-/// <summary>Resultado de una asignaci�n manual de solicitud.</summary>
+/// <summary>Resultado de una asignaci�n manual de solicitud.</summary>
 public sealed record ImportacionAsignacionDto(
     int LoteId,
     int SolicitudId,
     int? EmployeeId,
     string Periodo,
     string EstadoMapeo);
+
+/// <summary>Resultado de la validaci�n de compras (d�as compensados).</summary>
+public sealed record ImportacionValidacionComprasDto(
+    int LoteId,
+    int FilasRevisadas,
+    int FilasCorrectas,
+    int FilasConError,
+    IReadOnlyList<ImportacionErrorCompraDto> Errores);
+
+/// <summary>Fila de staging cuya compensaci�n no coincide con un acuerdo de compra.</summary>
+public sealed record ImportacionErrorCompraDto(
+    int StagingId,
+    int? EmployeeId,
+    string? Empleado,
+    string Periodo,
+    decimal DiasCompensados,
+    decimal DiasAcuerdo,
+    string Detalle);
+
+/// <summary>Resultado de la conversi�n manual de vencidas a acumuladas.</summary>
+public sealed record ImportacionAcumuladasDto(
+    int LoteId,
+    int FilasConvertidas,
+    decimal DiasConvertidos,
+    IReadOnlyList<int> Filas);

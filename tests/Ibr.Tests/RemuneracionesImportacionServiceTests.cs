@@ -227,6 +227,120 @@ public sealed class RemuneracionesImportacionServiceTests : IAsyncLifetime
         return lote.Id;
     }
 
+    [Fact]
+    public async Task Validar_compras_marca_error_cuando_no_hay_acuerdo()
+    {
+        var loteId = await CreateLoteAsync();
+        var row = await AddStagingRowAsync(loteId, compensated: 5m);
+
+        var result = await CreateService().ValidarComprasAsync(loteId);
+
+        Assert.Equal(1, result.FilasRevisadas);
+        Assert.Equal(0, result.FilasCorrectas);
+        Assert.Equal(1, result.FilasConError);
+        Assert.Equal(row.Id, result.Errores.Single().StagingId);
+
+        _db.ChangeTracker.Clear();
+        var saved = await _db.StgReporteExcels.AsNoTracking().SingleAsync(item => item.Id == row.Id);
+        Assert.Equal(VacationStgValidationStatus.ErrorCompra, saved.ValidationStatus);
+        Assert.Contains("acuerdo", saved.ValidationDetail);
+    }
+
+    [Fact]
+    public async Task Validar_compras_permite_continuar_cuando_el_acuerdo_coincide()
+    {
+        var loteId = await CreateLoteAsync();
+        await AddStagingRowAsync(loteId, compensated: 5m);
+        _db.AcuerdosCompra.Add(new AcuerdoCompra
+        {
+            EmployeeId = 10,
+            PeriodoComprado = "2026-2027",
+            DiasComprados = 5m,
+            MontoPagado = 100m,
+            FechaDocumento = new DateOnly(2026, 5, 1),
+            CreatedAt = DateTime.UtcNow,
+        });
+        await _db.SaveChangesAsync();
+
+        var result = await CreateService().ValidarComprasAsync(loteId);
+
+        Assert.Equal(1, result.FilasRevisadas);
+        Assert.Equal(1, result.FilasCorrectas);
+        Assert.Equal(0, result.FilasConError);
+
+        _db.ChangeTracker.Clear();
+        var saved = await _db.StgReporteExcels.AsNoTracking().SingleAsync();
+        Assert.Equal(VacationStgValidationStatus.Ok, saved.ValidationStatus);
+    }
+
+    [Fact]
+    public async Task Procesar_acumuladas_mueve_los_dias_y_deja_evidencia()
+    {
+        var loteId = await CreateLoteAsync();
+        var row = await AddStagingRowAsync(loteId, bagType: "Legales vencidas", expired: 4m);
+
+        var result = await CreateService().ProcesarAcumuladasAsync(loteId, [row.Id]);
+
+        Assert.Equal(1, result.FilasConvertidas);
+        Assert.Equal(4m, result.DiasConvertidos);
+
+        _db.ChangeTracker.Clear();
+        var saved = await _db.StgReporteExcels.AsNoTracking().SingleAsync(item => item.Id == row.Id);
+        Assert.True(saved.IsAccumulatedConverted);
+        Assert.Equal(4m, saved.AccumulatedDays);
+
+        var evidence = await _db.Conciliaciones.AsNoTracking().SingleAsync();
+        Assert.Equal(VacationConciliationStatus.Manual, evidence.Status);
+        Assert.Contains("\"loteId\"", evidence.EvidenceJson);
+        Assert.Contains("\"diasAcumuladasNuevo\":4", evidence.EvidenceJson);
+    }
+
+    private async Task<int> CreateLoteAsync()
+    {
+        var lote = new VacationStgLote
+        {
+            FechaCorte = new DateOnly(2026, 11, 23),
+            NombreArchivo = "reporte.xlsx",
+            HashArchivo = "HASH",
+            ImportadoPor = "tester",
+            Estado = VacationStgLoteEstado.Borrador,
+            ImportadoEl = DateTime.UtcNow,
+        };
+        _db.StgLotes.Add(lote);
+        await _db.SaveChangesAsync();
+        return lote.Id;
+    }
+
+    private async Task<VacationStgReporteExcel> AddStagingRowAsync(
+        int loteId,
+        string bagType = "Legales",
+        decimal taken = 0m,
+        decimal compensated = 0m,
+        decimal expired = 0m)
+    {
+        var row = new VacationStgReporteExcel
+        {
+            LoteId = loteId,
+            FilaExcel = 2,
+            EmployeeId = 10,
+            DocumentCanonical = "76985138",
+            DocumentNumber = "076985138",
+            FullName = "Erick Prueba",
+            Period = "2026-2027",
+            PeriodStartDate = new DateOnly(2026, 1, 10),
+            PeriodEndDate = new DateOnly(2027, 1, 9),
+            HireDate = new DateOnly(2026, 1, 10),
+            BagType = bagType,
+            EarnedDays = 30m,
+            TakenDays = taken,
+            CompensatedDays = compensated,
+            ExpiredDays = expired,
+        };
+        _db.StgReporteExcels.Add(row);
+        await _db.SaveChangesAsync();
+        return row;
+    }
+
     private RemuneracionesImportacionService CreateService() => new(_factory, _clock);
 
     private static MemoryStream BuildWorkbook(

@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using ClosedXML.Excel;
 using Ibr.Application.Auth;
 using Ibr.Application.Remuneraciones;
@@ -349,6 +350,198 @@ public sealed class RemuneracionesImportacionService : IRemuneracionesImportacio
                 trimmedPeriod,
                 request.EstadoMapeo);
         });
+    }
+
+    public async Task<ImportacionValidacionComprasDto> ValidarComprasAsync(
+        int loteId,
+        CancellationToken cancellationToken = default)
+    {
+        if (_writeGuard is not null) await _writeGuard.EnsureCanWriteAsync(cancellationToken);
+
+        await using var db = await _dbContextFactory.CreateDbContextAsync(cancellationToken);
+        return await db.Database.CreateExecutionStrategy().ExecuteAsync(async () =>
+        {
+            db.ChangeTracker.Clear();
+            await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+
+            var rows = await LoadStagingRowsAsync(db, loteId, cancellationToken);
+            var employeeIds = rows
+                .Where(row => row.EmployeeId is not null)
+                .Select(row => row.EmployeeId!.Value)
+                .Distinct()
+                .ToList();
+            var agreements = await db.AcuerdosCompra.AsNoTracking()
+                .Where(acuerdo => employeeIds.Contains(acuerdo.EmployeeId))
+                .ToListAsync(cancellationToken);
+
+            var errores = new List<ImportacionErrorCompraDto>();
+            int revisadas = 0, correctas = 0;
+
+            foreach (var row in rows)
+            {
+                // Limpia el error de una corrida anterior antes de revalidar.
+                if (row.ValidationStatus == VacationStgValidationStatus.ErrorCompra)
+                {
+                    row.ValidationStatus = VacationStgValidationStatus.Ok;
+                    row.ValidationDetail = null;
+                }
+
+                if (row.CompensatedDays <= 0) continue;
+
+                revisadas++;
+                var diasAcuerdo = row.EmployeeId is { } employeeId
+                    ? agreements
+                        .Where(acuerdo => acuerdo.EmployeeId == employeeId
+                            && string.Equals(acuerdo.PeriodoComprado?.Trim(), row.Period?.Trim(), StringComparison.OrdinalIgnoreCase))
+                        .Sum(acuerdo => acuerdo.DiasComprados)
+                    : 0m;
+
+                if (row.EmployeeId is null || diasAcuerdo != row.CompensatedDays)
+                {
+                    var detalle = row.EmployeeId is null
+                        ? $"La fila {row.FilaExcel} no tiene empleado resuelto; no se puede respaldar la compra."
+                        : $"Compensadas {FormatDays(row.CompensatedDays)} vs acuerdo {FormatDays(diasAcuerdo)} para {row.Period}.";
+
+                    row.ValidationStatus = VacationStgValidationStatus.ErrorCompra;
+                    row.ValidationDetail = detalle;
+                    errores.Add(new ImportacionErrorCompraDto(
+                        row.Id,
+                        row.EmployeeId,
+                        row.FullName,
+                        row.Period,
+                        row.CompensatedDays,
+                        diasAcuerdo,
+                        detalle));
+                }
+                else
+                {
+                    correctas++;
+                }
+            }
+
+            await db.SaveChangesAsync(cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+
+            return new ImportacionValidacionComprasDto(
+                loteId, revisadas, correctas, errores.Count, errores);
+        });
+    }
+
+    public async Task<ImportacionAcumuladasDto> ProcesarAcumuladasAsync(
+        int loteId,
+        IReadOnlyList<int> filasStagingSeleccionadas,
+        CancellationToken cancellationToken = default)
+    {
+        if (_writeGuard is not null) await _writeGuard.EnsureCanWriteAsync(cancellationToken);
+
+        var selectedIds = (filasStagingSeleccionadas ?? []).Distinct().ToList();
+        if (selectedIds.Count == 0)
+        {
+            throw new InvalidOperationException("Selecciona al menos una fila de staging para convertir a acumuladas.");
+        }
+
+        await using var db = await _dbContextFactory.CreateDbContextAsync(cancellationToken);
+        return await db.Database.CreateExecutionStrategy().ExecuteAsync(async () =>
+        {
+            db.ChangeTracker.Clear();
+            await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+
+            var rows = await db.StgReporteExcels
+                .Where(row => row.LoteId == loteId && selectedIds.Contains(row.Id))
+                .ToListAsync(cancellationToken);
+
+            if (rows.Count != selectedIds.Count)
+            {
+                throw new InvalidOperationException(
+                    "Una o más filas seleccionadas no pertenecen al lote de staging indicado.");
+            }
+
+            var now = _clock.UtcStamp();
+            var converted = new List<int>();
+            decimal daysConverted = 0m;
+
+            foreach (var row in rows)
+            {
+                if (row.IsAccumulatedConverted) continue;
+
+                if (VacationLedgerCategory.FromExcelTipo(row.BagType) != VacationLedgerCategory.LegalesVencidas)
+                {
+                    throw new InvalidOperationException(
+                        $"La fila {row.FilaExcel} del periodo {row.Period} no es de tipo «Legales vencidas».");
+                }
+
+                if (row.EmployeeId is not { } employeeId)
+                {
+                    throw new InvalidOperationException(
+                        $"La fila {row.FilaExcel} del periodo {row.Period} no tiene empleado resuelto.");
+                }
+
+                if (row.ExpiredDays <= 0)
+                {
+                    throw new InvalidOperationException(
+                        $"La fila {row.FilaExcel} del periodo {row.Period} no tiene días Vencidas para convertir.");
+                }
+
+                var dias = row.ExpiredDays;
+                row.IsAccumulatedConverted = true;
+                row.AccumulatedDays = dias;
+
+                db.Conciliaciones.Add(new VacationConciliacion
+                {
+                    EmployeeId = employeeId,
+                    LoteId = loteId,
+                    Period = row.Period,
+                    BagType = VacationLedgerCategory.LegalesVencidas,
+                    Concept = "Acumuladas",
+                    DaysC1 = dias,
+                    DaysC3 = dias,
+                    Delta = 0m,
+                    Status = VacationConciliationStatus.Manual,
+                    Detail = $"Conversión manual: {FormatDays(dias)} días de Legales vencidas a Legales_Acumuladas.",
+                    Date = now,
+                    EvidenceJson = JsonSerializer.Serialize(new
+                    {
+                        loteId,
+                        filaStaging = row.Id,
+                        filaExcel = row.FilaExcel,
+                        employeeId,
+                        periodo = row.Period,
+                        bolsaAnterior = VacationLedgerCategory.LegalesVencidas,
+                        bolsaNueva = VacationLedgerCategory.LegalesAcumuladas,
+                        diasVencidasAnterior = dias,
+                        diasAcumuladasNuevo = dias,
+                    }),
+                });
+
+                converted.Add(row.Id);
+                daysConverted += dias;
+            }
+
+            await db.SaveChangesAsync(cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+
+            return new ImportacionAcumuladasDto(loteId, converted.Count, daysConverted, converted);
+        });
+    }
+
+    private static async Task<List<VacationStgReporteExcel>> LoadStagingRowsAsync(
+        IbrDbContext db, int loteId, CancellationToken cancellationToken)
+    {
+        var loteExists = await db.StgLotes.AnyAsync(lote => lote.Id == loteId, cancellationToken);
+        if (!loteExists)
+        {
+            throw new InvalidOperationException($"No existe el lote de staging {loteId}.");
+        }
+
+        var rows = await db.StgReporteExcels
+            .Where(row => row.LoteId == loteId)
+            .ToListAsync(cancellationToken);
+        if (rows.Count == 0)
+        {
+            throw new InvalidOperationException($"El lote de staging {loteId} no tiene filas.");
+        }
+
+        return rows;
     }
 
     private static StagingBucket? SelectBucket(

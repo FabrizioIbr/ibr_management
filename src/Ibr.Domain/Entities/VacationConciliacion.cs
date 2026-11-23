@@ -25,6 +25,8 @@ public class VacationConciliacion
     public string? Detail { get; set; }
     /// <summary>Marca UTC de la detección.</summary>
     public DateTime Date { get; set; }
+    /// <summary>Evidencia JSON de la importación: lote, valor anterior y valor nuevo.</summary>
+    public string? EvidenceJson { get; set; }
 
     public Employee Employee { get; set; } = null!;
 }

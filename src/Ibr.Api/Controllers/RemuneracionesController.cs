@@ -12,6 +12,7 @@ namespace Ibr.Api.Controllers;
 
 public sealed record ImportacionMapearRequest(int LoteId);
 public sealed record ImportacionAsignarRequest(int LoteId, string? Periodo);
+public sealed record ImportacionAcumuladasRequest(int LoteId, IReadOnlyList<int>? FilasStaging);
 
 /// <summary>
 /// Mesa de trabajo de Remuneraciones. Lectura y escritura tienen políticas distintas; el borrado de
@@ -143,6 +144,59 @@ public sealed class RemuneracionesController(
         catch (InvalidOperationException exception)
         {
             return Problem(title: "No se pudo asignar la solicitud", detail: exception.Message,
+                statusCode: StatusCodes.Status400BadRequest);
+        }
+    }
+
+    /// <summary>
+    /// Paso 3a: valida que los días Compensados del staging estén respaldados por un acuerdo de compra.
+    /// </summary>
+    [HttpPost("importacion/validar-compras")]
+    [Authorize(Policy = PortalPolicies.RemuneracionesWrite)]
+    public async Task<ActionResult<ImportacionValidacionComprasDto>> ValidarCompras(
+        [FromBody] ImportacionMapearRequest? request,
+        CancellationToken cancellationToken)
+    {
+        if (request is null || request.LoteId <= 0)
+        {
+            return Problem(title: "Lote requerido", detail: "Indica el LoteID del staging.",
+                statusCode: StatusCodes.Status400BadRequest);
+        }
+
+        try
+        {
+            return Ok(await importacion.ValidarComprasAsync(request.LoteId, cancellationToken));
+        }
+        catch (InvalidOperationException exception)
+        {
+            return Problem(title: "No se pudo validar las compras", detail: exception.Message,
+                statusCode: StatusCodes.Status400BadRequest);
+        }
+    }
+
+    /// <summary>
+    /// Paso 3b: convierte filas seleccionadas de Legales vencidas a Legales_Acumuladas.
+    /// </summary>
+    [HttpPost("importacion/acumuladas")]
+    [Authorize(Policy = PortalPolicies.RemuneracionesWrite)]
+    public async Task<ActionResult<ImportacionAcumuladasDto>> ProcesarAcumuladas(
+        [FromBody] ImportacionAcumuladasRequest? request,
+        CancellationToken cancellationToken)
+    {
+        if (request is null || request.LoteId <= 0 || request.FilasStaging is null || request.FilasStaging.Count == 0)
+        {
+            return Problem(title: "Selección requerida", detail: "Indica el LoteID y las filas de staging a convertir.",
+                statusCode: StatusCodes.Status400BadRequest);
+        }
+
+        try
+        {
+            return Ok(await importacion.ProcesarAcumuladasAsync(
+                request.LoteId, request.FilasStaging, cancellationToken));
+        }
+        catch (InvalidOperationException exception)
+        {
+            return Problem(title: "No se pudo convertir a acumuladas", detail: exception.Message,
                 statusCode: StatusCodes.Status400BadRequest);
         }
     }

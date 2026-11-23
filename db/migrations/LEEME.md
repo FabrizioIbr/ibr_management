@@ -36,5 +36,7 @@ Scripts SQL idempotentes y transaccionales. Se ejecutan a mano, en orden, **ante
 | 30 | 30_2026-11-23_empleado_periodos.sql | Requerido antes de este build |
 | 31 | 31_2026-11-23_remuneraciones_importacion_staging.sql | Requerido antes de este build |
 | 32 | 32_2026-11-23_solicitudes_estado_mapeo.sql | Requerido antes de este build |
+| 33 | 33_2026-11-23_importacion_validaciones_acumuladas.sql | Requerido antes de este build |
+| 34 | 34_2026-11-23_ledger_version_vigente.sql | Requerido antes de este build |
 
 > Estado de ejecucion: verificar contra el entorno destino. Los scripts 3A/3B/3C de esta rama son los pendientes habituales.

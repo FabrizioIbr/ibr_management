@@ -41,6 +41,22 @@ public class VacationStgReporteExcel
     public decimal TruncatedDays { get; set; }
     public decimal PendingBalance { get; set; }
 
+    /// <summary>Estado de validación de la fila: <c>Ok</c>, <c>Error_Compra</c> o <c>Error_Solicitud</c>.</summary>
+    public string ValidationStatus { get; set; } = VacationStgValidationStatus.Ok;
+    public string? ValidationDetail { get; set; }
+    /// <summary>True si el usuario convirtió esta fila de Legales vencidas a Legales_Acumuladas.</summary>
+    public bool IsAccumulatedConverted { get; set; }
+    /// <summary>Días acumulados resultantes de la conversión (0 si no se convirtió).</summary>
+    public decimal AccumulatedDays { get; set; }
+
     public VacationStgLote? Lote { get; set; }
     public Employee? Employee { get; set; }
+}
+
+/// <summary>Valores de <c>Vacaciones_StgReporteExcel.EstadoValidacion</c>.</summary>
+public static class VacationStgValidationStatus
+{
+    public const string Ok = "Ok";
+    public const string ErrorCompra = "Error_Compra";
+    public const string ErrorSolicitud = "Error_Solicitud";
 }

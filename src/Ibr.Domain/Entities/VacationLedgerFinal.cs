@@ -79,6 +79,7 @@ public static class VacationLedgerBalance
         {
             VacationLedgerCategory.Legales => PendingBalanceOfLegales(row),
             VacationLedgerCategory.LegalesVencidas => PendingBalanceOfVencidas(row),
+            // Legales_Acumuladas conserva el saldo reportado en el Excel (no se recalcula).
             _ => row.PendingBalance,
         };
     }

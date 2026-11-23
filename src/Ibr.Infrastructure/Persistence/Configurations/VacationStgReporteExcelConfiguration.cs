@@ -41,6 +41,12 @@ public class VacationStgReporteExcelConfiguration : IEntityTypeConfiguration<Vac
         builder.Property(e => e.TruncatedDays).HasColumnName("Truncas").HasColumnType("decimal(10,2)");
         builder.Property(e => e.PendingBalance).HasColumnName("SaldoPendiente").HasColumnType("decimal(10,2)");
 
+        builder.Property(e => e.ValidationStatus).HasColumnName("EstadoValidacion").HasMaxLength(30).IsUnicode(false)
+            .HasDefaultValue(VacationStgValidationStatus.Ok);
+        builder.Property(e => e.ValidationDetail).HasColumnName("DetalleValidacion").HasMaxLength(1000);
+        builder.Property(e => e.IsAccumulatedConverted).HasColumnName("ConvertidaAcumulada").HasDefaultValue(false);
+        builder.Property(e => e.AccumulatedDays).HasColumnName("Acumuladas").HasColumnType("decimal(10,2)");
+
         builder.HasIndex(e => new { e.LoteId, e.DocumentCanonical, e.Period, e.BagType })
             .HasDatabaseName("IX_StgReporteExcel_Lote_Dni_Periodo_Tipo");
         builder.HasIndex(e => e.EmployeeId).HasDatabaseName("IX_StgReporteExcel_EmployeeID");
