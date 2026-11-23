@@ -19,6 +19,8 @@ public sealed class PortalService(
 {
     private readonly ILogger _log = logger ?? NullLogger<PortalService>.Instance;
 
+    public long CacheVersion => PortalCache.Version;
+
     public async Task<IReadOnlyList<PortalDto>> GetPortalsAsync(int userId, CancellationToken cancellationToken = default)
     {
         // El menú se repite en cada navegación y casi nunca cambia: cinco minutos de caché evitan

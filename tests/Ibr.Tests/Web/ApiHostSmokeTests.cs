@@ -50,6 +50,7 @@ public sealed class ApiHostSmokeTests : IAsyncLifetime
         {
             var stamp = DateTime.UtcNow;
             db.Companies.Add(new Company { CompanyId = 2, Name = "IBR Perú", IsActive = true, CreatedAt = stamp, UpdatedAt = stamp });
+            db.Employees.Add(new Employee { EmployeeId = 10, CompanyId = 2, FullName = "Ada Lovelace", Email = "ada@ibr.com.pe", Status = "activo", LastSyncAt = stamp });
             db.Positions.Add(new Position { PositionId = 1, PositionName = "Analista" });
             db.Users.Add(new User
             {
@@ -58,7 +59,7 @@ public sealed class ApiHostSmokeTests : IAsyncLifetime
             });
             db.AppUsers.Add(new AppUser
             {
-                UserId = 1, EmailCorporativo = "ada@ibr.com.pe", IsActive = true,
+                UserId = 1, EmployeeId = 10, EmailCorporativo = "ada@ibr.com.pe", IsActive = true,
                 CreatedAt = stamp, UpdatedAt = stamp
             });
             var portal = new Portal
@@ -84,6 +85,7 @@ public sealed class ApiHostSmokeTests : IAsyncLifetime
         using var client = _factory.CreateApiClient();
         using var request = new HttpRequestMessage(HttpMethod.Get, "/api/users");
         request.Headers.Add(TestAuthHandler.UserIdHeader, "1");
+        request.Headers.Add(TestAuthHandler.EmployeeIdHeader, "10");
 
         var response = await client.SendAsync(request);
 
@@ -96,9 +98,11 @@ public sealed class ApiHostSmokeTests : IAsyncLifetime
         await _factory.SeedAsync(async db =>
         {
             var stamp = DateTime.UtcNow;
+            db.Companies.Add(new Company { CompanyId = 2, Name = "IBR Perú", IsActive = true, CreatedAt = stamp, UpdatedAt = stamp });
+            db.Employees.Add(new Employee { EmployeeId = 10, CompanyId = 2, FullName = "Ada Lovelace", Email = "ada@ibr.com.pe", Status = "activo", LastSyncAt = stamp });
             db.AppUsers.Add(new AppUser
             {
-                UserId = 1, EmailCorporativo = "ada@ibr.com.pe", IsActive = true,
+                UserId = 1, EmployeeId = 10, EmailCorporativo = "ada@ibr.com.pe", IsActive = true,
                 CreatedAt = stamp, UpdatedAt = stamp
             });
             await db.SaveChangesAsync();

@@ -1,4 +1,5 @@
 using Ibr.Application.Vacations;
+using Ibr.Application.Auth;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
@@ -7,7 +8,7 @@ namespace Ibr.Api.Controllers;
 public sealed record VacationSettingsRequest(int AlertDays, int CriticalDays);
 
 [ApiController]
-[Authorize(Roles = "System_Admin,RRHH")]
+[Authorize(Policy = PortalPolicies.EffectiveStaff)]
 [Route("api/configuracion/vacaciones")]
 public sealed class VacationConfigController(IVacationSettingsService settings) : ControllerBase
 {

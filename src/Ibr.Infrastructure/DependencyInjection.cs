@@ -88,6 +88,7 @@ public static class DependencyInjection
         services.AddScoped<IUserSessionValidator, UserSessionValidator>();
         services.AddScoped<IAuthService, AuthService>();
         services.AddScoped<IAppUserDirectory, AppUserDirectory>();
+        services.AddScoped<ICurrentUserAccessor, CurrentUserAccessor>();
         services.AddScoped<IImpersonationService, ImpersonationService>();
         services.AddScoped<IUserService, UserService>();
         services.AddScoped<IMaestrosService, MaestrosService>();

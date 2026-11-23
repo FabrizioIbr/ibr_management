@@ -14,7 +14,7 @@ namespace Ibr.Api.Controllers;
 /// empleado sin volver a autenticarse. Cada inicio y fin queda en <c>Log_Impersonation</c>.
 /// </summary>
 [ApiController]
-[Authorize(Policy = Ibr.Application.Auth.PortalPolicies.Authenticated)]
+[Authorize(Policy = Ibr.Application.Auth.PortalPolicies.ActorCanImpersonate)]
 [Route("api/impersonation")]
 public sealed class ImpersonationController(
     IImpersonationService impersonation,

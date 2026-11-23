@@ -24,6 +24,12 @@ public static class PortalPolicies
     public const string RemuneracionesWrite = "Portal:Remuneraciones:Write";
     public const string RemuneracionesAdmin = "Portal:Remuneraciones:Admin";
 
+    /// <summary>Roles administrativos evaluados sobre el usuario EFECTIVO (MasterData, Configuración).</summary>
+    public const string EffectiveStaff = "Effective:Staff";
+
+    /// <summary>Solo ACTOR: gestionar la suplantación (start/stop/renovar).</summary>
+    public const string ActorCanImpersonate = "Actor:CanImpersonate";
+
     /// <summary>Rol más alto de la aplicación; hoy exige el borrado de auditoría de Remuneraciones.</summary>
     public const string HighestRole = "System_Admin";
 }

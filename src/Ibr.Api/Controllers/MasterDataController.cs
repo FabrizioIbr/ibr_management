@@ -1,6 +1,7 @@
 using System.Data.Common;
 using Ibr.Application.MasterData;
 using Ibr.Application.Vacations;
+using Ibr.Application.Auth;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -13,7 +14,7 @@ public sealed record InyectarC1Request(DateOnly FechaCorte);
 public sealed record ConsolidarC4Request(int? LoteId);
 
 [ApiController]
-[Authorize(Roles = "System_Admin,RRHH")]
+[Authorize(Policy = PortalPolicies.EffectiveStaff)]
 [Route("api/base-maestra")]
 public sealed class MasterDataController(
     IReporteExcelImportService reporte,

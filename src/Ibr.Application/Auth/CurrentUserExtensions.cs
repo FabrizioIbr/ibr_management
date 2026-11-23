@@ -29,6 +29,9 @@ public static class CurrentUserExtensions
     public static bool IsImpersonating(this ClaimsPrincipal user) =>
         Parse(Value(user, AuthClaims.ImpersonatedEmployeeId)) is not null;
 
+    public static int? GetImpersonatedEmployeeId(this ClaimsPrincipal user) =>
+        Parse(Value(user, AuthClaims.ImpersonatedEmployeeId));
+
     public static string? GetImpersonatedName(this ClaimsPrincipal user) =>
         Value(user, AuthClaims.ImpersonatedName);
 

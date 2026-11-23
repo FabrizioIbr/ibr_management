@@ -53,7 +53,8 @@ public sealed class VacationsController(
 
     private async Task<bool> IsInScopeAsync(int employeeId, CancellationToken cancellationToken)
     {
-        var bossEmployeeId = currentUser.EmployeeId;
+        var effective = await currentUser.ResolveAsync(User, cancellationToken);
+        var bossEmployeeId = effective.EmployeeId;
         if (bossEmployeeId is null or <= 0 || employeeId <= 0) return false;
 
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);

@@ -19,7 +19,6 @@ namespace Ibr.Api.Controllers;
 public sealed class RemuneracionesController(
     IRemuneracionesWorkbenchService workbench,
     IDbContextFactory<IbrDbContext> dbContextFactory,
-    ICurrentUserAccessor currentUser,
     ILogger<RemuneracionesController> logger) : ControllerBase
 {
     private const int IbrCompanyId = 2;
@@ -90,7 +89,7 @@ public sealed class RemuneracionesController(
         try
         {
             return Ok(await workbench.UpdateLedgerCellAsync(
-                ledgerId, request, cancellationToken, currentUser.UserId));
+                ledgerId, request, cancellationToken, User.GetUserId()));
         }
         catch (InvalidOperationException exception)
         {
@@ -111,7 +110,7 @@ public sealed class RemuneracionesController(
         try
         {
             return Ok(await workbench.SyncEmployeeAsync(
-                employeeId, cancellationToken, currentUser.UserId));
+                employeeId, cancellationToken, User.GetUserId()));
         }
         catch (InvalidOperationException exception)
         {
@@ -138,7 +137,7 @@ public sealed class RemuneracionesController(
         if (!await EmployeeInScopeAsync(employeeId, cancellationToken)) return NotFound();
 
         return Ok(await workbench.DeleteAuditoriaAsync(
-            employeeId, cancellationToken, currentUser.UserId));
+            employeeId, cancellationToken, User.GetUserId()));
     }
 
     /// <summary>Vínculo existente y de IBR Perú. Inexistente o ajeno devuelven lo mismo (false).</summary>

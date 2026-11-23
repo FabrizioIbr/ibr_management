@@ -159,8 +159,9 @@ builder.Services
     });
 
 builder.Services.AddHttpContextAccessor();
-builder.Services.AddScoped<ICurrentUserAccessor, Ibr.Web.Auth.CurrentUserAccessor>();
 builder.Services.AddScoped<Microsoft.AspNetCore.Authorization.IAuthorizationHandler, Ibr.Web.Auth.PortalAccessHandler>();
+builder.Services.AddScoped<Microsoft.AspNetCore.Authorization.IAuthorizationHandler, Ibr.Web.Auth.EffectiveRoleHandler>();
+builder.Services.AddScoped<Microsoft.AspNetCore.Authorization.IAuthorizationHandler, Ibr.Web.Auth.ActorCanImpersonateHandler>();
 
 builder.Services.AddAuthorization(options =>
 {
@@ -185,10 +186,16 @@ builder.Services.AddAuthorization(options =>
     options.AddPolicy(PortalPolicies.RemuneracionesWrite, policy =>
         policy.Requirements.Add(new Ibr.Web.Auth.PortalAccessRequirement(PortalArea.Remuneraciones)));
 
+    options.AddPolicy(PortalPolicies.EffectiveStaff, policy =>
+        policy.Requirements.Add(new Ibr.Web.Auth.EffectiveRoleRequirement(["System_Admin", "RRHH"])));
+
+    options.AddPolicy(PortalPolicies.ActorCanImpersonate, policy =>
+        policy.Requirements.Add(new Ibr.Web.Auth.ActorCanImpersonateRequirement()));
+
     options.AddPolicy(PortalPolicies.RemuneracionesAdmin, policy =>
     {
         policy.Requirements.Add(new Ibr.Web.Auth.PortalAccessRequirement(PortalArea.Remuneraciones));
-        policy.RequireRole(PortalPolicies.HighestRole);
+        policy.Requirements.Add(new Ibr.Web.Auth.EffectiveRoleRequirement([PortalPolicies.HighestRole]));
     });
 });
 
