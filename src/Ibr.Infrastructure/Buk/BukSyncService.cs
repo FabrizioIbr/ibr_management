@@ -380,12 +380,31 @@ internal sealed class BukSyncService(
                 ?? Truncate(source.PersonalEmail, 150)
                 ?? string.Empty;
 
-            // La fecha de ingreso no se pisa: un cambio en Buk se alerta para revisión humana.
+            // Reingreso: se archiva el periodo anterior y se adopta la nueva fecha de ingreso.
             var hireDate = ParseDate(source.ActiveSince);
-            if (!existing.ContainsKey(source.Id)
-                || employee.HireDate is null
-                || hireDate is null
-                || employee.HireDate == hireDate)
+            var wasInactive = employee.Status is not null && (employee.Status.Equals("inactivo", StringComparison.OrdinalIgnoreCase) || employee.Status.Equals("inactive", StringComparison.OrdinalIgnoreCase));
+            var incomingActive = source.Status is not null && (source.Status.Equals("activo", StringComparison.OrdinalIgnoreCase) || source.Status.Equals("active", StringComparison.OrdinalIgnoreCase));
+
+            if (!existing.ContainsKey(source.Id))
+            {
+                employee.HireDate = hireDate;
+            }
+            else if (wasInactive && incomingActive && hireDate is not null && employee.HireDate != hireDate)
+            {
+                db.EmployeePeriods.Add(new EmployeePeriod
+                {
+                    EmployeeId = employee.EmployeeId,
+                    PreviousHireDate = employee.HireDate,
+                    TerminationDate = DateOnly.FromDateTime(clock.GetUtcNow().UtcDateTime)
+                });
+
+                var previousHireDate = employee.HireDate;
+                employee.HireDate = hireDate;
+                alerts.Add(
+                    $"EmployeeID {source.Id}: Reingreso detectado. HireDate actualizado de " +
+                    $"{previousHireDate:yyyy-MM-dd} a {hireDate:yyyy-MM-dd}. Periodo anterior guardado.");
+            }
+            else if (employee.HireDate is null || hireDate is null || employee.HireDate == hireDate)
             {
                 employee.HireDate = hireDate;
             }
