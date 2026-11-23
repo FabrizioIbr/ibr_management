@@ -6,7 +6,7 @@ Portal interno de iBr para **seguridad, organización, maestros y control de vac
 Tres cosas que conviene saber antes de abrir el código:
 
 - **Se ejecuta una sola aplicación.** `src/Ibr.Web` hospeda la UI, la API y los trabajos en segundo plano. `Ibr.Api` es una biblioteca de controladores, no un servicio aparte.
-- **La base de datos ya existe y no se migra sola.** El esquema se versiona en `sql/` y se aplica a mano; la app nunca crea ni renombra tablas.
+- **La base de datos ya existe y no se migra sola.** El esquema se versiona en `db/migrations/` y se aplica a mano; la app nunca crea ni renombra tablas.
 - **No hay secretos en el repositorio.** La cadena de conexión y los tokens salen de User Secrets (o de Azure Key Vault en producción).
 
 ## Contenido
@@ -68,7 +68,7 @@ dotnet run --project src/Ibr.Web/Ibr.Web.csproj
 
 `GET /health` ejecuta un `SELECT 1` y devuelve `200 {"status":"ok"}` o `503` si la base no responde. Como todo controlador, exige sesión salvo que lleve `[AllowAnonymous]`.
 
-> Cambios de esquema: la app **no** aplica migraciones al arrancar. Si necesitas uno, se pide explícitamente y se entrega como script idempotente con fecha en `sql/`.
+> Cambios de esquema: la app **no** aplica migraciones al arrancar. Si necesitas uno, se pide explícitamente y se entrega como script idempotente con fecha en `db/migrations/`.
 
 ---
 
@@ -100,17 +100,17 @@ Las respuestas de la API **nunca** exponen entidades del dominio: siempre DTOs d
 - La entidad C# usa nombres en inglés y el puente es su `IEntityTypeConfiguration`, con `ToTable("…")` y `HasColumnName("…")`. Ejemplo: `Employee` → tabla `Empleados`, `EmployeeId` → columna `EmployeeID`.
 - El mapeo completo tabla ↔ entidad está en [AGENTS.md](AGENTS.md#base-de-datos-nombres-en-español).
 - Las tablas puente `UserRoles`, `UserPortals` y `Cargos_Areas` son many-to-many puras: se configuran con `UsingEntity` y no tienen entidad CLR.
-- Los cambios de esquema aplicados viven en `sql/` como scripts idempotentes con fecha (`2026-10-30_planificacion_vacaciones.sql`, `2026-11-05_appusers_identidad_externa.sql`, `2026-11-11_entra_impersonacion.sql`, `2026-11-22_bloque1_empleados_usuarios.sql`, …). La app no los ejecuta.
+- Los cambios de esquema aplicados viven en `db/migrations/` como scripts idempotentes con fecha (`2026-10-30_planificacion_vacaciones.sql`, `2026-11-05_appusers_identidad_externa.sql`, `2026-11-11_entra_impersonacion.sql`, `2026-11-22_bloque1_empleados_usuarios.sql`, …). La app no los ejecuta.
 
-> **Orden de despliegue de un cambio de esquema:** ejecutar el script de `sql/` **antes** de arrancar
-> el build que cambia el modelo. Ejemplo: `sql/2026-11-22_bloque1_empleados_usuarios.sql` retira
+> **Orden de despliegue de un cambio de esquema:** ejecutar el script de `db/migrations/` **antes** de arrancar
+> el build que cambia el modelo. Ejemplo: `db/migrations/24_2026-11-22_bloque1_empleados_usuarios.sql` retira
 > `Empleados.BukEmployeeID`, `Empleados.SourceHash` y, en `Usuarios`, `Email`, `AppRole` y
 > `PasswordHash`; el modelo nuevo ya no envía esas columnas y `Usuarios.Email` era `NOT NULL`, así
 > que el alta de usuarios fallaría si el script se aplica después.
 >
-> **3A/3B:** ejecutar `sql/2026-11-22_bloque3a_portals_code.sql` (crea `Portals.Code`; rellena los
+> **3A/3B:** ejecutar `db/migrations/27_2026-11-22_bloque3a_portals_code.sql` (crea `Portals.Code`; rellena los
 > tres portales conocidos y asigna `portal-{id}` al resto para que **ninguno** quede sin código) y
-> `sql/2026-11-22_bloque3b_log_impersonation.sql` (columnas de resolución/IP en
+> `db/migrations/28_2026-11-22_bloque3b_log_impersonation.sql` (columnas de resolución/IP en
 > `Log_Impersonation`) **antes** del build correspondiente. Sin `Portals.Code`, la app falla al
 > consultar portales; sin las columnas de auditoría, el inicio de suplantación falla al insertar.
 
@@ -126,7 +126,7 @@ Toda entidad nueva necesita su `IEntityTypeConfiguration` en `src/Ibr.Infrastruc
 pide contraseña y `Usuarios.PasswordHash` se retiró del esquema (bloque 1: ya no existe login local).
 La tabla `Usuarios` conserva `ExternalProvider`, `ExternalSubject` (`{tid}:{oid}`) y
 `AuthenticationSource` (`Local` | `EntraId` | `Both`), con índice único filtrado, y el correo
-corporativo es único ([`sql/2026-11-22_bloque1_empleados_usuarios.sql`](sql/2026-11-22_bloque1_empleados_usuarios.sql)).
+corporativo es único ([`db/migrations/24_2026-11-22_bloque1_empleados_usuarios.sql`](db/migrations/24_2026-11-22_bloque1_empleados_usuarios.sql)).
 
 Flujo:
 
@@ -200,7 +200,7 @@ Microsoft**. Al aplicar:
 - aparece una **barra naranja** con el nombre del empleado y "Volver a mi cuenta";
 - cada inicio y fin queda en `Log_Impersonation` (UTC).
 
-El esquema se aplica a mano con [`sql/2026-11-11_entra_impersonacion.sql`](sql/2026-11-11_entra_impersonacion.sql)
+El esquema se aplica a mano con [`db/migrations/10_2026-11-11_entra_impersonacion.sql`](db/migrations/10_2026-11-11_entra_impersonacion.sql)
 (columna `CanImpersonate` + tabla de auditoría). Para habilitar a una persona:
 
 ```sql
@@ -223,7 +223,7 @@ UPDATE Usuarios SET CanImpersonate = 1 WHERE EmailCorporativo = 'correo@ibr.com.
 - El menú de portales se cachea **5 minutos por usuario** (`IMemoryCache`); guardar o eliminar en Gestión Maestros invalida la caché. Si no hay caché, `GetPortalsAsync` es 100% `AsNoTracking` y proyecta solo los campos del menú.
 - Las pantallas esperan **10 segundos por intento, con 2 intentos**, y recién entonces muestran un aviso con Reintentar; el `CommandTimeout` de 60 s queda para los jobs.
 - Al arrancar, `StaleIntegrationRunsCleanup` calienta el modelo/conexión y `DatabaseWarmupService` precompila las consultas de portales (usuario inexistente, tope de 20 s); el pool mantiene `MinPoolSize=5` conexiones.
-- `sql/2026-11-13_portals_indices.sql` agrega el índice de `UserPortals (UserID, PortalID)` solo si la tabla aún no tiene esa cobertura.
+- `db/migrations/14_2026-11-13_portals_indices.sql` agrega el índice de `UserPortals (UserID, PortalID)` solo si la tabla aún no tiene esa cobertura.
 - Las tablas maestras se publican registrándolas en `src/Ibr.Infrastructure/Maestros/MaestrosCatalogRegistry.cs`; no se crean páginas por tabla.
 - Solo Radzen como librería de componentes. Los estilos compartidos van en `wwwroot/css/ibr-theme.css` (prefijo `ibr-`).
 
@@ -304,7 +304,7 @@ ibr_management/
 │  ├─ ui-standards.md      estándar de UI y recetas de páginas
 │  ├─ estructura.md        organización de carpetas y portales
 │  └─ arquitectura/        diagramas C4, flujo técnico y visor HTML
-├─ sql/                    scripts de esquema idempotentes con fecha
+├─ db/migrations/                    scripts de esquema idempotentes con fecha
 ├─ tools/                  scripts de mantenimiento del repositorio
 ├─ AGENTS.md · CLAUDE.md   instrucciones para asistentes de IA
 └─ Ibr.Management.slnx
@@ -341,7 +341,7 @@ ibr_management/
 | «Tu cuenta de Microsoft no está registrada» | El correo del token no existe en `Usuarios` o está inactivo | Alta/activación en Gestión Maestros → Usuarios de la aplicación |
 | `AADSTS50011` al volver de Microsoft | El Redirect URI no coincide con `Auth:EntraId:CallbackPath` | Registra `https://<host>/signin-microsoft` en el App registration |
 | No aparece «Modo Camaleón» | `Usuarios.CanImpersonate` está en 0 | Ejecuta el `UPDATE` del script de impersonación |
-| Un cambio de esquema no aparece | La app no aplica migraciones | Ejecuta el script de `sql/` manualmente |
+| Un cambio de esquema no aparece | La app no aplica migraciones | Ejecuta el script de `db/migrations/` manualmente |
 
 ---
 

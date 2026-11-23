@@ -2,7 +2,7 @@
 
 Guía para publicar **Ibr.Management** en Azure App Service con SQL Server y Azure Key Vault. Aplica a cualquier entorno (QA, producción) cambiando nombres y suscripción.
 
-> **Regla de oro:** la aplicación no crea ni migra el esquema. Los scripts de `sql/` se ejecutan **a mano** y antes de desplegar la versión que los necesita.
+> **Regla de oro:** la aplicación no crea ni migra el esquema. Los scripts de `db/migrations/` se ejecutan **a mano** y antes de desplegar la versión que los necesita.
 
 ## 1. Qué se despliega
 
@@ -77,7 +77,7 @@ otro ClientId ni otro secreto: la autoridad `organizations` y `EntraIssuerValida
 únicamente los `tid` de la lista.
 
 Antes de desplegar la versión con suplantación, ejecuta a mano
-`sql/2026-11-11_entra_impersonacion.sql` (columna `CanImpersonate` + tabla `Log_Impersonation`).
+`db/migrations/10_2026-11-11_entra_impersonacion.sql` (columna `CanImpersonate` + tabla `Log_Impersonation`).
 
 ```powershell
 # 1. Identidad administrada de la app
@@ -102,10 +102,10 @@ Si un secreto falta, la app **arranca igual**: la conexión se guarda y `/admin/
 
 ## 5. Base de datos antes de desplegar
 
-1. Revisa qué scripts de `sql/` son nuevos respecto a la versión que está en producción:
+1. Revisa qué scripts de `db/migrations/` son nuevos respecto a la versión que está en producción:
 
    ```powershell
-   Get-ChildItem sql\*.sql | Sort-Object Name
+   Get-ChildItem db\migrations\*.sql | Sort-Object Name
    ```
 
 2. Ejecútalos **en orden de fecha**, contra la base destino, con un usuario que tenga permisos de DDL.
@@ -113,7 +113,7 @@ Si un secreto falta, la app **arranca igual**: la conexión se guarda y `/admin/
 4. **Backfill de noviembre (manual, antes del go-live):** crea los planes `Confirmado` de las solicitudes aprobadas/preaprobadas que tocan noviembre y aún no tienen plan. El creador es el `BossID` actual del empleado (fallback al propio empleado si no existe). Es idempotente:
 
    ```powershell
-   sqlcmd -S <servidor> -d ibr_management -E -C -I -b -i sql\2026-11-08_backfill_planes_noviembre.sql
+   sqlcmd -S <servidor> -d ibr_management -E -C -I -b -i db\migrations\08_2026-11-08_backfill_planes_noviembre.sql
    ```
 
    Verificación: debe insertar una fila por candidata (en la BD actual son 81) y `0` si se repite. La jerarquía no cambia: sigue saliendo de `Empleados.BossID`.
@@ -205,5 +205,5 @@ La aplicación ya hace `UseHttpsRedirection()` siempre y `UseHsts()` fuera de De
 | La app no ve el vault | `KeyVault__Uri` mal escrito o con `:` en lugar de `__` | Usa exactamente `KeyVault__Uri` |
 | «Secreto no configurado» en una conexión | `SecretKey` apunta a una clave inexistente | Crea el secreto con el nombre exacto que muestra la insignia |
 | Un endpoint no corre solo | Sin `CronExpression` | Añádelo en `/admin/endpoints` |
-| Cambio de esquema no visible | La app no migra | Ejecuta el script de `sql/` manualmente |
+| Cambio de esquema no visible | La app no migra | Ejecuta el script de `db/migrations/` manualmente |
 | Error de EventLog en Windows | El host registra el proveedor y no tiene permisos | Ya se silencia en `Program.cs`; si persiste, ejecuta desde consola |
