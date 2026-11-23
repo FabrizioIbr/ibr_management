@@ -166,7 +166,10 @@ public sealed class ImpersonationServiceTests : IAsyncLifetime
         Assert.Equal("Prueba Limite 20", results[^1].FullName);
     }
 
-    private ImpersonationService CreateService() => new(new TestDbContextFactory(_options), _clock);
+    private ImpersonationService CreateService() => new(
+        new TestDbContextFactory(_options),
+        new Ibr.Infrastructure.Auth.AppUserDirectory(new TestDbContextFactory(_options)),
+        _clock);
 
     private sealed class TestDbContextFactory(DbContextOptions<IbrDbContext> options) : IDbContextFactory<IbrDbContext>
     {
