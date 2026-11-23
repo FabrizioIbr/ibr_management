@@ -11,6 +11,7 @@ using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authentication.OpenIdConnect;
 using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.Mvc.Authorization;
+using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.Logging.EventLog;
 using Radzen;
 
@@ -72,6 +73,12 @@ builder.Services.AddScoped<DialogService>();
 builder.Services.AddScoped<NotificationService>();
 builder.Services.AddScoped<TooltipService>();
 builder.Services.AddScoped<ContextMenuService>();
+
+// Cliente HTTP del asistente de importación de Remuneraciones (reenvía la cookie de sesión).
+builder.Services.AddTransient<CookieForwardingHandler>();
+builder.Services.AddHttpClient<RemuneracionesImportacionApiClient>(client =>
+    client.Timeout = TimeSpan.FromMinutes(2))
+    .AddHttpMessageHandler<CookieForwardingHandler>();
 
 // Todo controlador exige sesión salvo que lleve [AllowAnonymous] (AuthController).
 builder.Services
@@ -238,8 +245,24 @@ app.MapStaticAssets().AllowAnonymous();
 
 app.MapControllers();
 
+// El hub de Blazor Server (/_blazor/*) DEBE ser anónimo a nivel de transporte: el cliente JS
+// lo necesita antes de que exista sesión para negociar el circuito. La autenticación real se hace
+// por cookie/OIDC en cada petición y la autorización de contenido se mantiene vía [Authorize] en
+// páginas/componentes más el FallbackPolicy global. Permitir anónimo aquí NO relaja el
+// deny-by-default de la aplicación.
 app.MapRazorComponents<App>()
-    .AddInteractiveServerRenderMode();
+    .AddInteractiveServerRenderMode()
+    .AllowBlazorHubAnonymous(app.Logger);
+
+// Señal temprana en despliegue: si un refactor elimina la convención, el conteo cae a 0.
+app.Lifetime.ApplicationStarted.Register(() =>
+{
+    var count = app.Services.GetRequiredService<EndpointDataSource>()
+        .Endpoints
+        .OfType<RouteEndpoint>()
+        .Count(endpoint => endpoint.RoutePattern.RawText is { } raw && BlazorEndpointExtensions.IsBlazorHubPath(raw));
+    app.Logger.LogInformation("Blazor hub: {Count} endpoints marcados como anónimos", count);
+});
 
 app.Run();
 

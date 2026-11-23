@@ -1,0 +1,152 @@
+@using Ibr.Application.Remuneraciones
+@inject RemuneracionesImportacionApiClient Api
+@inject NotificationService Notification
+
+<div class="ibr-card" style="margin-top:1rem">
+    <div class="ibr-card__toolbar">
+        <div class="ibr-workbench-panel__heading">
+            <span class="ibr-section-title" style="margin:0">Paso 1 · Carga y Diff</span>
+            <small>Sube el Excel limpio (.xlsx). Se validan las 22 columnas y se compara contra la versión vigente.</small>
+        </div>
+        @if (preview is not null)
+        {
+            <span class="ibr-badge ibr-badge--info">Lote @preview.LoteId</span>
+        }
+    </div>
+
+    <div class="ibr-remu-form" style="margin-top:1rem">
+        <div class="ibr-field ibr-field--wide">
+            <label class="ibr-field__label" for="importacion-archivo">Archivo Excel <span class="ibr-field__required">*</span></label>
+            <InputFile id="importacion-archivo" OnChange="OnFileSelected" accept=".xlsx,.xlsm" />
+            <span class="ibr-field__hint">
+                @(selectedFile is null ? "Selecciona el reporte (.xlsx o .xlsm) con las 22 columnas del maestro." : selectedFile.Name)
+            </span>
+        </div>
+        <div class="ibr-remu-form__actions">
+            <RadzenButton Text="Validar y Comparar" Icon="compare_arrows" ButtonStyle="ButtonStyle.Primary"
+                          Click="ValidarAsync" IsBusy="@loading" BusyText="Comparando…"
+                          Disabled="@(selectedFile is null || loading)" />
+        </div>
+    </div>
+
+    @if (error is not null)
+    {
+        <RadzenAlert AlertStyle="AlertStyle.Danger" AllowClose="false" Style="margin-top:1rem">
+            <span>@error</span>
+        </RadzenAlert>
+    }
+
+    @if (preview is not null)
+    {
+        <div class="ibr-workbench-note" style="margin-top:1rem">
+            <RadzenIcon Icon="fact_check" />
+            <span>
+                <strong>@preview.FilasLeidas</strong> filas leídas,
+                <strong>@preview.Diferencias</strong> diferencias contra la versión vigente
+                @if (preview.FilasSinEmpleado > 0)
+                {
+                    <text> · <strong>@preview.FilasSinEmpleado</strong> sin empleado resuelto</text>
+                }
+            </span>
+        </div>
+
+        @if (preview.DnisSinMatch.Count > 0)
+        {
+            <RadzenAlert AlertStyle="AlertStyle.Warning" AllowClose="false" Style="margin-top:1rem">
+                <span>DNI sin empleado: @string.Join(", ", preview.DnisSinMatch)</span>
+            </RadzenAlert>
+        }
+
+        <div class="ibr-workbench-scroll" style="margin-top:1rem">
+            <RadzenDataGrid TItem="ImportacionDiferenciaDto" Data="@preview.Cambios" AllowPaging="true"
+                            PageSize="12" ShowPagingSummary="true" PagingSummaryFormat="Página {0} de {1}"
+                            Density="Density.Compact" AllowSorting="true">
+                <EmptyTemplate>
+                    <div class="ibr-empty">
+                        <RadzenIcon Icon="verified" />
+                        <strong>Sin diferencias</strong>
+                        <span>El Excel coincide con la versión vigente.</span>
+                    </div>
+                </EmptyTemplate>
+                <Columns>
+                    <RadzenDataGridColumn TItem="ImportacionDiferenciaDto" Title="Empleado" Width="220px">
+                        <Template Context="row">
+                            <div><strong>@row.Empleado</strong></div>
+                            <small class="ibr-detail-text">@row.Documento</small>
+                        </Template>
+                    </RadzenDataGridColumn>
+                    <RadzenDataGridColumn TItem="ImportacionDiferenciaDto" Title="Periodo" Property="Periodo" Width="110px" />
+                    <RadzenDataGridColumn TItem="ImportacionDiferenciaDto" Title="Bolsa" Property="TipoBolsa" Width="140px" />
+                    <RadzenDataGridColumn TItem="ImportacionDiferenciaDto" Title="Campo" Property="Campo" Width="120px" />
+                    <RadzenDataGridColumn TItem="ImportacionDiferenciaDto" Title="Actual" Width="100px" TextAlign="TextAlign.Right">
+                        <Template Context="row">
+                            <span class="ibr-badge ibr-badge--neutral">@Format(row.ValorActual)</span>
+                        </Template>
+                    </RadzenDataGridColumn>
+                    <RadzenDataGridColumn TItem="ImportacionDiferenciaDto" Title="Nuevo" Width="100px" TextAlign="TextAlign.Right">
+                        <Template Context="row">
+                            <span class="ibr-badge @ToneFor(row)">@Format(row.ValorNuevo)</span>
+                        </Template>
+                    </RadzenDataGridColumn>
+                </Columns>
+            </RadzenDataGrid>
+        </div>
+
+        <div class="ibr-remu-form__actions" style="margin-top:1rem">
+            <RadzenButton Text="Confirmar y Siguiente" Icon="arrow_forward" ButtonStyle="ButtonStyle.Success"
+                          Click="ConfirmarAsync" Disabled="@loading" />
+        </div>
+    }
+</div>
+
+@code {
+    [Parameter] public EventCallback<(int LoteId, ImportacionPreviewDto Preview)> OnConfirmado { get; set; }
+
+    private IBrowserFile? selectedFile;
+    private ImportacionPreviewDto? preview;
+    private bool loading;
+    private string? error;
+
+    private void OnFileSelected(InputFileChangeEventArgs args)
+    {
+        selectedFile = args.File;
+        preview = null;
+        error = null;
+    }
+
+    private async Task ValidarAsync()
+    {
+        if (selectedFile is null) return;
+
+        loading = true;
+        error = null;
+        try
+        {
+            await using var stream = selectedFile.OpenReadStream(maxAllowedSize: 25 * 1024 * 1024);
+            preview = await Api.PrevisualizarAsync(stream, selectedFile.Name);
+        }
+        catch (Exception exception)
+        {
+            error = exception.Message;
+            Notification.Notify(NotificationSeverity.Error, "No se pudo validar el Excel", exception.Message);
+        }
+        finally
+        {
+            loading = false;
+        }
+    }
+
+    private async Task ConfirmarAsync()
+    {
+        if (preview is null) return;
+        await OnConfirmado.InvokeAsync((preview.LoteId, preview));
+    }
+
+    private static string Format(decimal? value) =>
+        value is null ? "—" : value.Value.ToString("0.##");
+
+    private static string ToneFor(ImportacionDiferenciaDto row) =>
+        row.ValorActual is { } actual && row.ValorNuevo is { } nuevo
+            ? nuevo > actual ? "ibr-badge--success" : nuevo < actual ? "ibr-badge--danger" : "ibr-badge--neutral"
+            : "ibr-badge--info";
+}

@@ -14,6 +14,37 @@ public sealed record ImportacionMapearRequest(int LoteId);
 public sealed record ImportacionAsignarRequest(int LoteId, string? Periodo);
 public sealed record ImportacionAcumuladasRequest(int LoteId, IReadOnlyList<int>? FilasStaging);
 
+public sealed record ImportacionSolicitudDto(
+    int SolicitudId,
+    int EmployeeId,
+    string Empleado,
+    DateOnly StartDate,
+    DateOnly EndDate,
+    decimal Dias,
+    string EstadoMapeo,
+    string? Periodo);
+
+public sealed record ImportacionStagingRowDto(
+    int StagingId,
+    int FilaExcel,
+    int? EmployeeId,
+    string? Empleado,
+    string Periodo,
+    DateOnly? InicioPeriodo,
+    DateOnly? FinPeriodo,
+    string TipoBolsa,
+    decimal Ganadas,
+    decimal Tomadas,
+    decimal Compensadas,
+    decimal Adelantadas,
+    decimal Vencidas,
+    decimal Truncas,
+    decimal SaldoPendiente,
+    string EstadoValidacion,
+    string? DetalleValidacion,
+    bool ConvertidaAcumulada,
+    decimal Acumuladas);
+
 /// <summary>
 /// Mesa de trabajo de Remuneraciones. Lectura y escritura tienen políticas distintas; el borrado de
 /// auditoría exige además el rol más alto. Todo recurso se valida contra IBR Perú (CompanyID = 2):
@@ -229,6 +260,99 @@ public sealed class RemuneracionesController(
             return Problem(title: "No se pudo publicar la importación", detail: exception.Message,
                 statusCode: StatusCodes.Status400BadRequest);
         }
+    }
+
+    /// <summary>Solicitudes aprobadas del lote con su estado de mapeo (solo lectura para el stepper).</summary>
+    [HttpGet("importacion/lote/{loteId:int}/solicitudes")]
+    [Authorize(Policy = PortalPolicies.RemuneracionesRead)]
+    public async Task<ActionResult<IReadOnlyList<ImportacionSolicitudDto>>> SolicitudesDelLote(
+        int loteId,
+        CancellationToken cancellationToken)
+    {
+        await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
+
+        var employeeIds = await db.StgReporteExcels
+            .AsNoTracking()
+            .Where(row => row.LoteId == loteId && row.EmployeeId != null)
+            .Select(row => row.EmployeeId!.Value)
+            .Distinct()
+            .ToListAsync(cancellationToken);
+
+        if (employeeIds.Count == 0) return Ok(Array.Empty<ImportacionSolicitudDto>());
+
+        var mappings = await db.StgMapeoSolicitudes
+            .AsNoTracking()
+            .Where(mapping => mapping.LoteId == loteId)
+            .ToDictionaryAsync(mapping => mapping.SolicitudId, mapping => mapping.Period, cancellationToken);
+
+        var requests = await db.VacationRequests
+            .AsNoTracking()
+            .Where(request => employeeIds.Contains(request.EmployeeId)
+                && request.Status == "approved"
+                && request.RequiereAuditoria != true)
+            .OrderBy(request => request.EmployeeId)
+            .ThenBy(request => request.StartDate)
+            .Select(request => new
+            {
+                request.VacationId,
+                request.EmployeeId,
+                Empleado = request.Employee.FullName,
+                request.StartDate,
+                request.EndDate,
+                Dias = request.CalendarDays,
+                request.EstadoMapeo,
+            })
+            .ToListAsync(cancellationToken);
+
+        return Ok(requests
+            .Select(request => new ImportacionSolicitudDto(
+                request.VacationId,
+                request.EmployeeId,
+                request.Empleado,
+                request.StartDate,
+                request.EndDate,
+                request.Dias,
+                request.EstadoMapeo,
+                mappings.GetValueOrDefault(request.VacationId)))
+            .ToList());
+    }
+
+    /// <summary>Filas crudas del staging del lote (solo lectura para los pasos 2 y 3).</summary>
+    [HttpGet("importacion/lote/{loteId:int}/staging")]
+    [Authorize(Policy = PortalPolicies.RemuneracionesRead)]
+    public async Task<ActionResult<IReadOnlyList<ImportacionStagingRowDto>>> StagingDelLote(
+        int loteId,
+        CancellationToken cancellationToken)
+    {
+        await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
+
+        var rows = await db.StgReporteExcels
+            .AsNoTracking()
+            .Where(row => row.LoteId == loteId)
+            .OrderBy(row => row.FilaExcel)
+            .Select(row => new ImportacionStagingRowDto(
+                row.Id,
+                row.FilaExcel,
+                row.EmployeeId,
+                row.Employee != null ? row.Employee.FullName : row.FullName,
+                row.Period,
+                row.PeriodStartDate,
+                row.PeriodEndDate,
+                row.BagType,
+                row.EarnedDays,
+                row.TakenDays,
+                row.CompensatedDays,
+                row.AdvancedDays,
+                row.ExpiredDays,
+                row.TruncatedDays,
+                row.PendingBalance,
+                row.ValidationStatus,
+                row.ValidationDetail,
+                row.IsAccumulatedConverted,
+                row.AccumulatedDays))
+            .ToListAsync(cancellationToken);
+
+        return Ok(rows);
     }
 
     [HttpGet("empleados")]

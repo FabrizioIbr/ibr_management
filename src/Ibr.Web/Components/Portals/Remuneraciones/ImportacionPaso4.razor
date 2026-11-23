@@ -1,0 +1,148 @@
+@using Ibr.Api.Controllers
+@using Ibr.Application.Remuneraciones
+@inject RemuneracionesImportacionApiClient Api
+@inject NotificationService Notification
+
+<div class="ibr-card" style="margin-top:1rem">
+    <div class="ibr-card__toolbar">
+        <div class="ibr-workbench-panel__heading">
+            <span class="ibr-section-title" style="margin:0">Paso 4 · Publicación</span>
+            <small>La publicación es transaccional: reemplaza la versión vigente del ledger o no cambia nada.</small>
+        </div>
+        @if (resultado is not null)
+        {
+            <span class="ibr-badge ibr-badge--success"><RadzenIcon Icon="check" />Publicado</span>
+        }
+    </div>
+
+    @if (loading)
+    {
+        <div class="ibr-card ibr-loading" style="margin-top:1rem">
+            <RadzenProgressBarCircular ShowValue="false" Mode="ProgressBarMode.Indeterminate"
+                                       Size="ProgressBarCircularSize.Medium" />
+            <span>Preparando el resumen de publicación…</span>
+        </div>
+    }
+    else if (error is not null)
+    {
+        <RadzenAlert AlertStyle="AlertStyle.Warning" AllowClose="false" Style="margin-top:1rem">
+            <span>@error</span>
+            <RadzenButton Text="Reintentar" Icon="refresh" ButtonStyle="ButtonStyle.Base"
+                          Variant="Variant.Text" Click="LoadAsync" />
+        </RadzenAlert>
+    }
+    else if (resultado is not null)
+    {
+        <RadzenAlert AlertStyle="AlertStyle.Success" AllowClose="false" Style="margin-top:1rem">
+            <div style="display:grid;gap:.35rem">
+                <strong>Lote publicado correctamente.</strong>
+                <span>@resultado.EmpleadosActualizados empleado(s) actualizados · @resultado.FilasInsertadas fila(s) insertadas en el ledger.</span>
+                @if (resultado.Conciliaciones > 0)
+                {
+                    <span>@resultado.Conciliaciones evidencia(s) de auditoría registradas.</span>
+                }
+                <a href="/remuneraciones/saldos">Ver el Ledger</a>
+            </div>
+        </RadzenAlert>
+    }
+    else
+    {
+        <div class="ibr-workbench-note" style="margin-top:1rem">
+            <RadzenIcon Icon="publish" />
+            <span>
+                Se actualizarán <strong>@empleados</strong> empleado(s) y <strong>@filas</strong> fila(s) del ledger.
+                @if (errores > 0)
+                {
+                    <text> Hay <strong>@errores</strong> fila(s) con errores pendientes: no se puede publicar.</text>
+                }
+                else
+                {
+                    <text> No hay errores pendientes.</text>
+                }
+            </span>
+        </div>
+
+        @if (errores > 0)
+        {
+            <RadzenAlert AlertStyle="AlertStyle.Danger" AllowClose="false" Style="margin-top:1rem">
+                <span>Regresa al paso 1 o 3 para corregir las filas con Error_Compra o sin empleado resuelto.</span>
+            </RadzenAlert>
+        }
+
+        <div class="ibr-remu-form__actions" style="margin-top:1.5rem">
+            <RadzenButton Text="Publicar Lote" Icon="publish" ButtonStyle="ButtonStyle.Danger"
+                          Click="PublicarAsync" IsBusy="@publicando" BusyText="Publicando…"
+                          Disabled="@(publicando || errores > 0 || filas == 0)" />
+        </div>
+    }
+</div>
+
+@code {
+    [Parameter] public int LoteId { get; set; }
+    [Parameter] public bool Activo { get; set; }
+
+    private List<ImportacionStagingRowDto> staging = [];
+    private ImportacionPublicacionDto? resultado;
+    private bool loading;
+    private bool publicando;
+    private string? error;
+    private int loadedLote;
+
+    private int empleados => staging.Where(row => row.EmployeeId is not null)
+        .Select(row => row.EmployeeId!.Value).Distinct().Count();
+
+    private int filas => staging.Count(row => row.EmployeeId is not null);
+
+    private int errores => staging.Count(row =>
+        row.EmployeeId is null || row.EstadoValidacion != "Ok");
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (Activo && LoteId > 0 && LoteId != loadedLote && resultado is null)
+        {
+            await LoadAsync();
+        }
+    }
+
+    private async Task LoadAsync()
+    {
+        if (LoteId <= 0) return;
+
+        loading = true;
+        error = null;
+        try
+        {
+            staging = (await Api.GetStagingAsync(LoteId)).ToList();
+            loadedLote = LoteId;
+        }
+        catch (Exception exception)
+        {
+            error = exception.Message;
+            Notification.Notify(NotificationSeverity.Error, "No se pudo preparar la publicación", exception.Message);
+        }
+        finally
+        {
+            loading = false;
+        }
+    }
+
+    private async Task PublicarAsync()
+    {
+        publicando = true;
+        try
+        {
+            resultado = await Api.PublicarAsync(LoteId);
+            Notification.Notify(NotificationSeverity.Success, "Lote publicado",
+                $"{resultado.EmpleadosActualizados} empleado(s) actualizados.");
+        }
+        catch (Exception exception)
+        {
+            Notification.Notify(NotificationSeverity.Error, "No se pudo publicar", exception.Message);
+            error = exception.Message;
+        }
+        finally
+        {
+            publicando = false;
+        }
+    }
+}
