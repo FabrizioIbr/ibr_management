@@ -55,6 +55,9 @@ public interface IImpersonationService
     /// <summary>Cierra el registro de auditoría. Idempotente.</summary>
     Task EndAsync(int logId, CancellationToken cancellationToken = default);
 
+    /// <summary>Cierra los logs abiertos del actor (al iniciar sesión o una nueva suplantación).</summary>
+    Task CloseOpenSessionsAsync(int adminUserId, CancellationToken cancellationToken = default);
+
     /// <summary>Valida el log: cierra la fila si ya expiró. No decide sobre el claim.</summary>
     Task<ImpersonationSessionState> ValidateSessionAsync(
         int adminUserId, int logId, int employeeId, CancellationToken cancellationToken = default);

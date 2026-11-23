@@ -1,4 +1,5 @@
 using Ibr.Application.Auth;
+using Microsoft.Extensions.Logging;
 using Ibr.Domain.Entities;
 using Ibr.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
@@ -59,6 +60,10 @@ public sealed class ImpersonationService(
             return ImpersonationStartResult.Fail("El colaborador no tiene una cuenta activa; no se puede suplantar.");
         }
 
+        // Una sesión abierta del mismo actor no puede quedar huérfana al iniciar otra.
+        await CloseOpenSessionsAsync(adminUserId, cancellationToken);
+
+        var now = clock.GetUtcNow().UtcDateTime;
         var log = new ImpersonationLog
         {
             AdminUserId = adminUserId,
@@ -67,7 +72,7 @@ public sealed class ImpersonationService(
             ResolvedEmployeeId = account.EmployeeId,
             ResolutionMode = account.Resolution.ToString(),
             Ip = ip,
-            StartedAt = clock.GetUtcNow().UtcDateTime
+            StartedAt = now
         };
 
         dbContext.ImpersonationLogs.Add(log);
@@ -90,6 +95,20 @@ public sealed class ImpersonationService(
                 setters => setters
                     .SetProperty(log => log.EndedAt, now)
                     .SetProperty(log => log.CloseReason, ImpersonationCloseReasons.Manual),
+                cancellationToken);
+    }
+
+    public async Task CloseOpenSessionsAsync(int adminUserId, CancellationToken cancellationToken = default)
+    {
+        await using var dbContext = await dbContextFactory.CreateDbContextAsync(cancellationToken);
+        var now = clock.GetUtcNow().UtcDateTime;
+
+        await dbContext.ImpersonationLogs
+            .Where(log => log.AdminUserId == adminUserId && log.EndedAt == null)
+            .ExecuteUpdateAsync(
+                setters => setters
+                    .SetProperty(log => log.EndedAt, now)
+                    .SetProperty(log => log.CloseReason, ImpersonationCloseReasons.Expired),
                 cancellationToken);
     }
 

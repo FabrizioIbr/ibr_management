@@ -78,6 +78,9 @@ public sealed class ImpersonationWriteGuardTests
         public Task EndAsync(int logId, CancellationToken cancellationToken = default) =>
             throw new NotSupportedException();
 
+        public Task CloseOpenSessionsAsync(int adminUserId, CancellationToken cancellationToken = default) =>
+            Task.CompletedTask;
+
         public Task<ImpersonationRenewResult> RenewAsync(
             int adminUserId, int logId, int employeeId, CancellationToken cancellationToken = default) =>
             throw new NotSupportedException();

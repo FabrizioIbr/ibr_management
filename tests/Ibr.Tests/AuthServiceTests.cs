@@ -161,5 +161,6 @@ public sealed class AuthServiceTests : IAsyncLifetime
     }
 
     private AuthService CreateService() =>
-        new(new TestDbContextFactory(_options), _clock, NullLogger<AuthService>.Instance);
+        new(new TestDbContextFactory(_options), new StubImpersonationService(active: false),
+            _clock, NullLogger<AuthService>.Instance);
 }

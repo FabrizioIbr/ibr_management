@@ -12,6 +12,7 @@ namespace Ibr.Infrastructure.Auth;
 /// </summary>
 public sealed class AuthService(
     IDbContextFactory<IbrDbContext> dbContextFactory,
+    IImpersonationService impersonation,
     TimeProvider clock,
     ILogger<AuthService> logger) : IAuthService
 {
@@ -94,6 +95,9 @@ public sealed class AuthService(
             appUser.UpdatedAt = clock.GetUtcNow().UtcDateTime;
             await dbContext.SaveChangesAsync(cancellationToken);
         }
+
+        // Un login nuevo no debe dejar suplantaciones abiertas de una sesión anterior.
+        await impersonation.CloseOpenSessionsAsync(appUser.UserId, cancellationToken);
 
         return new AuthenticatedUserDto(
             appUser.UserId,

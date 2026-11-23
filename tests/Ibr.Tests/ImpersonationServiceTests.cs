@@ -131,6 +131,25 @@ public sealed class ImpersonationServiceTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Starting_a_new_impersonation_closes_the_previous_open_log()
+    {
+        var first = await CreateService().StartAsync(adminUserId: 1, employeeId: 20);
+        var second = await CreateService().StartAsync(adminUserId: 1, employeeId: 20);
+
+        var logs = await _dbContext.ImpersonationLogs
+            .AsNoTracking()
+            .OrderBy(log => log.ImpersonationId)
+            .ToListAsync();
+
+        Assert.Equal(2, logs.Count);
+        Assert.Equal(first.LogId, logs[0].ImpersonationId);
+        Assert.NotNull(logs[0].EndedAt);
+        Assert.Equal(ImpersonationCloseReasons.Expired, logs[0].CloseReason);
+        Assert.Null(logs[1].EndedAt);
+        Assert.True(second.Success);
+    }
+
+    [Fact]
     public async Task Manual_stop_closes_the_log_with_the_manual_reason()
     {
         var started = await CreateService().StartAsync(adminUserId: 1, employeeId: 20);

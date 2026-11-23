@@ -26,6 +26,9 @@ internal sealed class StubImpersonationService(bool active) : IImpersonationServ
     public Task EndAsync(int logId, CancellationToken cancellationToken = default) =>
         throw new NotSupportedException();
 
+    public Task CloseOpenSessionsAsync(int adminUserId, CancellationToken cancellationToken = default) =>
+        Task.CompletedTask;
+
     public Task<ImpersonationSessionState> ValidateSessionAsync(
         int adminUserId, int logId, int employeeId, CancellationToken cancellationToken = default) =>
         Task.FromResult(new ImpersonationSessionState(
