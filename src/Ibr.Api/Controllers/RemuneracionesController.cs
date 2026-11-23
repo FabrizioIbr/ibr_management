@@ -1,5 +1,6 @@
 using Ibr.Application.Auth;
 using Ibr.Application.Remuneraciones;
+using Ibr.Application.Time;
 using Ibr.Infrastructure.Persistence;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
@@ -18,10 +19,71 @@ namespace Ibr.Api.Controllers;
 [Route("api/remuneraciones")]
 public sealed class RemuneracionesController(
     IRemuneracionesWorkbenchService workbench,
+    IRemuneracionesImportacionService importacion,
     IDbContextFactory<IbrDbContext> dbContextFactory,
+    TimeProvider clock,
     ILogger<RemuneracionesController> logger) : ControllerBase
 {
     private const int IbrCompanyId = 2;
+    private const long MaxImportFileBytes = 25 * 1024 * 1024;
+
+    /// <summary>
+    /// Paso 1 del asistente: recibe el Excel, valida sus 22 columnas, lo guarda en staging y devuelve
+    /// el diff contra la versión vigente. Bajo suplantación la escritura queda bloqueada por el filtro.
+    /// </summary>
+    [HttpPost("importacion/preview")]
+    [Authorize(Policy = PortalPolicies.RemuneracionesWrite)]
+    [RequestSizeLimit(MaxImportFileBytes)]
+    public async Task<ActionResult<ImportacionPreviewDto>> PrevisualizarImportacion(
+        [FromForm] IFormFile? archivo,
+        [FromForm] string? fechaCorte,
+        CancellationToken cancellationToken)
+    {
+        if (archivo is null || archivo.Length == 0)
+        {
+            return Problem(title: "Archivo requerido", detail: "Adjunta el Excel del reporte de vacaciones.",
+                statusCode: StatusCodes.Status400BadRequest);
+        }
+
+        var extension = Path.GetExtension(archivo.FileName);
+        if (!string.Equals(extension, ".xlsx", StringComparison.OrdinalIgnoreCase)
+            && !string.Equals(extension, ".xlsm", StringComparison.OrdinalIgnoreCase))
+        {
+            return Problem(title: "Formato no soportado", detail: "El archivo debe ser .xlsx o .xlsm.",
+                statusCode: StatusCodes.Status400BadRequest);
+        }
+
+        DateOnly corte;
+        if (string.IsNullOrWhiteSpace(fechaCorte))
+        {
+            corte = clock.PeruToday();
+        }
+        else if (!DateOnly.TryParse(fechaCorte, out corte))
+        {
+            return Problem(title: "Fecha de corte inválida", detail: "Usa el formato AAAA-MM-DD.",
+                statusCode: StatusCodes.Status400BadRequest);
+        }
+
+        try
+        {
+            await using var stream = archivo.OpenReadStream();
+            var result = await importacion.PrevisualizarAsync(
+                new ImportacionArchivo(stream, archivo.FileName),
+                corte,
+                User.Identity?.Name ?? "desconocido",
+                cancellationToken);
+
+            logger.LogInformation(
+                "Importación (paso 1): lote staging {LoteId}, {Filas} filas, {Diferencias} diferencias.",
+                result.LoteId, result.FilasLeidas, result.Diferencias);
+            return Ok(result);
+        }
+        catch (InvalidDataException exception)
+        {
+            return Problem(title: "El Excel no es válido", detail: exception.Message,
+                statusCode: StatusCodes.Status400BadRequest);
+        }
+    }
 
     [HttpGet("empleados")]
     [Authorize(Policy = PortalPolicies.RemuneracionesRead)]

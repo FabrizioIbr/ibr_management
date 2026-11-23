@@ -168,6 +168,11 @@ public static class DependencyInjection
         services.AddScoped<IVacationAdminService, VacationAdminService>();
         services.AddScoped<IRemuneracionesService, RemuneracionesService>();
         services.AddScoped<IRemuneracionesWorkbenchService, RemuneracionesWorkbenchService>();
+        // Asistente de importación (paso 1): staging + diff. Respeta el guard de suplantación.
+        services.AddScoped<IRemuneracionesImportacionService>(provider => new RemuneracionesImportacionService(
+            provider.GetRequiredService<IDbContextFactory<IbrDbContext>>(),
+            provider.GetRequiredService<TimeProvider>(),
+            provider.GetService<IImpersonationWriteGuard>()));
         services.AddScoped<IVacationLedgerConsolidator, VacationLedgerConsolidatorService>();
         // Capa 1 (reset 4 capas): guarda el Excel crudo en Vacaciones_ReporteExcel, sin transformar.
         services.AddScoped<IReporteExcelImportService>(provider => new ReporteExcelImportService(

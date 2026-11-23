@@ -24,6 +24,9 @@ public class IbrDbContext(DbContextOptions<IbrDbContext> options) : DbContext(op
     public DbSet<VacationMasterState> VacationMasterStates => Set<VacationMasterState>();
     public DbSet<VacationPeriod> VacationPeriods => Set<VacationPeriod>();
     public DbSet<VacationReporteExcel> ReporteExcels => Set<VacationReporteExcel>();
+    public DbSet<VacationStgLote> StgLotes => Set<VacationStgLote>();
+    public DbSet<VacationStgReporteExcel> StgReporteExcels => Set<VacationStgReporteExcel>();
+    public DbSet<VacationStgMapeoSolicitud> StgMapeoSolicitudes => Set<VacationStgMapeoSolicitud>();
     public DbSet<VacationApiBuk> PeriodosApiBuk => Set<VacationApiBuk>();
     public DbSet<VacationLedgerFinal> LedgerFinales => Set<VacationLedgerFinal>();
     public DbSet<VacationConciliacion> Conciliaciones => Set<VacationConciliacion>();
