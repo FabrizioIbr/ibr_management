@@ -101,7 +101,7 @@ public sealed class VacationSyncServiceTests : IAsyncLifetime
     public async Task DisposeAsync() => await _connection.DisposeAsync();
 
     [Fact]
-    public async Task SyncAsync_inserts_only_truncas_and_unexpired_compensations()
+    public async Task SyncAsync_only_refreshes_current_truncas_without_touching_history()
     {
         await CreateService().SyncAsync(connectionId: 1);
 
@@ -111,13 +111,13 @@ public sealed class VacationSyncServiceTests : IAsyncLifetime
             .OrderBy(row => row.PeriodStartDate)
             .ToListAsync();
 
-        // El historial regular del escaneo anterior se conserva y NO se duplica.
+        // El historial regular y la compensación antigua se conservan intactos.
         var regular = Assert.Single(rows, row => !row.IsProportional && !row.Compensated);
         Assert.Equal(new DateOnly(2024, 8, 1), regular.PeriodStartDate);
 
-        // La compensación vencida se va del espejo; la vigente entra.
-        Assert.DoesNotContain(rows, row => row.Compensated && row.PeriodStartDate == new DateOnly(2025, 8, 1));
-        Assert.Contains(rows, row => row.Compensated && row.EarnedDays == 3m);
+        var compensada = Assert.Single(rows, row => row.Compensated);
+        Assert.Equal(new DateOnly(2025, 8, 1), compensada.PeriodStartDate);
+        Assert.Equal(5m, compensada.EarnedDays);
 
         // La trunca actual entra con el valor de la API.
         var trunca = Assert.Single(rows, row => row.IsProportional);
@@ -125,7 +125,7 @@ public sealed class VacationSyncServiceTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task SyncAsync_refreshes_c4_truncas_compensadas_and_recalculates_saldo()
+    public async Task SyncAsync_refreshes_current_truncas_and_recalculates_saldo()
     {
         var result = await CreateService().SyncAsync(connectionId: 1);
 
@@ -134,12 +134,12 @@ public sealed class VacationSyncServiceTests : IAsyncLifetime
         await using var db = new IbrDbContext(_options);
         var legales = await db.LedgerFinales.SingleAsync(row => row.EmployeeId == 6887);
         Assert.Equal(26.5m, legales.TruncatedDays);
-        Assert.Equal(3m, legales.CompensatedDays);
+        // Las compensadas no las toca el cron: las gestiona el asistente de importación.
+        Assert.Equal(0m, legales.CompensatedDays);
 
-        // Saldo = (0 − 0 − 3 − 0 − 0) + 26.5 = 23.5. Nunca el 27.5 heredado del Excel.
-        Assert.Equal(23.5m, legales.PendingBalance);
+        // Saldo = (0 - 0 - 0 - 0) + 26.5 = 26.5. Nunca el 27.5 heredado del Excel.
+        Assert.Equal(26.5m, legales.PendingBalance);
     }
-
     [Fact]
     public async Task SyncEmployeeAsync_keeps_the_full_history_scan_without_cron_optimization()
     {
@@ -169,7 +169,7 @@ public sealed class VacationSyncServiceTests : IAsyncLifetime
             EndDate = "2026-12-11",
             CalendarDays = 5m,
             WorkingDays = 5m,
-            Status = "aprobada",
+            Status = "submitted",
         });
 
         await CreateService().SyncAsync(connectionId: 1);
@@ -185,6 +185,47 @@ public sealed class VacationSyncServiceTests : IAsyncLifetime
         Assert.Equal(new DateOnly(2026, 12, 7), plan.FechaInicioPropuesta);
         Assert.Equal(new DateOnly(2026, 12, 11), plan.FechaFinPropuesta);
         Assert.Equal(5m, plan.DiasPropuestos);
+    }
+
+    [Fact]
+    public async Task SyncAsync_ignores_requests_and_ledger_before_the_published_cutoff()
+    {
+        await using (var seed = new IbrDbContext(_options))
+        {
+            seed.StgLotes.Add(new VacationStgLote
+            {
+                FechaCorte = new DateOnly(2026, 11, 1),
+                NombreArchivo = "data_master.xlsx",
+                HashArchivo = "HASH",
+                ImportadoPor = "tester",
+                Estado = VacationStgLoteEstado.Publicado,
+                ImportadoEl = DateTime.UtcNow,
+            });
+            await seed.SaveChangesAsync();
+        }
+
+        _client.Requests.Add(new BukVacationRequest
+        {
+            Id = 6000, EmployeeId = 6887, StartDate = "2026-10-01", EndDate = "2026-10-02",
+            CalendarDays = 2m, WorkingDays = 2m, Status = "submitted",
+        });
+        _client.Requests.Add(new BukVacationRequest
+        {
+            Id = 6001, EmployeeId = 6887, StartDate = "2026-12-07", EndDate = "2026-12-08",
+            CalendarDays = 2m, WorkingDays = 2m, Status = "submitted",
+        });
+
+        var result = await CreateService().SyncAsync(connectionId: 1);
+
+        await using var db = new IbrDbContext(_options);
+        var requests = await db.VacationRequests.Where(request => request.EmployeeId == 6887).ToListAsync();
+        Assert.DoesNotContain(requests, request => request.VacationId == 6000);
+        Assert.Contains(requests, request => request.VacationId == 6001);
+
+        // El ledger sembrado (2026-08-01) es anterior al corte: no se toca.
+        Assert.Equal(0, result.LedgerUpdated);
+        var legales = await db.LedgerFinales.SingleAsync(row => row.EmployeeId == 6887);
+        Assert.Equal(0m, legales.TruncatedDays);
     }
 
     private VacationSyncService CreateService() => new(

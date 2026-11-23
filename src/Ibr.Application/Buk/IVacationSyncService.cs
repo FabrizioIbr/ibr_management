@@ -4,13 +4,11 @@ namespace Ibr.Application.Buk;
 public interface IVacationSyncService
 {
     /// <summary>
-    /// Pasada general (cron): solicitudes de TODOS los estados (<c>Solicitudes_Vacaciones</c>), el saldo
-    /// de <c>vacations_available</c> en <c>Empleados.SaldoActualBuk</c> y, de <c>earned_vacations</c>,
-    /// SOLO las truncas actuales (<c>proportional</c>) y las compras sin vencer (<c>compensated</c> con
-    /// <c>expiration_date</c> futura o nula) hacia <c>Vacaciones_ApiBuk</c>. Después de ApiBuk refresca
-    /// Truncas/Compensadas del periodo actual en <c>Vacaciones_LedgerFinal</c> (C4) y recalcula el Saldo.
-    /// Las solicitudes que ya no vienen de Buk se marcan con <c>RequiereAuditoria</c> y
-    /// <c>FechaDeteccionAnulacion</c>: fueron eliminadas, no rechazadas.
+    /// Pasada general (cron): sincroniza SOLO el presente. Refresca el periodo trunco actual
+    /// (<c>proportional</c>) en <c>Vacaciones_ApiBuk</c> y en el ledger vigente (C4), trae las
+    /// solicitudes nuevas de Buk (<c>submitted</c> y <c>pre_approved</c>) y las planifica ejecutando
+    /// el motor FIFO. Nunca toca periodos históricos: se ignora todo lo anterior a la
+    /// <c>FechaCorte</c> del último lote de importación publicado.
     /// </summary>
     Task<VacationSyncResult> SyncAsync(int connectionId, CancellationToken cancellationToken = default);
 
