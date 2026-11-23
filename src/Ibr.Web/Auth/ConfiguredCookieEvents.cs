@@ -66,4 +66,28 @@ public sealed class ConfiguredCookieEvents(
         context.RejectPrincipal();
         await context.HttpContext.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
     }
+
+    /// <summary>
+    /// En <c>/api</c> no se redirige al login: 401 sin sesión y 403 con sesión sin permiso, para
+    /// que un cliente HTTP reciba el código real. El resto del sitio conserva la redirección.
+    /// </summary>
+    public override Task RedirectToLogin(RedirectContext<CookieAuthenticationOptions> context) =>
+        RespondForApiOrRedirectAsync(context, StatusCodes.Status401Unauthorized);
+
+    public override Task RedirectToAccessDenied(RedirectContext<CookieAuthenticationOptions> context) =>
+        RespondForApiOrRedirectAsync(context, StatusCodes.Status403Forbidden);
+
+    private static Task RespondForApiOrRedirectAsync(
+        RedirectContext<CookieAuthenticationOptions> context,
+        int statusCode)
+    {
+        if (context.Request.Path.StartsWithSegments("/api"))
+        {
+            context.Response.StatusCode = statusCode;
+            return Task.CompletedTask;
+        }
+
+        context.Response.Redirect(context.RedirectUri);
+        return Task.CompletedTask;
+    }
 }
