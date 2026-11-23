@@ -353,3 +353,12 @@ dotnet test
 ```
 
 Sin errores ni advertencias nuevas. No modifiques el esquema de la base de datos sin que se pida explícitamente.
+
+## Fuentes de verdad
+- Convenciones de codigo y UI: docs/convenciones.md
+- Crear un portal paso a paso: docs/portales.md
+- Decisiones de arquitectura: docs/decisiones/
+- Deuda conocida: docs/deuda.md
+- Diccionario de datos: docs/diccionario-datos.md
+- Auditoria de estructura: docs/auditoria-estructura.md
+
