@@ -28,7 +28,7 @@ public sealed class RemuneracionesWorkbenchService(
         CancellationToken cancellationToken = default)
     {
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
-        var query = db.Employees.AsNoTracking();
+        var query = db.Employees.AsNoTracking().Where(employee => employee.CompanyId == 2);
 
         if (!string.IsNullOrWhiteSpace(term))
         {
@@ -73,7 +73,7 @@ public sealed class RemuneracionesWorkbenchService(
     {
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
         var periods = await db.LedgerFinales.AsNoTracking()
-            .Where(row => row.Period != null && row.Period != "")
+            .Where(row => row.Employee.CompanyId == 2 && row.Period != null && row.Period != "")
             .Select(row => row.Period)
             .Distinct()
             .ToListAsync(cancellationToken);
@@ -482,7 +482,7 @@ public sealed class RemuneracionesWorkbenchService(
     private static async Task<EmpleadoWorkbenchDto?> FindEmployeeAsync(IbrDbContext db, int employeeId, CancellationToken cancellationToken)
     {
         var employee = await db.Employees.AsNoTracking()
-            .Where(item => item.EmployeeId == employeeId)
+            .Where(item => item.EmployeeId == employeeId && item.CompanyId == 2)
             .Select(item => new { item.EmployeeId, item.DocumentNumber, item.FullName })
             .FirstOrDefaultAsync(cancellationToken);
 

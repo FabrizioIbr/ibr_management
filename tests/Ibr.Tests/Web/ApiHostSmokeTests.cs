@@ -48,6 +48,23 @@ public sealed class ApiHostSmokeTests : IAsyncLifetime
                 UserId = 1, EmailCorporativo = "ada@ibr.com.pe", IsActive = true,
                 CreatedAt = stamp, UpdatedAt = stamp
             });
+            var portal = new Portal
+            {
+                PortalId = 1, Name = "Gestión Maestros", ColorHex = "#123456", Status = "Disponible",
+                IsActive = true, CreatedAt = stamp,
+                Sections =
+                [
+                    new PortalSection
+                    {
+                        SectionId = 1, Title = "Secciones", Route = "/admin/secciones",
+                        Status = "Activo", IsActive = true, DisplayOrder = 1
+                    }
+                ]
+            };
+            db.Portals.Add(portal);
+            await db.SaveChangesAsync();
+            db.Set<Dictionary<string, object>>("UserPortal").Add(
+                new Dictionary<string, object> { ["UserId"] = 1, ["PortalId"] = 1, ["AssignedAt"] = stamp });
             await db.SaveChangesAsync();
         });
 

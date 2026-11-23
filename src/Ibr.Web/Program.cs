@@ -170,6 +170,9 @@ builder.Services.AddAuthorization(options =>
         .RequireAuthenticatedUser()
         .Build();
 
+    options.AddPolicy(PortalPolicies.Authenticated, policy =>
+        policy.RequireAuthenticatedUser());
+
     options.AddPolicy(PortalPolicies.ControlVacaciones, policy =>
         policy.Requirements.Add(new Ibr.Web.Auth.PortalAccessRequirement(PortalArea.ControlVacaciones)));
 
@@ -203,7 +206,9 @@ if (!app.Environment.IsDevelopment())
     // The default HSTS value is 30 days. You may want to change this for production scenarios, see https://aka.ms/aspnetcore-hsts.
     app.UseHsts();
 }
-app.UseStatusCodePagesWithReExecute("/not-found", createScopeForStatusCodePages: true);
+app.UseWhen(
+    context => !context.Request.Path.StartsWithSegments("/api"),
+    branch => branch.UseStatusCodePagesWithReExecute("/not-found", createScopeForStatusCodePages: true));
 app.UseHttpsRedirection();
 
 app.UseRouting();

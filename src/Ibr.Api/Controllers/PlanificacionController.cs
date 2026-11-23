@@ -6,7 +6,7 @@ using Microsoft.AspNetCore.Mvc;
 namespace Ibr.Api.Controllers;
 
 [ApiController]
-[Authorize]
+[Authorize(Policy = Ibr.Application.Auth.PortalPolicies.Authenticated)]
 [Route("api/planificacion")]
 public sealed class PlanificacionController(IVacationTeamService team) : ControllerBase
 {

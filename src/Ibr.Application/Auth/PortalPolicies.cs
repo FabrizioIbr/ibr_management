@@ -12,6 +12,9 @@ public enum PortalArea
 /// <summary>Nombres de políticas de autorización por portal y por escritura.</summary>
 public static class PortalPolicies
 {
+    /// <summary>Solo sesión (sin portal): política explícita para endpoints fuera de las áreas de 3A.</summary>
+    public const string Authenticated = "Authenticated";
+
     public const string ControlVacaciones = "Portal:ControlVacaciones";
     public const string GestionMaestros = "Portal:GestionMaestros";
 
