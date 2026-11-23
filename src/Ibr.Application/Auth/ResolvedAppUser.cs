@@ -21,6 +21,7 @@ public sealed record ResolvedAppUser(
     int UserId,
     int EmployeeId,
     int? PersonId,
+    string FullName,
     string? EmailCorporativo,
     bool IsActive,
     bool CanImpersonate,

@@ -14,7 +14,7 @@ namespace Ibr.Api.Controllers;
 /// empleado sin volver a autenticarse. Cada inicio y fin queda en <c>Log_Impersonation</c>.
 /// </summary>
 [ApiController]
-[Authorize(Policy = Ibr.Application.Auth.PortalPolicies.Authenticated)]
+[Authorize(Policy = Ibr.Application.Auth.PortalPolicies.ActorCanImpersonate)]
 [Route("api/impersonation")]
 public sealed class ImpersonationController(
     IImpersonationService impersonation,
@@ -33,7 +33,7 @@ public sealed class ImpersonationController(
             return Unauthorized();
         }
 
-        var result = await impersonation.StartAsync(adminUserId.Value, request.EmployeeId, cancellationToken);
+        var result = await impersonation.StartAsync(adminUserId.Value, request.EmployeeId, HttpContext.Connection.RemoteIpAddress?.ToString(), cancellationToken);
 
         if (!result.Success)
         {

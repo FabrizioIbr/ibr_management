@@ -41,6 +41,27 @@ BEGIN TRY
                   WHERE s.PortalID = dbo.Portals.PortalID
                     AND s.Route IN ('/admin/secciones', '/admin/base-maestra', '/admin/conexiones'));
 
+    -- Ningún portal queda sin código: los no reconocidos reciben un código estable por ID.
+    -- No conceden ninguna área (los códigos de área son los tres de arriba), pero la columna
+    -- queda completa para la UI, el catálogo y el índice único.
+    UPDATE dbo.Portals
+    SET Code = 'portal-' + CAST(PortalID AS VARCHAR(20))
+    WHERE Code IS NULL;
+
+    IF EXISTS (SELECT 1 FROM dbo.Portals WHERE Code IS NULL)
+    BEGIN
+        ;THROW 50002, 'Quedaron portales sin Code; revisa Portals antes de continuar.', 1;
+    END
+
+    IF EXISTS (
+        SELECT Code FROM dbo.Portals
+        WHERE Code IS NOT NULL
+        GROUP BY Code
+        HAVING COUNT(*) > 1)
+    BEGIN
+        ;THROW 50003, 'Portals.Code tiene duplicados; unifícalos antes de continuar.', 1;
+    END
+
     IF NOT EXISTS (
         SELECT 1 FROM sys.indexes
         WHERE name = 'UX_Portals_Code' AND object_id = OBJECT_ID('dbo.Portals'))
@@ -60,4 +81,5 @@ END CATCH;
 -- Verificación posterior (solo lectura)
 ---------------------------------------------------------------------------------------------------
 -- SELECT PortalID, Name, Code FROM dbo.Portals ORDER BY PortalID;
+-- SELECT COUNT(*) AS PortalesSinCodigo FROM dbo.Portals WHERE Code IS NULL;  -- 0
 -- SELECT Code, COUNT(*) FROM dbo.Portals WHERE Code IS NOT NULL GROUP BY Code HAVING COUNT(*) > 1;

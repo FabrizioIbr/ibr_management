@@ -28,6 +28,7 @@ public interface IImpersonationService
     Task<ImpersonationStartResult> StartAsync(
         int adminUserId,
         int employeeId,
+        string? ip = null,
         CancellationToken cancellationToken = default);
 
     /// <summary>Cierra el registro de auditoría. Idempotente.</summary>

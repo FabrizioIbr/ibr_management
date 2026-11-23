@@ -54,6 +54,20 @@ public sealed class TestAuthHandler(
 
         claims.AddRange(roles.Select(role => new Claim(ClaimTypes.Role, role)));
 
+        var canImpersonate = db.AppUsers.AsNoTracking()
+            .Where(user => user.UserId == userId)
+            .Select(user => user.CanImpersonate)
+            .FirstOrDefault();
+        claims.Add(new Claim(AuthClaims.CanImpersonate, canImpersonate ? "true" : "false"));
+
+        if (Request.Headers.TryGetValue("X-Test-ImpersonatedEmployeeId", out var impersonatedRaw)
+            && int.TryParse(impersonatedRaw, out var impersonatedEmployeeId))
+        {
+            claims.Add(new Claim(AuthClaims.ImpersonatedEmployeeId, impersonatedEmployeeId.ToString()));
+            claims.Add(new Claim(AuthClaims.ImpersonatedName, Request.Headers["X-Test-ImpersonatedName"].ToString() ?? "Suplantado"));
+            claims.Add(new Claim(AuthClaims.ImpersonationLogId, Request.Headers["X-Test-ImpersonationLogId"].ToString() is { Length: > 0 } logId ? logId : "1"));
+        }
+
         var identity = new ClaimsIdentity(claims, SchemeName, ClaimTypes.Name, ClaimTypes.Role);
         var ticket = new AuthenticationTicket(new ClaimsPrincipal(identity), SchemeName);
         return Task.FromResult(AuthenticateResult.Success(ticket));

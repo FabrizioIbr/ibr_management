@@ -20,13 +20,13 @@ public sealed class PortalAccessHandler(
         AuthorizationHandlerContext context,
         PortalAccessRequirement requirement)
     {
-        var userId = currentUser.UserId;
-        if (userId is null or <= 0)
+        var effective = await currentUser.ResolveAsync(context.User);
+        if (effective.UserId is null)
         {
             return;
         }
 
-        if (await accessService.CanAccessAsync(userId.Value, requirement.Area))
+        if (await accessService.CanAccessAsync(effective.UserId.Value, requirement.Area))
         {
             context.Succeed(requirement);
         }

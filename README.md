@@ -107,6 +107,12 @@ Las respuestas de la API **nunca** exponen entidades del dominio: siempre DTOs d
 > `Empleados.BukEmployeeID`, `Empleados.SourceHash` y, en `Usuarios`, `Email`, `AppRole` y
 > `PasswordHash`; el modelo nuevo ya no envía esas columnas y `Usuarios.Email` era `NOT NULL`, así
 > que el alta de usuarios fallaría si el script se aplica después.
+>
+> **3A/3B:** ejecutar `sql/2026-11-22_bloque3a_portals_code.sql` (crea `Portals.Code`; rellena los
+> tres portales conocidos y asigna `portal-{id}` al resto para que **ninguno** quede sin código) y
+> `sql/2026-11-22_bloque3b_log_impersonation.sql` (columnas de resolución/IP en
+> `Log_Impersonation`) **antes** del build correspondiente. Sin `Portals.Code`, la app falla al
+> consultar portales; sin las columnas de auditoría, el inicio de suplantación falla al insertar.
 
 Toda entidad nueva necesita su `IEntityTypeConfiguration` en `src/Ibr.Infrastructure/Persistence/Configurations/` **y** su `DbSet` en `IbrDbContext`. El scaffold database-first usa `Name=ConnectionStrings:Default`, el proveedor `Microsoft.EntityFrameworkCore.SqlServer`, `IbrDbContext` y `--no-onconfiguring`.
 

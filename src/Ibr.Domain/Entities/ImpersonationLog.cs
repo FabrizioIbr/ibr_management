@@ -18,6 +18,18 @@ public class ImpersonationLog
     /// <summary>Inicio de la suplantación, en UTC.</summary>
     public DateTime StartedAt { get; set; }
 
+    /// <summary>Cuenta resuelta para el empleado suplantado (Usuarios.UserID).</summary>
+    public int? ResolvedAppUserId { get; set; }
+
+    /// <summary>Vínculo al que apunta la cuenta resuelta (puede diferir del empleado seleccionado).</summary>
+    public int? ResolvedEmployeeId { get; set; }
+
+    /// <summary>Modo de resolución: Exact o SamePerson.</summary>
+    public string? ResolutionMode { get; set; }
+
+    /// <summary>IP de origen del inicio de la suplantación.</summary>
+    public string? Ip { get; set; }
+
     /// <summary>Fin de la suplantación, en UTC. NULL mientras sigue activa.</summary>
     public DateTime? EndedAt { get; set; }
 }

@@ -8,6 +8,9 @@ public interface IPortalService
     /// </summary>
     Task<IReadOnlyList<PortalDto>> GetPortalsAsync(int userId, CancellationToken cancellationToken = default);
 
+    /// <summary>Versión global de la caché de portales; cambia al guardar maestros.</summary>
+    long CacheVersion { get; }
+
     /// <summary>Quita el menú cacheado del usuario para forzar una lectura fresca en su próxima carga.</summary>
     void InvalidateCache(int userId);
 }

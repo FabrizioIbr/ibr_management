@@ -13,6 +13,10 @@ public sealed class ImpersonationLogConfiguration : IEntityTypeConfiguration<Imp
         builder.Property(log => log.ImpersonationId).HasColumnName("ImpersonationID");
         builder.Property(log => log.AdminUserId).HasColumnName("AdminUserID");
         builder.Property(log => log.ImpersonatedEmployeeId).HasColumnName("ImpersonatedEmployeeID");
+        builder.Property(log => log.ResolvedAppUserId).HasColumnName("ResolvedAppUserID");
+        builder.Property(log => log.ResolvedEmployeeId).HasColumnName("ResolvedEmployeeID");
+        builder.Property(log => log.ResolutionMode).HasColumnName("ResolutionMode").HasMaxLength(20).IsUnicode(false);
+        builder.Property(log => log.Ip).HasColumnName("Ip").HasMaxLength(45).IsUnicode(false);
         builder.Property(log => log.StartedAt).HasColumnName("StartedAt");
         builder.Property(log => log.EndedAt).HasColumnName("EndedAt");
 

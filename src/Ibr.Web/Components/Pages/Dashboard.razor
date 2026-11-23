@@ -5,12 +5,25 @@
 @using Ibr.Application.Portals
 @inject NotificationService NotificationService
 @inject IPortalService PortalService
+@inject ICurrentUserAccessor CurrentUserAccessor
+@inject IJSRuntime JS
+@inject NavigationManager Navigation
+@using Ibr.Application.Auth
 
 <PageTitle>Portal Dashboard</PageTitle>
 
 <PageHeader Eyebrow="Centro de control" Title="@($"¡Hola, {firstName}!")" Subtitle="Selecciona un portal para comenzar tu jornada." />
 
-@if (loading)
+@if (effectiveUnavailable)
+{
+    <div class="ibr-card ibr-empty">
+        <RadzenIcon Icon="warning_amber" />
+        <strong>La cuenta suplantada ya no est� disponible</strong>
+        <span>No se pudo resolver la cuenta efectiva (puede haberse desactivado). Vuelve a tu cuenta para continuar.</span>
+        <button type="button" class="ibr-popover__ok" @onclick="StopImpersonationAsync">Volver a mi cuenta</button>
+    </div>
+}
+else if (loading)
 {
     <div class="ibr-loading"><RadzenProgressBarCircular ShowValue="false" Mode="ProgressBarMode.Indeterminate" Size="ProgressBarCircularSize.Medium" /></div>
 }
@@ -53,6 +66,7 @@ else
 
     private bool _toastShown;
     private bool loading = true;
+    private bool effectiveUnavailable;
     private string? loadError;
     private int currentUserId;
     private string firstName = "de nuevo";
@@ -71,7 +85,16 @@ else
             return;
         }
 
-        currentUserId = user.GetUserId() ?? 0;
+        var effective = await CurrentUserAccessor.ResolveAsync(user);
+        if (effective.IsImpersonating && effective.UserId is null)
+        {
+            effectiveUnavailable = true;
+            loading = false;
+            return;
+        }
+
+        firstName = effective.FullName?.Split(' ', StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? firstName;
+        currentUserId = effective.UserId ?? 0;
         await LoadAsync();
     }
 
@@ -103,6 +126,20 @@ else
     }
 
     private Task RetryAsync() => LoadAsync();
+
+    private async Task StopImpersonationAsync()
+    {
+        try
+        {
+            await JS.InvokeVoidAsync("ibrAuth.stopImpersonation");
+        }
+        catch (Exception)
+        {
+            // La recarga forzada vuelve a leer la cookie; si falla, se queda la actual.
+        }
+
+        Navigation.NavigateTo("/dashboard", forceLoad: true);
+    }
 
     private static IReadOnlyList<string> Meta(PortalDto portal)
     {

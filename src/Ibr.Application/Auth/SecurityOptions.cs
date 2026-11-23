@@ -21,6 +21,12 @@ public sealed class SecurityOptions
     /// <summary>Horas de vida máxima de una sesión, aunque el usuario esté activo.</summary>
     public int AbsoluteHours { get; set; } = 8;
 
+    /// <summary>
+    /// Segundos que se memoriza el contexto efectivo. Corto para que desactivar la cuenta
+    /// efectiva deniegue en el siguiente ciclo sin esperar al cierre del circuito.
+    /// </summary>
+    public int EffectiveContextSeconds { get; set; } = 60;
+
     /// <summary>Minutos entre revalidaciones de la cuenta contra la base de datos.</summary>
     public int RevalidationMinutes { get; set; } = 5;
 

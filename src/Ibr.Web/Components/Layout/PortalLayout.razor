@@ -4,8 +4,10 @@
 @inherits LayoutComponentBase
 @implements IAsyncDisposable
 @using Ibr.Application.Portals
+@using Ibr.Application.Auth
 @inject NavigationManager Navigation
 @inject IPortalService PortalService
+@inject ICurrentUserAccessor CurrentUserAccessor
 @inject IJSRuntime JS
 
 <div class="portal-shell @(navOpen ? "portal-shell--nav-open" : null) @(collapsed ? "portal-shell--nav-collapsed" : null)">
@@ -101,6 +103,14 @@
                 case AccessState.Loading:
                     <div class="ibr-loading"><RadzenProgressBarCircular ShowValue="false" Mode="ProgressBarMode.Indeterminate" Size="ProgressBarCircularSize.Medium" /></div>
                     break;
+                case AccessState.EffectiveUnavailable:
+                    <div class="ibr-card ibr-empty">
+                        <RadzenIcon Icon="warning_amber" />
+                        <strong>La cuenta suplantada ya no está disponible</strong>
+                        <span>No se pudo resolver la cuenta efectiva (puede haberse desactivado). Vuelve a tu cuenta para continuar.</span>
+                        <button type="button" class="ibr-popover__ok" @onclick="StopImpersonationAsync">Volver a mi cuenta</button>
+                    </div>
+                    break;
                 case AccessState.Error:
                     <div class="ibr-card ibr-empty">
                         <RadzenIcon Icon="cloud_off" />
@@ -137,7 +147,7 @@
 
     [CascadingParameter] private Task<AuthenticationState> AuthState { get; set; } = null!;
 
-    private enum AccessState { Loading, Allowed, Denied, Unavailable, NotRegistered, Unauthenticated, Error }
+    private enum AccessState { Loading, Allowed, Denied, Unavailable, NotRegistered, Unauthenticated, Error, EffectiveUnavailable }
 
     private CancellationTokenSource? loadCancellation;
 
@@ -267,7 +277,16 @@
             return;
         }
 
-        var userId = user.GetUserId() ?? 0;
+        var effective = await CurrentUserAccessor.ResolveAsync(user);
+        if (effective.IsImpersonating && effective.UserId is null)
+        {
+            CancelLoad();
+            portals = [];
+            state = AccessState.EffectiveUnavailable;
+            return;
+        }
+
+        var userId = effective.UserId ?? 0;
         if (userId <= 0)
         {
             portals = [];
@@ -325,6 +344,20 @@
     {
         await LoadPortalsAsync();
         StateHasChanged();
+    }
+
+    private async Task StopImpersonationAsync()
+    {
+        try
+        {
+            await JS.InvokeVoidAsync("ibrAuth.stopImpersonation");
+        }
+        catch (Exception)
+        {
+            // La recarga forzada vuelve a leer la cookie.
+        }
+
+        Navigation.NavigateTo("/dashboard", forceLoad: true);
     }
 
     private void CancelLoad()

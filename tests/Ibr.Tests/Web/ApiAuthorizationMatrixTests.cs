@@ -213,6 +213,38 @@ public sealed class ApiAuthorizationMatrixTests : IAsyncLifetime
         scope.ServiceProvider.GetRequiredService<Ibr.Application.Portals.IPortalService>().InvalidateCache(userId);
     }
 
+    [Fact]
+    public async Task Actor_can_start_and_stop_impersonation()
+    {
+        using var client = ClientFor(userId: 1, employeeId: 40);
+
+        using var start = await client.PostAsJsonAsync("/api/impersonation", new { employeeId = 11 });
+        Assert.Equal(HttpStatusCode.OK, start.StatusCode);
+
+        using var stopRequest = new HttpRequestMessage(HttpMethod.Post, "/api/impersonation/stop");
+        stopRequest.Headers.Add(TestAuthHandler.UserIdHeader, "1");
+        stopRequest.Headers.Add(TestAuthHandler.EmployeeIdHeader, "40");
+        stopRequest.Headers.Add("X-Test-ImpersonatedEmployeeId", "11");
+        stopRequest.Headers.Add("X-Test-ImpersonationLogId", "1");
+        using var stop = await client.SendAsync(stopRequest);
+
+        Assert.True(stop.IsSuccessStatusCode);
+    }
+
+    [Fact]
+    public async Task Effective_roles_are_used_under_impersonation()
+    {
+        using var admin = ClientFor(userId: 1, employeeId: 40);
+        using var impersonating = ClientFor(userId: 1, employeeId: 40);
+        impersonating.DefaultRequestHeaders.Add("X-Test-ImpersonatedEmployeeId", "11");
+
+        using var adminResponse = await admin.GetAsync("/api/base-maestra/previsualizar");
+        using var impersonatedResponse = await impersonating.GetAsync("/api/base-maestra/previsualizar");
+
+        Assert.NotEqual(HttpStatusCode.Forbidden, adminResponse.StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, impersonatedResponse.StatusCode);
+    }
+
     private HttpClient ClientFor(int userId, int employeeId)
     {
         var client = _factory.CreateApiClient();
@@ -250,7 +282,7 @@ public sealed class ApiAuthorizationMatrixTests : IAsyncLifetime
         db.AppUsers.AddRange(
             new AppUser
             {
-                UserId = 1, EmployeeId = 40, EmailCorporativo = "admin@ibr.com.pe", IsActive = true,
+                UserId = 1, EmployeeId = 40, EmailCorporativo = "admin@ibr.com.pe", IsActive = true, CanImpersonate = true,
                 Roles = [adminRole], CreatedAt = stamp, UpdatedAt = stamp
             },
             new AppUser
