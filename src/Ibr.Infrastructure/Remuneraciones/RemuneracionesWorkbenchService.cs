@@ -216,7 +216,7 @@ public sealed class RemuneracionesWorkbenchService(
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
         var take = Math.Clamp(limite, 1, 1000);
         var query = db.Conciliaciones.AsNoTracking()
-            .Where(row => row.Concept == concepto);
+            .Where(row => row.Concept == concepto && row.Employee.CompanyId == 2);
 
         var total = await query.CountAsync(cancellationToken);
         var rawRows = await query
@@ -261,6 +261,7 @@ public sealed class RemuneracionesWorkbenchService(
     {
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
         var rawRows = await db.Conciliaciones.AsNoTracking()
+            .Where(row => row.Employee.CompanyId == 2)
             .OrderByDescending(row => row.Date)
             .ThenBy(row => row.Employee.FullName)
             .ThenBy(row => row.Period)
@@ -301,7 +302,8 @@ public sealed class RemuneracionesWorkbenchService(
     public async Task<LedgerCellUpdateResultDto> UpdateLedgerCellAsync(
         int ledgerId,
         LedgerCellUpdateRequest request,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        int? performedByUserId = null)
     {
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
         var row = await db.LedgerFinales.FirstOrDefaultAsync(item => item.Id == ledgerId, cancellationToken)
@@ -394,9 +396,9 @@ public sealed class RemuneracionesWorkbenchService(
         // se deja el evento estructurado en el log, sin tocar Auditoria_Discrepancias (tabla legada
         // que el reset de 4 capas eliminó) ni Vacaciones_Conciliacion (semántica de descuadres).
         logger.LogInformation(
-            "Edición manual del ledger {LedgerId} del empleado {EmployeeId} ({Periodo}/{Bolsa}): " +
+            "Edición manual del ledger {LedgerId} del empleado {EmployeeId} ({Periodo}/{Bolsa}) por el usuario {PerformedByUserId}: " +
             "{Campo} pasó de {ValorAnterior} a {ValorNuevo}.",
-            row.Id, row.EmployeeId, row.Period, row.BagType, field, previous, request.Valor);
+            row.Id, row.EmployeeId, row.Period, row.BagType, performedByUserId, field, previous, request.Valor);
 
         await db.SaveChangesAsync(cancellationToken);
 
@@ -405,7 +407,8 @@ public sealed class RemuneracionesWorkbenchService(
 
     public async Task<SyncEmpleadoResultDto> SyncEmployeeAsync(
         int employeeId,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        int? performedByUserId = null)
     {
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
         var exists = await db.Employees.AsNoTracking()
@@ -445,8 +448,8 @@ public sealed class RemuneracionesWorkbenchService(
         }
 
         logger.LogInformation(
-            "Colaborador {EmployeeId} sincronizado con Buk ({Periods} periodos, {Requests} solicitudes) y auditado contra C4: {Discrepancias} discrepancia(s).",
-            employeeId, result.Periods, result.Requests, audit.TotalFilas);
+            "Colaborador {EmployeeId} sincronizado con Buk por el usuario {PerformedByUserId} ({Periods} periodos, {Requests} solicitudes) y auditado contra C4: {Discrepancias} discrepancia(s).",
+            employeeId, performedByUserId, result.Periods, result.Requests, audit.TotalFilas);
 
         return new SyncEmpleadoResultDto(
             true,
@@ -456,12 +459,17 @@ public sealed class RemuneracionesWorkbenchService(
 
     public async Task<DeleteAuditoriaResultDto> DeleteAuditoriaAsync(
         int employeeId,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        int? performedByUserId = null)
     {
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
         var deleted = await db.Conciliaciones
             .Where(row => row.EmployeeId == employeeId)
             .ExecuteDeleteAsync(cancellationToken);
+
+        logger.LogInformation(
+            "Auditoría de conciliación del empleado {EmployeeId} eliminada por el usuario {PerformedByUserId}: {Deleted} fila(s).",
+            employeeId, performedByUserId, deleted);
 
         return new DeleteAuditoriaResultDto(
             employeeId,
