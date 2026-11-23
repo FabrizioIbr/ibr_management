@@ -6,11 +6,15 @@ using Microsoft.EntityFrameworkCore;
 namespace Ibr.Infrastructure.Auth;
 
 /// <inheritdoc />
-public sealed class ImpersonationService(IDbContextFactory<IbrDbContext> dbContextFactory, TimeProvider clock) : IImpersonationService
+public sealed class ImpersonationService(
+    IDbContextFactory<IbrDbContext> dbContextFactory,
+    IAppUserDirectory directory,
+    TimeProvider clock) : IImpersonationService
 {
     public async Task<ImpersonationStartResult> StartAsync(
         int adminUserId,
         int employeeId,
+        string? ip = null,
         CancellationToken cancellationToken = default)
     {
         // Contexto propio por operación: el buscador del picker vive en un diálogo del circuito y
@@ -47,17 +51,27 @@ public sealed class ImpersonationService(IDbContextFactory<IbrDbContext> dbConte
             return ImpersonationStartResult.Fail("El colaborador no existe o no pertenece a IBR Perú.");
         }
 
+        var account = await directory.ResolveByEmployeeAsync(employee.EmployeeId, includeInactive: false, cancellationToken);
+        if (account is null)
+        {
+            return ImpersonationStartResult.Fail("El colaborador no tiene una cuenta activa; no se puede suplantar.");
+        }
+
         var log = new ImpersonationLog
         {
             AdminUserId = adminUserId,
             ImpersonatedEmployeeId = employee.EmployeeId,
+            ResolvedAppUserId = account.UserId,
+            ResolvedEmployeeId = account.EmployeeId,
+            ResolutionMode = account.Resolution.ToString(),
+            Ip = ip,
             StartedAt = clock.GetUtcNow().UtcDateTime
         };
 
         dbContext.ImpersonationLogs.Add(log);
         await dbContext.SaveChangesAsync(cancellationToken);
 
-        return new ImpersonationStartResult(true, null, employee.EmployeeId, employee.FullName, log.ImpersonationId);
+        return new ImpersonationStartResult(true, null, employee.EmployeeId, account.FullName, log.ImpersonationId);
     }
 
     public async Task EndAsync(int logId, CancellationToken cancellationToken = default)

@@ -33,7 +33,7 @@ public sealed class ImpersonationController(
             return Unauthorized();
         }
 
-        var result = await impersonation.StartAsync(adminUserId.Value, request.EmployeeId, cancellationToken);
+        var result = await impersonation.StartAsync(adminUserId.Value, request.EmployeeId, HttpContext.Connection.RemoteIpAddress?.ToString(), cancellationToken);
 
         if (!result.Success)
         {
