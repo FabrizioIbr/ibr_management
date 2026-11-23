@@ -14,6 +14,7 @@ public sealed record PortalSectionDto(
 public sealed record PortalDto(
     int Id,
     string Name,
+    string? Code,
     string? Description,
     string ColorHex,
     string? Icon,

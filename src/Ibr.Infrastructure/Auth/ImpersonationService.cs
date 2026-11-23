@@ -28,7 +28,7 @@ public sealed class ImpersonationService(IDbContextFactory<IbrDbContext> dbConte
 
         if (!admin.CanImpersonate)
         {
-            return ImpersonationStartResult.Fail("Tu cuenta no tiene permiso para suplantar usuarios.");
+            return ImpersonationStartResult.Fail("Tu cuenta no tiene permiso para suplantar usuarios.", forbidden: true);
         }
 
         if (admin.EmployeeId == employeeId)

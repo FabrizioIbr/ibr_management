@@ -158,7 +158,39 @@ builder.Services
         };
     });
 
-builder.Services.AddAuthorization();
+builder.Services.AddHttpContextAccessor();
+builder.Services.AddScoped<ICurrentUserAccessor, Ibr.Web.Auth.CurrentUserAccessor>();
+builder.Services.AddScoped<Microsoft.AspNetCore.Authorization.IAuthorizationHandler, Ibr.Web.Auth.PortalAccessHandler>();
+
+builder.Services.AddAuthorization(options =>
+{
+    // Denegar por defecto: cualquier endpoint sin política explícita exige sesión. La prueba de
+    // arquitectura exige además una política por portal en cada controlador/endpoint.
+    options.FallbackPolicy = new Microsoft.AspNetCore.Authorization.AuthorizationPolicyBuilder()
+        .RequireAuthenticatedUser()
+        .Build();
+
+    options.AddPolicy(PortalPolicies.Authenticated, policy =>
+        policy.RequireAuthenticatedUser());
+
+    options.AddPolicy(PortalPolicies.ControlVacaciones, policy =>
+        policy.Requirements.Add(new Ibr.Web.Auth.PortalAccessRequirement(PortalArea.ControlVacaciones)));
+
+    options.AddPolicy(PortalPolicies.GestionMaestros, policy =>
+        policy.Requirements.Add(new Ibr.Web.Auth.PortalAccessRequirement(PortalArea.GestionMaestros)));
+
+    options.AddPolicy(PortalPolicies.RemuneracionesRead, policy =>
+        policy.Requirements.Add(new Ibr.Web.Auth.PortalAccessRequirement(PortalArea.Remuneraciones)));
+
+    options.AddPolicy(PortalPolicies.RemuneracionesWrite, policy =>
+        policy.Requirements.Add(new Ibr.Web.Auth.PortalAccessRequirement(PortalArea.Remuneraciones)));
+
+    options.AddPolicy(PortalPolicies.RemuneracionesAdmin, policy =>
+    {
+        policy.Requirements.Add(new Ibr.Web.Auth.PortalAccessRequirement(PortalArea.Remuneraciones));
+        policy.RequireRole(PortalPolicies.HighestRole);
+    });
+});
 
 var app = builder.Build();
 
@@ -174,7 +206,9 @@ if (!app.Environment.IsDevelopment())
     // The default HSTS value is 30 days. You may want to change this for production scenarios, see https://aka.ms/aspnetcore-hsts.
     app.UseHsts();
 }
-app.UseStatusCodePagesWithReExecute("/not-found", createScopeForStatusCodePages: true);
+app.UseWhen(
+    context => !context.Request.Path.StartsWithSegments("/api"),
+    branch => branch.UseStatusCodePagesWithReExecute("/not-found", createScopeForStatusCodePages: true));
 app.UseHttpsRedirection();
 
 app.UseRouting();
@@ -210,3 +244,7 @@ static string? TryPrepareTempDirectory(string basePath)
         return null;
     }
 }
+
+// Expone el host de la aplicaci�n a las pruebas de integraci�n (WebApplicationFactory<Program>).
+public partial class Program { }
+

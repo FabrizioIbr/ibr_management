@@ -92,6 +92,7 @@ public static class DependencyInjection
         services.AddScoped<IUserService, UserService>();
         services.AddScoped<IMaestrosService, MaestrosService>();
         services.AddScoped<IPortalService, PortalService>();
+        services.AddScoped<IPortalAccessService, PortalAccessService>();
 
         // ---- Integraciones (genérico: la conexión de la BD manda, no hay token global) ----
         services.AddSingleton<ISensitiveHeaders, SensitiveHeadersProvider>();

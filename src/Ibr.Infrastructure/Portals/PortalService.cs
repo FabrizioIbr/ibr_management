@@ -78,6 +78,7 @@ public sealed class PortalService(
             {
                 portal.PortalId,
                 portal.Name,
+                portal.Code,
                 portal.Description,
                 portal.ColorHex,
                 portal.Icon,
@@ -105,6 +106,7 @@ public sealed class PortalService(
             return new PortalDto(
                 portal.PortalId,
                 portal.Name,
+                portal.Code,
                 portal.Description,
                 portal.ColorHex,
                 portal.Icon,

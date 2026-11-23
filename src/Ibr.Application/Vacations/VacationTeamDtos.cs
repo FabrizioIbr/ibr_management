@@ -682,6 +682,9 @@ public interface IVacationTeamService
 {
     Task<VacationDashboardDto> GetDashboardAsync(int bossEmployeeId, bool unrestricted, CancellationToken cancellationToken = default);
 
+    /// <summary>Indica si el empleado objetivo es el jefe o un subordinado activo de su ·rbol.</summary>
+    Task<bool> IsInScopeAsync(int bossEmployeeId, int employeeId, CancellationToken cancellationToken = default);
+
     Task<VacationDashboardDto> GetDashboardAsync(int bossEmployeeId, bool unrestricted, VacationDashboardFilterDto filter, CancellationToken cancellationToken = default);
 
     /// <summary>√Åreas, cargos y grupos disponibles dentro del equipo del jefe para filtrar el dashboard.</summary>

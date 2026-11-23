@@ -33,12 +33,12 @@ public sealed class RemuneracionesWorkbenchServiceTests : IAsyncLifetime
         _db = new IbrDbContext(options);
         await _db.Database.EnsureCreatedAsync();
 
-        _db.Companies.Add(new Company { CompanyId = 1, Name = "IBR", IsActive = true });
+        _db.Companies.Add(new Company { CompanyId = 2, Name = "IBR", IsActive = true });
         _db.Employees.AddRange(
             new Employee
             {
                 EmployeeId = 10,
-                CompanyId = 1,
+                CompanyId = 2,
                 FullName = "Ana Pérez",
                 Email = "ana@example.test",
                 DocumentType = "DNI",
@@ -47,7 +47,7 @@ public sealed class RemuneracionesWorkbenchServiceTests : IAsyncLifetime
             new Employee
             {
                 EmployeeId = 11,
-                CompanyId = 1,
+                CompanyId = 2,
                 FullName = "Luis Torres",
                 Email = "luis@example.test",
                 DocumentType = "DNI",

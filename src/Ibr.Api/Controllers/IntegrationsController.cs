@@ -1,6 +1,7 @@
 using System.Security.Claims;
 using Ibr.Application.Integrations;
 using Ibr.Domain.Entities;
+using Ibr.Application.Auth;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Hosting;
@@ -8,7 +9,7 @@ using Microsoft.Extensions.Hosting;
 namespace Ibr.Api.Controllers;
 
 [ApiController]
-[Authorize]
+[Authorize(Policy = Ibr.Application.Auth.PortalPolicies.Authenticated)]
 [Route("api/integrations")]
 public sealed class IntegrationsController(
     IIntegrationRunner runner,

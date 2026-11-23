@@ -50,7 +50,8 @@ public interface IRemuneracionesWorkbenchService
     Task<LedgerCellUpdateResultDto> UpdateLedgerCellAsync(
         int ledgerId,
         LedgerCellUpdateRequest request,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        int? performedByUserId = null);
 
     /// <summary>
     /// Sincroniza periodos y solicitudes de UN colaborador contra la conexión Buk habilitada,
@@ -58,10 +59,12 @@ public interface IRemuneracionesWorkbenchService
     /// </summary>
     Task<SyncEmpleadoResultDto> SyncEmployeeAsync(
         int employeeId,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        int? performedByUserId = null);
 
     /// <summary>Borra las filas de <c>Vacaciones_Conciliacion</c> del colaborador.</summary>
     Task<DeleteAuditoriaResultDto> DeleteAuditoriaAsync(
         int employeeId,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        int? performedByUserId = null);
 }
