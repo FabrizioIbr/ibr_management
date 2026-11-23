@@ -186,6 +186,12 @@ builder.Services.AddAuthorization(options =>
     options.AddPolicy(PortalPolicies.RemuneracionesWrite, policy =>
         policy.Requirements.Add(new Ibr.Web.Auth.PortalAccessRequirement(PortalArea.Remuneraciones)));
 
+    options.AddPolicy(PortalPolicies.IntegrationsAdmin, policy =>
+    {
+        policy.Requirements.Add(new Ibr.Web.Auth.PortalAccessRequirement(PortalArea.GestionMaestros));
+        policy.Requirements.Add(new Ibr.Web.Auth.EffectiveRoleRequirement(["System_Admin"]));
+    });
+
     options.AddPolicy(PortalPolicies.EffectiveStaff, policy =>
         policy.Requirements.Add(new Ibr.Web.Auth.EffectiveRoleRequirement(["System_Admin", "RRHH"])));
 

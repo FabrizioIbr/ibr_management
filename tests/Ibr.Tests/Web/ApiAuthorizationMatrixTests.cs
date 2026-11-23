@@ -245,6 +245,53 @@ public sealed class ApiAuthorizationMatrixTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.Forbidden, impersonatedResponse.StatusCode);
     }
 
+    [Fact]
+    public async Task Effective_employee_from_another_company_gets_404()
+    {
+        using var client = ClientFor(userId: 5, employeeId: 30);
+
+        using var matriz = await client.GetAsync("/api/planificacion/matriz");
+        using var dashboard = await client.GetAsync("/api/vacaciones/dashboard");
+        using var periods = await client.GetAsync("/api/vacaciones/periodos/30");
+
+        Assert.Equal(HttpStatusCode.NotFound, matriz.StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, dashboard.StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, periods.StatusCode);
+    }
+
+    [Fact]
+    public async Task Team_scope_excludes_other_company_employees()
+    {
+        using var client = ClientFor(userId: 4, employeeId: 10);
+
+        var body = await client.GetStringAsync("/api/vacaciones/saldos");
+
+        Assert.DoesNotContain("Externo Treinta", body);
+    }
+
+    [Fact]
+    public async Task Foreign_target_is_404_even_for_an_admin()
+    {
+        using var client = ClientFor(userId: 1, employeeId: 40);
+
+        using var periods = await client.GetAsync("/api/vacaciones/periodos/30");
+
+        Assert.Equal(HttpStatusCode.NotFound, periods.StatusCode);
+    }
+
+    [Fact]
+    public async Task Integrations_require_the_effective_admin_role()
+    {
+        using var portalUser = ClientFor(userId: 4, employeeId: 10);
+        using var admin = ClientFor(userId: 1, employeeId: 40);
+
+        using var denied = await portalUser.PostAsync("/api/integrations/connections/1/test", null);
+        using var allowed = await admin.PostAsync("/api/integrations/connections/1/test", null);
+
+        Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
+        Assert.NotEqual(HttpStatusCode.Forbidden, allowed.StatusCode);
+    }
+
     private HttpClient ClientFor(int userId, int employeeId)
     {
         var client = _factory.CreateApiClient();
@@ -274,7 +321,7 @@ public sealed class ApiAuthorizationMatrixTests : IAsyncLifetime
             Employee(10, 2, "Jefe Diez", bossId: null, stamp),
             Employee(11, 2, "Miembro Once", bossId: 10, stamp),
             Employee(20, 2, "Ajeno Veinte", bossId: null, stamp),
-            Employee(30, 3, "Externo Treinta", bossId: null, stamp),
+            Employee(30, 3, "Externo Treinta", bossId: 10, stamp),
             Employee(40, 2, "Admin Cuarenta", bossId: null, stamp));
 
         var adminRole = new Role { RoleId = 1, RoleName = "System_Admin" };
@@ -299,6 +346,11 @@ public sealed class ApiAuthorizationMatrixTests : IAsyncLifetime
             {
                 UserId = 4, EmployeeId = 10, EmailCorporativo = "jefe@ibr.com.pe", IsActive = true,
                 CreatedAt = stamp, UpdatedAt = stamp
+            },
+            new AppUser
+            {
+                UserId = 5, EmployeeId = 30, EmailCorporativo = "externo2@ibr.com.pe", IsActive = true,
+                CreatedAt = stamp, UpdatedAt = stamp
             });
 
         var vacaciones = Portal(100, "Control de vacaciones", "#123456", stamp, "/control-vacaciones/dashboard", 1);
@@ -312,7 +364,8 @@ public sealed class ApiAuthorizationMatrixTests : IAsyncLifetime
             new Dictionary<string, object> { ["UserId"] = 1, ["PortalId"] = 100, ["AssignedAt"] = stamp },
             new Dictionary<string, object> { ["UserId"] = 1, ["PortalId"] = 200, ["AssignedAt"] = stamp },
             new Dictionary<string, object> { ["UserId"] = 1, ["PortalId"] = 300, ["AssignedAt"] = stamp },
-            new Dictionary<string, object> { ["UserId"] = 4, ["PortalId"] = 100, ["AssignedAt"] = stamp });
+            new Dictionary<string, object> { ["UserId"] = 4, ["PortalId"] = 100, ["AssignedAt"] = stamp },
+            new Dictionary<string, object> { ["UserId"] = 5, ["PortalId"] = 100, ["AssignedAt"] = stamp });
 
         await db.SaveChangesAsync();
     }

@@ -27,6 +27,9 @@ public static class PortalPolicies
     /// <summary>Roles administrativos evaluados sobre el usuario EFECTIVO (MasterData, Configuración).</summary>
     public const string EffectiveStaff = "Effective:Staff";
 
+    /// <summary>Integraciones: portal Gesti�n Maestros + rol efectivo System_Admin.</summary>
+    public const string IntegrationsAdmin = "Portal:Integrations:Admin";
+
     /// <summary>Solo ACTOR: gestionar la suplantación (start/stop/renovar).</summary>
     public const string ActorCanImpersonate = "Actor:CanImpersonate";
 

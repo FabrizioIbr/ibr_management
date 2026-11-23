@@ -9,7 +9,7 @@ using Microsoft.Extensions.Hosting;
 namespace Ibr.Api.Controllers;
 
 [ApiController]
-[Authorize(Policy = Ibr.Application.Auth.PortalPolicies.Authenticated)]
+[Authorize(Policy = Ibr.Application.Auth.PortalPolicies.IntegrationsAdmin)]
 [Route("api/integrations")]
 public sealed class IntegrationsController(
     IIntegrationRunner runner,

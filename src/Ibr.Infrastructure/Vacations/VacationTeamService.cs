@@ -1904,7 +1904,7 @@ public sealed class VacationTeamService(
 
         return await db.Employees
             .AsNoTracking()
-            .Where(employee => ids.Contains(employee.EmployeeId) && employee.Status == "activo")
+            .Where(employee => ids.Contains(employee.EmployeeId) && employee.Status == "activo" && employee.CompanyId == 2)
             .ToListAsync(cancellationToken);
     }
 
