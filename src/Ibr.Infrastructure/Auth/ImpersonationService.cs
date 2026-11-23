@@ -3,6 +3,7 @@ using Microsoft.Extensions.Logging;
 using Ibr.Domain.Entities;
 using Ibr.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
 namespace Ibr.Infrastructure.Auth;
@@ -12,7 +13,8 @@ public sealed class ImpersonationService(
     IDbContextFactory<IbrDbContext> dbContextFactory,
     IAppUserDirectory directory,
     IOptions<SecurityOptions> options,
-    TimeProvider clock) : IImpersonationService
+    TimeProvider clock,
+    ILogger<ImpersonationService> logger) : IImpersonationService
 {
     public async Task<ImpersonationStartResult> StartAsync(
         int adminUserId,
@@ -58,6 +60,19 @@ public sealed class ImpersonationService(
         if (account is null)
         {
             return ImpersonationStartResult.Fail("El colaborador no tiene una cuenta activa; no se puede suplantar.");
+        }
+
+        var targetCanImpersonate = await dbContext.AppUsers
+            .AsNoTracking()
+            .AnyAsync(candidate => candidate.UserId == account.UserId && candidate.CanImpersonate, cancellationToken);
+
+        if (targetCanImpersonate)
+        {
+            logger.LogWarning(
+                "Intento de suplantar a una cuenta con CanImpersonate. Admin={AdminUserId} Objetivo={TargetUserId} Empleado={EmployeeId} Ip={Ip}",
+                adminUserId, account.UserId, employee.EmployeeId, ip);
+
+            return ImpersonationStartResult.Fail("No se puede suplantar a este usuario.");
         }
 
         // Una sesión abierta del mismo actor no puede quedar huérfana al iniciar otra.

@@ -4,6 +4,7 @@ using Ibr.Infrastructure.Auth;
 using Ibr.Infrastructure.Persistence;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 
 namespace Ibr.Tests;
@@ -36,7 +37,8 @@ public sealed class ImpersonationServiceTests : IAsyncLifetime
         _dbContext.Employees.AddRange(
             new Employee { EmployeeId = 10, CompanyId = 2, FullName = "Fabrizio Díaz", Email = "fabrizio.diaz@ibr.com.pe", LastSyncAt = stamp },
             new Employee { EmployeeId = 20, CompanyId = 2, FullName = "Erick Escalante", Email = "erick.escalante@ibr.com.pe", LastSyncAt = stamp },
-            new Employee { EmployeeId = 30, CompanyId = 3, FullName = "Externo", Email = "externo@example.test", LastSyncAt = stamp });
+            new Employee { EmployeeId = 30, CompanyId = 3, FullName = "Externo", Email = "externo@example.test", LastSyncAt = stamp },
+            new Employee { EmployeeId = 40, CompanyId = 2, FullName = "Admin Dos", Email = "admin2@ibr.com.pe", LastSyncAt = stamp });
 
         _dbContext.AppUsers.AddRange(
             new AppUser
@@ -56,6 +58,16 @@ public sealed class ImpersonationServiceTests : IAsyncLifetime
                 EmailCorporativo = "erick.escalante@ibr.com.pe",
                 IsActive = true,
                 CanImpersonate = false,
+                CreatedAt = stamp,
+                UpdatedAt = stamp
+            },
+            new AppUser
+            {
+                UserId = 3,
+                EmployeeId = 40,
+                EmailCorporativo = "admin2@ibr.com.pe",
+                IsActive = true,
+                CanImpersonate = true,
                 CreatedAt = stamp,
                 UpdatedAt = stamp
             });
@@ -128,6 +140,16 @@ public sealed class ImpersonationServiceTests : IAsyncLifetime
         var log = await _dbContext.ImpersonationLogs.AsNoTracking().SingleAsync();
         Assert.NotNull(log.EndedAt);
         Assert.Equal(ImpersonationCloseReasons.Expired, log.CloseReason);
+    }
+
+    [Fact]
+    public async Task Cannot_impersonate_another_account_that_can_impersonate()
+    {
+        var result = await CreateService().StartAsync(adminUserId: 1, employeeId: 40);
+
+        Assert.False(result.Success);
+        Assert.Contains("No se puede suplantar", result.Error);
+        Assert.Empty(_dbContext.ImpersonationLogs);
     }
 
     [Fact]
@@ -264,7 +286,8 @@ public sealed class ImpersonationServiceTests : IAsyncLifetime
         new TestDbContextFactory(_options),
         new Ibr.Infrastructure.Auth.AppUserDirectory(new TestDbContextFactory(_options)),
         Options.Create(new SecurityOptions()),
-        _clock);
+        _clock,
+        NullLogger<ImpersonationService>.Instance);
 
     private sealed class TestDbContextFactory(DbContextOptions<IbrDbContext> options) : IDbContextFactory<IbrDbContext>
     {

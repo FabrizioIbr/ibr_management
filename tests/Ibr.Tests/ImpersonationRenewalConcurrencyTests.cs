@@ -4,6 +4,7 @@ using Ibr.Infrastructure.Auth;
 using Ibr.Infrastructure.Persistence;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 
 namespace Ibr.Tests;
@@ -66,7 +67,8 @@ public sealed class ImpersonationRenewalConcurrencyTests
             factory,
             new AppUserDirectory(factory),
             Options.Create(new SecurityOptions()),
-            clock);
+            clock,
+            NullLogger<ImpersonationService>.Instance);
     }
 
     private sealed class FileDbContextFactory(DbContextOptions<IbrDbContext> options)
