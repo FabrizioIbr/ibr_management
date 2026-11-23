@@ -14,6 +14,7 @@ public class IbrDbContext(DbContextOptions<IbrDbContext> options) : DbContext(op
     public DbSet<Company> Companies => Set<Company>();
     public DbSet<ConvenioAcumulacion> ConveniosAcumulacion => Set<ConvenioAcumulacion>();
     public DbSet<Employee> Employees => Set<Employee>();
+    public DbSet<EmployeePeriod> EmployeePeriods => Set<EmployeePeriod>();
     public DbSet<ImpersonationLog> ImpersonationLogs => Set<ImpersonationLog>();
     public DbSet<IndicatorSnapshot> IndicatorSnapshots => Set<IndicatorSnapshot>();
     public DbSet<IntegrationConnection> IntegrationConnections => Set<IntegrationConnection>();
