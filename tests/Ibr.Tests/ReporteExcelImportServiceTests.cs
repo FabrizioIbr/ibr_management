@@ -134,7 +134,7 @@ public sealed class ReporteExcelImportServiceTests : IAsyncLifetime
     public async Task Real_repository_workbook_loads_into_c1()
     {
         var configuration = new ConfigurationBuilder().Build();
-        var service = new ReporteExcelImportService(_factory, _clock, configuration, AppContext.BaseDirectory);
+        var service = new ReporteExcelImportService(_factory, _clock, configuration, null, AppContext.BaseDirectory);
 
         var result = await service.ImportarCrudoAsync(new DateOnly(2026, 11, 18));
 
@@ -153,7 +153,7 @@ public sealed class ReporteExcelImportServiceTests : IAsyncLifetime
                 [ReporteExcelImportService.PathConfigurationKey] = _excelPath,
             })
             .Build();
-        return new ReporteExcelImportService(_factory, _clock, configuration, _tempDir);
+        return new ReporteExcelImportService(_factory, _clock, configuration, null, _tempDir);
     }
 
     private static void WriteRow(IXLWorksheet sheet, int row, string tipo, string documento, string estado, string nombre,

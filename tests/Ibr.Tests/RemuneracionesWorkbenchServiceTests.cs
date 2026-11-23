@@ -133,11 +133,12 @@ public sealed class RemuneracionesWorkbenchServiceTests : IAsyncLifetime
 
         var clock = new FixedClock(Now);
         _factory = new TestDbContextFactory(options);
-        _consolidator = new VacationLedgerConsolidatorService(_factory, clock);
+        _consolidator = new VacationLedgerConsolidatorService(_factory, new AllowAllWriteGuard(), clock);
         _service = new RemuneracionesWorkbenchService(
             _factory,
             new NoopVacationSync(),
             _consolidator,
+            new AllowAllWriteGuard(),
             clock,
             NullLogger<RemuneracionesWorkbenchService>.Instance);
     }

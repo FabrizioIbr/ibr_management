@@ -1,3 +1,4 @@
+using Ibr.Application.Auth;
 using Ibr.Application.Remuneraciones;
 using Ibr.Application.Time;
 using Ibr.Application.Vacations;
@@ -12,12 +13,16 @@ namespace Ibr.Infrastructure.Vacations;
 /// una fila por Empleado × Periodo × Tipo con todas las columnas del Excel. No toca C2 (Acumuladas = 0)
 /// ni concilia contra C3: eso llega en fases posteriores.
 /// </summary>
-public sealed class VacationLedgerConsolidatorService(IDbContextFactory<IbrDbContext> dbContextFactory, TimeProvider clock) : IVacationLedgerConsolidator
+public sealed class VacationLedgerConsolidatorService(
+    IDbContextFactory<IbrDbContext> dbContextFactory,
+    IImpersonationWriteGuard writeGuard,
+    TimeProvider clock) : IVacationLedgerConsolidator
 {
     public async Task<LedgerConsolidationResult> ConsolidarCaminoFelizAsync(
         int? loteId = null,
         CancellationToken cancellationToken = default)
     {
+        await writeGuard.EnsureCanWriteAsync(cancellationToken);
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
         var targetLote = loteId
             ?? await db.ReporteExcels.AsNoTracking().Select(r => (int?)r.LoteId).MaxAsync(cancellationToken)
@@ -117,6 +122,7 @@ public sealed class VacationLedgerConsolidatorService(IDbContextFactory<IbrDbCon
         int? loteId = null,
         CancellationToken cancellationToken = default)
     {
+        await writeGuard.EnsureCanWriteAsync(cancellationToken);
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
         var targetLote = loteId
             ?? await db.ReporteExcels.AsNoTracking().Select(r => (int?)r.LoteId).MaxAsync(cancellationToken)
@@ -379,6 +385,7 @@ public sealed class VacationLedgerConsolidatorService(IDbContextFactory<IbrDbCon
         int employeeId,
         CancellationToken cancellationToken = default)
     {
+        await writeGuard.EnsureCanWriteAsync(cancellationToken);
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
         var c4 = await db.LedgerFinales.AsNoTracking()
             .Where(row => row.EmployeeId == employeeId)
@@ -685,6 +692,7 @@ public sealed class VacationLedgerConsolidatorService(IDbContextFactory<IbrDbCon
         int? loteId = null,
         CancellationToken cancellationToken = default)
     {
+        await writeGuard.EnsureCanWriteAsync(cancellationToken);
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
         var targetLote = loteId
             ?? await db.ReporteExcels.AsNoTracking().Select(r => (int?)r.LoteId).MaxAsync(cancellationToken)

@@ -1,4 +1,5 @@
 using Ibr.Application.Buk;
+using Ibr.Application.Auth;
 using Ibr.Application.Remuneraciones;
 using Ibr.Application.Time;
 using Ibr.Application.Vacations;
@@ -18,6 +19,7 @@ public sealed class RemuneracionesWorkbenchService(
     IDbContextFactory<IbrDbContext> dbContextFactory,
     IVacationSyncService vacationSync,
     IVacationLedgerConsolidator ledgerConsolidator,
+    IImpersonationWriteGuard writeGuard,
     TimeProvider clock,
     ILogger<RemuneracionesWorkbenchService> logger) : IRemuneracionesWorkbenchService
 {
@@ -305,6 +307,7 @@ public sealed class RemuneracionesWorkbenchService(
         CancellationToken cancellationToken = default,
         int? performedByUserId = null)
     {
+        await writeGuard.EnsureCanWriteAsync(cancellationToken);
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
         var row = await db.LedgerFinales.FirstOrDefaultAsync(item => item.Id == ledgerId, cancellationToken)
             ?? throw new InvalidOperationException("La fila del ledger ya no existe. Actualiza el panel e inténtalo de nuevo.");
@@ -410,6 +413,7 @@ public sealed class RemuneracionesWorkbenchService(
         CancellationToken cancellationToken = default,
         int? performedByUserId = null)
     {
+        await writeGuard.EnsureCanWriteAsync(cancellationToken);
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
         var exists = await db.Employees.AsNoTracking()
             .AnyAsync(item => item.EmployeeId == employeeId, cancellationToken);
@@ -462,6 +466,7 @@ public sealed class RemuneracionesWorkbenchService(
         CancellationToken cancellationToken = default,
         int? performedByUserId = null)
     {
+        await writeGuard.EnsureCanWriteAsync(cancellationToken);
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
         var deleted = await db.Conciliaciones
             .Where(row => row.EmployeeId == employeeId)
