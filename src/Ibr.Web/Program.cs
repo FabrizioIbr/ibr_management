@@ -210,3 +210,7 @@ static string? TryPrepareTempDirectory(string basePath)
         return null;
     }
 }
+
+// Expone el host de la aplicación a las pruebas de integración (WebApplicationFactory<Program>).
+public partial class Program { }
+
