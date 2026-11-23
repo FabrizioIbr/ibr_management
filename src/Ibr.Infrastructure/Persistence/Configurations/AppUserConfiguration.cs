@@ -12,9 +12,14 @@ public class AppUserConfiguration : IEntityTypeConfiguration<AppUser>
         builder.HasKey(user => user.UserId).HasName("PK_Usuarios");
         builder.Property(user => user.UserId).HasColumnName("UserID");
         builder.Property(user => user.EmployeeId).HasColumnName("EmployeeID");
-        builder.Property(user => user.Email).HasMaxLength(150);
-        builder.HasIndex(user => user.Email).IsUnique();
         builder.Property(user => user.EmailCorporativo).HasMaxLength(150);
+
+        // El correo corporativo es la única identidad de login. Filtrado: las cuentas sin vínculo
+        // (NULL) no chocan entre sí; dos cuentas no pueden compartir el mismo correo.
+        builder.HasIndex(user => user.EmailCorporativo)
+            .HasDatabaseName("UX_Usuarios_EmailCorporativo")
+            .IsUnique()
+            .HasFilter("[EmailCorporativo] IS NOT NULL");
         builder.Property(user => user.ExternalProvider).HasMaxLength(50).IsUnicode(false);
         builder.Property(user => user.ExternalSubject).HasMaxLength(200).IsUnicode(false);
         builder.Property(user => user.AuthenticationSource)
@@ -26,7 +31,6 @@ public class AppUserConfiguration : IEntityTypeConfiguration<AppUser>
             .HasFilter("[ExternalProvider] IS NOT NULL AND [ExternalSubject] IS NOT NULL")
             .HasDatabaseName("UX_Usuarios_IdentidadExterna");
         builder.Property(user => user.CanImpersonate).HasDefaultValue(false);
-        builder.Property(user => user.AppRole).HasMaxLength(50).IsUnicode(false).HasDefaultValue("Empleado");
         builder.Property(user => user.IsActive).HasDefaultValue(true);
         builder.Property(user => user.CreatedAt).HasDefaultValueSql("(getdate())");
         builder.Property(user => user.UpdatedAt).HasDefaultValueSql("(getdate())");

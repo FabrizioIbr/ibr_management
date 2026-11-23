@@ -56,7 +56,6 @@ public sealed class AuthServiceTests : IAsyncLifetime
             {
                 UserId = 1,
                 EmployeeId = 10,
-                Email = CorporateEmail,
                 EmailCorporativo = CorporateEmail,
                 IsActive = true,
                 CanImpersonate = true,
@@ -67,7 +66,6 @@ public sealed class AuthServiceTests : IAsyncLifetime
             new AppUser
             {
                 UserId = 2,
-                Email = "inactivo@ibr.com.pe",
                 EmailCorporativo = "inactivo@ibr.com.pe",
                 IsActive = false,
                 CreatedAt = DateTime.UtcNow,
@@ -76,19 +74,9 @@ public sealed class AuthServiceTests : IAsyncLifetime
             new AppUser
             {
                 UserId = 3,
-                Email = "vinculado@ibr.com.pe",
                 EmailCorporativo = "vinculado@ibr.com.pe",
                 ExternalProvider = AuthService.EntraProvider,
                 ExternalSubject = $"{TenantId}:otro-sujeto",
-                IsActive = true,
-                CreatedAt = DateTime.UtcNow,
-                UpdatedAt = DateTime.UtcNow
-            },
-            new AppUser
-            {
-                UserId = 4,
-                Email = "solo-buk@ibr.com.pe",
-                EmailCorporativo = null,
                 IsActive = true,
                 CreatedAt = DateTime.UtcNow,
                 UpdatedAt = DateTime.UtcNow
@@ -149,32 +137,18 @@ public sealed class AuthServiceTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Matches_by_buk_email_when_there_is_no_corporate_email()
-    {
-        var result = await CreateService().ResolveEntraUserAsync(TenantId, ObjectId, "solo-buk@ibr.com.pe");
-
-        Assert.NotNull(result);
-        Assert.Equal(4, result.Id);
-        Assert.Equal("solo-buk@ibr.com.pe", result.Email);
-    }
-
-    [Fact]
-    public async Task Duplicate_email_is_rejected_instead_of_guessed()
+    public async Task Duplicate_corporate_email_is_rejected_by_the_database()
     {
         _dbContext.AppUsers.Add(new AppUser
         {
             UserId = 5,
-            Email = "otro-correo@ibr.com.pe",
             EmailCorporativo = CorporateEmail,
             IsActive = true,
             CreatedAt = DateTime.UtcNow,
             UpdatedAt = DateTime.UtcNow
         });
-        await _dbContext.SaveChangesAsync();
 
-        var result = await CreateService().ResolveEntraUserAsync(TenantId, ObjectId, CorporateEmail);
-
-        Assert.Null(result);
+        await Assert.ThrowsAsync<DbUpdateException>(() => _dbContext.SaveChangesAsync());
     }
 
     [Fact]

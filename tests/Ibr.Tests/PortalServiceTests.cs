@@ -37,22 +37,22 @@ public sealed class PortalServiceTests : IAsyncLifetime
         db.AppUsers.AddRange(
             new AppUser
             {
-                UserId = AdminId, Email = "ada@example.test", EmailCorporativo = "ada@example.test",
+                UserId = AdminId, EmailCorporativo = "ada@example.test",
                 IsActive = true, CreatedAt = DateTime.Now, UpdatedAt = DateTime.Now, Roles = [adminRole]
             },
             new AppUser
             {
-                UserId = CollaboratorId, Email = "carl@example.test", EmailCorporativo = "carl@example.test",
+                UserId = CollaboratorId, EmailCorporativo = "carl@example.test",
                 IsActive = true, CreatedAt = DateTime.Now, UpdatedAt = DateTime.Now, Roles = [collaboratorRole]
             },
             new AppUser
             {
-                UserId = GuestId, Email = "gus@example.test", EmailCorporativo = "gus@example.test",
+                UserId = GuestId, EmailCorporativo = "gus@example.test",
                 IsActive = true, CreatedAt = DateTime.Now, UpdatedAt = DateTime.Now
             },
             new AppUser
             {
-                UserId = NoRolesId, Email = "sin.roles@example.test", EmailCorporativo = "sin.roles@example.test",
+                UserId = NoRolesId, EmailCorporativo = "sin.roles@example.test",
                 IsActive = true, CreatedAt = DateTime.Now, UpdatedAt = DateTime.Now
             });
         await db.SaveChangesAsync();

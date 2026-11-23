@@ -3,6 +3,7 @@ using Ibr.Domain.Entities;
 using Ibr.Infrastructure.Persistence;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 
@@ -161,12 +162,64 @@ public sealed class BukSyncServiceTests : IAsyncLifetime
         Assert.Equal("activo", (await db.Employees.SingleAsync(employee => employee.EmployeeId == 15336)).Status);
     }
 
-    private BukSyncService CreateService() => new(
-        new TestDbContextFactory(_options),
+    [Fact]
+    public async Task SyncAsync_continues_when_creating_a_user_violates_the_corporate_email_unique()
+    {
+        // Segundo empleado de IBR en la misma pasada: el sync debe crear su usuario aunque el alta
+        // del primero falle por el UNIQUE de EmailCorporativo.
+        _client.Employees.Add(new BukEmployee
+        {
+            Id = 102,
+            PersonId = 202,
+            FullName = "Ana Torres",
+            Email = "ana@example.test",
+            ActiveSince = "2022-01-01",
+            Status = "active",
+            CurrentJob = new BukEmployeeJob { CompanyId = 2 }
+        });
+
+        var failingOptions = new DbContextOptionsBuilder<IbrDbContext>()
+            .UseSqlite(_connection)
+            .AddInterceptors(new FailingUserInsertInterceptor("boris@example.test"))
+            .Options;
+
+        var result = await CreateService(failingOptions).SyncAsync(connectionId: 1);
+
+        Assert.Equal(1, result.NewUsers);
+
+        await using var db = new IbrDbContext(_options);
+        Assert.True(await db.AppUsers.AnyAsync(user => user.EmailCorporativo == "ana@example.test"));
+        Assert.False(await db.AppUsers.AnyAsync(user => user.EmailCorporativo == "boris@example.test"));
+    }
+
+    private BukSyncService CreateService(DbContextOptions<IbrDbContext>? options = null) => new(
+        new TestDbContextFactory(options ?? _options),
         _client,
         Options.Create(new BukOptions { CompanyId = 2 }),
         NullLogger<BukSyncService>.Instance,
         new FixedClock(new DateTimeOffset(2026, 6, 15, 17, 0, 0, TimeSpan.Zero)));
+
+    private sealed class FailingUserInsertInterceptor(string email) : SaveChangesInterceptor
+    {
+        public override ValueTask<InterceptionResult<int>> SavingChangesAsync(
+            DbContextEventData eventData,
+            InterceptionResult<int> result,
+            CancellationToken cancellationToken = default)
+        {
+            var conflict = eventData.Context?.ChangeTracker.Entries<AppUser>()
+                .Any(entry => entry.State == EntityState.Added
+                    && string.Equals(entry.Entity.EmailCorporativo, email, StringComparison.OrdinalIgnoreCase)) == true;
+
+            if (conflict)
+            {
+                throw new DbUpdateException(
+                    "Conflicto simulado de UX_Usuarios_EmailCorporativo.",
+                    new InvalidOperationException("UNIQUE constraint failed: Usuarios.EmailCorporativo"));
+            }
+
+            return base.SavingChangesAsync(eventData, result, cancellationToken);
+        }
+    }
 
     private sealed class TestDbContextFactory(DbContextOptions<IbrDbContext> options) : IDbContextFactory<IbrDbContext>
     {

@@ -318,7 +318,7 @@ internal sealed class BukSyncService(
         return cesados.Count;
     }
 
-    private static async Task<int> CreateUsersAsync(
+    private async Task<int> CreateUsersAsync(
         IbrDbContext db,
         IReadOnlyList<BukEmployee> employees,
         int companyId,
@@ -338,47 +338,58 @@ internal sealed class BukSyncService(
 
         var emails = candidates.Select(candidate => candidate.Email!).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         var existingUsers = await db.AppUsers
-            .Where(user => emails.Contains(user.Email) || emails.Contains(user.EmailCorporativo!))
-            .Select(user => new { user.Email, user.EmailCorporativo })
+            .Where(user => emails.Contains(user.EmailCorporativo!))
+            .Select(user => user.EmailCorporativo)
             .ToListAsync(cancellationToken);
         var knownEmails = existingUsers
-            .SelectMany(user => new[] { user.Email, user.EmailCorporativo })
             .Where(email => !string.IsNullOrWhiteSpace(email))
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
         var created = 0;
-        var pendientes = 0;
 
         foreach (var candidate in candidates)
         {
             if (!knownEmails.Add(candidate.Email!)) continue;
 
-            db.AppUsers.Add(new AppUser
+            var user = new AppUser
             {
                 EmployeeId = candidate.Id,
-                Email = candidate.Email!,
                 EmailCorporativo = candidate.Email!,
                 AuthenticationSource = AppUserAuthentication.EntraId,
-                AppRole = "Empleado",
                 IsActive = true,
                 CreatedAt = now,
                 UpdatedAt = now
-            });
-            created++;
+            };
+            db.AppUsers.Add(user);
 
-            pendientes++;
-            if (pendientes >= SaveBatchSize)
+            // Una fila inválida (p. ej. carrera con otra corrida que dejó el mismo correo) no debe
+            // tumbar el sync completo: se descarta esa fila, se deja constancia y se sigue.
+            try
             {
                 await db.SaveChangesAsync(cancellationToken);
-                pendientes = 0;
+                created++;
+            }
+            catch (DbUpdateException exception)
+            {
+                db.Entry(user).State = EntityState.Detached;
+                logger.LogWarning(
+                    exception,
+                    "Usuario no creado para EmployeeID {EmployeeId}: el correo {Email} no pudo guardarse " +
+                    "(probable choque con UX_Usuarios_EmailCorporativo). Se continúa con el resto del sync.",
+                    candidate.Id, MaskEmail(candidate.Email!));
             }
         }
 
-        if (pendientes > 0)
-        {
-            await db.SaveChangesAsync(cancellationToken);
-        }
-
         return created;
+    }
+
+    /// <summary>Deja el correo legible en el log sin exponer el buzón completo.</summary>
+    private static string MaskEmail(string email)
+    {
+        var at = email.IndexOf('@', StringComparison.Ordinal);
+        if (at <= 0) return "***";
+        var local = email[..at];
+        var visible = Math.Min(2, local.Length);
+        return $"{local[..visible]}***{email[at..]}";
     }
 
     private static async Task UpsertAreasAsync(

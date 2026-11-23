@@ -34,12 +34,6 @@ public class Employee
     /// <summary>Saldo exacto de la bolsa <c>legales_vencidas</c> en <c>vacations_available</c>.</summary>
     public decimal? SaldoLegalesVencidasBuk { get; set; }
 
-    /// <summary>Id del empleado en Buk (único cuando existe): ancla la sincronización aunque cambie el correo.</summary>
-    public int? BukEmployeeId { get; set; }
-
-    /// <summary>SHA-256 del registro recibido de Buk: si no cambia, no hay nada que actualizar.</summary>
-    public string? SourceHash { get; set; }
-
     /// <summary>Última vez que la sincronización detectó un cambio real (no cada pasada).</summary>
     public DateTime? LastChangedAt { get; set; }
 

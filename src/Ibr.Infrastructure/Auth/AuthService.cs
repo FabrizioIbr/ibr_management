@@ -41,7 +41,7 @@ public sealed class AuthService(
             .Include(candidate => candidate.Employee)
             .Include(candidate => candidate.Roles)
             .Where(candidate => candidate.IsActive == true
-                && (candidate.EmailCorporativo == normalizedEmail || candidate.Email == normalizedEmail))
+                && candidate.EmailCorporativo == normalizedEmail)
             .Take(2)
             .ToListAsync(cancellationToken);
 
@@ -97,8 +97,8 @@ public sealed class AuthService(
 
         return new AuthenticatedUserDto(
             appUser.UserId,
-            appUser.EmailCorporativo ?? appUser.Email,
-            appUser.Employee?.FullName ?? appUser.EmailCorporativo ?? appUser.Email)
+            appUser.EmailCorporativo ?? string.Empty,
+            appUser.Employee?.FullName ?? appUser.EmailCorporativo ?? string.Empty)
         {
             Roles = appUser.Roles.Select(role => role.RoleName).ToArray(),
             EmployeeId = appUser.EmployeeId,

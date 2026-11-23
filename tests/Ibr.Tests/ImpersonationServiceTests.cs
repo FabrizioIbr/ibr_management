@@ -41,7 +41,6 @@ public sealed class ImpersonationServiceTests : IAsyncLifetime
             {
                 UserId = 1,
                 EmployeeId = 10,
-                Email = "fabrizio.diaz@ibr.com.pe",
                 EmailCorporativo = "fabrizio.diaz@ibr.com.pe",
                 IsActive = true,
                 CanImpersonate = true,
@@ -52,7 +51,6 @@ public sealed class ImpersonationServiceTests : IAsyncLifetime
             {
                 UserId = 2,
                 EmployeeId = 20,
-                Email = "erick.escalante@ibr.com.pe",
                 EmailCorporativo = "erick.escalante@ibr.com.pe",
                 IsActive = true,
                 CanImpersonate = false,

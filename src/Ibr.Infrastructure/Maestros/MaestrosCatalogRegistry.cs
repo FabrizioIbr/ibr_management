@@ -95,16 +95,14 @@ internal static class MaestrosCatalogRegistry
         {
             Slug = "usuarios-app", Label = "Usuarios de la aplicación", Singular = "usuario", Icon = "group", Group = "Seguridad",
             Description = "Cuentas enlazadas a empleados y sus roles de acceso.",
-            Display = user => user.EmailCorporativo ?? user.Email,
+            Display = user => user.EmailCorporativo ?? $"Usuario {user.UserId}",
             TitleLabel = "Usuario",
             StatusField = nameof(AppUser.IsActive),
             SubtitleField = nameof(AppUser.EmployeeId),
             CanDelete = false
         }
             .Field(nameof(AppUser.EmailCorporativo), "Correo corporativo", FieldKind.Email, grid: false, section: "Cuenta")
-            .Field(nameof(AppUser.Email), "Correo Buk", FieldKind.Email, section: "Cuenta")
             .Field(nameof(AppUser.EmployeeId), "Empleado", grid: false, section: "Empleado vinculado")
-            .Field(nameof(AppUser.AppRole), "Rol de aplicación", section: "Acceso")
             .Many(nameof(AppUser.Roles), "Roles", section: "Acceso")
             .Field(nameof(AppUser.CanImpersonate), "Puede suplantar", section: "Acceso")
             .Field(nameof(AppUser.IsActive), "Activo", section: "Acceso"),

@@ -87,6 +87,7 @@ public static class DependencyInjection
         services.AddSingleton<ILoginAttemptGuard, LoginAttemptGuard>();
         services.AddScoped<IUserSessionValidator, UserSessionValidator>();
         services.AddScoped<IAuthService, AuthService>();
+        services.AddScoped<IAppUserDirectory, AppUserDirectory>();
         services.AddScoped<IImpersonationService, ImpersonationService>();
         services.AddScoped<IUserService, UserService>();
         services.AddScoped<IMaestrosService, MaestrosService>();

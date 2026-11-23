@@ -5,7 +5,6 @@ public class AppUser
 {
     public int UserId { get; set; }
     public int? EmployeeId { get; set; }
-    public string Email { get; set; } = null!;
     public string? EmailCorporativo { get; set; }
 
     /// <summary>Proveedor de identidad externo; hoy solo <c>EntraId</c>. NULL = cuenta sin vínculo.</summary>
@@ -23,7 +22,6 @@ public class AppUser
     /// </summary>
     public bool CanImpersonate { get; set; }
 
-    public string? AppRole { get; set; } = "Empleado";
     public bool? IsActive { get; set; } = true;
     public DateTime? CreatedAt { get; set; }
     public DateTime? UpdatedAt { get; set; }

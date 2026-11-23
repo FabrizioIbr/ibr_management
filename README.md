@@ -100,7 +100,13 @@ Las respuestas de la API **nunca** exponen entidades del dominio: siempre DTOs d
 - La entidad C# usa nombres en inglés y el puente es su `IEntityTypeConfiguration`, con `ToTable("…")` y `HasColumnName("…")`. Ejemplo: `Employee` → tabla `Empleados`, `EmployeeId` → columna `EmployeeID`.
 - El mapeo completo tabla ↔ entidad está en [AGENTS.md](AGENTS.md#base-de-datos-nombres-en-español).
 - Las tablas puente `UserRoles`, `UserPortals` y `Cargos_Areas` son many-to-many puras: se configuran con `UsingEntity` y no tienen entidad CLR.
-- Los cambios de esquema aplicados viven en `sql/` como scripts idempotentes con fecha (`2026-10-30_planificacion_vacaciones.sql`, `2026-11-05_appusers_identidad_externa.sql`, `2026-11-11_entra_impersonacion.sql`, …). La app no los ejecuta.
+- Los cambios de esquema aplicados viven en `sql/` como scripts idempotentes con fecha (`2026-10-30_planificacion_vacaciones.sql`, `2026-11-05_appusers_identidad_externa.sql`, `2026-11-11_entra_impersonacion.sql`, `2026-11-22_bloque1_empleados_usuarios.sql`, …). La app no los ejecuta.
+
+> **Orden de despliegue de un cambio de esquema:** ejecutar el script de `sql/` **antes** de arrancar
+> el build que cambia el modelo. Ejemplo: `sql/2026-11-22_bloque1_empleados_usuarios.sql` retira
+> `Empleados.BukEmployeeID`, `Empleados.SourceHash` y, en `Usuarios`, `Email`, `AppRole` y
+> `PasswordHash`; el modelo nuevo ya no envía esas columnas y `Usuarios.Email` era `NOT NULL`, así
+> que el alta de usuarios fallaría si el script se aplica después.
 
 Toda entidad nueva necesita su `IEntityTypeConfiguration` en `src/Ibr.Infrastructure/Persistence/Configurations/` **y** su `DbSet` en `IbrDbContext`. El scaffold database-first usa `Name=ConnectionStrings:Default`, el proveedor `Microsoft.EntityFrameworkCore.SqlServer`, `IbrDbContext` y `--no-onconfiguring`.
 
@@ -111,16 +117,16 @@ Toda entidad nueva necesita su `IEntityTypeConfiguration` en `src/Ibr.Infrastruc
 ### Autenticación con Microsoft Entra ID (sin contraseña local)
 
 **La única forma de entrar es Microsoft Entra ID** (OIDC, code flow + PKCE). El formulario ya no
-pide contraseña y `Usuarios.PasswordHash` no se lee ni se escribe. La tabla `Usuarios` sigue
-teniendo `ExternalProvider`, `ExternalSubject` (`{tid}:{oid}`) y `AuthenticationSource`
-(`Local` | `EntraId` | `Both`), con índice único filtrado
-([`sql/2026-11-05_appusers_identidad_externa.sql`](sql/2026-11-05_appusers_identidad_externa.sql)).
+pide contraseña y `Usuarios.PasswordHash` se retiró del esquema (bloque 1: ya no existe login local).
+La tabla `Usuarios` conserva `ExternalProvider`, `ExternalSubject` (`{tid}:{oid}`) y
+`AuthenticationSource` (`Local` | `EntraId` | `Both`), con índice único filtrado, y el correo
+corporativo es único ([`sql/2026-11-22_bloque1_empleados_usuarios.sql`](sql/2026-11-22_bloque1_empleados_usuarios.sql)).
 
 Flujo:
 
 1. `/login` solo muestra **Iniciar sesión con Microsoft** → `/api/auth/microsoft`.
 2. Entra ID devuelve el `id_token` a `/signin-microsoft`.
-3. `AuthService.ResolveEntraUserAsync` busca la cuenta por `EmailCorporativo` o `Email`; si existe y
+3. `AuthService.ResolveEntraUserAsync` busca la cuenta por `EmailCorporativo`; si existe y
    está activa, la vincula la primera vez y emite la cookie de la app.
 4. Si el correo no está registrado, la cuenta está inactiva o el vínculo apunta a otra identidad,
    el ingreso se rechaza.

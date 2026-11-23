@@ -18,7 +18,8 @@ internal sealed class BukEmployeesJob(IBukSyncService sync) : IIntegrationJob
     {
         var result = await sync.SyncAsync(context.ConnectionId, cancellationToken);
 
-        // Inserted/Updated granular queda pendiente: llegará cuando el upsert use Empleados.SourceHash.
+        // Inserted/Updated granular queda pendiente: la bitácora SyncBukLog (Fase 2 del bloque de
+        // identidad) sustituirá a los contadores derivados de la corrida.
         return new IntegrationJobResult(
             Fetched: result.Areas + result.Cargos + result.EmployeesRead,
             Inserted: result.NewUsers,

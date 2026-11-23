@@ -39,15 +39,7 @@ public class EmployeeConfiguration : IEntityTypeConfiguration<Employee>
         builder.Property(employee => employee.SaldoActualBuk).HasColumnType("decimal(10,2)");
         builder.Property(employee => employee.SaldoLegalesBuk).HasColumnType("decimal(10,2)");
         builder.Property(employee => employee.SaldoLegalesVencidasBuk).HasColumnType("decimal(10,2)");
-        builder.Property(employee => employee.BukEmployeeId).HasColumnName("BukEmployeeID");
-        builder.Property(employee => employee.SourceHash).HasColumnType("char(64)").IsUnicode(false);
         builder.Property(employee => employee.LastChangedAt).HasColumnType("datetime2");
-
-        // Único solo entre los que tienen Id de Buk: los empleados creados a mano quedan con NULL.
-        builder.HasIndex(employee => employee.BukEmployeeId)
-            .HasDatabaseName("UX_EMPLEADOS_BukEmployeeID")
-            .IsUnique()
-            .HasFilter("[BukEmployeeID] IS NOT NULL");
 
         // Buscador del modo Camaleón (ImpersonationService.SearchAsync): WHERE CompanyID + LIKE sobre
         // FullName/Email ordenado por FullName. El índice cubre las tres columnas del SELECT y evita
