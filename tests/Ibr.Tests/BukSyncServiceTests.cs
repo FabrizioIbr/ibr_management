@@ -283,6 +283,72 @@ public sealed class BukSyncServiceTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task SyncAsync_rehire_archives_the_previous_period_and_updates_hire_date()
+    {
+        await using (var seed = new IbrDbContext(_options))
+        {
+            seed.Employees.Add(new Employee
+            {
+                EmployeeId = 100,
+                PersonId = 200,
+                CompanyId = 2,
+                FullName = "Boris Abad",
+                Email = "boris@example.test",
+                HireDate = new DateOnly(2026, 10, 21),
+                Status = "inactivo",
+                LastSyncAt = DateTime.Now
+            });
+            await seed.SaveChangesAsync();
+        }
+
+        _client.Employees[0].ActiveSince = "2029-01-01";
+        _client.Employees[0].Status = "active";
+
+        var result = await CreateService(maxMissingRatio: 1.0).SyncAsync(connectionId: 1);
+
+        await using var db = new IbrDbContext(_options);
+        var boris = await db.Employees.SingleAsync(employee => employee.EmployeeId == 100);
+        Assert.Equal(new DateOnly(2029, 1, 1), boris.HireDate);
+        Assert.Equal("active", boris.Status);
+        Assert.Equal(0, result.HireDateAnomalies);
+
+        var period = await db.EmployeePeriods.SingleAsync(item => item.EmployeeId == 100);
+        Assert.Equal(new DateOnly(2026, 10, 21), period.PreviousHireDate);
+        Assert.NotNull(period.TerminationDate);
+    }
+
+    [Fact]
+    public async Task SyncAsync_keeps_hire_date_without_changes_when_values_match()
+    {
+        await using (var seed = new IbrDbContext(_options))
+        {
+            seed.Employees.Add(new Employee
+            {
+                EmployeeId = 100,
+                PersonId = 200,
+                CompanyId = 2,
+                FullName = "Boris Abad",
+                Email = "boris@example.test",
+                HireDate = new DateOnly(2026, 10, 21),
+                Status = "activo",
+                LastSyncAt = DateTime.Now
+            });
+            await seed.SaveChangesAsync();
+        }
+
+        _client.Employees[0].ActiveSince = "2026-10-21";
+        _client.Employees[0].Status = "active";
+
+        var result = await CreateService(maxMissingRatio: 1.0).SyncAsync(connectionId: 1);
+
+        await using var db = new IbrDbContext(_options);
+        var boris = await db.Employees.SingleAsync(employee => employee.EmployeeId == 100);
+        Assert.Equal(new DateOnly(2026, 10, 21), boris.HireDate);
+        Assert.Equal(0, result.HireDateAnomalies);
+        Assert.Empty(db.EmployeePeriods);
+    }
+
+    [Fact]
     public async Task SyncAsync_aborted_run_does_not_increment_missing_syncs()
     {
         await using (var seed = new IbrDbContext(_options))
