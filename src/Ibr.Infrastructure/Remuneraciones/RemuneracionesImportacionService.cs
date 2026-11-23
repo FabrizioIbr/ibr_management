@@ -8,6 +8,7 @@ using Ibr.Application.Time;
 using Ibr.Domain.Entities;
 using Ibr.Infrastructure.MasterData;
 using Ibr.Infrastructure.Persistence;
+using Ibr.Infrastructure.Vacations;
 using Microsoft.EntityFrameworkCore;
 
 namespace Ibr.Infrastructure.Remuneraciones;
@@ -147,6 +148,271 @@ public sealed class RemuneracionesImportacionService : IRemuneracionesImportacio
             Cambios: diffs,
             DnisSinMatch: sinMatch);
     }
+
+    public async Task<ImportacionMapeoDto> MapearSolicitudesAsync(int loteId, CancellationToken cancellationToken = default)
+    {
+        if (_writeGuard is not null) await _writeGuard.EnsureCanWriteAsync(cancellationToken);
+
+        await using var db = await _dbContextFactory.CreateDbContextAsync(cancellationToken);
+
+        return await db.Database.CreateExecutionStrategy().ExecuteAsync(async () =>
+        {
+            db.ChangeTracker.Clear();
+            await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+
+            var loteExists = await db.StgLotes.AnyAsync(lote => lote.Id == loteId, cancellationToken);
+            if (!loteExists)
+            {
+                throw new InvalidOperationException($"No existe el lote de staging {loteId}.");
+            }
+
+            var staging = await db.StgReporteExcels.AsNoTracking()
+                .Where(row => row.LoteId == loteId)
+                .ToListAsync(cancellationToken);
+            if (staging.Count == 0)
+            {
+                throw new InvalidOperationException($"El lote de staging {loteId} no tiene filas.");
+            }
+
+            var employeeIds = staging
+                .Where(row => row.EmployeeId is not null)
+                .Select(row => row.EmployeeId!.Value)
+                .Distinct()
+                .ToList();
+
+            var employees = await db.Employees.AsNoTracking()
+                .Where(employee => employeeIds.Contains(employee.EmployeeId))
+                .ToDictionaryAsync(employee => employee.EmployeeId, cancellationToken);
+
+            var definitions = await db.VacationDefinitions.AsNoTracking()
+                .ToDictionaryAsync(definition => definition.DefinitionId, cancellationToken);
+
+            var requests = await db.VacationRequests
+                .Where(request => employeeIds.Contains(request.EmployeeId)
+                    && request.Status == "approved"
+                    && request.RequiereAuditoria != true)
+                .OrderBy(request => request.StartDate)
+                .ThenBy(request => request.VacationId)
+                .ToListAsync(cancellationToken);
+
+            // Idempotencia del paso: se rehace el mapeo del lote desde cero.
+            var existing = await db.StgMapeoSolicitudes
+                .Where(mapping => mapping.LoteId == loteId)
+                .ToListAsync(cancellationToken);
+            db.StgMapeoSolicitudes.RemoveRange(existing);
+            await db.SaveChangesAsync(cancellationToken);
+
+            var now = _clock.UtcStamp();
+            foreach (var request in requests) request.EstadoMapeo = VacationRequestMapeoEstado.Pendiente;
+
+            var detail = new List<ImportacionMapeoEmpleadoDto>();
+            foreach (var group in staging.Where(row => row.EmployeeId is not null).GroupBy(row => row.EmployeeId!.Value))
+            {
+                var employee = employees.GetValueOrDefault(group.Key);
+                var hireDate = employee?.HireDate
+                    ?? group.Select(row => row.HireDate).FirstOrDefault(date => date is not null);
+
+                var buckets = group
+                    .Select(row => new StagingBucket(
+                        row,
+                        VacationLedgerCategory.FromExcelTipo(row.BagType),
+                        row.TakenDays))
+                    .OrderBy(bucket => bucket.Row.PeriodStartDate ?? DateOnly.MinValue)
+                    .ThenBy(bucket => bucket.Row.PeriodEndDate ?? DateOnly.MaxValue)
+                    .ToList();
+
+                var employeeRequests = requests.Where(request => request.EmployeeId == group.Key).ToList();
+                int mapeadas = 0, pendientes = 0;
+                decimal diasAdelantadas = 0m, diasLegales = 0m, diasPendientes = 0m;
+
+                foreach (var request in employeeRequests)
+                {
+                    var dias = request.CalendarDays;
+                    if (dias <= 0) continue; // devoluciones/ceros no se asignan a periodos
+
+                    // Regla de oro: dentro del primer año desde el ingreso (antes del aniversario) = Adelantada.
+                    var esAdelantada = hireDate is { } hireDateValue && request.StartDate < hireDateValue.AddYears(1);
+                    var bolsa = VacationFifoEngine.IsVencidaRequest(request, definitions)
+                        ? VacationLedgerCategory.LegalesVencidas
+                        : VacationLedgerCategory.Legales;
+
+                    var bucket = SelectBucket(buckets, request.StartDate, bolsa);
+                    if (bucket is null || bucket.Remaining < dias)
+                    {
+                        // El periodo ya tiene sus Tomadas cubiertas: el sobrante queda para decisión manual.
+                        pendientes++;
+                        diasPendientes += dias;
+                        continue;
+                    }
+
+                    bucket.Remaining -= dias;
+                    mapeadas++;
+                    if (esAdelantada) diasAdelantadas += dias;
+                    else diasLegales += dias;
+
+                    request.EstadoMapeo = VacationRequestMapeoEstado.Mapeada;
+                    db.StgMapeoSolicitudes.Add(new VacationStgMapeoSolicitud
+                    {
+                        LoteId = loteId,
+                        SolicitudId = request.VacationId,
+                        EmployeeId = group.Key,
+                        Period = bucket.Row.Period,
+                        FilaExcel = bucket.Row.FilaExcel,
+                        CreatedAt = now,
+                    });
+                }
+
+                var diasTomadas = buckets.Sum(bucket => bucket.Row.TakenDays);
+                var nombre = employee?.FullName
+                    ?? group.Select(row => row.FullName).FirstOrDefault(name => !string.IsNullOrWhiteSpace(name))
+                    ?? $"Empleado {group.Key}";
+
+                detail.Add(new ImportacionMapeoEmpleadoDto(
+                    group.Key,
+                    nombre,
+                    diasTomadas,
+                    mapeadas,
+                    pendientes,
+                    diasAdelantadas,
+                    diasLegales,
+                    diasPendientes,
+                    BuildResumen(nombre, diasTomadas, mapeadas, diasAdelantadas, diasLegales, pendientes, diasPendientes)));
+            }
+
+            await db.SaveChangesAsync(cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+
+            var ordered = detail.OrderBy(row => row.Empleado, StringComparer.CurrentCultureIgnoreCase).ToList();
+            return new ImportacionMapeoDto(
+                loteId,
+                ordered.Count,
+                ordered.Sum(row => row.SolicitudesMapeadas),
+                ordered.Sum(row => row.SolicitudesPendientes),
+                ordered.Sum(row => row.DiasAdelantadas),
+                ordered.Sum(row => row.DiasLegales),
+                ordered.Sum(row => row.DiasPendientes),
+                ordered);
+        });
+    }
+
+    public async Task<ImportacionAsignacionDto> AsignarSolicitudAsync(
+        int solicitudId,
+        int loteId,
+        string periodo,
+        CancellationToken cancellationToken = default)
+    {
+        if (_writeGuard is not null) await _writeGuard.EnsureCanWriteAsync(cancellationToken);
+        if (string.IsNullOrWhiteSpace(periodo))
+        {
+            throw new InvalidOperationException("Indica el periodo del staging al que se asigna la solicitud.");
+        }
+
+        await using var db = await _dbContextFactory.CreateDbContextAsync(cancellationToken);
+        return await db.Database.CreateExecutionStrategy().ExecuteAsync(async () =>
+        {
+            db.ChangeTracker.Clear();
+            await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+
+            var request = await db.VacationRequests
+                .FirstOrDefaultAsync(item => item.VacationId == solicitudId, cancellationToken)
+                ?? throw new InvalidOperationException($"No existe la solicitud {solicitudId}.");
+
+            var trimmedPeriod = periodo.Trim();
+            var stagingRow = await db.StgReporteExcels.AsNoTracking()
+                .FirstOrDefaultAsync(row => row.LoteId == loteId
+                    && row.EmployeeId == request.EmployeeId
+                    && row.Period == trimmedPeriod, cancellationToken)
+                ?? throw new InvalidOperationException(
+                    $"El periodo «{trimmedPeriod}» no existe en el staging del lote {loteId} para el empleado de la solicitud.");
+
+            var mapping = await db.StgMapeoSolicitudes
+                .FirstOrDefaultAsync(item => item.LoteId == loteId && item.SolicitudId == solicitudId, cancellationToken);
+            if (mapping is null)
+            {
+                mapping = new VacationStgMapeoSolicitud { LoteId = loteId, SolicitudId = solicitudId };
+                db.StgMapeoSolicitudes.Add(mapping);
+            }
+
+            mapping.EmployeeId = request.EmployeeId;
+            mapping.Period = trimmedPeriod;
+            mapping.FilaExcel = stagingRow.FilaExcel;
+            mapping.CreatedAt = _clock.UtcStamp();
+            request.EstadoMapeo = VacationRequestMapeoEstado.Mapeada;
+
+            await db.SaveChangesAsync(cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+
+            return new ImportacionAsignacionDto(
+                loteId,
+                solicitudId,
+                request.EmployeeId,
+                trimmedPeriod,
+                request.EstadoMapeo);
+        });
+    }
+
+    private static StagingBucket? SelectBucket(
+        IReadOnlyList<StagingBucket> buckets,
+        DateOnly startDate,
+        string bag)
+    {
+        var candidates = buckets.Where(bucket => bucket.Bag == bag && bucket.Remaining > 0).ToList();
+        if (candidates.Count == 0) return null;
+
+        var containing = candidates.FirstOrDefault(bucket =>
+            bucket.Row.PeriodStartDate is { } start
+            && bucket.Row.PeriodEndDate is { } end
+            && start <= startDate && startDate <= end);
+        if (containing is not null) return containing;
+
+        var previous = candidates
+            .Where(bucket => bucket.Row.PeriodStartDate is { } start && start <= startDate)
+            .OrderByDescending(bucket => bucket.Row.PeriodStartDate)
+            .FirstOrDefault();
+        if (previous is not null) return previous;
+
+        return candidates.OrderBy(bucket => bucket.Row.PeriodStartDate ?? DateOnly.MinValue).First();
+    }
+
+    private static string BuildResumen(
+        string nombre,
+        decimal diasTomadas,
+        int mapeadas,
+        decimal diasAdelantadas,
+        decimal diasLegales,
+        int pendientes,
+        decimal diasPendientes)
+    {
+        var builder = new StringBuilder();
+        builder.Append(nombre)
+            .Append(": ")
+            .Append(FormatDays(diasTomadas))
+            .Append(" días en Tomadas. Se mapearon ")
+            .Append(mapeadas)
+            .Append(mapeadas == 1 ? " solicitud" : " solicitudes");
+
+        if (mapeadas > 0)
+        {
+            builder.Append(" (")
+                .Append(FormatDays(diasAdelantadas)).Append(" días Adelantadas, ")
+                .Append(FormatDays(diasLegales)).Append(" días Legales)");
+        }
+
+        builder.Append('.');
+        if (pendientes > 0)
+        {
+            builder.Append(' ')
+                .Append(pendientes)
+                .Append(pendientes == 1 ? " solicitud pendiente" : " solicitudes pendientes")
+                .Append(" por asignar (")
+                .Append(FormatDays(diasPendientes))
+                .Append(" días).");
+        }
+
+        return builder.ToString();
+    }
+
+    private static string FormatDays(decimal value) => value.ToString("0.##", CultureInfo.InvariantCulture);
 
     private static async Task<byte[]> ReadAllBytesAsync(Stream source, CancellationToken cancellationToken)
     {
@@ -419,6 +685,13 @@ public sealed class RemuneracionesImportacionService : IRemuneracionesImportacio
         if (cell.DataType == XLDataType.Number) return (decimal)cell.GetDouble();
         var text = cell.GetString().Trim();
         return decimal.TryParse(text, NumberStyles.Any, CultureInfo.InvariantCulture, out var number) ? number : 0m;
+    }
+
+    private sealed class StagingBucket(VacationStgReporteExcel row, string bag, decimal capacity)
+    {
+        public VacationStgReporteExcel Row { get; } = row;
+        public string Bag { get; } = bag;
+        public decimal Remaining { get; set; } = capacity;
     }
 
     private sealed record StgRow(

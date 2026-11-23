@@ -10,6 +10,9 @@ using Microsoft.Extensions.Logging;
 
 namespace Ibr.Api.Controllers;
 
+public sealed record ImportacionMapearRequest(int LoteId);
+public sealed record ImportacionAsignarRequest(int LoteId, string? Periodo);
+
 /// <summary>
 /// Mesa de trabajo de Remuneraciones. Lectura y escritura tienen políticas distintas; el borrado de
 /// auditoría exige además el rol más alto. Todo recurso se valida contra IBR Perú (CompanyID = 2):
@@ -81,6 +84,65 @@ public sealed class RemuneracionesController(
         catch (InvalidDataException exception)
         {
             return Problem(title: "El Excel no es válido", detail: exception.Message,
+                statusCode: StatusCodes.Status400BadRequest);
+        }
+    }
+
+    /// <summary>
+    /// Paso 2 del asistente: mapea FIFO las solicitudes aprobadas a los periodos del staging y
+    /// devuelve el resumen (días Adelantadas/Legales y sobrantes pendientes de asignar).
+    /// </summary>
+    [HttpPost("importacion/mapear")]
+    [Authorize(Policy = PortalPolicies.RemuneracionesWrite)]
+    public async Task<ActionResult<ImportacionMapeoDto>> MapearImportacion(
+        [FromBody] ImportacionMapearRequest? request,
+        CancellationToken cancellationToken)
+    {
+        if (request is null || request.LoteId <= 0)
+        {
+            return Problem(title: "Lote requerido", detail: "Indica el LoteID del staging a mapear.",
+                statusCode: StatusCodes.Status400BadRequest);
+        }
+
+        try
+        {
+            var result = await importacion.MapearSolicitudesAsync(request.LoteId, cancellationToken);
+            logger.LogInformation(
+                "Importación (paso 2): lote {LoteId}, {Mapeadas} mapeadas, {Pendientes} pendientes.",
+                result.LoteId, result.SolicitudesMapeadas, result.SolicitudesPendientes);
+            return Ok(result);
+        }
+        catch (InvalidOperationException exception)
+        {
+            return Problem(title: "No se pudo mapear el lote", detail: exception.Message,
+                statusCode: StatusCodes.Status400BadRequest);
+        }
+    }
+
+    /// <summary>
+    /// Asignación manual de una solicitud a un periodo del staging, para cuando el FIFO deja sobrantes.
+    /// </summary>
+    [HttpPut("importacion/solicitud/{solicitudId:int}/asignar")]
+    [Authorize(Policy = PortalPolicies.RemuneracionesWrite)]
+    public async Task<ActionResult<ImportacionAsignacionDto>> AsignarSolicitud(
+        int solicitudId,
+        [FromBody] ImportacionAsignarRequest? request,
+        CancellationToken cancellationToken)
+    {
+        if (request is null || request.LoteId <= 0 || string.IsNullOrWhiteSpace(request.Periodo))
+        {
+            return Problem(title: "Asignación incompleta", detail: "Indica LoteId y Periodo del staging.",
+                statusCode: StatusCodes.Status400BadRequest);
+        }
+
+        try
+        {
+            return Ok(await importacion.AsignarSolicitudAsync(
+                solicitudId, request.LoteId, request.Periodo, cancellationToken));
+        }
+        catch (InvalidOperationException exception)
+        {
+            return Problem(title: "No se pudo asignar la solicitud", detail: exception.Message,
                 statusCode: StatusCodes.Status400BadRequest);
         }
     }

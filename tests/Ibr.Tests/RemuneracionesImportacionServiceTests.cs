@@ -57,6 +57,7 @@ public sealed class RemuneracionesImportacionServiceTests : IAsyncLifetime
             FullName = "Erick Prueba",
             Email = "erick@example.test",
             Status = "activo",
+            HireDate = new DateOnly(2026, 1, 10),
         });
         await _db.SaveChangesAsync();
     }
@@ -129,6 +130,101 @@ public sealed class RemuneracionesImportacionServiceTests : IAsyncLifetime
 
         Assert.Contains("Legales vencidas", exception.Message);
         Assert.Contains("Compensados", exception.Message);
+    }
+
+    [Fact]
+    public async Task Mapeo_fifo_clasifica_adelantada_y_legal_sin_sumar_dias()
+    {
+        var loteId = await SeedLoteAsync(takenDays: 9m, advancedDays: 7m);
+        _db.VacationRequests.AddRange(
+            new VacationRequest
+            {
+                VacationId = 1, EmployeeId = 10, StartDate = new DateOnly(2026, 5, 1),
+                EndDate = new DateOnly(2026, 5, 7), CalendarDays = 7m, WorkingDays = 5m, Status = "approved",
+            },
+            new VacationRequest
+            {
+                VacationId = 2, EmployeeId = 10, StartDate = new DateOnly(2027, 2, 1),
+                EndDate = new DateOnly(2027, 2, 2), CalendarDays = 2m, WorkingDays = 2m, Status = "approved",
+            });
+        await _db.SaveChangesAsync();
+
+        var service = CreateService();
+        var result = await service.MapearSolicitudesAsync(loteId);
+
+        Assert.Equal(1, result.Empleados);
+        var empleado = result.Detalle.Single();
+        Assert.Equal(9m, empleado.DiasTomadas);
+        Assert.Equal(2, empleado.SolicitudesMapeadas);
+        Assert.Equal(7m, empleado.DiasAdelantadas);
+        Assert.Equal(2m, empleado.DiasLegales);
+        Assert.Equal(0, empleado.SolicitudesPendientes);
+        // Golden rule: Adelantadas es subconjunto de Tomadas; se consumen 9, no 16.
+        Assert.Equal(9m, empleado.DiasAdelantadas + empleado.DiasLegales);
+        Assert.Contains("9 días en Tomadas", empleado.Resumen);
+        Assert.Contains("7 días Adelantadas", empleado.Resumen);
+        Assert.Contains("2 días Legales", empleado.Resumen);
+
+        _db.ChangeTracker.Clear();
+        var solicitudes = await _db.VacationRequests.AsNoTracking().OrderBy(item => item.VacationId).ToListAsync();
+        Assert.All(solicitudes, item => Assert.Equal(VacationRequestMapeoEstado.Mapeada, item.EstadoMapeo));
+        Assert.Equal(2, await _db.StgMapeoSolicitudes.AsNoTracking().CountAsync());
+    }
+
+    [Fact]
+    public async Task Mapeo_deja_pendiente_el_sobrante_cuando_el_periodo_ya_cubrio_sus_tomadas()
+    {
+        var loteId = await SeedLoteAsync(takenDays: 5m, advancedDays: 0m);
+        _db.VacationRequests.Add(new VacationRequest
+        {
+            VacationId = 3, EmployeeId = 10, StartDate = new DateOnly(2026, 5, 1),
+            EndDate = new DateOnly(2026, 5, 7), CalendarDays = 7m, WorkingDays = 5m, Status = "approved",
+        });
+        await _db.SaveChangesAsync();
+
+        var service = CreateService();
+        var result = await service.MapearSolicitudesAsync(loteId);
+
+        var empleado = Assert.Single(result.Detalle);
+        Assert.Equal(0, empleado.SolicitudesMapeadas);
+        Assert.Equal(1, empleado.SolicitudesPendientes);
+        Assert.Equal(7m, empleado.DiasPendientes);
+        Assert.Contains("1 solicitud pendiente por asignar (7 días)", empleado.Resumen);
+    }
+
+    private async Task<int> SeedLoteAsync(decimal takenDays, decimal advancedDays)
+    {
+        var lote = new VacationStgLote
+        {
+            FechaCorte = new DateOnly(2026, 11, 23),
+            NombreArchivo = "reporte.xlsx",
+            HashArchivo = "HASH",
+            ImportadoPor = "tester",
+            Estado = VacationStgLoteEstado.Borrador,
+            ImportadoEl = DateTime.UtcNow,
+        };
+        _db.StgLotes.Add(lote);
+        await _db.SaveChangesAsync();
+
+        _db.StgReporteExcels.Add(new VacationStgReporteExcel
+        {
+            LoteId = lote.Id,
+            FilaExcel = 2,
+            EmployeeId = 10,
+            DocumentCanonical = "76985138",
+            DocumentNumber = "076985138",
+            FullName = "Erick Prueba",
+            Period = "2026-2027",
+            PeriodStartDate = new DateOnly(2026, 1, 10),
+            PeriodEndDate = new DateOnly(2027, 1, 9),
+            HireDate = new DateOnly(2026, 1, 10),
+            BagType = "Legales",
+            EarnedDays = 30m,
+            TakenDays = takenDays,
+            AdvancedDays = advancedDays,
+        });
+        await _db.SaveChangesAsync();
+        return lote.Id;
     }
 
     private RemuneracionesImportacionService CreateService() => new(_factory, _clock);

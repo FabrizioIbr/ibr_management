@@ -11,6 +11,21 @@ public interface IRemuneracionesImportacionService
         DateOnly fechaCorte,
         string importadoPor,
         CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Paso 2: asigna FIFO las solicitudes aprobadas a los periodos del staging del lote y guarda la
+    /// relación. Devuelve el resumen por empleado (días Adelantadas/Legales y sobrantes pendientes).
+    /// </summary>
+    Task<ImportacionMapeoDto> MapearSolicitudesAsync(int loteId, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Asignación manual de una solicitud a un periodo del staging, para cuando el FIFO no cuadra.
+    /// </summary>
+    Task<ImportacionAsignacionDto> AsignarSolicitudAsync(
+        int solicitudId,
+        int loteId,
+        string periodo,
+        CancellationToken cancellationToken = default);
 }
 
 /// <summary>Archivo Excel recibido por el endpoint (se lee del stream, no se guarda en disco).</summary>
@@ -42,3 +57,34 @@ public sealed record ImportacionDiferenciaDto(
     string Campo,
     decimal? ValorActual,
     decimal? ValorNuevo);
+
+/// <summary>Resumen global del paso 2 (mapeo FIFO de solicitudes).</summary>
+public sealed record ImportacionMapeoDto(
+    int LoteId,
+    int Empleados,
+    int SolicitudesMapeadas,
+    int SolicitudesPendientes,
+    decimal DiasAdelantadas,
+    decimal DiasLegales,
+    decimal DiasPendientes,
+    IReadOnlyList<ImportacionMapeoEmpleadoDto> Detalle);
+
+/// <summary>Resumen del mapeo para un empleado, con el texto listo para mostrar en el stepper.</summary>
+public sealed record ImportacionMapeoEmpleadoDto(
+    int EmployeeId,
+    string Empleado,
+    decimal DiasTomadas,
+    int SolicitudesMapeadas,
+    int SolicitudesPendientes,
+    decimal DiasAdelantadas,
+    decimal DiasLegales,
+    decimal DiasPendientes,
+    string Resumen);
+
+/// <summary>Resultado de una asignaci�n manual de solicitud.</summary>
+public sealed record ImportacionAsignacionDto(
+    int LoteId,
+    int SolicitudId,
+    int? EmployeeId,
+    string Periodo,
+    string EstadoMapeo);
