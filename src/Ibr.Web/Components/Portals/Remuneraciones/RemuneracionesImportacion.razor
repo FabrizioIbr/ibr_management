@@ -16,21 +16,23 @@
 </PageHeader>
 
 <RadzenSteps @bind-SelectedIndex="currentStep" ShowStepsButtons="false" AllowStepSelect="false">
-    <RadzenStepsItem Text="Carga y Diff">
-        <ImportacionPaso1 OnConfirmado="OnPaso1Confirmado" />
-    </RadzenStepsItem>
+    <Steps>
+        <RadzenStepsItem Text="Carga y Diff">
+            <ImportacionPaso1 OnConfirmado="OnPaso1Confirmado" />
+        </RadzenStepsItem>
 
-    <RadzenStepsItem Text="Mapeo de Solicitudes">
-        <ImportacionPaso2 LoteId="@(loteId ?? 0)" Activo="@(currentStep == 1)" OnNext="@(() => currentStep = 2)" />
-    </RadzenStepsItem>
+        <RadzenStepsItem Text="Mapeo de Solicitudes">
+            <ImportacionPaso2 LoteId="@(loteId ?? 0)" Activo="@(currentStep == 1)" OnNext="@(() => currentStep = 2)" />
+        </RadzenStepsItem>
 
-    <RadzenStepsItem Text="Compras y Acumuladas">
-        <ImportacionPaso3 LoteId="@(loteId ?? 0)" Activo="@(currentStep == 2)" OnNext="@(() => currentStep = 3)" />
-    </RadzenStepsItem>
+        <RadzenStepsItem Text="Compras y Acumuladas">
+            <ImportacionPaso3 LoteId="@(loteId ?? 0)" Activo="@(currentStep == 2)" OnNext="@(() => currentStep = 3)" />
+        </RadzenStepsItem>
 
-    <RadzenStepsItem Text="Publicación">
-        <ImportacionPaso4 LoteId="@(loteId ?? 0)" Activo="@(currentStep == 3)" />
-    </RadzenStepsItem>
+        <RadzenStepsItem Text="Publicación">
+            <ImportacionPaso4 LoteId="@(loteId ?? 0)" Activo="@(currentStep == 3)" />
+        </RadzenStepsItem>
+    </Steps>
 </RadzenSteps>
 
 @code {
