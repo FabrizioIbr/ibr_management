@@ -548,10 +548,6 @@ internal sealed class VacationSyncService(
             request.WorkingDays = sourceRequest.WorkingDays;
             request.Status = sourceRequest.Status?.Trim() ?? string.Empty;
             request.VacationTypeId = sourceRequest.VacationTypeId;
-            if (!string.IsNullOrWhiteSpace(sourceRequest.Type))
-            {
-                request.VacationTypeCode = sourceRequest.Type.Trim();
-            }
             request.RequestedAt = sourceRequest.RequestedAt;
             request.ApprovedAt = sourceRequest.ApprovedAt;
 

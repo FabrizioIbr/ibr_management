@@ -18,7 +18,8 @@ public class VacationRequestConfiguration : IEntityTypeConfiguration<VacationReq
         builder.Property(request => request.WorkingDays).HasColumnType("decimal(10,2)");
         builder.Property(request => request.Status).HasMaxLength(50).IsUnicode(false);
         builder.Property(request => request.VacationTypeId).HasColumnName("VacationTypeID");
-        builder.Property(request => request.VacationTypeCode).HasColumnName("VacationTypeCode").HasMaxLength(100).IsUnicode(false);
+        builder.Property(request => request.EstadoMapeo).HasColumnName("EstadoMapeo").HasMaxLength(20).IsUnicode(false)
+            .HasDefaultValue(VacationRequestMapeoEstado.Pendiente);
         builder.Property(request => request.RequestedAt);
         builder.Property(request => request.ApprovedAt);
         builder.Property(request => request.CreatedAt).HasDefaultValueSql("(getdate())");

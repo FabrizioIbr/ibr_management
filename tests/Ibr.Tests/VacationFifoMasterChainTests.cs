@@ -170,7 +170,6 @@ public sealed class VacationFifoMasterChainTests
         CalendarDays = days,
         WorkingDays = days,
         Status = "approved",
-        VacationTypeCode = VacationDefinition.TipoLegales,
         RequestedAt = requestedAt ?? new DateTime(2026, 10, 1, 0, 0, 0, DateTimeKind.Utc)
     };
 }

@@ -123,17 +123,17 @@ public sealed class VacationAdminService(IDbContextFactory<IbrDbContext> dbConte
         if (employee is null) return null;
 
         // RESET 4 CAPAS: Vacaciones_Periodos y Vacaciones_MasterState ya no existen. El ledger de
-        // periodos se recablearÃ¡ sobre C1/C3/C4; por ahora se devuelve el saldo crudo de Buk sin
+        // periodos se recableará sobre C1/C3/C4; por ahora se devuelve el saldo crudo de Buk sin
         // desglose por periodo, para no consultar tablas inexistentes.
         var periods = new List<VacationPeriod>();
 
         var hasMasterLedger = false;
 
-        // Se conserva la foto completa para rescatar el histÃ³rico de vencidas de Buk cuando el
-        // ledger maestro no insertÃ³ una fila prioritaria (dÃ­as ya consumidos).
+        // Se conserva la foto completa para rescatar el histórico de vencidas de Buk cuando el
+        // ledger maestro no insertó una fila prioritaria (días ya consumidos).
         var allPeriods = periods.ToList();
 
-        // Con ledger maestro, las filas de Buk son histÃ³rico: no se mezclan con el ledger visible.
+        // Con ledger maestro, las filas de Buk son histórico: no se mezclan con el ledger visible.
         if (hasMasterLedger)
         {
             periods = periods
@@ -195,7 +195,7 @@ public sealed class VacationAdminService(IDbContextFactory<IbrDbContext> dbConte
         {
             var allocations = fifo.Allocations
                 .Where(allocation => ReferenceEquals(allocation.Period, periods[index]))
-                .Select(MapAllocation)
+                .Select(allocation => MapAllocation(allocation, definitions))
                 .ToList();
             if (allocations.Count > 0)
             {
@@ -204,9 +204,9 @@ public sealed class VacationAdminService(IDbContextFactory<IbrDbContext> dbConte
         }
 
         // Caja A y Caja B SON los stocks exactos de Buk (diario): `legales` puede ser negativo
-        // porque Buk debita allÃ­ el consumo de vencidas y el traspaso. La suma real (A + B)
-        // es la Ãºnica cifra con sentido y debe cuadrar con las filas fÃ­sicas: si Î£ Def-16 no
-        // coincide con el stock se expone como descuadre de sincronizaciÃ³n, sin inventar ajustes.
+        // porque Buk debita allí el consumo de vencidas y el traspaso. La suma real (A + B)
+        // es la única cifra con sentido y debe cuadrar con las filas físicas: si Σ Def-16 no
+        // coincide con el stock se expone como descuadre de sincronización, sin inventar ajustes.
         var cajaALocal = result
             .Where(period => !period.EsVencidasPorBuk && !period.EsTransferido)
             .Sum(period => period.RemainingDays);
@@ -224,7 +224,7 @@ public sealed class VacationAdminService(IDbContextFactory<IbrDbContext> dbConte
             : (decimal?)null;
 
         // Ledger maestro: tres bolsas visibles. Cuando existe, manda sobre el stock de Buk;
-        // la diferencia con Buk se explica como reconciliaciÃ³n histÃ³rica, no como descuadre.
+        // la diferencia con Buk se explica como reconciliación histórica, no como descuadre.
         var masterRows = fifo.Periods
             .Where(row => !row.EsAjuste
                           && string.Equals(row.Period.Origin, VacationPeriodOrigin.Master, StringComparison.OrdinalIgnoreCase))
@@ -242,8 +242,8 @@ public sealed class VacationAdminService(IDbContextFactory<IbrDbContext> dbConte
             .Where(row => row.EsVencida || string.Equals(row.Period.BagType, VacationBagType.Priority, StringComparison.OrdinalIgnoreCase))
             .Sum(row => row.Period.EarnedDays);
 
-        // Si el ledger no insertÃ³ prioritaria (dÃ­as histÃ³ricos ya consumidos), se recupera el
-        // total de las filas Def-16 de Buk para explicar la reconciliaciÃ³n sin inventar saldo.
+        // Si el ledger no insertó prioritaria (días históricos ya consumidos), se recupera el
+        // total de las filas Def-16 de Buk para explicar la reconciliación sin inventar saldo.
         if (hasMasterLedger && historicosPrioritarios == 0)
         {
             historicosPrioritarios = allPeriods
@@ -306,19 +306,21 @@ public sealed class VacationAdminService(IDbContextFactory<IbrDbContext> dbConte
         CancellationToken cancellationToken = default)
     {
         // RESET 4 CAPAS: Auditoria_Discrepancias fue eliminada (la reemplaza Vacaciones_Conciliacion).
-        // Se devuelve vacÃ­o hasta recablear la auditorÃ­a sobre las nuevas capas.
+        // Se devuelve vacío hasta recablear la auditoría sobre las nuevas capas.
         await Task.CompletedTask;
         return [];
     }
 
-    private static VacationFifoAllocationDto MapAllocation(VacationFifoAllocation allocation) =>
+    private static VacationFifoAllocationDto MapAllocation(
+        VacationFifoAllocation allocation,
+        IReadOnlyDictionary<int, VacationDefinition> definitions) =>
         new(
             allocation.Request?.VacationId ?? 0,
             allocation.Request?.StartDate ?? allocation.StartDate,
             allocation.Period.PeriodId,
             PeriodLabel(allocation.Period),
             allocation.Days,
-            allocation.Request is null ? allocation.TipoAjuste : RequestType(allocation.Request),
+            allocation.Request is null ? allocation.TipoAjuste : RequestType(allocation.Request, definitions),
             allocation.EsPartida,
             allocation.DiasOtrosPeriodos,
             allocation.Request?.CalendarDays ?? allocation.Days,
@@ -334,10 +336,20 @@ public sealed class VacationAdminService(IDbContextFactory<IbrDbContext> dbConte
             ? start.Year.ToString()
             : $"{start.Year} - {end.Year}";
 
-    private static string RequestType(VacationRequest request) =>
-        !string.IsNullOrWhiteSpace(request.VacationTypeCode)
-            ? request.VacationTypeCode.Trim()
-            : VacationFifoEngine.IsVencidaRequest(request)
-                ? VacationDefinition.TipoLegalesVencidas
-                : VacationDefinition.TipoLegales;
+    private static string RequestType(
+        VacationRequest request,
+        IReadOnlyDictionary<int, VacationDefinition> definitions)
+    {
+        if (request.VacationTypeId is { } typeId
+            && definitions.GetValueOrDefault(typeId) is { } definition)
+        {
+            return !string.IsNullOrWhiteSpace(definition.VacationTypeCode)
+                ? definition.VacationTypeCode.Trim()
+                : definition.Code;
+        }
+
+        return VacationFifoEngine.IsVencidaRequest(request, definitions)
+            ? VacationDefinition.TipoLegalesVencidas
+            : VacationDefinition.TipoLegales;
+    }
 }

@@ -2121,7 +2121,7 @@ public sealed class VacationTeamService(
             : employee.SaldoActualBuk ?? fifo.NormalNet;
         var preApprovedDays = requests
             .Where(request => request.Status == "pre_approved"
-                              && (hasMasterLedger || !VacationFifoEngine.IsVencidaRequest(request)))
+                              && (hasMasterLedger || !VacationFifoEngine.IsVencidaRequest(request, definitions)))
             .Sum(request => request.CalendarDays);
 
         decimal critico = 0, alerta = 0, futureExpirationDays = 0;

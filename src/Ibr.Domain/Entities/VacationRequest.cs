@@ -10,8 +10,11 @@ public class VacationRequest
     public decimal WorkingDays { get; set; }
     public string Status { get; set; } = null!;
     public int? VacationTypeId { get; set; }
-    /// <summary>Tipo real de Buk: <c>legales</c>, <c>legales_vencidas</c>, <c>dias_administrativos</c>…</summary>
-    public string? VacationTypeCode { get; set; }
+    /// <summary>
+    /// Estado del mapeo FIFO del asistente de importación: <c>Pendiente</c>, <c>Mapeada</c> o
+    /// <c>Ignorada</c>. El código del tipo se obtiene por JOIN con <c>Vacaciones_Definitions</c>.
+    /// </summary>
+    public string EstadoMapeo { get; set; } = VacationRequestMapeoEstado.Pendiente;
     public DateTime? RequestedAt { get; set; }
     public DateTime? ApprovedAt { get; set; }
     public DateTime? CreatedAt { get; set; }
@@ -19,4 +22,12 @@ public class VacationRequest
     public DateTime? FechaDeteccionAnulacion { get; set; }
 
     public Employee Employee { get; set; } = null!;
+}
+
+/// <summary>Valores de <c>Solicitudes_Vacaciones.EstadoMapeo</c>.</summary>
+public static class VacationRequestMapeoEstado
+{
+    public const string Pendiente = "Pendiente";
+    public const string Mapeada = "Mapeada";
+    public const string Ignorada = "Ignorada";
 }

@@ -16,10 +16,10 @@ namespace Ibr.Infrastructure.Vacations;
 /// </summary>
 internal static class VacationFifoEngine
 {
-    /// <summary>Id de tipo de Buk usado como respaldo cuando la solicitud aún no tiene <c>VacationTypeCode</c>.</summary>
+    /// <summary>Id de tipo de Buk usado como respaldo legado cuando no hay definición sincronizada.</summary>
     private const int BukVacationTypeLegales = 4;
 
-    /// <summary>Id de tipo de Buk usado como respaldo cuando la solicitud aún no tiene <c>VacationTypeCode</c>.</summary>
+    /// <summary>Id de tipo de Buk usado como respaldo legado cuando no hay definición sincronizada.</summary>
     private const int BukVacationTypeLegalesVencidas = 11;
 
     public static VacationFifoResult Compute(
@@ -108,7 +108,7 @@ internal static class VacationFifoEngine
 
         foreach (var request in requests.Where(ConsumesBalance))
         {
-            var esVencida = IsVencidaRequest(request);
+            var esVencida = IsVencidaRequest(request, definitions);
             if (request.CalendarDays < 0)
             {
                 // Una solicitud negativa devuelve días al saldo; no se trata como periodo.
@@ -368,16 +368,25 @@ internal static class VacationFifoEngine
         return rule > PisoRegularizacion ? rule : PisoRegularizacion;
     }
 
-    /// <summary>Tipo real de la solicitud. El código sincronizado manda; el id es solo respaldo legado.</summary>
-    public static bool IsVencidaRequest(VacationRequest request)
+    /// <summary>
+    /// Tipo real de la solicitud: se resuelve por JOIN con <c>Vacaciones_Definitions</c> usando
+    /// <c>VacationTypeID</c>. El id conocido de Buk queda solo como respaldo legado.
+    /// </summary>
+    public static bool IsVencidaRequest(
+        VacationRequest request,
+        IReadOnlyDictionary<int, VacationDefinition>? definitions = null)
     {
-        var code = request.VacationTypeCode?.Trim();
-        if (!string.IsNullOrEmpty(code))
+        if (request.VacationTypeId is { } typeId)
         {
-            return string.Equals(code, VacationDefinition.TipoLegalesVencidas, StringComparison.OrdinalIgnoreCase);
+            if (definitions?.GetValueOrDefault(typeId) is { } definition)
+            {
+                return definition.EsVencidasPorBuk;
+            }
+
+            return typeId == BukVacationTypeLegalesVencidas;
         }
 
-        return request.VacationTypeId == BukVacationTypeLegalesVencidas;
+        return false;
     }
 
     private static bool ConsumesBalance(VacationRequest request) =>

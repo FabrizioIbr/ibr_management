@@ -617,7 +617,7 @@ internal sealed class IndicatorSnapshotService(
         // Solo la Caja A (legales) entra al embudo. La Caja B (Def-16 / legales vencidas) ya no
         // es saldo planificable y sus solicitudes no deben consumir la cadena normal.
         var normalRequests = requests
-            .Where(request => !VacationFifoEngine.IsVencidaRequest(request))
+            .Where(request => !VacationFifoEngine.IsVencidaRequest(request, definitions))
             .ToList();
 
         // El saldo del período se mide con el FIFO al INICIO del mes: se descuenta lo gozado antes
