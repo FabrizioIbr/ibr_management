@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using Ibr.Application.Portals;
 using Ibr.Infrastructure.Persistence;
+using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 
 namespace Ibr.Web.Services;
@@ -16,7 +17,9 @@ internal sealed class DatabaseWarmupService(
     IDbContextFactory<IbrDbContext> dbContextFactory,
     ILogger<DatabaseWarmupService> logger) : IHostedService
 {
-    private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(20);
+    // El warm-up es best-effort: si la BD está fría o lenta no debe retrasar el arranque ni
+    // registrar un error. Se alinea con el CommandTimeout de EF y se trata como advertencia.
+    private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(60);
 
     public async Task StartAsync(CancellationToken cancellationToken)
     {
@@ -57,11 +60,26 @@ internal sealed class DatabaseWarmupService(
         {
             logger.LogWarning("Warm-up BD agotó {TimeoutSeconds} s; la UI reintentará al consultar.", Timeout.TotalSeconds);
         }
+        catch (SqlException exception) when (IsCancellation(exception))
+        {
+            // SqlClient no siempre traduce la cancelación del token a OperationCanceledException:
+            // el timeout del comando llega como SqlException "Operation cancelled by user".
+            logger.LogWarning(
+                "Warm-up BD agotó {TimeoutSeconds} s; la UI reintentará al consultar. Detalle: {Message}",
+                Timeout.TotalSeconds, exception.Message);
+        }
         catch (Exception exception)
         {
             logger.LogError(exception, "Warm-up BD falló tras {ElapsedMs} ms; la UI reintentará al consultar.", total.ElapsedMilliseconds);
         }
     }
+
+    /// <summary>Timeout/cancelación del comando: no es un fallo de la aplicación.</summary>
+    private static bool IsCancellation(SqlException exception) =>
+        exception.Number == -2
+        || exception.Message.Contains("Operation cancelled", StringComparison.OrdinalIgnoreCase)
+        || exception.Message.Contains("cancelada", StringComparison.OrdinalIgnoreCase)
+        || exception.Message.Contains("cancelado", StringComparison.OrdinalIgnoreCase);
 
     public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 }
