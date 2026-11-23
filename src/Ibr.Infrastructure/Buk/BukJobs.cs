@@ -18,12 +18,20 @@ internal sealed class BukEmployeesJob(IBukSyncService sync) : IIntegrationJob
     {
         var result = await sync.SyncAsync(context.ConnectionId, cancellationToken);
 
-        // Inserted/Updated granular queda pendiente: la bitácora SyncBukLog (Fase 2 del bloque de
-        // identidad) sustituirá a los contadores derivados de la corrida.
+        // Una corrida con el circuit breaker activado terminó OK, pero no aplicó bajas: se publica
+        // en IntegrationRuns (Notes → ErrorMessage) para que quede visible sin cambiar el estado.
+        var notes = result.MissingDeactivationSkipped
+            ? "Circuit breaker: no se aplicaron bajas porque más del 5 % de la nómina activa faltó en " +
+              "employees/active. Revisa SyncBukLog antes de reintentar."
+            : null;
+
+        // Inserted/Updated granular queda pendiente: la bitácora SyncBukLog ya registra el detalle.
         return new IntegrationJobResult(
             Fetched: result.Areas + result.Cargos + result.EmployeesRead,
             Inserted: result.NewUsers,
-            Updated: result.EmployeesSaved);
+            Updated: result.EmployeesSaved,
+            Missing: result.EmployeesMissingPending + result.EmployeesDeactivated,
+            Notes: notes);
     }
 }
 

@@ -41,9 +41,6 @@ public class Employee
     /// <summary>Saldo exacto de la bolsa <c>legales_vencidas</c> en <c>vacations_available</c>.</summary>
     public decimal? SaldoLegalesVencidasBuk { get; set; }
 
-    /// <summary>Última vez que la sincronización detectó un cambio real (no cada pasada).</summary>
-    public DateTime? LastChangedAt { get; set; }
-
     public Employee? Boss { get; set; }
     public Company? Company { get; set; }
     public Area? Area { get; set; }

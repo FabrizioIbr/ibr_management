@@ -26,6 +26,7 @@ public class SyncBukLogConfiguration : IEntityTypeConfiguration<SyncBukLog>
         builder.Property(log => log.MissingPending).HasDefaultValue(0);
         builder.Property(log => log.Deactivated).HasDefaultValue(0);
         builder.Property(log => log.PersonReconciled).HasDefaultValue(0);
+        builder.Property(log => log.BossUnresolved).HasDefaultValue(0);
         builder.Property(log => log.Alerts).HasDefaultValue(0);
         // Sin HasColumnType: en SQL Server es nvarchar(max) y en SQLite TEXT.
         builder.Property(log => log.Detail);

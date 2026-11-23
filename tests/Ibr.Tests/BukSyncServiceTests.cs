@@ -1,3 +1,5 @@
+using Ibr.Application.Auth;
+using Ibr.Infrastructure.Auth;
 using Ibr.Infrastructure.Buk;
 using Ibr.Domain.Entities;
 using Ibr.Infrastructure.Persistence;
@@ -19,6 +21,8 @@ public sealed class BukSyncServiceTests : IAsyncLifetime
     {
         _connection = new SqliteConnection("Data Source=:memory:");
         await _connection.OpenAsync();
+        // Usuarios_Roles.AssignedAt y UserPortals.AssignedAt tienen DEFAULT (getdate()).
+        _connection.CreateFunction("getdate", () => DateTime.Now);
 
         _options = new DbContextOptionsBuilder<IbrDbContext>()
             .UseSqlite(_connection)
@@ -279,6 +283,249 @@ public sealed class BukSyncServiceTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task SyncAsync_aborted_run_does_not_increment_missing_syncs()
+    {
+        await using (var seed = new IbrDbContext(_options))
+        {
+            for (var id = 2000; id < 2020; id++)
+            {
+                seed.Employees.Add(new Employee
+                {
+                    EmployeeId = id,
+                    CompanyId = 2,
+                    FullName = $"Empleado {id}",
+                    Email = $"empleado{id}@example.test",
+                    Status = "activo",
+                    MissingSyncs = 1,
+                    LastSyncAt = DateTime.Now
+                });
+            }
+
+            await seed.SaveChangesAsync();
+        }
+
+        var result = await CreateService().SyncAsync(connectionId: 1);
+
+        Assert.True(result.MissingDeactivationSkipped);
+
+        await using var db = new IbrDbContext(_options);
+        Assert.Equal(20, await db.Employees.CountAsync(employee =>
+            employee.EmployeeId >= 2000 && employee.MissingSyncs == 1 && employee.Status == "activo"));
+    }
+
+    [Fact]
+    public async Task SyncAsync_resolves_a_boss_that_arrives_later_in_the_same_payload()
+    {
+        _client.Employees.Add(new BukEmployee
+        {
+            Id = 300,
+            PersonId = 3000,
+            FullName = "Jefe Tardío",
+            Email = "jefe300@example.test",
+            Status = "active",
+            CurrentJob = new BukEmployeeJob { CompanyId = 2, Boss = new BukEmployeeBoss { Id = 301 } }
+        });
+        _client.Employees.Add(new BukEmployee
+        {
+            Id = 301,
+            PersonId = 3010,
+            FullName = "Jefe Final",
+            Email = "jefe301@example.test",
+            Status = "active",
+            CurrentJob = new BukEmployeeJob { CompanyId = 2 }
+        });
+
+        var result = await CreateService().SyncAsync(connectionId: 1);
+
+        Assert.Equal(0, result.BossUnresolved);
+
+        await using var db = new IbrDbContext(_options);
+        Assert.Equal(301, (await db.Employees.SingleAsync(employee => employee.EmployeeId == 300)).BossId);
+    }
+
+    [Fact]
+    public async Task SyncAsync_leaves_boss_null_and_reports_it_when_it_does_not_exist_locally()
+    {
+        _client.Employees.Add(new BukEmployee
+        {
+            Id = 400,
+            PersonId = 4000,
+            FullName = "Sin Jefe Local",
+            Email = "sinjefe@example.test",
+            Status = "active",
+            CurrentJob = new BukEmployeeJob { CompanyId = 2, Boss = new BukEmployeeBoss { Id = 999 } }
+        });
+
+        var result = await CreateService().SyncAsync(connectionId: 1);
+
+        Assert.Equal(1, result.BossUnresolved);
+
+        await using var db = new IbrDbContext(_options);
+        Assert.Null((await db.Employees.SingleAsync(employee => employee.EmployeeId == 400)).BossId);
+
+        var log = await db.SyncBukLogs.OrderByDescending(item => item.SyncBukLogId).FirstAsync();
+        Assert.Equal(1, log.BossUnresolved);
+        Assert.Contains("Jefe 999", log.Detail);
+    }
+
+    [Fact]
+    public async Task SyncAsync_does_not_inactivate_anything_when_both_links_of_the_person_are_present()
+    {
+        _client.Employees.Add(new BukEmployee
+        {
+            Id = 501, PersonId = 7000, FullName = "Persona Doble A", Email = "doble.a@example.test",
+            Status = "active", CurrentJob = new BukEmployeeJob { CompanyId = 2 }
+        });
+        _client.Employees.Add(new BukEmployee
+        {
+            Id = 502, PersonId = 7000, FullName = "Persona Doble B", Email = "doble.b@example.test",
+            Status = "active", CurrentJob = new BukEmployeeJob { CompanyId = 2 }
+        });
+
+        var result = await CreateService().SyncAsync(connectionId: 1);
+
+        Assert.Equal(0, result.PersonLinksReconciled);
+
+        await using var db = new IbrDbContext(_options);
+        Assert.Equal("active", (await db.Employees.SingleAsync(employee => employee.EmployeeId == 501)).Status);
+        Assert.Equal("active", (await db.Employees.SingleAsync(employee => employee.EmployeeId == 502)).Status);
+    }
+
+    [Fact]
+    public async Task SyncAsync_moves_the_account_to_the_new_link_during_reconciliation()
+    {
+        await using (var seed = new IbrDbContext(_options))
+        {
+            seed.Employees.Add(new Employee
+            {
+                EmployeeId = 900,
+                PersonId = 200,
+                CompanyId = 2,
+                FullName = "Boris Abad",
+                Email = "boris@example.test",
+                DocumentType = "DNI",
+                DocumentNumber = "12345678",
+                Status = "activo",
+                LastSyncAt = DateTime.Now
+            });
+            seed.AppUsers.Add(new AppUser
+            {
+                UserId = 1,
+                EmployeeId = 900,
+                EmailCorporativo = "boris@example.test",
+                IsActive = true,
+                CreatedAt = DateTime.Now,
+                UpdatedAt = DateTime.Now
+            });
+            await seed.SaveChangesAsync();
+        }
+
+        _client.Employees[0].Id = 901;
+        _client.Employees[0].DocumentType = "DNI";
+        _client.Employees[0].DocumentNumber = "12345678";
+        _client.Employees[0].CurrentJob!.Boss = null;
+
+        var result = await CreateService(maxMissingRatio: 1.0).SyncAsync(connectionId: 1);
+
+        Assert.Equal(1, result.PersonLinksReconciled);
+
+        await using var db = new IbrDbContext(_options);
+        var account = await db.AppUsers.SingleAsync(user => user.UserId == 1);
+        Assert.Equal(901, account.EmployeeId);
+
+        var resolved = await new AppUserDirectory(new TestDbContextFactory(_options)).ResolveByEmployeeAsync(901);
+        Assert.NotNull(resolved);
+        Assert.Equal(AppUserResolution.Exact, resolved.Resolution);
+        Assert.True(resolved.IsActive);
+
+        var log = await db.SyncBukLogs.OrderByDescending(item => item.SyncBukLogId).FirstAsync();
+        Assert.Contains("EmployeeID 900 -> 901", log.Detail);
+        Assert.Contains("UserID [1]", log.Detail);
+    }
+
+    [Fact]
+    public async Task SyncAsync_keeps_roles_and_portals_when_reconciliation_moves_the_account()
+    {
+        await using (var seed = new IbrDbContext(_options))
+        {
+            var role = new Role { RoleId = 3, RoleName = "Collaborator" };
+            var portal = new Portal
+            {
+                PortalId = 1, Name = "Control de vacaciones", ColorHex = "#123456",
+                Status = "Disponible", CreatedAt = DateTime.Now
+            };
+
+            seed.Employees.Add(new Employee
+            {
+                EmployeeId = 900, PersonId = 200, CompanyId = 2, FullName = "Boris Abad",
+                Email = "boris@example.test", DocumentType = "DNI", DocumentNumber = "12345678",
+                Status = "activo", LastSyncAt = DateTime.Now
+            });
+            var user = new AppUser
+            {
+                UserId = 1, EmployeeId = 900, EmailCorporativo = "boris@example.test",
+                IsActive = true, CreatedAt = DateTime.Now, UpdatedAt = DateTime.Now, Roles = [role]
+            };
+            portal.Users.Add(user);
+            seed.Portals.Add(portal);
+            await seed.SaveChangesAsync();
+        }
+
+        _client.Employees[0].Id = 901;
+        _client.Employees[0].DocumentType = "DNI";
+        _client.Employees[0].DocumentNumber = "12345678";
+        _client.Employees[0].CurrentJob!.Boss = null;
+
+        await CreateService(maxMissingRatio: 1.0).SyncAsync(connectionId: 1);
+
+        await using var db = new IbrDbContext(_options);
+        var account = await db.AppUsers
+            .Include(user => user.Roles)
+            .SingleAsync(user => user.UserId == 1);
+        Assert.Equal(901, account.EmployeeId);
+        Assert.Single(account.Roles);
+        Assert.Equal(1, await db.Set<Dictionary<string, object>>("UserPortal").CountAsync());
+    }
+
+    [Fact]
+    public async Task SyncAsync_does_not_move_the_account_when_the_documents_differ()
+    {
+        await using (var seed = new IbrDbContext(_options))
+        {
+            seed.Employees.Add(new Employee
+            {
+                EmployeeId = 900, PersonId = 200, CompanyId = 2, FullName = "Boris Abad",
+                Email = "boris@example.test", DocumentType = "DNI", DocumentNumber = "11111111",
+                Status = "activo", LastSyncAt = DateTime.Now
+            });
+            seed.AppUsers.Add(new AppUser
+            {
+                UserId = 1, EmployeeId = 900, EmailCorporativo = "boris@example.test",
+                IsActive = true, CreatedAt = DateTime.Now, UpdatedAt = DateTime.Now
+            });
+            await seed.SaveChangesAsync();
+        }
+
+        _client.Employees[0].Id = 901;
+        _client.Employees[0].DocumentType = "DNI";
+        _client.Employees[0].DocumentNumber = "22222222";
+        _client.Employees[0].CurrentJob!.Boss = null;
+
+        var result = await CreateService(maxMissingRatio: 1.0).SyncAsync(connectionId: 1);
+
+        Assert.Equal(1, result.PersonLinksReconciled);
+
+        await using var db = new IbrDbContext(_options);
+        var account = await db.AppUsers.SingleAsync(user => user.UserId == 1);
+        Assert.Equal(900, account.EmployeeId);
+
+        var log = await db.SyncBukLogs.OrderByDescending(item => item.SyncBukLogId).FirstAsync();
+        Assert.Contains("NO movida", log.Detail);
+        Assert.Contains("revisión manual", log.Detail);
+        Assert.Contains("UserID [1]", log.Detail);
+    }
+
+    [Fact]
     public async Task SyncAsync_does_not_deactivate_when_buk_returns_no_active_employees()
     {
         await using (var seed = new IbrDbContext(_options))
@@ -462,3 +709,4 @@ public sealed class BukSyncServiceTests : IAsyncLifetime
             Task.FromResult<IReadOnlyList<BukVacationDefinition>>([]);
     }
 }
+

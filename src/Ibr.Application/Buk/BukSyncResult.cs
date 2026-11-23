@@ -12,4 +12,5 @@ public sealed record BukSyncResult(
     int EmployeesMissingPending = 0,
     int PersonLinksReconciled = 0,
     int HireDateAnomalies = 0,
-    bool MissingDeactivationSkipped = false);
+    bool MissingDeactivationSkipped = false,
+    int BossUnresolved = 0);

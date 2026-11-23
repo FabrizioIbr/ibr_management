@@ -41,6 +41,9 @@ public class SyncBukLog
     /// <summary>Vínculos anteriores inactivados al detectar un vínculo nuevo de la misma persona.</summary>
     public int PersonReconciled { get; set; }
 
+    /// <summary>Vínculos cuyo jefe no existe en la base local tras la segunda pasada.</summary>
+    public int BossUnresolved { get; set; }
+
     /// <summary>Cantidad de líneas de <see cref="Detail"/>.</summary>
     public int Alerts { get; set; }
 

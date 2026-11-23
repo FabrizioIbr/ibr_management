@@ -77,19 +77,21 @@ internal sealed class BukSyncService(
                 EmployeesMissingPending: missing.Pending,
                 PersonLinksReconciled: reconciled.Count,
                 HireDateAnomalies: upsert.HireDateAnomalies,
-                MissingDeactivationSkipped: missing.Skipped);
+                MissingDeactivationSkipped: missing.Skipped,
+                BossUnresolved: upsert.BossUnresolved);
 
             await FinishLogAsync(
                 logId, status, employees.Count, upsert.Created, upsert.Updated, newUsers,
-                missing.Pending, missing.Deactivated, reconciled.Count, alerts, cancellationToken);
+                missing.Pending, missing.Deactivated, reconciled.Count, upsert.BossUnresolved,
+                alerts, cancellationToken);
 
             logger.LogInformation(
                 "Sync de empleados: leídos {EmployeesRead}, guardados {EmployeesSaved} ({Created} nuevos), " +
                 "usuarios nuevos {NewUsers}, reconciliados por persona {Reconciled}, pendientes de baja {Pending}, " +
-                "inactivados {Deactivated}, cambios de HireDate {HireDateAnomalies}, alertas {Alerts}.",
+                "inactivados {Deactivated}, cambios de HireDate {HireDateAnomalies}, jefes sin resolver {BossUnresolved}, alertas {Alerts}.",
                 result.EmployeesRead, result.EmployeesSaved, upsert.Created, result.NewUsers,
                 result.PersonLinksReconciled, result.EmployeesMissingPending,
-                result.EmployeesDeactivated, result.HireDateAnomalies, alerts.Count);
+                result.EmployeesDeactivated, result.HireDateAnomalies, result.BossUnresolved, alerts.Count);
 
             return result;
         }
@@ -124,6 +126,7 @@ internal sealed class BukSyncService(
         int missingPending,
         int deactivated,
         int personReconciled,
+        int bossUnresolved,
         IReadOnlyList<string> alerts,
         CancellationToken cancellationToken)
     {
@@ -140,6 +143,7 @@ internal sealed class BukSyncService(
         log.MissingPending = missingPending;
         log.Deactivated = deactivated;
         log.PersonReconciled = personReconciled;
+        log.BossUnresolved = bossUnresolved;
         log.Alerts = alerts.Count;
         log.Detail = alerts.Count == 0 ? null : string.Join(Environment.NewLine, alerts);
         await db.SaveChangesAsync(cancellationToken);
@@ -332,6 +336,21 @@ internal sealed class BukSyncService(
         var hireDateAnomalies = 0;
         var alerts = new List<string>();
 
+        // Jefes que ya existen en la base local. Los que no estén aquí se resuelven en una segunda
+        // pasada, después de persistir todo el payload (el jefe puede venir más adelante).
+        var bossIds = filtered
+            .Where(employee => employee.CurrentJob!.Boss?.Id is not null)
+            .Select(employee => employee.CurrentJob!.Boss!.Id!.Value)
+            .Distinct()
+            .ToArray();
+        var knownBossIds = bossIds.Length == 0
+            ? []
+            : (await db.Employees
+                .Where(employee => bossIds.Contains(employee.EmployeeId))
+                .Select(employee => employee.EmployeeId)
+                .ToListAsync(cancellationToken)).ToHashSet();
+        var pendingBosses = new List<(int EmployeeId, int BossId)>();
+
         foreach (var source in filtered)
         {
             if (!existing.TryGetValue(source.Id, out var employee))
@@ -381,7 +400,20 @@ internal sealed class BukSyncService(
             employee.Status = Truncate(source.Status, 50);
             employee.AreaId = job.MainAreaId ?? job.AreaId;
             employee.CargoId = job.Role?.Id;
-            employee.BossId = job.Boss?.Id;
+
+            var bossId = job.Boss?.Id;
+            if (bossId is { } pendingBossId && !knownBossIds.Contains(pendingBossId))
+            {
+                // No se escribe un BossID que aún no existe: la FK lo rechazaría. Se deja NULL y se
+                // reintenta al final, cuando el jefe (si venía en el payload) ya está persistido.
+                employee.BossId = null;
+                pendingBosses.Add((source.Id, pendingBossId));
+            }
+            else
+            {
+                employee.BossId = bossId;
+            }
+
             employee.LastSyncAt = now;
             employee.MissingSyncs = 0;
 
@@ -398,7 +430,64 @@ internal sealed class BukSyncService(
             await db.SaveChangesAsync(cancellationToken);
         }
 
-        return new UpsertEmployeesOutcome(filtered.Count, created, updated, existingIds, hireDateAnomalies, alerts);
+        var bossResolution = await ResolvePendingBossesAsync(db, pendingBosses, cancellationToken);
+        alerts.AddRange(bossResolution.Alerts);
+
+        return new UpsertEmployeesOutcome(
+            filtered.Count, created, updated, existingIds, hireDateAnomalies, bossResolution.Unresolved, alerts);
+    }
+
+    /// <summary>
+    /// Segunda pasada de jefes: con todo el payload ya persistido, se asigna el <c>BossID</c> a los
+    /// vínculos que quedaron pendientes. Los jefes que no existan localmente se dejan en NULL y se
+    /// cuentan como no resueltos (una línea por jefe en la bitácora).
+    /// </summary>
+    private static async Task<(int Unresolved, IReadOnlyList<string> Alerts)> ResolvePendingBossesAsync(
+        IbrDbContext db,
+        IReadOnlyList<(int EmployeeId, int BossId)> pending,
+        CancellationToken cancellationToken)
+    {
+        if (pending.Count == 0)
+        {
+            return (0, []);
+        }
+
+        var bossIds = pending.Select(item => item.BossId).Distinct().ToArray();
+        var resolvable = (await db.Employees
+            .Where(employee => bossIds.Contains(employee.EmployeeId))
+            .Select(employee => employee.EmployeeId)
+            .ToListAsync(cancellationToken)).ToHashSet();
+
+        var employeeIds = pending.Select(item => item.EmployeeId).Distinct().ToArray();
+        var tracked = await db.Employees
+            .Where(employee => employeeIds.Contains(employee.EmployeeId))
+            .ToDictionaryAsync(employee => employee.EmployeeId, cancellationToken);
+
+        var unresolved = 0;
+        var alerts = new List<string>();
+
+        foreach (var (employeeId, bossId) in pending)
+        {
+            if (!resolvable.Contains(bossId))
+            {
+                unresolved++;
+                continue;
+            }
+
+            if (tracked.TryGetValue(employeeId, out var employee))
+            {
+                employee.BossId = bossId;
+            }
+        }
+
+        foreach (var group in pending.Where(item => !resolvable.Contains(item.BossId)).GroupBy(item => item.BossId))
+        {
+            alerts.Add(
+                $"Jefe {group.Key} no existe en la base local: {group.Count()} vínculo(s) quedaron con BossID NULL.");
+        }
+
+        await db.SaveChangesAsync(cancellationToken);
+        return (unresolved, alerts);
     }
 
     /// <summary>
@@ -464,34 +553,42 @@ internal sealed class BukSyncService(
 
             var replacedBy = newLinks
                 .Where(link => (samePerson && link.PersonId == local.PersonId)
-                    || (sameDocument
-                        && Normalize(link.DocumentNumber) == Normalize(local.DocumentNumber)
-                        && Normalize(link.DocumentType) == Normalize(local.DocumentType)))
-                .Select(link => link.Id)
+                    || (sameDocument && DocumentsMatch(link, local)))
                 .ToList();
 
-            // La cuenta no debe quedar colgada de un vínculo cesado: se re-apunta al vínculo nuevo
-            // de la misma persona. El resolvedor de identidad efectiva la encontrará por PersonID.
-            var newLinkId = replacedBy.FirstOrDefault();
-            var movedAccounts = 0;
-            if (newLinkId > 0)
-            {
-                var accounts = await db.AppUsers
-                    .Where(user => user.EmployeeId == local.EmployeeId)
-                    .ToListAsync(cancellationToken);
+            var accounts = await db.AppUsers
+                .Where(user => user.EmployeeId == local.EmployeeId)
+                .ToListAsync(cancellationToken);
+            var accountIds = accounts.Select(account => account.UserId).ToList();
 
+            // La cuenta solo se re-apunta si además coincide TipoDocumento+NumeroDocumento. Si el
+            // PersonID coincide pero el documento no, se deja como está y se alerta para revisión
+            // manual: mover la cuenta a ciegas podría dar acceso al empleado equivocado.
+            var documentMatch = replacedBy.FirstOrDefault(link => DocumentsMatch(link, local));
+
+            if (documentMatch is not null)
+            {
                 foreach (var account in accounts)
                 {
-                    account.EmployeeId = newLinkId;
+                    account.EmployeeId = documentMatch.Id;
                     account.UpdatedAt = now;
-                    movedAccounts++;
                 }
-            }
 
-            alerts.Add(
-                $"EmployeeID {local.EmployeeId}: vínculo anterior de la misma persona inactivado porque " +
-                $"Buk devolvió el vínculo nuevo {string.Join(", ", replacedBy)}" +
-                (movedAccounts > 0 ? $"; {movedAccounts} cuenta(s) re-apuntada(s)." : "."));
+                alerts.Add(
+                    $"EmployeeID {local.EmployeeId} -> {documentMatch.Id}: " +
+                    $"UserID [{(accountIds.Count == 0 ? "—" : string.Join(", ", accountIds))}] " +
+                    $"{(accountIds.Count == 0 ? "sin cuenta vinculada" : "re-apuntada(s)")}; " +
+                    $"documento {Normalize(local.DocumentType)} {Normalize(local.DocumentNumber)} coincidente.");
+            }
+            else
+            {
+                alerts.Add(
+                    $"EmployeeID {local.EmployeeId} -> [{string.Join(", ", replacedBy.Select(link => link.Id))}]: " +
+                    $"UserID [{(accountIds.Count == 0 ? "—" : string.Join(", ", accountIds))}] NO movida(s); " +
+                    $"el documento no coincide (local {Normalize(local.DocumentType)} {Normalize(local.DocumentNumber)}; " +
+                    $"nuevo {string.Join(" | ", replacedBy.Select(link => $"{Normalize(link.DocumentType)} {Normalize(link.DocumentNumber)}"))}) " +
+                    "— revisión manual.");
+            }
         }
 
         if (reconciled > 0)
@@ -580,12 +677,20 @@ internal sealed class BukSyncService(
     private static string Normalize(string? value) =>
         (value ?? string.Empty).Trim().ToUpperInvariant();
 
+    /// <summary>Coincidencia estricta de documento: ambos lados deben tener tipo y número.</summary>
+    private static bool DocumentsMatch(BukEmployee link, Employee local) =>
+        !string.IsNullOrWhiteSpace(local.DocumentNumber)
+        && !string.IsNullOrWhiteSpace(link.DocumentNumber)
+        && Normalize(link.DocumentNumber) == Normalize(local.DocumentNumber)
+        && Normalize(link.DocumentType) == Normalize(local.DocumentType);
+
     private sealed record UpsertEmployeesOutcome(
         int Saved,
         int Created,
         int Updated,
         IReadOnlySet<int> ExistingIds,
         int HireDateAnomalies,
+        int BossUnresolved,
         IReadOnlyList<string> Alerts);
 
     private sealed record ReconciliationOutcome(int Count, IReadOnlyList<string> Alerts);
