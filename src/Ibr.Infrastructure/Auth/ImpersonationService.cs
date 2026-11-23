@@ -81,18 +81,16 @@ public sealed class ImpersonationService(
     public async Task EndAsync(int logId, CancellationToken cancellationToken = default)
     {
         await using var dbContext = await dbContextFactory.CreateDbContextAsync(cancellationToken);
+        var now = clock.GetUtcNow().UtcDateTime;
 
-        var log = await dbContext.ImpersonationLogs
-            .SingleOrDefaultAsync(candidate => candidate.ImpersonationId == logId, cancellationToken);
-
-        if (log is null || log.EndedAt is not null)
-        {
-            return;
-        }
-
-        log.EndedAt = clock.GetUtcNow().UtcDateTime;
-        log.CloseReason = ImpersonationCloseReasons.Manual;
-        await dbContext.SaveChangesAsync(cancellationToken);
+        // Cierre atómico: no pisa un cierre ya escrito por la expiración u otro stop.
+        await dbContext.ImpersonationLogs
+            .Where(log => log.ImpersonationId == logId && log.EndedAt == null)
+            .ExecuteUpdateAsync(
+                setters => setters
+                    .SetProperty(log => log.EndedAt, now)
+                    .SetProperty(log => log.CloseReason, ImpersonationCloseReasons.Manual),
+                cancellationToken);
     }
 
     public async Task<ImpersonationSessionState> ValidateSessionAsync(
@@ -103,6 +101,7 @@ public sealed class ImpersonationService(
     {
         await using var dbContext = await dbContextFactory.CreateDbContextAsync(cancellationToken);
         var log = await dbContext.ImpersonationLogs
+            .AsNoTracking()
             .SingleOrDefaultAsync(candidate => candidate.ImpersonationId == logId, cancellationToken);
 
         if (log is null || log.AdminUserId != adminUserId || log.ImpersonatedEmployeeId != employeeId)
@@ -118,9 +117,7 @@ public sealed class ImpersonationService(
         var now = clock.GetUtcNow().UtcDateTime;
         if (now >= Deadline(log))
         {
-            log.EndedAt = now;
-            log.CloseReason = ImpersonationCloseReasons.Expired;
-            await dbContext.SaveChangesAsync(cancellationToken);
+            await CloseExpiredAsync(dbContext, logId, now, cancellationToken);
             return new ImpersonationSessionState(false, null, log.Renewals);
         }
 
@@ -134,38 +131,90 @@ public sealed class ImpersonationService(
         CancellationToken cancellationToken = default)
     {
         await using var dbContext = await dbContextFactory.CreateDbContextAsync(cancellationToken);
-        var log = await dbContext.ImpersonationLogs
+        var snapshot = await dbContext.ImpersonationLogs
+            .AsNoTracking()
             .SingleOrDefaultAsync(candidate => candidate.ImpersonationId == logId, cancellationToken);
 
-        if (log is null || log.AdminUserId != adminUserId || log.ImpersonatedEmployeeId != employeeId)
+        if (snapshot is null
+            || snapshot.AdminUserId != adminUserId
+            || snapshot.ImpersonatedEmployeeId != employeeId)
         {
             return new ImpersonationRenewResult(false, "La suplantación no es válida.", false, null, 0);
         }
 
-        if (log.EndedAt is not null)
+        if (snapshot.EndedAt is not null)
         {
-            return new ImpersonationRenewResult(false, "La suplantación ya terminó.", false, null, log.Renewals);
+            return new ImpersonationRenewResult(false, "La suplantación ya terminó.", false, null, snapshot.Renewals);
         }
 
         var now = clock.GetUtcNow().UtcDateTime;
-        if (now >= Deadline(log))
+        if (now >= Deadline(snapshot))
         {
-            log.EndedAt = now;
-            log.CloseReason = ImpersonationCloseReasons.Expired;
-            await dbContext.SaveChangesAsync(cancellationToken);
-            return new ImpersonationRenewResult(false, "La suplantación expiró.", true, null, log.Renewals);
+            await CloseExpiredAsync(dbContext, logId, now, cancellationToken);
+            return new ImpersonationRenewResult(false, "La suplantación expiró.", true, null, snapshot.Renewals);
         }
 
-        if (log.Renewals >= Math.Max(0, options.Value.ImpersonationMaxRenewals))
+        var maxRenewals = Math.Max(0, options.Value.ImpersonationMaxRenewals);
+        if (snapshot.Renewals >= maxRenewals)
         {
-            return new ImpersonationRenewResult(false, "La suplantación alcanzó su límite de renovaciones.", false, null, log.Renewals);
+            return new ImpersonationRenewResult(
+                false, "La suplantación alcanzó su límite de renovaciones.", false, null, snapshot.Renewals);
         }
 
-        log.Renewals++;
-        await dbContext.SaveChangesAsync(cancellationToken);
+        // Compare-and-swap: solo una renovación concurrente puede pasar de N a N+1. Si otra llegó
+        // primero, las filas afectadas son 0 y no se supera el máximo.
+        var affected = await dbContext.ImpersonationLogs
+            .Where(log => log.ImpersonationId == logId
+                && log.AdminUserId == adminUserId
+                && log.ImpersonatedEmployeeId == employeeId
+                && log.EndedAt == null
+                && log.Renewals == snapshot.Renewals
+                && log.Renewals < maxRenewals)
+            .ExecuteUpdateAsync(
+                setters => setters.SetProperty(log => log.Renewals, log => log.Renewals + 1),
+                cancellationToken);
 
-        return new ImpersonationRenewResult(true, null, false, Deadline(log), log.Renewals);
+        if (affected == 0)
+        {
+            var current = await dbContext.ImpersonationLogs
+                .AsNoTracking()
+                .SingleOrDefaultAsync(candidate => candidate.ImpersonationId == logId, cancellationToken);
+
+            if (current is null || current.EndedAt is not null)
+            {
+                return new ImpersonationRenewResult(
+                    false, "La suplantación ya terminó.", false, null, current?.Renewals ?? snapshot.Renewals);
+            }
+
+            if (now >= Deadline(current))
+            {
+                await CloseExpiredAsync(dbContext, logId, now, cancellationToken);
+                return new ImpersonationRenewResult(false, "La suplantación expiró.", true, null, current.Renewals);
+            }
+
+            return new ImpersonationRenewResult(
+                false, "Otra renovación se procesó primero.", false, null, current.Renewals);
+        }
+
+        var updated = await dbContext.ImpersonationLogs
+            .AsNoTracking()
+            .SingleAsync(candidate => candidate.ImpersonationId == logId, cancellationToken);
+
+        return new ImpersonationRenewResult(true, null, false, Deadline(updated), updated.Renewals);
     }
+
+    private static Task<int> CloseExpiredAsync(
+        IbrDbContext dbContext,
+        int logId,
+        DateTime now,
+        CancellationToken cancellationToken) =>
+        dbContext.ImpersonationLogs
+            .Where(log => log.ImpersonationId == logId && log.EndedAt == null)
+            .ExecuteUpdateAsync(
+                setters => setters
+                    .SetProperty(log => log.EndedAt, now)
+                    .SetProperty(log => log.CloseReason, ImpersonationCloseReasons.Expired),
+                cancellationToken);
 
     /// <summary>
     /// Fin de la ventana vigente, calculado desde <c>StartedAt</c> del log. La ventana es de
