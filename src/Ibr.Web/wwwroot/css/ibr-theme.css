@@ -849,3 +849,11 @@ body.portal-nav-locked { overflow: hidden; }
     .ibr-remu-form { grid-template-columns: 1fr; }
 }
 
+
+/* Suplantación: solo lectura. El servidor vuelve a denegar cada escritura. */
+.ibr-readonly .rz-button.rz-primary,
+.ibr-readonly .rz-button.rz-success,
+.ibr-readonly .rz-button.rz-danger {
+    opacity: .5;
+    pointer-events: none;
+}

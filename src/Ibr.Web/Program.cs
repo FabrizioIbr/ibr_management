@@ -75,7 +75,11 @@ builder.Services.AddScoped<ContextMenuService>();
 
 // Todo controlador exige sesión salvo que lleve [AllowAnonymous] (AuthController).
 builder.Services
-    .AddControllers(options => options.Filters.Add(new AuthorizeFilter()))
+    .AddControllers(options =>
+    {
+        options.Filters.Add(new AuthorizeFilter());
+        options.Filters.Add(new Ibr.Web.Auth.ImpersonationReadOnlyFilter());
+    })
     .AddApplicationPart(typeof(UsersController).Assembly);
 
 var security = builder.Configuration.GetSection(SecurityOptions.SectionName).Get<SecurityOptions>()
@@ -159,6 +163,7 @@ builder.Services
     });
 
 builder.Services.AddHttpContextAccessor();
+builder.Services.AddScoped<Ibr.Application.Auth.IImpersonationWriteGuard, Ibr.Web.Auth.ImpersonationWriteGuard>();
 builder.Services.AddScoped<Microsoft.AspNetCore.Authorization.IAuthorizationHandler, Ibr.Web.Auth.PortalAccessHandler>();
 builder.Services.AddScoped<Microsoft.AspNetCore.Authorization.IAuthorizationHandler, Ibr.Web.Auth.EffectiveRoleHandler>();
 builder.Services.AddScoped<Microsoft.AspNetCore.Authorization.IAuthorizationHandler, Ibr.Web.Auth.ActorCanImpersonateHandler>();
@@ -258,6 +263,6 @@ static string? TryPrepareTempDirectory(string basePath)
     }
 }
 
-// Expone el host de la aplicaci�n a las pruebas de integraci�n (WebApplicationFactory<Program>).
+// Expone el host de la aplicación a las pruebas de integración (WebApplicationFactory<Program>).
 public partial class Program { }
 

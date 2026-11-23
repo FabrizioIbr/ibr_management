@@ -83,9 +83,20 @@ public sealed class CurrentUserAccessorTests : IAsyncLifetime
         Assert.Null(context.UserId);
     }
 
-    private CurrentUserAccessor CreateAccessor(int seconds) => new(
+    [Fact]
+    public async Task Expired_impersonation_falls_back_to_the_real_employee()
+    {
+        var context = await CreateAccessor(seconds: 60, impersonationActive: false)
+            .ResolveAsync(Principal(userId: 1, employeeId: 10, impersonatedEmployeeId: 11));
+
+        Assert.False(context.IsImpersonating);
+        Assert.Equal(10, context.EmployeeId);
+    }
+
+    private CurrentUserAccessor CreateAccessor(int seconds, bool impersonationActive = true) => new(
         new AppUserDirectory(new TestDbContextFactory(_options)),
         new StubPortalService(),
+        new StubImpersonationService(impersonationActive),
         new MemoryCache(new MemoryCacheOptions()),
         Options.Create(new SecurityOptions { EffectiveContextSeconds = seconds }));
 
@@ -97,7 +108,10 @@ public sealed class CurrentUserAccessorTests : IAsyncLifetime
         };
         if (employeeId is { } real) claims.Add(new Claim(AuthClaims.EmployeeId, real.ToString()));
         if (impersonatedEmployeeId is { } impersonated)
+        {
             claims.Add(new Claim(AuthClaims.ImpersonatedEmployeeId, impersonated.ToString()));
+            claims.Add(new Claim(AuthClaims.ImpersonationLogId, "1"));
+        }
 
         return new ClaimsPrincipal(new ClaimsIdentity(claims, "test"));
     }

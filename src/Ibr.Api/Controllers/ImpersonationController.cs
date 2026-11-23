@@ -107,6 +107,30 @@ public sealed class ImpersonationController(
         return Ok(new { expiresAtUtc = result.ExpiresAtUtc, renewals = result.Renewals });
     }
 
+    [HttpGet("status")]
+    public async Task<IActionResult> Status(CancellationToken cancellationToken)
+    {
+        var actorId = User.GetUserId();
+        var logId = User.GetImpersonationLogId();
+        var employeeId = User.GetImpersonatedEmployeeId();
+
+        if (actorId is null || logId is null || employeeId is null)
+        {
+            return Ok(new { impersonating = false });
+        }
+
+        var state = await impersonation.ValidateSessionAsync(
+            actorId.Value, logId.Value, employeeId.Value, cancellationToken);
+
+        return Ok(new
+        {
+            impersonating = state.IsActive,
+            employeeName = state.IsActive ? User.GetImpersonatedName() : null,
+            expiresAtUtc = state.ExpiresAtUtc,
+            renewals = state.Renewals
+        });
+    }
+
     [HttpPost("stop")]
     [IgnoreAntiforgeryToken]
     public async Task<IActionResult> Stop(CancellationToken cancellationToken)

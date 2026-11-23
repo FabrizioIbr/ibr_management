@@ -420,7 +420,7 @@ public sealed class RemuneracionesWorkbenchServiceTests : IAsyncLifetime
     [Fact]
     public async Task Saving_a_convenio_updates_the_ledger_that_the_workbench_reads()
     {
-        var remuneration = new RemuneracionesService(_factory, new FixedClock(Now));
+        var remuneration = new RemuneracionesService(_factory, new AllowAllWriteGuard(), new FixedClock(Now));
 
         var saved = await remuneration.SaveConvenioAsync(new ConvenioAcumulacionInput(
             null, 10, "2024-2025", 14m, new DateOnly(2025, 1, 15), false, false, "Activo"));

@@ -116,6 +116,7 @@ public sealed class EffectiveUserPortalTests : IAsyncLifetime
         var accessor = new CurrentUserAccessor(
             new AppUserDirectory(factory),
             portals,
+            new StubImpersonationService(active: true),
             cache,
             Options.Create(new SecurityOptions { EffectiveContextSeconds = 60 }));
         return (accessor, portals);
@@ -126,7 +127,10 @@ public sealed class EffectiveUserPortalTests : IAsyncLifetime
         var claims = new List<Claim> { new(ClaimTypes.NameIdentifier, userId.ToString()) };
         if (employeeId is { } real) claims.Add(new Claim(AuthClaims.EmployeeId, real.ToString()));
         if (impersonatedEmployeeId is { } impersonated)
+        {
             claims.Add(new Claim(AuthClaims.ImpersonatedEmployeeId, impersonated.ToString()));
+            claims.Add(new Claim(AuthClaims.ImpersonationLogId, "1"));
+        }
 
         return new ClaimsPrincipal(new ClaimsIdentity(claims, "test"));
     }

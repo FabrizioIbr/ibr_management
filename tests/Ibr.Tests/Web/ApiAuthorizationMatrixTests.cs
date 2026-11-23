@@ -234,9 +234,21 @@ public sealed class ApiAuthorizationMatrixTests : IAsyncLifetime
     [Fact]
     public async Task Effective_roles_are_used_under_impersonation()
     {
+        using var scope = _factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<IbrDbContext>();
+        var log = new ImpersonationLog
+        {
+            AdminUserId = 1,
+            ImpersonatedEmployeeId = 11,
+            StartedAt = DateTime.UtcNow
+        };
+        db.ImpersonationLogs.Add(log);
+        await db.SaveChangesAsync();
+
         using var admin = ClientFor(userId: 1, employeeId: 40);
         using var impersonating = ClientFor(userId: 1, employeeId: 40);
         impersonating.DefaultRequestHeaders.Add("X-Test-ImpersonatedEmployeeId", "11");
+        impersonating.DefaultRequestHeaders.Add("X-Test-ImpersonationLogId", log.ImpersonationId.ToString());
 
         using var adminResponse = await admin.GetAsync("/api/base-maestra/previsualizar");
         using var impersonatedResponse = await impersonating.GetAsync("/api/base-maestra/previsualizar");
@@ -299,6 +311,42 @@ public sealed class ApiAuthorizationMatrixTests : IAsyncLifetime
         client.DefaultRequestHeaders.Add(TestAuthHandler.EmployeeIdHeader, employeeId.ToString());
         return client;
     }
+
+    [Theory]
+    [InlineData("POST", "/api/remuneraciones/sync-empleado/10")]
+    [InlineData("PUT", "/api/remuneraciones/ledger/1/celda")]
+    [InlineData("DELETE", "/api/remuneraciones/auditoria/10")]
+    public async Task Writes_under_impersonation_are_403(string method, string path)
+    {
+        using var client = ImpersonatingClient(userId: 1, employeeId: 40, impersonatedEmployeeId: 40);
+
+        using var response = await SendAsync(client, method, path);
+
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        Assert.Equal(
+            "Modo lectura: no se permiten cambios durante la suplantación.",
+            (await response.Content.ReadFromJsonAsync<MessageDto>())?.Message);
+    }
+
+    [Fact]
+    public async Task Reads_under_impersonation_still_work()
+    {
+        using var client = ImpersonatingClient(userId: 4, employeeId: 10, impersonatedEmployeeId: 20);
+
+        using var response = await client.GetAsync("/api/vacaciones/dashboard");
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+    }
+
+    private HttpClient ImpersonatingClient(int userId, int employeeId, int impersonatedEmployeeId)
+    {
+        var client = ClientFor(userId, employeeId);
+        client.DefaultRequestHeaders.Add("X-Test-ImpersonatedEmployeeId", impersonatedEmployeeId.ToString());
+        client.DefaultRequestHeaders.Add("X-Test-ImpersonationLogId", "1");
+        return client;
+    }
+
+    private sealed record MessageDto(string Message);
 
     private static async Task<HttpResponseMessage> SendAsync(HttpClient client, string method, string path) =>
         method switch

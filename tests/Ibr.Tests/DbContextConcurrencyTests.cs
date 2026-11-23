@@ -48,6 +48,7 @@ public sealed class DbContextConcurrencyTests : IAsyncLifetime
         services.AddScoped(provider => provider.GetRequiredService<IDbContextFactory<IbrDbContext>>().CreateDbContext());
 
         services.AddSingleton<IVacationSettingsService>(new VacationSettingsService(AppContext.BaseDirectory));
+        services.AddScoped<Ibr.Application.Auth.IImpersonationWriteGuard, AllowAllWriteGuard>();
         services.AddScoped<IUserService, UserService>();
         services.AddScoped<IVacationAdminService, VacationAdminService>();
         services.AddScoped<IPortalService, PortalService>();

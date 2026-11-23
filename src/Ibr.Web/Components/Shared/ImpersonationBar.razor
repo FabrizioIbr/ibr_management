@@ -1,11 +1,12 @@
 @using Ibr.Application.Auth
+@implements IAsyncDisposable
 @inject IJSRuntime JS
 @inject NavigationManager Navigation
 @inject TimeProvider Clock
 
 <AuthorizeView>
     <Authorized>
-        @if (context.User.IsImpersonating())
+        @if (_visible && context.User.IsImpersonating())
         {
             <div class="ibr-impersonation-bar" role="status" aria-live="polite">
                 <span class="ibr-impersonation-bar__icon" aria-hidden="true">
@@ -48,6 +49,51 @@
 
 @code {
     private bool _busy;
+    private bool _visible = true;
+    private readonly CancellationTokenSource _pollCancellation = new();
+
+    protected override void OnInitialized()
+    {
+        _ = PollStatusAsync(_pollCancellation.Token);
+    }
+
+    /// <summary>
+    /// Cada 30 s consulta el estado real (el GET revalida la cookie y cierra el log si expiró).
+    /// Al dejar de estar activa, oculta la barra y recarga una vez para refrescar el contexto.
+    /// </summary>
+    private async Task PollStatusAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            while (!cancellationToken.IsCancellationRequested && _visible)
+            {
+                await Task.Delay(TimeSpan.FromSeconds(30), cancellationToken);
+
+                if (!await JS.InvokeAsync<bool>("ibrAuth.impersonationActive"))
+                {
+                    _visible = false;
+                    await InvokeAsync(StateHasChanged);
+                    Navigation.Refresh();
+                    return;
+                }
+            }
+        }
+        catch (Exception exception) when (exception is JSDisconnectedException
+            or InvalidOperationException
+            or JSException
+            or TaskCanceledException)
+        {
+            // El circuito se cerró o el navegador ya no responde: la revalidación de la cookie
+            // seguirá protegiendo las peticiones HTTP.
+        }
+    }
+
+    public ValueTask DisposeAsync()
+    {
+        _pollCancellation.Cancel();
+        _pollCancellation.Dispose();
+        return ValueTask.CompletedTask;
+    }
 
     private async Task RenewAsync()
     {
