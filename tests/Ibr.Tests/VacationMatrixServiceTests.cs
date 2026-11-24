@@ -111,6 +111,31 @@ public sealed class VacationMatrixServiceTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Apertura_cuenta_como_base_para_el_sobreconsumo()
+    {
+        var opening = Movement(VacationMovementType.Ajuste, VacationMovementBag.Legales, "2025-2026",
+            30m, D(2026, 1, 1));
+        opening.ReferenceType = VacationMovementReference.Apertura;
+        var goce = Movement(VacationMovementType.Goce, VacationMovementBag.Legales, "2025-2026",
+            -20m, D(2026, 6, 1));
+        goce.ReferenceType = VacationMovementReference.Solicitud;
+        goce.ReferenceId = 100;
+
+        _db.VacationMovements.AddRange(opening, goce);
+        await _db.SaveChangesAsync();
+        _db.ChangeTracker.Clear();
+
+        var matrix = await _service.GetMatrixAsync(EmployeeId);
+
+        var row = Assert.Single(matrix.Rows);
+        Assert.Equal(0m, row.Ganadas);
+        Assert.Equal(30m, row.Apertura);
+        Assert.Equal(20m, row.Tomadas);
+        Assert.False(row.Excede);
+        Assert.Null(row.MotivoExceso);
+    }
+
+    [Fact]
     public async Task Matriz_marca_en_rojo_cuando_consumo_supera_las_ganadas()
     {
         var accrual = Movement(VacationMovementType.Devengo, VacationMovementBag.Legales, "2025-2026",
@@ -133,7 +158,7 @@ public sealed class VacationMatrixServiceTests : IAsyncLifetime
         var row = Assert.Single(matrix.Rows);
         Assert.Equal(-5m, row.Saldo);
         Assert.True(row.Excede);
-        Assert.Contains("supera Ganadas", row.MotivoExceso);
+        Assert.Contains("supera Ganadas + Apertura", row.MotivoExceso);
         Assert.Contains("35", row.MotivoExceso);
         Assert.Contains("30", row.MotivoExceso);
     }
@@ -213,5 +238,6 @@ public sealed class VacationMatrixServiceTests : IAsyncLifetime
 
     private static DateOnly D(int year, int month, int day) => new(year, month, day);
 }
+
 
 
