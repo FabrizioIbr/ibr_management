@@ -270,6 +270,175 @@ public sealed class VacationMovementService(
         return ToDto(movement);
     }
 
+    public async Task<VacationMovementDto> ReasignarGoceAsync(
+        int vacationId,
+        VacationReassignmentInput input,
+        CancellationToken cancellationToken = default)
+    {
+        await writeGuard.EnsureCanWriteAsync(cancellationToken);
+        if (string.IsNullOrWhiteSpace(input.Motivo))
+            throw new InvalidOperationException("La reasignación exige un motivo.");
+        if (string.IsNullOrWhiteSpace(input.ReasignadoPor))
+            throw new InvalidOperationException("La reasignación exige el autor.");
+        if (input.Asignaciones.Count == 0)
+            throw new InvalidOperationException("La reasignación exige al menos una bolsa de destino.");
+        foreach (var allocation in input.Asignaciones)
+        {
+            ValidateMagnitude(allocation.Days, "reasignación");
+            EnsureBag(allocation.Bag);
+        }
+
+        await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
+
+        var request = await db.VacationRequests
+            .AsNoTracking()
+            .FirstOrDefaultAsync(item => item.VacationId == vacationId, cancellationToken)
+            ?? throw new InvalidOperationException($"La solicitud {vacationId} no existe.");
+
+        var closureExists = await db.VacationClosures
+            .AsNoTracking()
+            .AnyAsync(closure => closure.EmployeeId == request.EmployeeId
+                                 && closure.CutoffDate > request.StartDate,
+                cancellationToken);
+        if (closureExists)
+            throw new InvalidOperationException(
+                "Existe un cierre posterior a la fecha de la solicitud: no se puede reasignar.");
+
+        var previous = await db.VacationMovements
+            .FirstOrDefaultAsync(movement => movement.EmployeeId == request.EmployeeId
+                                             && movement.Type == VacationMovementType.Goce
+                                             && movement.ReferenceType == VacationMovementReference.Solicitud
+                                             && movement.ReferenceId == vacationId
+                                             && movement.State == VacationMovementState.Vigente,
+                cancellationToken);
+        if (previous is null)
+            throw new InvalidOperationException($"La solicitud {vacationId} no tiene un Goce vigente.");
+
+        var available = await db.VacationMovements
+            .AsNoTracking()
+            .Where(movement => movement.EmployeeId == request.EmployeeId
+                               && movement.State == VacationMovementState.Vigente
+                               && movement.Id != previous.Id)
+            .Select(movement => new { movement.Bag, movement.Period, movement.Days })
+            .ToListAsync(cancellationToken);
+
+        foreach (var allocation in input.Asignaciones)
+        {
+            if (string.Equals(allocation.Bag, VacationMovementBag.Adelantada, StringComparison.Ordinal))
+                continue;
+
+            var saldo = available
+                .Where(movement => movement.Bag == allocation.Bag
+                                   && (allocation.Period is null || movement.Period == allocation.Period))
+                .Sum(movement => movement.Days);
+            if (saldo < allocation.Days)
+                throw new InvalidOperationException(
+                    $"Saldo insuficiente en {allocation.Bag}/{allocation.Period ?? "todos"}: " +
+                    $"disponible {saldo:0.##}, solicitado {allocation.Days:0.##}.");
+        }
+
+        var now = clock.UtcStamp();
+        var total = input.Asignaciones.Sum(allocation => allocation.Days);
+
+        return await db.Database.CreateExecutionStrategy().ExecuteAsync(async () =>
+        {
+            await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+            try
+            {
+                previous.State = VacationMovementState.Anulado;
+                previous.VoidedBy = input.ReasignadoPor;
+                previous.VoidedAt = now;
+                previous.VoidReason = input.Motivo;
+                await db.SaveChangesAsync(cancellationToken);
+
+                var replacement = new VacationMovement
+                {
+                    EmployeeId = request.EmployeeId,
+                    Type = VacationMovementType.Goce,
+                    Bag = input.Asignaciones.Count == 1 ? input.Asignaciones[0].Bag : null,
+                    Period = input.Asignaciones.Count == 1 ? input.Asignaciones[0].Period : null,
+                    Date = input.Date,
+                    Days = -total,
+                    ReferenceType = VacationMovementReference.Solicitud,
+                    ReferenceId = vacationId,
+                    Reason = input.Motivo,
+                    State = VacationMovementState.Vigente,
+                    CreatedBy = input.ReasignadoPor,
+                    CreatedAt = now,
+                    PreviousMovementId = previous.Id,
+                };
+                db.VacationMovements.Add(replacement);
+                await db.SaveChangesAsync(cancellationToken);
+
+                foreach (var allocation in input.Asignaciones)
+                {
+                    db.VacationRequestAssignments.Add(new VacationRequestAssignment
+                    {
+                        VacationId = vacationId,
+                        MovementId = replacement.Id,
+                        Bag = allocation.Bag,
+                        Period = allocation.Period,
+                        Days = allocation.Days,
+                        CreatedAt = now,
+                    });
+                }
+
+                await db.SaveChangesAsync(cancellationToken);
+                await transaction.CommitAsync(cancellationToken);
+                return ToDto(replacement);
+            }
+            catch
+            {
+                await transaction.RollbackAsync(cancellationToken);
+                throw;
+            }
+        });
+    }
+
+    public async Task<VacationMovementDto> MarcarAcumuladaAsync(
+        int movementId,
+        VacationAccumulatedInput input,
+        CancellationToken cancellationToken = default)
+    {
+        await writeGuard.EnsureCanWriteAsync(cancellationToken);
+        if (string.IsNullOrWhiteSpace(input.Motivo))
+            throw new InvalidOperationException("Marcar acumulada exige un motivo.");
+        if (string.IsNullOrWhiteSpace(input.Actor))
+            throw new InvalidOperationException("Marcar acumulada exige el autor.");
+
+        await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
+        var movement = await db.VacationMovements
+            .FirstOrDefaultAsync(item => item.Id == movementId, cancellationToken)
+            ?? throw new InvalidOperationException($"El movimiento {movementId} no existe.");
+
+        if (movement.Type != VacationMovementType.Vencimiento
+            || movement.Bag != VacationMovementBag.LegalesVencidas)
+            throw new InvalidOperationException(
+                "Solo una fila de vencimiento en Legales_Vencidas puede marcarse como acumulada.");
+
+        if (movement.EsAcumulada == input.EsAcumulada)
+            return ToDto(movement);
+
+        var previous = movement.EsAcumulada;
+        movement.EsAcumulada = input.EsAcumulada;
+
+        db.VacationMovementAudits.Add(new VacationMovementAudit
+        {
+            MovementId = movement.Id,
+            Action = input.EsAcumulada
+                ? VacationMovementAuditAction.MarcarAcumulada
+                : VacationMovementAuditAction.DesmarcarAcumulada,
+            PreviousValue = previous,
+            NewValue = input.EsAcumulada,
+            Reason = input.Motivo,
+            Actor = input.Actor,
+            Date = clock.UtcStamp(),
+        });
+
+        await db.SaveChangesAsync(cancellationToken);
+        return ToDto(movement);
+    }
+
     private async Task<VacationMovementDto> SaveSingleAsync(
         VacationMovement movement,
         CancellationToken cancellationToken)

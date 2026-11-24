@@ -33,6 +33,24 @@ public interface IVacationMovementService
         int movementId,
         VacationVoidInput input,
         CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Reasigna una solicitud: anula el Goce vigente y crea uno nuevo enlazado por
+    /// <c>MovimientoAnteriorID</c>. Todo en una sola transacción y con motivo obligatorio.
+    /// </summary>
+    Task<VacationMovementDto> ReasignarGoceAsync(
+        int vacationId,
+        VacationReassignmentInput input,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Marca o desmarca una <c>Legales_Vencida</c> como acumulada. Solo cambia el atributo y deja
+    /// rastro en la auditoría (quién, cuándo, motivo); no crea bolsa ni traspaso.
+    /// </summary>
+    Task<VacationMovementDto> MarcarAcumuladaAsync(
+        int movementId,
+        VacationAccumulatedInput input,
+        CancellationToken cancellationToken = default);
 }
 
 /// <summary>Saldo total y su desglose. <c>Total</c> = suma de todas las líneas vigentes.</summary>
@@ -122,3 +140,21 @@ public sealed record VacationCompensationInput(
 public sealed record VacationVoidInput(
     string Motivo,
     string AnuladoPor);
+
+/// <summary>Nuevo reparto de una solicitud reasignada.</summary>
+public sealed record VacationReassignmentInput(
+    string Motivo,
+    string ReasignadoPor,
+    DateOnly Date,
+    IReadOnlyList<VacationReassignmentAllocationInput> Asignaciones);
+
+public sealed record VacationReassignmentAllocationInput(
+    string Bag,
+    string? Period,
+    decimal Days);
+
+/// <summary>Acción auditada para marcar/desmarcar una vencida como acumulada.</summary>
+public sealed record VacationAccumulatedInput(
+    bool EsAcumulada,
+    string Motivo,
+    string Actor);
