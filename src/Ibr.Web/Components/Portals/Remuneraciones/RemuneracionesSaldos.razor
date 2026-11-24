@@ -97,13 +97,23 @@
         <div class="step-card__head">
             <div>
                 <h3>Cola de conciliación</h3>
-                <span class="step-card__sub">Empleados con solicitudes aprobadas pendientes. El LedgerFinal se muestra solo como referencia.</span>
+                <span class="step-card__sub">Solo empleados con al menos una solicitud. El LedgerFinal se muestra únicamente como referencia.</span>
             </div>
             <div class="queue-toolbar">
                 <RadzenTextBox @bind-Value="queueSearch" Placeholder="Buscar nombre o DNI" MaxLength="100" style="width:200px" />
                 <RadzenButton Text="Buscar" Icon="search" ButtonStyle="ButtonStyle.Base" Click="LoadQueueAsync" />
                 <RadzenTextBox @bind-Value="queueAuthor" Placeholder="Autor para aceptar" MaxLength="150" style="width:180px" />
             </div>
+        </div>
+
+        <div class="queue-filters" role="group" aria-label="Filtros de la cola">
+            @foreach (var filter in QueueFilters)
+            {
+                <button type="button"
+                        class="draft-tab @(queueFilter == filter ? "draft-tab--active" : null)"
+                        aria-pressed="@(queueFilter == filter)"
+                        @onclick="() => queueFilter = filter">@filter</button>
+            }
         </div>
 
         @if (queueMessage is not null)
@@ -141,7 +151,7 @@
                         </tr>
                     </thead>
                     <tbody>
-                        @foreach (var item in queue.Items)
+                        @foreach (var item in FilteredQueueItems)
                         {
                             <tr>
                                 <td>@item.FullName</td>
@@ -159,7 +169,7 @@
                                                   Variant="Variant.Text" Click="() => AbrirEmpleadoAsync(item, 0)" />
                                     <RadzenButton Text="Solicitudes" Size="ButtonSize.Small" ButtonStyle="ButtonStyle.Base"
                                                   Variant="Variant.Text"
-                                                  Click="() => expandedEmployeeId = expandedEmployeeId == item.EmployeeId ? null : item.EmployeeId" />
+                                                  Click="() => ToggleEmployeeAsync(item)" />
                                 </td>
                             </tr>
 
@@ -168,7 +178,11 @@
                                 <tr>
                                     <td colspan="9">
                                         <div class="queue-requests">
-                                            @if (item.Requests.Count == 0)
+                                            @if (!queueRequests.ContainsKey(item.EmployeeId))
+                                            {
+                                                <span class="step-empty">Cargando solicitudes…</span>
+                                            }
+                                            else if (QueueRequestsFor(item.EmployeeId).Count == 0)
                                             {
                                                 <span class="step-empty">Sin solicitudes pendientes.</span>
                                             }
@@ -177,7 +191,7 @@
                                                 <table class="draft-table">
                                                     <thead><tr><th>#</th><th>Fechas</th><th class="num">Días</th><th>Sugerencia</th><th>Estado</th><th>Acciones</th></tr></thead>
                                                     <tbody>
-                                                        @foreach (var request in item.Requests)
+                                                        @foreach (var request in QueueRequestsFor(item.EmployeeId))
                                                         {
                                                             <tr>
                                                                 <td>@request.VacationId</td>
@@ -321,9 +335,11 @@ else
     private VacationQueueDto? queue;
     private string queueSearch = string.Empty;
     private string queueAuthor = string.Empty;
+    private string queueFilter = "Todos";
     private string? queueMessage;
     private bool queueLoading;
     private int? expandedEmployeeId;
+    private Dictionary<int, IReadOnlyList<VacationQueueRequestDto>> queueRequests = [];
     private string? previewMessage;
     private int activeStep;
     private int draftTab;
@@ -344,6 +360,18 @@ else
 
     private static readonly string[] BagOptions =
         ["Legales", "Legales_Vencidas", "Truncas", "Adelantada"];
+
+    private static readonly string[] QueueFilters =
+        ["Todos", "Pendientes de Mapeo", "Con Adelantadas", "Mapeados"];
+
+    private IEnumerable<VacationQueueItemDto> FilteredQueueItems => (queue?.Items ?? [])
+        .Where(item => queueFilter switch
+        {
+            "Pendientes de Mapeo" => item.PendingRequests > 0,
+            "Con Adelantadas" => item.HasAdelantadas,
+            "Mapeados" => item.PendingRequests == 0,
+            _ => true
+        });
 
     private IEnumerable<int?> SolicitudIds =>
         board?.Solicitudes.Select(request => (int?)request.VacationId) ?? [];
@@ -913,6 +941,8 @@ else
     {
         queueLoading = true;
         queueMessage = null;
+        queueRequests = [];
+        expandedEmployeeId = null;
         using var timeout = UiTimeout.Create();
 
         try
@@ -928,6 +958,33 @@ else
             queueLoading = false;
         }
     }
+
+    private async Task ToggleEmployeeAsync(VacationQueueItemDto item)
+    {
+        if (expandedEmployeeId == item.EmployeeId)
+        {
+            expandedEmployeeId = null;
+            return;
+        }
+
+        expandedEmployeeId = item.EmployeeId;
+
+        if (!queueRequests.ContainsKey(item.EmployeeId))
+        {
+            using var timeout = UiTimeout.Create();
+            try
+            {
+                queueRequests[item.EmployeeId] = await Queue.GetRequestsAsync(item.EmployeeId, timeout.Token);
+            }
+            catch (Exception)
+            {
+                queueMessage = "No se pudieron cargar las solicitudes del colaborador.";
+            }
+        }
+    }
+
+    private IReadOnlyList<VacationQueueRequestDto> QueueRequestsFor(int employeeId) =>
+        queueRequests.GetValueOrDefault(employeeId) ?? [];
 
     private async Task AbrirEmpleadoAsync(VacationQueueItemDto item, int step)
     {
@@ -981,8 +1038,9 @@ else
 
     private static string QueueTone(string state) => state switch
     {
-        VacationQueueState.Cuadra => "success",
-        VacationQueueState.Revision => "warning",
+        VacationQueueState.Mapeado => "success",
+        VacationQueueState.PendienteMapeo => "warning",
+        VacationQueueState.ConAdelantadas => "warning",
         _ => "neutral"
     };
 

@@ -424,3 +424,11 @@
     vertical-align: top;
 }
 
+.queue-filters {
+    display: flex;
+    gap: .25rem;
+    flex-wrap: wrap;
+    padding: .5rem 1.25rem 0;
+    border-bottom: 1px solid var(--ibr-border);
+}
+

@@ -1,4 +1,4 @@
-﻿using Ibr.Application.Vacations;
+using Ibr.Application.Vacations;
 using Ibr.Domain.Entities;
 using Ibr.Infrastructure.Persistence;
 using Ibr.Infrastructure.Vacations;
@@ -33,16 +33,27 @@ public sealed class VacationQueueServiceTests : IAsyncLifetime
         await _db.Database.EnsureCreatedAsync();
 
         _db.Companies.Add(new Company { CompanyId = 2, Name = "IBR", IsActive = true });
-        _db.Employees.Add(new Employee
-        {
-            EmployeeId = EmployeeId,
-            CompanyId = 2,
-            FullName = "Jorge Minaya",
-            Email = "minaya@example.test",
-            DocumentNumber = "44440374",
-            HireDate = new DateOnly(2024, 10, 4),
-            Status = "activo",
-        });
+        _db.Employees.AddRange(
+            new Employee
+            {
+                EmployeeId = EmployeeId,
+                CompanyId = 2,
+                FullName = "Jorge Minaya",
+                Email = "minaya@example.test",
+                DocumentNumber = "44440374",
+                HireDate = new DateOnly(2024, 10, 4),
+                Status = "activo",
+            },
+            new Employee
+            {
+                EmployeeId = 11,
+                CompanyId = 2,
+                FullName = "Sin Solicitudes",
+                Email = "sin@example.test",
+                DocumentNumber = "30000011",
+                HireDate = new DateOnly(2026, 1, 1),
+                Status = "activo",
+            });
         _db.VacationRequests.Add(new VacationRequest
         {
             VacationId = 16795,
@@ -69,8 +80,7 @@ public sealed class VacationQueueServiceTests : IAsyncLifetime
         var configuration = new ConfigurationBuilder().Build();
         var factory = new TestDbContextFactory(options);
         var proposal = new VacationFifoProposalService(factory, configuration, new FixedClock(Now));
-        var matrix = new VacationMatrixService(factory, proposal, new FixedClock(Now));
-        _service = new VacationQueueService(factory, proposal, matrix);
+        _service = new VacationQueueService(factory, proposal, new FixedClock(Now));
     }
 
     public async Task DisposeAsync()
@@ -87,13 +97,15 @@ public sealed class VacationQueueServiceTests : IAsyncLifetime
         var item = Assert.Single(queue.Items);
         Assert.Equal(EmployeeId, item.EmployeeId);
         Assert.Equal(1, item.PendingRequests);
-        Assert.Equal(VacationQueueState.Revision, item.State);
+        Assert.Equal(VacationQueueState.PendienteMapeo, item.State);
         Assert.Equal(0m, item.CalculatedBalance);
         Assert.Equal(10m, item.LedgerBalance);
         Assert.Equal(-10m, item.Difference);
         Assert.Equal("2026-2027", item.CurrentPeriod);
+        Assert.Empty(item.Requests);
 
-        var request = Assert.Single(item.Requests);
+        var requests = await _service.GetRequestsAsync(EmployeeId);
+        var request = Assert.Single(requests);
         Assert.Equal("Sin sugerencia", request.Suggestion);
         Assert.True(request.RequiresReview);
     }

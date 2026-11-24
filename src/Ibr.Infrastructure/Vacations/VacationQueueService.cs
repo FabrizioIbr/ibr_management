@@ -1,3 +1,4 @@
+using Ibr.Application.Time;
 using Ibr.Application.Vacations;
 using Ibr.Domain.Entities;
 using Ibr.Infrastructure.Persistence;
@@ -6,13 +7,13 @@ using Microsoft.EntityFrameworkCore;
 namespace Ibr.Infrastructure.Vacations;
 
 /// <summary>
-/// Construye la cola de conciliación con las solicitudes aprobadas sin Goce. El LedgerFinal se lee
-/// solo para comparar; no alimenta el FIFO ni el saldo calculado.
+/// Cola de conciliación enfocada en el histórico: solo empleados con al menos una solicitud.
+/// Las sugerencias FIFO se cargan al expandir un empleado; el LedgerFinal solo se compara.
 /// </summary>
 public sealed class VacationQueueService(
     IDbContextFactory<IbrDbContext> dbContextFactory,
     IVacationFifoProposalService proposalService,
-    IVacationMatrixService matrixService) : IVacationQueueService
+    TimeProvider clock) : IVacationQueueService
 {
     public async Task<VacationQueueDto> GetQueueAsync(
         string? search,
@@ -20,23 +21,17 @@ public sealed class VacationQueueService(
     {
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
 
-        var pendingEmployeeIds = await db.VacationRequests
+        var candidateIds = await db.VacationRequests
             .AsNoTracking()
-            .Where(request => request.Status == "approved" && request.RequiereAuditoria != true)
-            .Where(request => !db.VacationMovements.Any(movement =>
-                movement.Type == VacationMovementType.Goce
-                && movement.ReferenceType == VacationMovementReference.Solicitud
-                && movement.ReferenceId == request.VacationId
-                && movement.State == VacationMovementState.Vigente))
             .Select(request => request.EmployeeId)
             .Distinct()
             .ToListAsync(cancellationToken);
 
-        if (pendingEmployeeIds.Count == 0) return new VacationQueueDto([]);
+        if (candidateIds.Count == 0) return new VacationQueueDto([]);
 
         var employeesQuery = db.Employees
             .AsNoTracking()
-            .Where(employee => pendingEmployeeIds.Contains(employee.EmployeeId));
+            .Where(employee => candidateIds.Contains(employee.EmployeeId));
 
         if (!string.IsNullOrWhiteSpace(search))
         {
@@ -48,7 +43,7 @@ public sealed class VacationQueueService(
 
         var employees = await employeesQuery
             .OrderBy(employee => employee.FullName)
-            .Take(150)
+            .Take(500)
             .Select(employee => new
             {
                 employee.EmployeeId,
@@ -58,51 +53,97 @@ public sealed class VacationQueueService(
             })
             .ToListAsync(cancellationToken);
 
+        if (employees.Count == 0) return new VacationQueueDto([]);
+
+        var ids = employees.Select(employee => employee.EmployeeId).ToList();
+
+        var requests = await db.VacationRequests
+            .AsNoTracking()
+            .Where(request => ids.Contains(request.EmployeeId))
+            .Select(request => new
+            {
+                request.EmployeeId,
+                request.VacationId,
+                request.Status,
+                request.RequiereAuditoria,
+                request.Tipo,
+            })
+            .ToListAsync(cancellationToken);
+
+        var goceRequests = await db.VacationMovements
+            .AsNoTracking()
+            .Where(movement => ids.Contains(movement.EmployeeId)
+                               && movement.State == VacationMovementState.Vigente
+                               && movement.Type == VacationMovementType.Goce
+                               && movement.ReferenceType == VacationMovementReference.Solicitud
+                               && movement.ReferenceId != null)
+            .Select(movement => movement.ReferenceId!.Value)
+            .Distinct()
+            .ToListAsync(cancellationToken);
+        var goceSet = goceRequests.ToHashSet();
+
+        var adelantadaEmployees = await db.VacationMovements
+            .AsNoTracking()
+            .Where(movement => ids.Contains(movement.EmployeeId)
+                               && movement.State == VacationMovementState.Vigente
+                               && movement.Bag == VacationMovementBag.Adelantada)
+            .Select(movement => movement.EmployeeId)
+            .Distinct()
+            .ToListAsync(cancellationToken);
+        var adelantadaSet = adelantadaEmployees.ToHashSet();
+
+        var movementTotals = await db.VacationMovements
+            .AsNoTracking()
+            .Where(movement => ids.Contains(movement.EmployeeId)
+                               && movement.State == VacationMovementState.Vigente)
+            .GroupBy(movement => movement.EmployeeId)
+            .Select(group => new
+            {
+                EmployeeId = group.Key,
+                Total = group.Sum(movement => movement.Days),
+            })
+            .ToDictionaryAsync(item => item.EmployeeId, item => item.Total, cancellationToken);
+
         var ledger = await db.LedgerFinales
             .AsNoTracking()
-            .Where(row => row.IsCurrent && employees.Select(employee => employee.EmployeeId).Contains(row.EmployeeId))
+            .Where(row => row.IsCurrent && ids.Contains(row.EmployeeId))
             .GroupBy(row => row.EmployeeId)
             .Select(group => new { EmployeeId = group.Key, Balance = group.Sum(row => row.PendingBalance) })
             .ToDictionaryAsync(item => item.EmployeeId, item => item.Balance, cancellationToken);
 
+        var employeePeriods = await db.EmployeePeriods
+            .AsNoTracking()
+            .Where(period => ids.Contains(period.EmployeeId))
+            .ToListAsync(cancellationToken);
+
+        var asOf = clock.PeruToday();
         var items = new List<VacationQueueItemDto>(employees.Count);
 
         foreach (var employee in employees)
         {
-            var proposal = await proposalService.ProposeAsync(employee.EmployeeId, cancellationToken);
-            var matrix = await matrixService.GetMatrixAsync(employee.EmployeeId, cancellationToken);
+            var ownRequests = requests.Where(request => request.EmployeeId == employee.EmployeeId).ToList();
+            var pending = ownRequests.Count(request =>
+                request.Status == "approved"
+                && request.RequiereAuditoria != true
+                && !goceSet.Contains(request.VacationId));
 
-            var requests = proposal.Solicitudes
-                .Select(request =>
-                {
-                    var requiresReview = request.Status != VacationProposalStatus.Completa
-                                         || proposal.Casos.Any(item => item.VacationId == request.VacationId);
+            var hasAdelantadas = adelantadaSet.Contains(employee.EmployeeId)
+                || ownRequests.Any(request => SuggestsAdelanto(request.Tipo));
 
-                    return new VacationQueueRequestDto(
-                        request.VacationId,
-                        request.StartDate,
-                        request.EndDate,
-                        request.Days,
-                        BuildSuggestion(request),
-                        request.Assignments
-                            .Select(allocation => new VacationDraftSuggestionDto(
-                                allocation.Bag,
-                                allocation.Period,
-                                allocation.Days,
-                                allocation.EsAdelantada))
-                            .ToList(),
-                        requiresReview);
-                })
-                .ToList();
+            var periods = employeePeriods.Where(period => period.EmployeeId == employee.EmployeeId).ToList();
+            var anchor = VacationPeriodResolver.ResolveAnchor(employee.HireDate, periods);
+            var currentPeriod = anchor is { } start
+                ? VacationPeriodResolver.Resolve(asOf, start)?.Label
+                : null;
 
-            var state = requests.Count == 0
-                ? VacationQueueState.SinSolicitudes
-                : requests.Any(request => request.RequiresReview)
-                    ? VacationQueueState.Revision
-                    : VacationQueueState.Cuadra;
+            var state = pending > 0
+                ? VacationQueueState.PendienteMapeo
+                : hasAdelantadas
+                    ? VacationQueueState.ConAdelantadas
+                    : VacationQueueState.Mapeado;
 
+            var calculated = movementTotals.GetValueOrDefault(employee.EmployeeId);
             var ledgerBalance = ledger.GetValueOrDefault(employee.EmployeeId);
-            var currentPeriod = matrix.Periods.LastOrDefault();
 
             items.Add(new VacationQueueItemDto(
                 employee.EmployeeId,
@@ -110,15 +151,54 @@ public sealed class VacationQueueService(
                 employee.DocumentNumber,
                 employee.HireDate,
                 currentPeriod,
-                requests.Count,
-                matrix.TotalSaldo,
+                pending,
+                calculated,
                 ledgerBalance,
-                matrix.TotalSaldo - ledgerBalance,
+                calculated - ledgerBalance,
                 state,
-                requests));
+                hasAdelantadas,
+                []));
         }
 
         return new VacationQueueDto(items);
+    }
+
+    public async Task<IReadOnlyList<VacationQueueRequestDto>> GetRequestsAsync(
+        int employeeId,
+        CancellationToken cancellationToken = default)
+    {
+        var proposal = await proposalService.ProposeAsync(employeeId, cancellationToken);
+
+        return proposal.Solicitudes
+            .Select(request =>
+            {
+                var requiresReview = request.Status != VacationProposalStatus.Completa
+                                     || proposal.Casos.Any(item => item.VacationId == request.VacationId);
+
+                return new VacationQueueRequestDto(
+                    request.VacationId,
+                    request.StartDate,
+                    request.EndDate,
+                    request.Days,
+                    BuildSuggestion(request),
+                    request.Assignments
+                        .Select(allocation => new VacationDraftSuggestionDto(
+                            allocation.Bag,
+                            allocation.Period,
+                            allocation.Days,
+                            allocation.EsAdelantada))
+                        .ToList(),
+                    requiresReview);
+            })
+            .ToList();
+    }
+
+    private static bool SuggestsAdelanto(string? tipo)
+    {
+        var text = tipo?.ToUpperInvariant() ?? string.Empty;
+        return text.Contains("ADELANT", StringComparison.Ordinal)
+               || text.Contains("TRUNCA", StringComparison.Ordinal)
+               || text.Contains("PROPORCIONAL", StringComparison.Ordinal);
     }
 
     private static string BuildSuggestion(VacationProposalRequestDto request)
@@ -132,4 +212,3 @@ public sealed class VacationQueueService(
         return "Sugerencia: " + string.Join(" + ", parts);
     }
 }
-
