@@ -41,5 +41,6 @@ Scripts SQL idempotentes y transaccionales. Se ejecutan a mano, en orden, **ante
 | 35 | 35_2026-11-23_solicitudes_tipo.sql | Requerido antes de este build |
 | 36 | 36_2026-11-23_vacaciones_movimientos.sql | Requerido antes de este build |
 | 37 | 37_2026-11-23_vacaciones_acumulada_reasignacion.sql | Requerido antes de este build |
+| 38 | 38_2026-11-23_saldos_enlaces_modo_borradores.sql | Requerido antes de este build |
 
 > Estado de ejecucion: verificar contra el entorno destino. Los scripts 3A/3B/3C de esta rama son los pendientes habituales.
