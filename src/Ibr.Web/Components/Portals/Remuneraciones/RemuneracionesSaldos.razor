@@ -7,6 +7,7 @@
 @inject IRemuneracionesWorkbenchService Workbench
 @inject IVacationMatrixService Matrix
 @inject IVacationDraftService Drafts
+@inject IVacationPreviewService Preview
 
 <PageTitle>Saldos por empleado</PageTitle>
 
@@ -387,6 +388,199 @@ else
             }
         </section>
     }
+
+    @if (!loading && preview is not null)
+    {
+        <section class="ibr-card" style="margin-top:1rem">
+            <div style="padding:1rem 1.25rem;border-bottom:1px solid #e5e7eb">
+                <h3 style="margin:0">Vista previa de cambios (sin persistir)</h3>
+                <span class="ibr-field__label">Los cambios y asignaciones se aplican solo en memoria hasta confirmar.</span>
+            </div>
+
+            @if (previewMessage is not null)
+            {
+                <div style="padding:1rem 1rem 0">
+                    <RadzenAlert AlertStyle="AlertStyle.Info" AllowClose="false">@previewMessage</RadzenAlert>
+                </div>
+            }
+
+            <div style="padding:1rem">
+                <h4 style="margin:0 0 .5rem">Cambios</h4>
+                <div style="display:flex;gap:.5rem;flex-wrap:wrap;align-items:end">
+                    <RadzenDropDown TValue="string" Data="@ChangeKinds" @bind-Value="changeKind" style="width:150px" />
+                    <RadzenDropDown TValue="string" Data="@BagOptions" @bind-Value="changeBag" style="width:170px" />
+                    <RadzenTextBox @bind-Value="changePeriod" Placeholder="Periodo" MaxLength="20" style="width:130px" />
+                    <RadzenNumeric TValue="decimal" @bind-Value="changeDays" Min="0.01m" style="width:110px" />
+                    <RadzenButton Text="Aceptar cambio" Icon="check" ButtonStyle="ButtonStyle.Base" Click="AgregarCambioAsync" />
+                </div>
+
+                @if (pendingChanges.Count > 0)
+                {
+                    <table class="draft-table" style="margin-top:.75rem">
+                        <thead><tr><th>Tipo</th><th>Bolsa</th><th>Periodo</th><th class="num">Días</th><th></th></tr></thead>
+                        <tbody>
+                            @for (var index = 0; index < pendingChanges.Count; index++)
+                            {
+                                var change = pendingChanges[index];
+                                var position = index;
+                                <tr>
+                                    <td>@change.Kind</td>
+                                    <td>@change.Bag</td>
+                                    <td>@(change.Period ?? "—")</td>
+                                    <td class="num">@Dias(change.Days)</td>
+                                    <td>
+                                        <RadzenButton Icon="undo" Size="ButtonSize.Small" ButtonStyle="ButtonStyle.Base"
+                                                      Variant="Variant.Text" Text="Descartar"
+                                                      Click="() => DescartarCambioAsync(position)" />
+                                    </td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                }
+            </div>
+
+            <div style="padding:0 1rem 1rem">
+                <h4 style="margin:0 0 .5rem">Asignaciones en la vista previa</h4>
+                <div style="display:flex;gap:.5rem;flex-wrap:wrap;align-items:end">
+                    <RadzenDropDown TValue="int" Data="@SolicitudIds" @bind-Value="allocVacationId"
+                                    Placeholder="Solicitud" style="width:130px" />
+                    <RadzenDropDown TValue="string" Data="@BagOptions" @bind-Value="allocBag" style="width:170px" />
+                    <RadzenTextBox @bind-Value="allocPeriod" Placeholder="Periodo" MaxLength="20" style="width:130px" />
+                    <RadzenNumeric TValue="decimal" @bind-Value="allocDays" Min="0.01m" style="width:110px" />
+                    <RadzenButton Text="Aceptar asignación" Icon="check" ButtonStyle="ButtonStyle.Base" Click="AgregarAsignacionAsync" />
+                </div>
+
+                @if (pendingAllocations.Count > 0)
+                {
+                    <table class="draft-table" style="margin-top:.75rem">
+                        <thead><tr><th>#</th><th>Bolsa</th><th>Periodo</th><th class="num">Días</th><th></th></tr></thead>
+                        <tbody>
+                            @for (var index = 0; index < pendingAllocations.Count; index++)
+                            {
+                                var allocation = pendingAllocations[index];
+                                var position = index;
+                                <tr>
+                                    <td>@allocation.VacationId</td>
+                                    <td>@allocation.Bag</td>
+                                    <td>@(allocation.Period ?? "—")</td>
+                                    <td class="num">@Dias(allocation.Days)</td>
+                                    <td>
+                                        <RadzenButton Icon="undo" Size="ButtonSize.Small" ButtonStyle="ButtonStyle.Base"
+                                                      Variant="Variant.Text" Text="Descartar"
+                                                      Click="() => DescartarAsignacionAsync(position)" />
+                                    </td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                }
+            </div>
+
+            @if (preview.Efectos.Count > 0)
+            {
+                <div style="padding:0 1rem 1rem">
+                    <h4 style="margin:0 0 .5rem">Efectos de los cambios aceptados</h4>
+                    @foreach (var effect in preview.Efectos)
+                    {
+                        <div class="meta">· <strong>@effect.Kind</strong> — @effect.Description</div>
+                    }
+                </div>
+            }
+
+            <div style="padding:0 1rem 1rem">
+                <h4 style="margin:0 0 .5rem">Matriz prevista</h4>
+                <table class="draft-table">
+                    <thead>
+                        <tr>
+                            <th>Periodo</th><th>Bolsa</th><th class="num">Base</th><th class="num">Ganadas</th>
+                            <th class="num">Apertura</th><th class="num">Tomadas</th><th class="num">Compensadas</th>
+                            <th class="num">Vencidas</th><th class="num">Truncas</th><th class="num">Saldo</th><th>Validación</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var row in preview.Rows)
+                        {
+                            <tr>
+                                <td>@(row.Period ?? "—")</td>
+                                <td>@row.Bag@(row.EsAcumulada ? " (acumulada)" : "")</td>
+                                <td class="num">@Dias(row.Base)</td>
+                                <td class="num">@Dias(row.Ganadas)</td>
+                                <td class="num">@Dias(row.Apertura)</td>
+                                <td class="num">@Dias(row.Tomadas)</td>
+                                <td class="num">@Dias(row.Compensadas)</td>
+                                <td class="num">@Dias(row.Vencidas)</td>
+                                <td class="num">@Dias(row.Truncas)</td>
+                                <td class="num"><strong style="@(row.Excede ? "color:#b91c1c" : null)">@Dias(row.Saldo)</strong></td>
+                                <td>
+                                    @if (row.Excede)
+                                    {
+                                        <span class="ibr-badge" style="background:#fee2e2;color:#991b1b">Excede</span>
+                                        <span style="display:block;color:#b91c1c;font-size:11px">@row.MotivoExceso</span>
+                                    }
+                                    else
+                                    {
+                                        <span class="ibr-badge ibr-badge--success">OK</span>
+                                    }
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+                <div class="meta" style="margin-top:.5rem">Total saldo previsto: <strong>@Dias(preview.TotalSaldo)</strong></div>
+            </div>
+
+            @if (preview.Solicitudes.Count > 0)
+            {
+                <div style="padding:0 1rem 1rem">
+                    <h4 style="margin:0 0 .5rem">Sugerencias FIFO sobre la vista previa</h4>
+                    <table class="draft-table">
+                        <thead><tr><th>#</th><th>Fechas</th><th class="num">Días</th><th>Sugerencia</th></tr></thead>
+                        <tbody>
+                            @foreach (var request in preview.Solicitudes)
+                            {
+                                <tr>
+                                    <td>@request.VacationId</td>
+                                    <td>@request.StartDate.ToString("dd/MM/yyyy", Peru) → @request.EndDate.ToString("dd/MM/yyyy", Peru)</td>
+                                    <td class="num">@Dias(request.Days)</td>
+                                    <td>
+                                        @if (request.Sugerencias.Count == 0)
+                                        {
+                                            <span class="meta">Sin sugerencia</span>
+                                        }
+                                        else
+                                        {
+                                            @foreach (var suggestion in request.Sugerencias)
+                                            {
+                                                <span class="ibr-badge ibr-badge--info" style="margin-right:.25rem">
+                                                    @suggestion.Bag/@(suggestion.Period ?? "s/periodo") · @Dias(suggestion.Days)
+                                                </span>
+                                            }
+                                        }
+                                    </td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            }
+
+            @if (preview.Advertencias.Count > 0)
+            {
+                <div style="padding:0 1rem 1rem">
+                    <h4 style="margin:0 0 .5rem">Advertencias</h4>
+                    @foreach (var warning in preview.Advertencias)
+                    {
+                        <RadzenAlert AlertStyle="AlertStyle.Warning" AllowClose="false" Style="margin-bottom:.4rem">
+                            <strong>@warning.Kind</strong>
+                            @if (warning.VacationId is { } id) { <span> · solicitud #@id</span> }
+                            <span> — @warning.Detail</span>
+                        </RadzenAlert>
+                    }
+                </div>
+            }
+        </section>
+    }
 }
 
 @code {
@@ -405,11 +599,26 @@ else
     private string newLineBag = "Legales";
     private string newLinePeriod = string.Empty;
     private decimal newLineDays = 1m;
+    private VacationPreviewDto? preview;
+    private List<VacationPreviewChangeInput> pendingChanges = [];
+    private List<VacationPreviewAllocationInput> pendingAllocations = [];
+    private string changeKind = VacationPreviewChangeKind.Ganadas;
+    private string changeBag = "Legales";
+    private string changePeriod = string.Empty;
+    private decimal changeDays = 1m;
+    private int allocVacationId;
+    private string allocBag = "Legales";
+    private string allocPeriod = string.Empty;
+    private decimal allocDays = 1m;
+    private string? previewMessage;
     private string searchTerm = string.Empty;
     private bool searching;
     private bool loading;
     private string? error;
     private int searchVersion;
+
+    private static readonly string[] ChangeKinds =
+        ["Ganadas", "Vencidas", "Acumulada", "Compra", "Truncas"];
 
     private static readonly string[] BagOptions =
         ["Legales", "Legales_Vencidas", "Truncas", "Adelantada"];
@@ -481,8 +690,12 @@ else
         selectedEmployee = null;
         matrix = null;
         board = null;
+        preview = null;
+        pendingChanges = [];
+        pendingAllocations = [];
         draftLines = [];
         draftMessage = null;
+        previewMessage = null;
         matches = [];
         searchTerm = string.Empty;
         error = null;
@@ -508,6 +721,10 @@ else
             matrix = await Matrix.GetMatrixAsync(selectedEmployee.EmployeeId, timeout.Token);
             board = await Drafts.GetBoardAsync(selectedEmployee.EmployeeId, timeout.Token);
             draftLines = board.Borrador.Select(ToEdit).ToList();
+            pendingChanges = [];
+            pendingAllocations = [];
+            preview = await Preview.PreviewAsync(new VacationPreviewInput(
+                selectedEmployee.EmployeeId, pendingChanges, pendingAllocations), timeout.Token);
         }
         catch (OperationCanceledException)
         {
@@ -526,6 +743,92 @@ else
     private async Task RefreshAsync()
     {
         if (selectedEmployee is not null) await LoadAsync();
+    }
+
+    private async Task RefreshPreviewAsync()
+    {
+        if (selectedEmployee is null)
+        {
+            preview = null;
+            return;
+        }
+
+        using var timeout = UiTimeout.Create();
+        try
+        {
+            preview = await Preview.PreviewAsync(new VacationPreviewInput(
+                selectedEmployee.EmployeeId, pendingChanges, pendingAllocations), timeout.Token);
+        }
+        catch (Exception)
+        {
+            previewMessage = "No se pudo calcular la vista previa.";
+        }
+    }
+
+    private async Task AgregarCambioAsync()
+    {
+        if (string.IsNullOrWhiteSpace(changePeriod))
+        {
+            previewMessage = "Indica el periodo del cambio.";
+            return;
+        }
+
+        if (changeDays <= 0m)
+        {
+            previewMessage = "Los días deben ser mayores que cero.";
+            return;
+        }
+
+        pendingChanges.Add(new VacationPreviewChangeInput(
+            changeKind,
+            changePeriod.Trim(),
+            changeBag,
+            changeDays,
+            changeKind == VacationPreviewChangeKind.Acumulada));
+
+        await RefreshPreviewAsync();
+        previewMessage = "Cambio aceptado en la vista previa (sin persistir).";
+    }
+
+    private async Task DescartarCambioAsync(int index)
+    {
+        if (index < 0 || index >= pendingChanges.Count) return;
+        pendingChanges.RemoveAt(index);
+        await RefreshPreviewAsync();
+    }
+
+    private async Task AgregarAsignacionAsync()
+    {
+        if (allocVacationId == 0)
+        {
+            previewMessage = "Selecciona una solicitud.";
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(allocPeriod))
+        {
+            previewMessage = "Indica el periodo de la asignación.";
+            return;
+        }
+
+        if (allocDays <= 0m)
+        {
+            previewMessage = "Los días deben ser mayores que cero.";
+            return;
+        }
+
+        pendingAllocations.Add(new VacationPreviewAllocationInput(
+            allocVacationId, allocBag, allocPeriod.Trim(), false, allocDays));
+
+        await RefreshPreviewAsync();
+        previewMessage = "Asignación aceptada en la vista previa (sin persistir).";
+    }
+
+    private async Task DescartarAsignacionAsync(int index)
+    {
+        if (index < 0 || index >= pendingAllocations.Count) return;
+        pendingAllocations.RemoveAt(index);
+        await RefreshPreviewAsync();
     }
 
     private void UsarSugerencia(VacationDraftRequestDto request)
