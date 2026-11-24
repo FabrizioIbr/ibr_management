@@ -3,15 +3,30 @@
 /// <summary>
 /// Libro de movimientos de vacaciones. El saldo no se persiste: se calcula sumando
 /// <c>Dias</c> de los movimientos vigentes por empleado, periodo y bolsa.
-/// ConvenciÃ³n de signos en <c>docs/decisiones/006-signos-movimientos.md</c>.
+/// Convención de signos en <c>docs/decisiones/006-signos-movimientos.md</c>.
 /// </summary>
 public interface IVacationMovementService
 {
     /// <summary>Saldo calculado del empleado, desglosado por periodo y bolsa.</summary>
     Task<VacationMovementBalanceDto> GetBalanceAsync(int employeeId, CancellationToken cancellationToken = default);
+
+    /// <summary>Registra días ganados (suma) en una bolsa/periodo.</summary>
+    Task<VacationMovementDto> RegistrarDevengoAsync(VacationAccrualInput input, CancellationToken cancellationToken = default);
+
+    /// <summary>Registra el único Goce de una solicitud (resta).</summary>
+    Task<VacationMovementDto> RegistrarGoceAsync(VacationGoceInput input, CancellationToken cancellationToken = default);
+
+    /// <summary>Registra un traspaso como par de filas con la misma referencia (neto cero).</summary>
+    Task<VacationMovementPairDto> RegistrarTraspasoAsync(VacationTransferInput input, CancellationToken cancellationToken = default);
+
+    /// <summary>Registra el vencimiento Legales -> Legales_Vencidas como par de filas (neto cero).</summary>
+    Task<VacationMovementPairDto> RegistrarVencimientoAsync(VacationExpirationInput input, CancellationToken cancellationToken = default);
+
+    /// <summary>Registra una compensación (resta). Solo se admite en la bolsa Legales.</summary>
+    Task<VacationMovementDto> RegistrarCompensacionAsync(VacationCompensationInput input, CancellationToken cancellationToken = default);
 }
 
-/// <summary>Saldo total y su desglose. <c>Total</c> = suma de todas las lÃ­neas vigentes.</summary>
+/// <summary>Saldo total y su desglose. <c>Total</c> = suma de todas las líneas vigentes.</summary>
 public sealed record VacationMovementBalanceDto(
     int EmployeeId,
     decimal Total,
@@ -23,3 +38,73 @@ public sealed record VacationMovementBalanceLineDto(
     string? Bag,
     decimal Days);
 
+/// <summary>Asiento creado o leído del libro.</summary>
+public sealed record VacationMovementDto(
+    int MovementId,
+    int EmployeeId,
+    string Type,
+    string? Bag,
+    string? Period,
+    DateOnly Date,
+    decimal Days,
+    string? ReferenceType,
+    int? ReferenceId,
+    string State);
+
+/// <summary>Par de asientos que se mueven juntos (traspaso o vencimiento).</summary>
+public sealed record VacationMovementPairDto(
+    VacationMovementDto Origin,
+    VacationMovementDto Destination);
+
+public sealed record VacationAccrualInput(
+    int EmployeeId,
+    decimal Days,
+    string Bag,
+    string? Period,
+    DateOnly Date,
+    string? ReferenceType = null,
+    int? ReferenceId = null,
+    string? Reason = null,
+    string? CreatedBy = null);
+
+public sealed record VacationGoceInput(
+    int EmployeeId,
+    int VacationId,
+    decimal Days,
+    DateOnly Date,
+    string? Period = null,
+    string? Bag = null,
+    string? CreatedBy = null);
+
+public sealed record VacationTransferInput(
+    int EmployeeId,
+    string OriginBag,
+    string DestinationBag,
+    string? OriginPeriod,
+    string? DestinationPeriod,
+    decimal Days,
+    DateOnly Date,
+    string ReferenceType,
+    int ReferenceId,
+    string? Reason = null,
+    string? CreatedBy = null);
+
+public sealed record VacationExpirationInput(
+    int EmployeeId,
+    string OriginPeriod,
+    string DestinationPeriod,
+    decimal Days,
+    DateOnly Date,
+    int ReferenceId,
+    string? Reason = null,
+    string? CreatedBy = null);
+
+public sealed record VacationCompensationInput(
+    int EmployeeId,
+    decimal Days,
+    string Bag,
+    DateOnly Date,
+    string? Period = null,
+    int? VacationId = null,
+    string? Reason = null,
+    string? CreatedBy = null);
