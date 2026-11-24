@@ -1,0 +1,199 @@
+.search-box {
+    display: flex;
+    align-items: center;
+    gap: .6rem;
+    padding: .15rem .35rem .15rem .75rem;
+    border: 1px solid #CBD5E1;
+    border-radius: 10px;
+    background: #FFFFFF;
+    transition: border-color .15s ease, box-shadow .15s ease;
+}
+
+.search-box:focus-within {
+    border-color: #0014FF;
+    box-shadow: 0 0 0 3px rgba(0, 20, 255, 0.14);
+}
+
+.search-box ::deep input,
+.search-box ::deep .rz-textbox,
+.search-box ::deep .rz-textbox:hover,
+.search-box ::deep .rz-textbox:focus,
+.search-box ::deep .rz-textbox:focus-visible {
+    width: 100%;
+    padding-inline: .25rem;
+    border: 0 !important;
+    outline: 0 !important;
+    box-shadow: none !important;
+    background: transparent !important;
+}
+
+.employee-combo {
+    position: relative;
+    width: 100%;
+}
+
+.employee-combo__list {
+    position: absolute;
+    z-index: 40;
+    top: calc(100% + 4px);
+    right: 0;
+    left: 0;
+    padding: .25rem;
+    border: 1px solid #E2E8F0;
+    border-radius: 10px;
+    background: #FFFFFF;
+    box-shadow: 0 12px 28px rgba(15, 23, 42, .12);
+    max-height: 300px;
+    overflow-y: auto;
+}
+
+.employee-combo__option {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: .75rem;
+    width: 100%;
+    padding: .55rem .65rem;
+    border: 0;
+    border-radius: 8px;
+    background: transparent;
+    text-align: left;
+    cursor: pointer;
+}
+
+.employee-combo__option:hover,
+.employee-combo__option:focus-visible {
+    background: #F1F5F9;
+    outline: none;
+}
+
+.employee-combo__name {
+    overflow: hidden;
+    color: #0F172A;
+    font-size: .875rem;
+    font-weight: 600;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.employee-combo__dni {
+    color: #64748B;
+    font-size: .8125rem;
+    white-space: nowrap;
+}
+
+.employee-combo__empty {
+    display: block;
+    padding: .65rem;
+    color: #64748B;
+    font-size: .8125rem;
+}
+
+.periodo-select ::deep .rz-dropdown {
+    --rz-dropdown-label-padding-block: 0;
+    --rz-dropdown-label-padding-inline: 0;
+    box-sizing: border-box;
+    height: 42px;
+    padding: 0 36px 0 12px;
+    border: 1px solid #CBD5E1;
+    border-radius: 10px;
+    background-color: #FFFFFF;
+    color: #0F172A;
+    font-size: 14px;
+    font-weight: 500;
+    box-shadow: none;
+    outline: none;
+}
+
+.periodo-select ::deep .rz-dropdown:hover {
+    border-color: #94A3B8;
+}
+
+.periodo-select ::deep .rz-dropdown:focus,
+.periodo-select ::deep .rz-dropdown:focus-visible,
+.periodo-select ::deep .rz-dropdown.rz-state-focused {
+    outline: none;
+    border-color: #0014FF;
+    box-shadow: 0 0 0 3px rgba(0, 20, 255, 0.14);
+}
+
+.periodo-select ::deep .rz-dropdown .rz-dropdown-label {
+    padding: 0;
+    color: #0F172A;
+    font-size: 14px;
+    font-weight: 500;
+    line-height: 40px;
+}
+
+.saldos-person-bar {
+    display: flex;
+    align-items: center;
+    gap: .5rem;
+    box-sizing: border-box;
+    height: 40px;
+    margin: 0 1rem .75rem;
+    padding: 0 14px;
+    border: 1px solid #E2E8F0;
+    border-radius: 8px;
+    background: #F8FAFC;
+    color: #0F172A;
+}
+
+.saldos-person-bar strong {
+    overflow: hidden;
+    font-size: .875rem;
+    font-weight: 700;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.saldos-person-bar__meta {
+    color: #64748B;
+    font-size: .8125rem;
+    white-space: nowrap;
+}
+
+.saldos-person-bar__divider {
+    color: #CBD5E1;
+    font-size: .8125rem;
+}
+
+.saldos-person-bar__actions {
+    display: flex;
+    align-items: center;
+    margin-left: auto;
+}
+
+.table-scroll {
+    width: 100%;
+    overflow-x: auto;
+}
+
+.table-scroll ::deep .rz-grid-table {
+    width: 100%;
+    min-width: 1080px;
+    table-layout: auto;
+    border-collapse: collapse;
+}
+
+.saldos-grid ::deep .rz-grid-table td,
+.saldos-grid ::deep .rz-grid-table thead th {
+    padding: 10px 12px;
+    white-space: nowrap;
+}
+
+.saldos-grid ::deep .rz-grid-table thead th {
+    font-size: 12px;
+}
+
+.saldos-grid ::deep .rz-grid-table thead th > div {
+    padding: 0;
+}
+
+.saldos-grid ::deep .rz-grid-table thead th .rz-column-title,
+.saldos-grid ::deep .rz-grid-table thead th .rz-column-title-content {
+    overflow: visible;
+    font-size: 12px;
+    text-overflow: clip;
+    white-space: nowrap;
+}

@@ -1,0 +1,347 @@
+@page "/remuneraciones/saldos"
+@layout PortalLayout
+@attribute [Authorize]
+@using System.Globalization
+@using Ibr.Application.Remuneraciones
+@using Ibr.Application.Vacations
+@inject IRemuneracionesWorkbenchService Workbench
+@inject IVacationMatrixService Matrix
+
+<PageTitle>Saldos por empleado</PageTitle>
+
+<PageHeader Eyebrow="Remuneraciones IBR" Title="Saldos por empleado"
+            Subtitle="Matriz calculada desde el libro de movimientos: periodos, bolsas y justificación de tomadas.">
+    <Actions>
+        <RadzenButton Text="Actualizar" Icon="refresh" ButtonStyle="ButtonStyle.Base"
+                      Variant="Variant.Outlined" Click="RefreshAsync" Disabled="@loading" />
+    </Actions>
+</PageHeader>
+
+<div class="ibr-card" style="margin-bottom:1rem">
+    <div class="ibr-workbench-filters">
+        <div class="ibr-field employee-combo-field">
+            <label class="ibr-field__label" for="saldos-colaborador">Colaborador</label>
+            <div class="employee-combo">
+                <div class="search-box">
+                    <RadzenIcon Icon="search" />
+                    <RadzenTextBox id="saldos-colaborador" @bind-Value="searchTerm" Immediate="true"
+                                   Change="@(async _ => await OnSearchChangedAsync())"
+                                   Placeholder="Buscar por nombre o DNI..."
+                                   MaxLength="100" aria-label="Buscar colaborador por nombre o DNI"
+                                   autocomplete="off" />
+                </div>
+
+                @if (matches.Count > 0)
+                {
+                    <div class="employee-combo__list" role="listbox" aria-label="Coincidencias">
+                        @foreach (var empleado in matches)
+                        {
+                            <button type="button" class="employee-combo__option" role="option"
+                                    @onmousedown:preventDefault
+                                    @onclick="() => SeleccionarEmpleadoAsync(empleado)">
+                                <span class="employee-combo__name">@empleado.NombreCompleto</span>
+                                <span class="employee-combo__dni">DNI @(empleado.NumeroDocumento ?? "—")</span>
+                            </button>
+                        }
+                    </div>
+                }
+                else if (searching)
+                {
+                    <div class="employee-combo__list">
+                        <span class="employee-combo__empty">Buscando coincidencias…</span>
+                    </div>
+                }
+                else if (Term.Length >= 2)
+                {
+                    <div class="employee-combo__list">
+                        <span class="employee-combo__empty">Sin coincidencias para «@Term».</span>
+                    </div>
+                }
+            </div>
+        </div>
+    </div>
+
+    <p class="ibr-workbench-filters__hint" aria-live="polite">
+        @Hint
+    </p>
+</div>
+
+@if (error is not null)
+{
+    <RadzenAlert AlertStyle="AlertStyle.Warning" AllowClose="false" Style="margin-bottom:1rem">
+        <span>@error</span>
+        <RadzenButton Text="Reintentar" Icon="refresh" ButtonStyle="ButtonStyle.Base"
+                      Variant="Variant.Text" Click="LoadAsync" Disabled="@loading" />
+    </RadzenAlert>
+}
+
+@if (selectedEmployee is null)
+{
+    <div class="ibr-card ibr-empty saldos-guided">
+        <RadzenIcon Icon="person_search" />
+        <strong>Selecciona un colaborador para consultar sus saldos</strong>
+        <span>Escribe su nombre o DNI y elige una coincidencia de la lista desplegable.</span>
+    </div>
+}
+else
+{
+    <section class="ibr-card ibr-card--flush">
+        <div class="saldos-person-bar">
+            <RadzenIcon Icon="person" />
+            <strong>@selectedEmployee.NombreCompleto</strong>
+            <span class="saldos-person-bar__meta">DNI @(selectedEmployee.NumeroDocumento ?? "—")</span>
+            <span class="saldos-person-bar__divider" aria-hidden="true">·</span>
+            <span class="saldos-person-bar__meta">
+                @(matrix?.Rows.Count ?? 0) celda@((matrix?.Rows.Count ?? 0) == 1 ? string.Empty : "s")
+                · Saldo @Dias(matrix?.TotalSaldo ?? 0m)
+            </span>
+            <div class="saldos-person-bar__actions">
+                <RadzenButton Text="Cambiar" Icon="swap_horiz" ButtonStyle="ButtonStyle.Base"
+                              Variant="Variant.Text" Size="ButtonSize.Small" Click="LimpiarEmpleado" />
+            </div>
+        </div>
+
+        @if (loading)
+        {
+            <div class="ibr-loading" style="padding:2rem">
+                <RadzenProgressBarCircular ShowValue="false" Mode="ProgressBarMode.Indeterminate"
+                                           Size="ProgressBarCircularSize.Medium" />
+                <span>Calculando la matriz del colaborador…</span>
+            </div>
+        }
+        else if (matrix is null || matrix.Rows.Count == 0)
+        {
+            <div class="ibr-empty">
+                <RadzenIcon Icon="event_busy" />
+                <strong>Sin movimientos para este colaborador</strong>
+                <span>La matriz se calcula desde Vacaciones_Movimientos. Aún no hay apertura ni movimientos cargados.</span>
+            </div>
+        }
+        else
+        {
+            <div class="table-scroll saldos-grid">
+                <RadzenDataGrid TItem="VacationMatrixRowDto" Data="@matrix.Rows" AllowPaging="true"
+                                AllowSorting="true" PageSize="20" PagerHorizontalAlign="HorizontalAlign.Right"
+                                ShowPagingSummary="true" PagingSummaryFormat="Página {0} de {1}"
+                                Density="Density.Compact">
+                    <Columns>
+                        <RadzenDataGridColumn TItem="VacationMatrixRowDto" Title="Periodo" Property="Period" Width="110px" />
+                        <RadzenDataGridColumn TItem="VacationMatrixRowDto" Title="Bolsa" Width="140px" Sortable="false">
+                            <Template Context="row">
+                                <span class="ibr-badge ibr-badge--@BolsaTone(row.Bag)">@BolsaLabel(row.Bag)</span>
+                                @if (row.EsAcumulada)
+                                {
+                                    <span class="ibr-badge ibr-badge--success">acumulada</span>
+                                }
+                            </Template>
+                        </RadzenDataGridColumn>
+                        <RadzenDataGridColumn TItem="VacationMatrixRowDto" Title="Apertura" Width="100px" TextAlign="TextAlign.Right">
+                            <Template Context="row">@Dias(row.Apertura)</Template>
+                        </RadzenDataGridColumn>
+                        <RadzenDataGridColumn TItem="VacationMatrixRowDto" Title="Ganadas" Width="100px" TextAlign="TextAlign.Right">
+                            <Template Context="row">@Dias(row.Ganadas)</Template>
+                        </RadzenDataGridColumn>
+                        <RadzenDataGridColumn TItem="VacationMatrixRowDto" Title="Tomadas" Width="100px" TextAlign="TextAlign.Right">
+                            <Template Context="row">@Dias(row.Tomadas)</Template>
+                        </RadzenDataGridColumn>
+                        <RadzenDataGridColumn TItem="VacationMatrixRowDto" Title="Compensadas" Width="120px" TextAlign="TextAlign.Right">
+                            <Template Context="row">@Dias(row.Compensadas)</Template>
+                        </RadzenDataGridColumn>
+                        <RadzenDataGridColumn TItem="VacationMatrixRowDto" Title="Adelantadas" Width="120px" TextAlign="TextAlign.Right">
+                            <Template Context="row">@Dias(row.Adelantadas)</Template>
+                        </RadzenDataGridColumn>
+                        <RadzenDataGridColumn TItem="VacationMatrixRowDto" Title="Vencidas" Width="100px" TextAlign="TextAlign.Right">
+                            <Template Context="row">@Dias(row.Vencidas)</Template>
+                        </RadzenDataGridColumn>
+                        <RadzenDataGridColumn TItem="VacationMatrixRowDto" Title="Acumuladas" Width="120px" TextAlign="TextAlign.Right">
+                            <Template Context="row">@Dias(row.Acumuladas)</Template>
+                        </RadzenDataGridColumn>
+                        <RadzenDataGridColumn TItem="VacationMatrixRowDto" Title="Truncas" Width="100px" TextAlign="TextAlign.Right">
+                            <Template Context="row">@Dias(row.Truncas)</Template>
+                        </RadzenDataGridColumn>
+                        <RadzenDataGridColumn TItem="VacationMatrixRowDto" Title="Saldo" Width="100px" TextAlign="TextAlign.Right">
+                            <Template Context="row"><strong>@Dias(row.Saldo)</strong></Template>
+                        </RadzenDataGridColumn>
+                        <RadzenDataGridColumn TItem="VacationMatrixRowDto" Title="Asignado" Width="100px" TextAlign="TextAlign.Right">
+                            <Template Context="row">@Dias(row.Asignado)</Template>
+                        </RadzenDataGridColumn>
+                        <RadzenDataGridColumn TItem="VacationMatrixRowDto" Title="Diferencia" Width="110px" TextAlign="TextAlign.Right">
+                            <Template Context="row">@Dias(row.Diferencia)</Template>
+                        </RadzenDataGridColumn>
+                        <RadzenDataGridColumn TItem="VacationMatrixRowDto" Title="Cuadra" Width="90px" Sortable="false">
+                            <Template Context="row">
+                                <span class="ibr-badge ibr-badge--@(row.Cuadra ? "success" : "warning")">
+                                    @(row.Cuadra ? "Sí" : "No")
+                                </span>
+                            </Template>
+                        </RadzenDataGridColumn>
+                    </Columns>
+                </RadzenDataGrid>
+            </div>
+
+            <div class="ibr-workbench-filters" style="padding:1rem">
+                <span class="ibr-field__label">Saldo no respaldado por asignaciones:</span>
+                <strong>@Dias(matrix.SinJustificar)</strong>
+                <span class="ibr-field__label" style="margin-left:1.5rem">Corte de apertura:</span>
+                <strong>@(matrix.AperturaCutoff is { } corte ? corte.ToString("dd/MM/yyyy", Peru) : "sin apertura")</strong>
+            </div>
+
+            @if (matrix.Quality.Count > 0)
+            {
+                <div style="padding:0 1rem 1rem">
+                    <h4>Calidad de datos</h4>
+                    @foreach (var issue in matrix.Quality)
+                    {
+                        <RadzenAlert AlertStyle="AlertStyle.Warning" AllowClose="false" Style="margin-bottom:.5rem">
+                            <strong>@issue.Kind</strong>
+                            @if (issue.VacationId is { } id)
+                            {
+                                <span> · solicitud #@id</span>
+                            }
+                            <span> — @issue.Detail</span>
+                        </RadzenAlert>
+                    }
+                </div>
+            }
+        }
+    </section>
+}
+
+@code {
+    private const int MinSearchLength = 2;
+    private static readonly CultureInfo Peru = CultureInfo.GetCultureInfo("es-PE");
+
+    private IReadOnlyList<EmpleadoWorkbenchDto> matches = [];
+    private EmpleadoWorkbenchDto? selectedEmployee;
+    private VacationMatrixDto? matrix;
+    private string searchTerm = string.Empty;
+    private bool searching;
+    private bool loading;
+    private string? error;
+    private int searchVersion;
+
+    private string Term => searchTerm?.Trim() ?? string.Empty;
+
+    private string Hint =>
+        selectedEmployee is null
+            ? "Escribe al menos 2 caracteres y selecciona un colaborador de la lista."
+            : $"Matriz de {selectedEmployee.NombreCompleto} · {(matrix is null ? 0 : matrix.Rows.Count)} celdas.";
+
+    private async Task OnSearchChangedAsync()
+    {
+        var version = ++searchVersion;
+        var term = Term;
+
+        if (term.Length < MinSearchLength)
+        {
+            matches = [];
+            searching = false;
+            return;
+        }
+
+        searching = true;
+        error = null;
+        using var timeout = UiTimeout.Create();
+
+        try
+        {
+            var result = await Workbench.SearchEmployeesAsync(term, timeout.Token);
+            if (version != searchVersion) return;
+            matches = result;
+        }
+        catch (OperationCanceledException)
+        {
+            if (version == searchVersion)
+            {
+                error = $"La búsqueda superó los {UiTimeout.Duration.TotalSeconds:0} segundos. Vuelve a intentarlo.";
+            }
+        }
+        catch (Exception)
+        {
+            if (version == searchVersion)
+            {
+                error = "No se pudo buscar colaboradores. Vuelve a intentarlo en unos segundos.";
+            }
+        }
+        finally
+        {
+            if (version == searchVersion) searching = false;
+        }
+    }
+
+    private async Task SeleccionarEmpleadoAsync(EmpleadoWorkbenchDto empleado)
+    {
+        searchVersion++;
+        selectedEmployee = empleado;
+        matches = [];
+        searchTerm = string.Empty;
+        searching = false;
+        await LoadAsync();
+    }
+
+    private void LimpiarEmpleado()
+    {
+        searchVersion++;
+        selectedEmployee = null;
+        matrix = null;
+        matches = [];
+        searchTerm = string.Empty;
+        error = null;
+        searching = false;
+    }
+
+    private async Task LoadAsync()
+    {
+        if (selectedEmployee is null)
+        {
+            matrix = null;
+            return;
+        }
+
+        loading = true;
+        error = null;
+        using var timeout = UiTimeout.Create();
+
+        try
+        {
+            matrix = await Matrix.GetMatrixAsync(selectedEmployee.EmployeeId, timeout.Token);
+        }
+        catch (OperationCanceledException)
+        {
+            error = $"La consulta superó los {UiTimeout.Duration.TotalSeconds:0} segundos. Vuelve a intentarlo.";
+        }
+        catch (Exception)
+        {
+            error = "No se pudo calcular la matriz. Vuelve a intentarlo en unos segundos.";
+        }
+        finally
+        {
+            loading = false;
+        }
+    }
+
+    private async Task RefreshAsync()
+    {
+        if (selectedEmployee is not null) await LoadAsync();
+    }
+
+    private static string Dias(decimal value) => value.ToString("0.##", Peru);
+
+    private static string BolsaLabel(string bolsa) => bolsa switch
+    {
+        "Legales" => "Legales",
+        "Legales_Vencidas" => "Vencidas",
+        "Truncas" => "Truncas",
+        "Adelantada" => "Adelantada",
+        _ => bolsa
+    };
+
+    private static string BolsaTone(string bolsa) => bolsa switch
+    {
+        "Legales" => "info",
+        "Legales_Vencidas" => "warning",
+        "Truncas" => "success",
+        "Adelantada" => "neutral",
+        _ => "neutral"
+    };
+}
