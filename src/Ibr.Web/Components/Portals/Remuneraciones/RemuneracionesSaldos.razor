@@ -339,41 +339,15 @@ else
                 </div>
             }
 
-            <div style="padding:1rem">
-                <h4 style="margin:0 0 .5rem">Cambios</h4>
-                <div style="display:flex;gap:.5rem;flex-wrap:wrap;align-items:end">
-                    <RadzenDropDown TValue="string" Data="@ChangeKinds" @bind-Value="changeKind" style="width:150px" />
-                    <RadzenDropDown TValue="string" Data="@BagOptions" @bind-Value="changeBag" style="width:170px" />
-                    <RadzenTextBox @bind-Value="changePeriod" Placeholder="Periodo" MaxLength="20" style="width:130px" />
-                    <RadzenNumeric TValue="decimal" @bind-Value="changeDays" Min="0.01m" style="width:110px" />
-                    <RadzenButton Text="Aceptar cambio" Icon="check" ButtonStyle="ButtonStyle.Base" Click="AgregarCambioAsync" />
-                </div>
-
-                @if (pendingChanges.Count > 0)
-                {
-                    <table class="draft-table" style="margin-top:.75rem">
-                        <thead><tr><th>Tipo</th><th>Bolsa</th><th>Periodo</th><th class="num">Días</th><th></th></tr></thead>
-                        <tbody>
-                            @for (var index = 0; index < pendingChanges.Count; index++)
-                            {
-                                var change = pendingChanges[index];
-                                var position = index;
-                                <tr>
-                                    <td>@change.Kind</td>
-                                    <td>@change.Bag</td>
-                                    <td>@(change.Period ?? "—")</td>
-                                    <td class="num">@Dias(change.Days)</td>
-                                    <td>
-                                        <RadzenButton Icon="undo" Size="ButtonSize.Small" ButtonStyle="ButtonStyle.Base"
-                                                      Variant="Variant.Text" Text="Descartar"
-                                                      Click="() => DescartarCambioAsync(position)" />
-                                    </td>
-                                </tr>
-                            }
-                        </tbody>
-                    </table>
-                }
-            </div>
+            <ChangeCart Pending="pendingChanges"
+                        Effects="preview.Efectos"
+                        Warnings="preview.Advertencias"
+                        ChangeKinds="ChangeKinds"
+                        BagOptions="BagOptions"
+                        CanUndo="undoStack.Count > 0"
+                        OnAccept="AceptarCambioAsync"
+                        OnDiscard="DescartarCambioAsync"
+                        OnUndo="DeshacerCambioAsync" />
 
             <div style="padding:0 1rem 1rem">
                 <h4 style="margin:0 0 .5rem">Asignaciones en la vista previa</h4>
@@ -536,11 +510,8 @@ else
     private decimal newLineDays = 1m;
     private VacationPreviewDto? preview;
     private List<VacationPreviewChangeInput> pendingChanges = [];
+    private List<VacationPreviewChangeInput> undoStack = [];
     private List<VacationPreviewAllocationInput> pendingAllocations = [];
-    private string changeKind = VacationPreviewChangeKind.Ganadas;
-    private string changeBag = "Legales";
-    private string changePeriod = string.Empty;
-    private decimal changeDays = 1m;
     private int allocVacationId;
     private string allocBag = "Legales";
     private string allocPeriod = string.Empty;
@@ -634,6 +605,7 @@ else
         board = null;
         preview = null;
         pendingChanges = [];
+        undoStack = [];
         pendingAllocations = [];
         draftLines = [];
         draftMessage = null;
@@ -664,6 +636,7 @@ else
             board = await Drafts.GetBoardAsync(selectedEmployee.EmployeeId, timeout.Token);
             draftLines = board.Borrador.Select(ToEdit).ToList();
             pendingChanges = [];
+            undoStack = [];
             pendingAllocations = [];
             preview = await Preview.PreviewAsync(new VacationPreviewInput(
                 selectedEmployee.EmployeeId, pendingChanges, pendingAllocations), timeout.Token);
@@ -713,27 +686,10 @@ else
         }
     }
 
-    private async Task AgregarCambioAsync()
+    private async Task AceptarCambioAsync(VacationPreviewChangeInput change)
     {
-        if (string.IsNullOrWhiteSpace(changePeriod))
-        {
-            previewMessage = "Indica el periodo del cambio.";
-            return;
-        }
-
-        if (changeDays <= 0m)
-        {
-            previewMessage = "Los días deben ser mayores que cero.";
-            return;
-        }
-
-        pendingChanges.Add(new VacationPreviewChangeInput(
-            changeKind,
-            changePeriod.Trim(),
-            changeBag,
-            changeDays,
-            changeKind == VacationPreviewChangeKind.Acumulada));
-
+        pendingChanges.Add(change);
+        undoStack.Clear();
         await RefreshPreviewAsync();
         previewMessage = "Cambio aceptado en la vista previa (sin persistir).";
     }
@@ -741,7 +697,17 @@ else
     private async Task DescartarCambioAsync(int index)
     {
         if (index < 0 || index >= pendingChanges.Count) return;
+        undoStack.Add(pendingChanges[index]);
         pendingChanges.RemoveAt(index);
+        await RefreshPreviewAsync();
+    }
+
+    private async Task DeshacerCambioAsync()
+    {
+        if (undoStack.Count == 0) return;
+        var last = undoStack[^1];
+        undoStack.RemoveAt(undoStack.Count - 1);
+        pendingChanges.Add(last);
         await RefreshPreviewAsync();
     }
 

@@ -1,0 +1,125 @@
+@* Carrito de cambios propuestos de /remuneraciones/saldos. Presentacional: recibe cambios, efectos
+   y advertencias; emite aceptar/descartar/deshacer. No persiste ni calcula saldos. *@
+@using System.Globalization
+@using Ibr.Application.Vacations
+
+<div class="cart">
+    <div class="cart__head">
+        <strong>Cambios propuestos</strong>
+        <span class="cart__count">@Pending.Count pendiente@(Pending.Count == 1 ? string.Empty : "s")</span>
+        @if (CanUndo && !ReadOnly)
+        {
+            <RadzenButton Text="Deshacer" Icon="undo" Size="ButtonSize.Small"
+                          ButtonStyle="ButtonStyle.Base" Variant="Variant.Text" Click="() => OnUndo.InvokeAsync()" />
+        }
+    </div>
+
+    @if (!ReadOnly)
+    {
+        <div class="cart__form">
+            <RadzenDropDown TValue="string" Data="@ChangeKinds" @bind-Value="kind" style="width:145px" />
+            <RadzenDropDown TValue="string" Data="@BagOptions" @bind-Value="bag" style="width:165px" />
+            <RadzenTextBox @bind-Value="period" Placeholder="Periodo" MaxLength="20" style="width:125px" />
+            <RadzenNumeric TValue="decimal" @bind-Value="days" Min="0.01m" style="width:105px" />
+            <RadzenButton Text="Aceptar" Icon="check" ButtonStyle="ButtonStyle.Base" Click="AcceptAsync" />
+        </div>
+    }
+
+    @if (Pending.Count == 0)
+    {
+        <div class="cart__empty">Sin cambios propuestos. Agrega ganadas, vencidas, acumuladas, compra o truncas.</div>
+    }
+    else
+    {
+        <ul class="cart__list">
+            @for (var index = 0; index < Pending.Count; index++)
+            {
+                var change = Pending[index];
+                var position = index;
+                var effect = index < Effects.Count ? Effects[index].Description : null;
+                <li class="cart__item">
+                    <RadzenIcon Icon="check_circle" class="cart__ok" />
+                    <div class="cart__body">
+                        <div class="cart__title">
+                            @change.Kind · @change.Bag · @(change.Period ?? "s/periodo") · @Dias(change.Days)
+                        </div>
+                        @if (effect is not null)
+                        {
+                            <div class="cart__effect">@effect</div>
+                        }
+                    </div>
+                    @if (!ReadOnly)
+                    {
+                        <RadzenButton Text="Descartar" Icon="undo" Size="ButtonSize.Small"
+                                      ButtonStyle="ButtonStyle.Base" Variant="Variant.Text"
+                                      Click="() => OnDiscard.InvokeAsync(position)" />
+                    }
+                </li>
+            }
+        </ul>
+    }
+
+    @if (Warnings.Count > 0)
+    {
+        <div class="cart__warnings">
+            @foreach (var warning in Warnings)
+            {
+                <div class="cart__warning cart__warning--@Severity(warning.Kind)">
+                    <RadzenIcon Icon="@Icon(warning.Kind)" />
+                    <span><strong>@warning.Kind</strong> — @warning.Detail</span>
+                </div>
+            }
+        </div>
+    }
+</div>
+
+@code {
+    private static readonly CultureInfo Peru = CultureInfo.GetCultureInfo("es-PE");
+
+    [Parameter] public IReadOnlyList<VacationPreviewChangeInput> Pending { get; set; } = [];
+    [Parameter] public IReadOnlyList<VacationPreviewEffectDto> Effects { get; set; } = [];
+    [Parameter] public IReadOnlyList<VacationPreviewWarningDto> Warnings { get; set; } = [];
+    [Parameter] public IReadOnlyList<string> ChangeKinds { get; set; } = [];
+    [Parameter] public IReadOnlyList<string> BagOptions { get; set; } = [];
+    [Parameter] public bool ReadOnly { get; set; }
+    [Parameter] public bool CanUndo { get; set; }
+    [Parameter] public EventCallback<VacationPreviewChangeInput> OnAccept { get; set; }
+    [Parameter] public EventCallback<int> OnDiscard { get; set; }
+    [Parameter] public EventCallback OnUndo { get; set; }
+
+    private string kind = "Ganadas";
+    private string bag = "Legales";
+    private string period = string.Empty;
+    private decimal days = 1m;
+
+    private Task AcceptAsync()
+    {
+        if (string.IsNullOrWhiteSpace(period) || days <= 0m) return Task.CompletedTask;
+
+        var change = new VacationPreviewChangeInput(
+            kind,
+            period.Trim(),
+            bag,
+            days,
+            kind == VacationPreviewChangeKind.Acumulada);
+
+        period = string.Empty;
+        return OnAccept.InvokeAsync(change);
+    }
+
+    private static string Dias(decimal value) => value.ToString("0.##", Peru);
+
+    private static string Severity(string kind) => kind switch
+    {
+        "CompensacionInvalida" or "BorradorExcedeSolicitud" => "danger",
+        "AcumuladaSinVencida" or "CeldaNoCuadra" => "warning",
+        _ => "info"
+    };
+
+    private static string Icon(string kind) => Severity(kind) switch
+    {
+        "danger" => "error",
+        "warning" => "warning",
+        _ => "info"
+    };
+}
