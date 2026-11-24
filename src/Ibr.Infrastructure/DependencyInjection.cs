@@ -169,6 +169,7 @@ public static class DependencyInjection
         services.AddScoped<IRemuneracionesService, RemuneracionesService>();
         services.AddScoped<IRemuneracionesWorkbenchService, RemuneracionesWorkbenchService>();
         services.AddScoped<IVacationMovementService, VacationMovementService>();
+        services.AddScoped<IVacationFifoProposalService, VacationFifoProposalService>();
         // Asistente de importación (paso 1): staging + diff. Respeta el guard de suplantación.
         services.AddScoped<IRemuneracionesImportacionService>(provider => new RemuneracionesImportacionService(
             provider.GetRequiredService<IDbContextFactory<IbrDbContext>>(),
