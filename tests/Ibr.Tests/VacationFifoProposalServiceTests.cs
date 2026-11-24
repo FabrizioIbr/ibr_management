@@ -195,6 +195,29 @@ public sealed class VacationFifoProposalServiceTests : IAsyncLifetime
                                                     && item.Kind == VacationProposalCaseKind.DiasInconsistentes);
     }
 
+    [Fact]
+    public async Task Adelantada_solo_se_sugiere_en_el_primer_periodo_laboral()
+    {
+        _db.Employees.Add(Employee(20, "Primer Año", "30000020", D(2024, 10, 4)));
+        _db.VacationRequests.AddRange(
+            Request(200, 20, D(2026, 6, 22), 1m, tipo: "Adelanto"),
+            Request(201, 20, D(2025, 3, 15), 1m, tipo: "Adelanto"));
+        await _db.SaveChangesAsync();
+        _db.ChangeTracker.Clear();
+
+        var result = await CreateProposal().ProposeAsync(20);
+
+        var secondPeriod = result.Solicitudes.Single(item => item.VacationId == 200);
+        Assert.DoesNotContain(secondPeriod.Assignments, item => item.EsAdelantada);
+        Assert.Contains(result.Casos, item => item.VacationId == 200
+                                              && item.Kind == VacationProposalCaseKind.SinSaldo);
+
+        var firstPeriod = result.Solicitudes.Single(item => item.VacationId == 201);
+        var adelanto = Assert.Single(firstPeriod.Assignments, item => item.EsAdelantada);
+        Assert.Equal(VacationMovementBag.Adelantada, adelanto.Bag);
+        Assert.Equal("2024-2025", adelanto.Period);
+    }
+
     private VacationFifoProposalService CreateProposal(
         bool priorizarLegales = false,
         DateOnly? activation = null)
@@ -209,7 +232,11 @@ public sealed class VacationFifoProposalServiceTests : IAsyncLifetime
             new TestDbContextFactory(_options), configuration, new FixedClock(Now));
     }
 
-    private static Employee Employee(int id, string fullName, string document) => new()
+    private static Employee Employee(
+        int id,
+        string fullName,
+        string document,
+        DateOnly? hireDate = null) => new()
     {
         EmployeeId = id,
         CompanyId = 2,
@@ -217,7 +244,7 @@ public sealed class VacationFifoProposalServiceTests : IAsyncLifetime
         Email = $"{id}@example.test",
         DocumentType = "dni",
         DocumentNumber = document,
-        HireDate = D(2020, 1, 1),
+        HireDate = hireDate ?? D(2020, 1, 1),
         Status = "activo"
     };
 
@@ -226,7 +253,8 @@ public sealed class VacationFifoProposalServiceTests : IAsyncLifetime
         int employeeId,
         DateOnly start,
         decimal days,
-        DateOnly? end = null) => new()
+        DateOnly? end = null,
+        string? tipo = null) => new()
     {
         VacationId = id,
         EmployeeId = employeeId,
@@ -235,6 +263,7 @@ public sealed class VacationFifoProposalServiceTests : IAsyncLifetime
         CalendarDays = days,
         WorkingDays = days,
         Status = "approved",
+        Tipo = tipo,
         RequestedAt = Now.UtcDateTime
     };
 

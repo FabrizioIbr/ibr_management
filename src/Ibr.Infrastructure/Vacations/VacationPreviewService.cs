@@ -48,6 +48,13 @@ public sealed class VacationPreviewService(
             .Where(draft => draft.EmployeeId == input.EmployeeId)
             .ToListAsync(cancellationToken);
 
+        var employeePeriods = await db.EmployeePeriods
+            .AsNoTracking()
+            .Where(period => period.EmployeeId == input.EmployeeId)
+            .ToListAsync(cancellationToken);
+
+        var anchor = VacationPeriodResolver.ResolveAnchor(employee.HireDate, employeePeriods);
+
         var movements = realMovements.ToList();
         var effects = new List<VacationPreviewEffectDto>();
         var warnings = new List<VacationPreviewWarningDto>();
@@ -94,7 +101,7 @@ public sealed class VacationPreviewService(
 
         foreach (var request in requests.Where(request => !goceByRequest.ContainsKey(request.VacationId)))
         {
-            IReadOnlyList<VacationDraftSuggestionDto> suggestions = Allocate(request, lots);
+            IReadOnlyList<VacationDraftSuggestionDto> suggestions = Allocate(request, lots, anchor);
 
             formattedRequests.Add(new VacationPreviewRequestDto(
                 request.VacationId,
@@ -310,7 +317,10 @@ public sealed class VacationPreviewService(
         return lots;
     }
 
-    private static IReadOnlyList<VacationDraftSuggestionDto> Allocate(VacationRequest request, List<Lot> lots)
+    private static IReadOnlyList<VacationDraftSuggestionDto> Allocate(
+        VacationRequest request,
+        List<Lot> lots,
+        DateOnly? anchor)
     {
         var suggestions = new List<VacationDraftSuggestionDto>();
         var remaining = request.CalendarDays;
@@ -328,8 +338,16 @@ public sealed class VacationPreviewService(
 
             if (lot is null)
             {
-                suggestions.Add(new VacationDraftSuggestionDto(
-                    VacationMovementBag.Adelantada, request.StartDate.Year.ToString(), take, true));
+                var period = anchor is { } start ? VacationPeriodResolver.Resolve(day, start) : null;
+                if (period?.IsFirst == true)
+                {
+                    suggestions.Add(new VacationDraftSuggestionDto(
+                        VacationMovementBag.Adelantada, period.Label, take, true));
+                }
+                else
+                {
+                    suggestions.Add(new VacationDraftSuggestionDto("SinSaldo", null, take, false));
+                }
             }
             else
             {

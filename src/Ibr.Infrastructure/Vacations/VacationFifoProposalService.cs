@@ -40,6 +40,8 @@ public sealed class VacationFifoProposalService(
             .Where(period => period.EmployeeId == employeeId)
             .ToListAsync(cancellationToken);
 
+        var anchor = VacationPeriodResolver.ResolveAnchor(employee.HireDate, employeePeriods);
+
         var movements = await db.VacationMovements
             .AsNoTracking()
             .Where(movement => movement.EmployeeId == employeeId
@@ -135,17 +137,20 @@ public sealed class VacationFifoProposalService(
 
             if (shortfall > 0m)
             {
-                if (SuggestsAdelanto(request.Tipo) && IsFirstYear(employee, employeePeriods, request))
+                var periodLabel = PeriodLabel(request.StartDate, anchor);
+                if (SuggestsAdelanto(request.Tipo)
+                    && IsFirstPeriod(request.StartDate, anchor)
+                    && periodLabel is not null)
                 {
                     allocations.Add(new VacationProposalAllocationDto(
                         VacationMovementBag.Adelantada,
-                        NextPeriodLabel(request),
+                        periodLabel,
                         request.StartDate,
                         request.EndDate,
                         shortfall,
                         EsAdelantada: true));
                     cases.Add(Case(request.VacationId, VacationProposalCaseKind.AdelantoSugerido,
-                        $"Faltan {shortfall:0.##} días; el TIPO sugiere adelanto y el colaborador está en su primer año.",
+                        $"Faltan {shortfall:0.##} días; el TIPO sugiere adelanto en el primer periodo laboral {periodLabel}.",
                         shortfall));
                 }
                 else
@@ -354,18 +359,11 @@ public sealed class VacationFifoProposalService(
         return false;
     }
 
-    private static bool IsFirstYear(
-        Employee employee,
-        IReadOnlyList<EmployeePeriod> periods,
-        VacationRequest request)
-    {
-        var start = periods
-            .Where(period => period.TerminationDate is null)
-            .Select(period => period.PreviousHireDate)
-            .FirstOrDefault() ?? employee.HireDate;
+    private static bool IsFirstPeriod(DateOnly date, DateOnly? anchor) =>
+        anchor is { } start && VacationPeriodResolver.Resolve(date, start)?.IsFirst == true;
 
-        return start is { } hire && request.StartDate < hire.AddYears(1);
-    }
+    private static string? PeriodLabel(DateOnly date, DateOnly? anchor) =>
+        anchor is { } start ? VacationPeriodResolver.Resolve(date, start)?.Label : null;
 
     private static bool SuggestsAdelanto(string? tipo)
     {
@@ -374,9 +372,6 @@ public sealed class VacationFifoProposalService(
                || text.Contains("TRUNCA", StringComparison.Ordinal)
                || text.Contains("PROPORCIONAL", StringComparison.Ordinal);
     }
-
-    private static string? NextPeriodLabel(VacationRequest request) =>
-        $"{request.StartDate.Year}-{request.StartDate.Year + 1}";
 
     private static bool IsOpening(VacationMovement movement) =>
         string.Equals(movement.ReferenceType, "Apertura", StringComparison.OrdinalIgnoreCase);
