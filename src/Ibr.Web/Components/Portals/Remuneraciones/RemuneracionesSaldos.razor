@@ -160,7 +160,9 @@ else
                             <Template Context="row">@Dias(row.Truncas)</Template>
                         </RadzenDataGridColumn>
                         <RadzenDataGridColumn TItem="VacationMatrixRowDto" Title="Saldo" Width="100px" TextAlign="TextAlign.Right">
-                            <Template Context="row"><strong>@Dias(row.Saldo)</strong></Template>
+                            <Template Context="row">
+                                <strong style="@(row.Excede ? "color:#b91c1c" : null)">@Dias(row.Saldo)</strong>
+                            </Template>
                         </RadzenDataGridColumn>
                         <RadzenDataGridColumn TItem="VacationMatrixRowDto" Title="Asignado" Width="100px" TextAlign="TextAlign.Right">
                             <Template Context="row">@Dias(row.Asignado)</Template>
@@ -173,6 +175,19 @@ else
                                 <span class="ibr-badge ibr-badge--@(row.Cuadra ? "success" : "warning")">
                                     @(row.Cuadra ? "Sí" : "No")
                                 </span>
+                            </Template>
+                        </RadzenDataGridColumn>
+                        <RadzenDataGridColumn TItem="VacationMatrixRowDto" Title="Validación" Width="220px" Sortable="false">
+                            <Template Context="row">
+                                @if (row.Excede)
+                                {
+                                    <span class="ibr-badge" style="background:#fee2e2;color:#991b1b" title="@row.MotivoExceso">Excede</span>
+                                    <span style="display:block;color:#b91c1c;font-size:11px">@row.MotivoExceso</span>
+                                }
+                                else
+                                {
+                                    <span class="ibr-badge ibr-badge--success">OK</span>
+                                }
                             </Template>
                         </RadzenDataGridColumn>
                     </Columns>

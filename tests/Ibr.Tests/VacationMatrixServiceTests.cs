@@ -69,10 +69,9 @@ public sealed class VacationMatrixServiceTests : IAsyncLifetime
     [Fact]
     public async Task Matriz_calcula_saldo_y_cuadra_tomadas_con_asignaciones()
     {
-        var opening = Movement(VacationMovementType.Ajuste, VacationMovementBag.Legales, "2025-2026",
+        var accrual = Movement(VacationMovementType.Devengo, VacationMovementBag.Legales, "2025-2026",
             30m, D(2026, 1, 1));
-        opening.ReferenceType = VacationMovementReference.Apertura;
-        _db.VacationMovements.Add(opening);
+        _db.VacationMovements.Add(accrual);
 
         var goce1 = Movement(VacationMovementType.Goce, VacationMovementBag.Legales, "2025-2026",
             -9m, D(2026, 6, 22));
@@ -98,7 +97,7 @@ public sealed class VacationMatrixServiceTests : IAsyncLifetime
         var row = Assert.Single(matrix.Rows);
         Assert.Equal("2025-2026", row.Period);
         Assert.Equal(VacationMovementBag.Legales, row.Bag);
-        Assert.Equal(30m, row.Apertura);
+        Assert.Equal(0m, row.Apertura);
         Assert.Equal(16m, row.Tomadas);
         Assert.Equal(14m, row.Saldo);
         Assert.Equal(16m, row.Asignado);
@@ -106,7 +105,37 @@ public sealed class VacationMatrixServiceTests : IAsyncLifetime
         Assert.True(row.Cuadra);
         Assert.Equal(14m, matrix.TotalSaldo);
         Assert.Equal(0m, matrix.SinJustificar);
-        Assert.Equal(D(2026, 1, 1), matrix.AperturaCutoff);
+        Assert.Null(matrix.AperturaCutoff);
+        Assert.False(row.Excede);
+        Assert.Null(row.MotivoExceso);
+    }
+
+    [Fact]
+    public async Task Matriz_marca_en_rojo_cuando_consumo_supera_las_ganadas()
+    {
+        var accrual = Movement(VacationMovementType.Devengo, VacationMovementBag.Legales, "2025-2026",
+            30m, D(2026, 1, 1));
+        var goce = Movement(VacationMovementType.Goce, VacationMovementBag.Legales, "2025-2026",
+            -20m, D(2026, 6, 1));
+        goce.ReferenceType = VacationMovementReference.Solicitud;
+        goce.ReferenceId = 100;
+        var compensation = Movement(VacationMovementType.Compensacion, VacationMovementBag.Legales,
+            "2025-2026", -15m, D(2026, 7, 1));
+        compensation.ReferenceType = "Compra";
+        compensation.ReferenceId = 1;
+
+        _db.VacationMovements.AddRange(accrual, goce, compensation);
+        await _db.SaveChangesAsync();
+        _db.ChangeTracker.Clear();
+
+        var matrix = await _service.GetMatrixAsync(EmployeeId);
+
+        var row = Assert.Single(matrix.Rows);
+        Assert.Equal(-5m, row.Saldo);
+        Assert.True(row.Excede);
+        Assert.Contains("supera Ganadas", row.MotivoExceso);
+        Assert.Contains("35", row.MotivoExceso);
+        Assert.Contains("30", row.MotivoExceso);
     }
 
     [Fact]
@@ -184,4 +213,5 @@ public sealed class VacationMatrixServiceTests : IAsyncLifetime
 
     private static DateOnly D(int year, int month, int day) => new(year, month, day);
 }
+
 

@@ -84,6 +84,11 @@ public sealed class VacationMatrixService(
         {
             var asignado = assigned.GetValueOrDefault((key.Period, key.Bag));
             var diferencia = cell.Tomadas - asignado;
+            var consumido = cell.Tomadas + cell.Compensadas + cell.Vencidas;
+            var excede = consumido > cell.Ganadas;
+            var motivo = excede
+                ? $"Tomadas + Compensadas + Vencidas ({consumido:0.##}) supera Ganadas ({cell.Ganadas:0.##}) por {consumido - cell.Ganadas:0.##}."
+                : null;
 
             rows.Add(new VacationMatrixRowDto(
                 key.Period,
@@ -100,7 +105,9 @@ public sealed class VacationMatrixService(
                 cell.Saldo,
                 asignado,
                 diferencia,
-                diferencia == 0m));
+                diferencia == 0m,
+                excede,
+                motivo));
         }
 
         rows = rows

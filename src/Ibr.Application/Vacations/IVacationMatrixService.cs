@@ -36,7 +36,9 @@ public sealed record VacationMatrixRowDto(
     decimal Saldo,
     decimal Asignado,
     decimal Diferencia,
-    bool Cuadra);
+    bool Cuadra,
+    bool Excede,
+    string? MotivoExceso);
 
 public sealed record VacationMatrixQualityCaseDto(
     int? VacationId,
