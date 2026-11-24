@@ -195,7 +195,11 @@ public sealed class VacationDraftService(
             .Select(key =>
             {
                 declared.TryGetValue(key, out var row);
-                var declarado = row?.Tomadas ?? 0m;
+                var declarado = row is null
+                    ? 0m
+                    : row.Bag == VacationMovementBag.Adelantada
+                        ? row.Adelantadas
+                        : row.Tomadas;
                 var enBorrador = draftTotals.GetValueOrDefault(key);
                 var diferencia = declarado - enBorrador;
                 return new VacationDraftCellDto(

@@ -1,8 +1,9 @@
 namespace Ibr.Application.Vacations;
 
 /// <summary>
-/// Cola de conciliación por empleado: solo quienes tienen solicitudes. Las sugerencias FIFO se
-/// cargan al expandir y el LedgerFinal se compara solo como referencia.
+/// Cola de conciliación por empleado: solo quienes tienen solicitudes. Un empleado está pendiente
+/// mientras su Histórico vigente no coincida con la proyección de <c>Vacaciones_Movimientos</c>.
+/// Las sugerencias FIFO se cargan al expandir.
 /// </summary>
 public interface IVacationQueueService
 {
@@ -23,10 +24,9 @@ public sealed record VacationQueueItemDto(
     string? CurrentPeriod,
     int PendingRequests,
     decimal CalculatedBalance,
-    decimal LedgerBalance,
+    decimal HistoryBalance,
     decimal Difference,
     string State,
-    bool HasAdelantadas,
     IReadOnlyList<VacationQueueRequestDto> Requests);
 
 public sealed record VacationQueueRequestDto(
@@ -41,6 +41,5 @@ public sealed record VacationQueueRequestDto(
 public static class VacationQueueState
 {
     public const string PendienteMapeo = "Pendiente de mapeo";
-    public const string ConAdelantadas = "Con adelantadas";
     public const string Mapeado = "Mapeado";
 }

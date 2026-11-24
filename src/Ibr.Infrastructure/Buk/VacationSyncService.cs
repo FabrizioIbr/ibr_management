@@ -20,6 +20,10 @@ internal sealed class VacationSyncService(
     /// <summary>Solicitudes por transacción para no bloquear <c>Solicitudes_Vacaciones</c> toda la corrida.</summary>
     private const int SaveBatchSize = 100;
 
+    /// <summary>Marca del movimiento de truncas creado por la sincronización de ApiBuk.</summary>
+    private const string TruncasApiReason = "Truncas API";
+    private const string TruncasApiActor = "API Buk";
+
     public async Task<VacationSyncResult> SyncAsync(int connectionId, CancellationToken cancellationToken = default)
     {
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
@@ -435,6 +439,18 @@ internal sealed class VacationSyncService(
             changed = true;
         }
 
+        if (hayProporcionales)
+        {
+            await UpsertTruncasMovementAsync(
+                db,
+                employeeId,
+                destino.Period,
+                truncas,
+                inicioTrunca ?? today,
+                clock.UtcStamp(),
+                cancellationToken);
+        }
+
         if (!changed) return false;
 
         VacationLedgerBalance.Recalculate(destino);
@@ -449,6 +465,92 @@ internal sealed class VacationSyncService(
             employeeId, destino.Period, destino.TruncatedDays, destino.CompensatedDays, destino.PendingBalance);
         return true;
     }
+
+    /// <summary>
+    /// Refleja las truncas de ApiBuk en <c>Vacaciones_Movimientos</c> para que el FIFO las vea.
+    /// Es idempotente: actualiza el asiento vigente de la API, retira los de periodos anteriores y
+    /// no crea un duplicado si el colaborador ya tiene un movimiento manual de truncas del periodo.
+    /// </summary>
+    private async Task UpsertTruncasMovementAsync(
+        IbrDbContext db,
+        int employeeId,
+        string period,
+        decimal truncas,
+        DateOnly date,
+        DateTime now,
+        CancellationToken cancellationToken)
+    {
+        var existing = await db.VacationMovements
+            .Where(movement => movement.EmployeeId == employeeId
+                               && movement.Bag == VacationMovementBag.Truncas
+                               && movement.Days > 0m
+                               && movement.State == VacationMovementState.Vigente)
+            .ToListAsync(cancellationToken);
+
+        var apiRows = existing.Where(IsApiTruncas).ToList();
+        var manualSamePeriod = existing
+            .Where(movement => !IsApiTruncas(movement) && movement.Period == period)
+            .ToList();
+
+        foreach (var stale in apiRows.Where(movement => movement.Period != period))
+        {
+            AnnulTruncasMovement(stale, now);
+        }
+
+        var current = apiRows.FirstOrDefault(movement => movement.Period == period);
+
+        if (manualSamePeriod.Count > 0)
+        {
+            if (current is not null) AnnulTruncasMovement(current, now);
+            logger.LogWarning(
+                "EmployeeID {EmployeeId} ({Periodo}): ya existe un movimiento manual de truncas; " +
+                "no se crea el asiento de ApiBuk para evitar duplicar dias.",
+                employeeId, period);
+            return;
+        }
+
+        if (truncas <= 0m)
+        {
+            if (current is not null) AnnulTruncasMovement(current, now);
+            return;
+        }
+
+        if (current is null)
+        {
+            db.VacationMovements.Add(new VacationMovement
+            {
+                EmployeeId = employeeId,
+                Type = VacationMovementType.Truncas,
+                Bag = VacationMovementBag.Truncas,
+                Period = period,
+                Date = date,
+                Days = truncas,
+                ReferenceType = VacationMovementReference.Cierre,
+                ReferenceId = null,
+                Reason = TruncasApiReason,
+                State = VacationMovementState.Vigente,
+                CreatedBy = TruncasApiActor,
+                CreatedAt = now,
+            });
+            return;
+        }
+
+        current.Days = truncas;
+        current.Date = date;
+    }
+
+    private static bool IsApiTruncas(VacationMovement movement) =>
+        string.Equals(movement.ReferenceType, VacationMovementReference.Cierre, StringComparison.OrdinalIgnoreCase)
+        && string.Equals(movement.Reason, TruncasApiReason, StringComparison.Ordinal);
+
+    private static void AnnulTruncasMovement(VacationMovement movement, DateTime now)
+    {
+        movement.State = VacationMovementState.Anulado;
+        movement.VoidedBy = TruncasApiActor;
+        movement.VoidedAt = now;
+        movement.VoidReason = "Truncas API actualizadas";
+    }
+
     public async Task<int> SyncDefinitionsAsync(int connectionId, CancellationToken cancellationToken = default)
     {
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);

@@ -116,6 +116,38 @@ public sealed class VacationDraftServiceTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Celda_Adelantada_cuadra_contra_la_columna_Adelantadas()
+    {
+        _db.VacationMovements.Add(new VacationMovement
+        {
+            EmployeeId = EmployeeId,
+            Type = VacationMovementType.Goce,
+            Bag = VacationMovementBag.Adelantada,
+            Period = "2026-2027",
+            Date = new DateOnly(2026, 8, 10),
+            Days = -2m,
+            ReferenceType = VacationMovementReference.Solicitud,
+            ReferenceId = 100,
+            State = VacationMovementState.Vigente,
+            CreatedAt = Now.UtcDateTime,
+        });
+        await _db.SaveChangesAsync();
+        _db.ChangeTracker.Clear();
+
+        var board = await _service.SaveAsync(new VacationDraftSaveInput(
+            EmployeeId,
+            "tester",
+            [new VacationDraftLineInput(100, VacationMovementBag.Adelantada, "2026-2027", false, 2m)]));
+
+        var cell = Assert.Single(board.Celdas, candidate =>
+            candidate.Bag == VacationMovementBag.Adelantada && candidate.Period == "2026-2027");
+        Assert.Equal(2m, cell.Declarado);
+        Assert.Equal(2m, cell.EnBorrador);
+        Assert.True(cell.Cuadra);
+        Assert.DoesNotContain(board.Advertencias, warning => warning.Kind == "CeldaNoCuadra");
+    }
+
+    [Fact]
     public async Task Borrador_no_puede_superar_los_dias_de_la_solicitud()
     {
         var exception = await Assert.ThrowsAsync<InvalidOperationException>(() =>

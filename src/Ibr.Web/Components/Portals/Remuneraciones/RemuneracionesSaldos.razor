@@ -2,6 +2,7 @@
 @layout PortalLayout
 @attribute [Authorize]
 @using System.Globalization
+@using System.Security.Claims
 @using Ibr.Application.Auth
 @using Ibr.Application.Remuneraciones
 @using Ibr.Application.Time
@@ -13,8 +14,10 @@
 @inject IVacationPreviewService Preview
 @inject IVacationActionService Actions
 @inject IVacationQueueService Queue
+@inject IVacationHistoryService History
 @inject IVacationLedgerReferenceService LedgerReference
 @inject IVacationMovementService Movements
+@inject AuthenticationStateProvider AuthState
 @inject IImpersonationWriteGuard WriteGuard
 @inject TimeProvider Clock
 
@@ -97,12 +100,7 @@
         <div class="step-card__head">
             <div>
                 <h3>Cola de conciliación</h3>
-                <span class="step-card__sub">Solo empleados con al menos una solicitud. El LedgerFinal se muestra únicamente como referencia.</span>
-            </div>
-            <div class="queue-toolbar">
-                <RadzenTextBox @bind-Value="queueSearch" Placeholder="Buscar nombre o DNI" MaxLength="100" style="width:200px" />
-                <RadzenButton Text="Buscar" Icon="search" ButtonStyle="ButtonStyle.Base" Click="LoadQueueAsync" />
-                <RadzenTextBox @bind-Value="queueAuthor" Placeholder="Autor para aceptar" MaxLength="150" style="width:180px" />
+                <span class="step-card__sub">Solo empleados con al menos una solicitud. Pendiente mientras el Histórico no coincida con los movimientos; Mapeado cuando ya cuadran.</span>
             </div>
         </div>
 
@@ -135,8 +133,8 @@
         {
             <div class="ibr-empty step-card__body">
                 <RadzenIcon Icon="inbox" />
-                <strong>No hay solicitudes aprobadas pendientes de asignar</strong>
-                <span>Cuando existan solicitudes sin Goce, aparecerán en esta cola.</span>
+                <strong>No hay colaboradores con solicitudes para conciliar</strong>
+                <span>Cuando existan solicitudes, aparecerán en esta cola.</span>
             </div>
         }
         else
@@ -146,7 +144,7 @@
                     <thead>
                         <tr>
                             <th>Colaborador</th><th>DNI</th><th>Periodo actual</th><th class="num">Pendientes</th>
-                            <th>Estado</th><th class="num">Saldo calculado</th><th class="num">Ledger (ref.)</th>
+                            <th>Estado</th><th class="num">Saldo calculado</th><th class="num">Histórico (ref.)</th>
                             <th class="num">Diferencia</th><th>Acciones</th>
                         </tr>
                     </thead>
@@ -162,11 +160,12 @@
                                     <span class="ibr-badge ibr-badge--@QueueTone(item.State)">@item.State</span>
                                 </td>
                                 <td class="num">@Dias(item.CalculatedBalance)</td>
-                                <td class="num">@Dias(item.LedgerBalance)</td>
+                                <td class="num">@Dias(item.HistoryBalance)</td>
                                 <td class="num">@Dias(item.Difference)</td>
                                 <td>
                                     <RadzenButton Text="Abrir" Size="ButtonSize.Small" ButtonStyle="ButtonStyle.Base"
-                                                  Variant="Variant.Text" Click="() => AbrirEmpleadoAsync(item, 0)" />
+                                                  Variant="Variant.Text"
+                                                  Click="() => AbrirEmpleadoAsync(item, item.State == VacationQueueState.Mapeado ? 0 : 1)" />
                                     <RadzenButton Text="Solicitudes" Size="ButtonSize.Small" ButtonStyle="ButtonStyle.Base"
                                                   Variant="Variant.Text"
                                                   Click="() => ToggleEmployeeAsync(item)" />
@@ -322,7 +321,7 @@ else
     private VacationLedgerReferenceDto? ledgerReference;
     private VacationDraftBoardDto? board;
     private List<DraftLineEdit> draftLines = [];
-    private string draftAuthor = string.Empty;
+    private string actorEmail = string.Empty;
     private bool savingDraft;
     private string? draftMessage;
     private int? newLineVacationId;
@@ -333,15 +332,15 @@ else
     private List<VacationPreviewChangeInput> pendingChanges = [];
     private List<VacationPreviewAllocationInput> pendingAllocations = [];
     private VacationQueueDto? queue;
-    private string queueSearch = string.Empty;
-    private string queueAuthor = string.Empty;
     private string queueFilter = "Todos";
     private string? queueMessage;
     private bool queueLoading;
     private int? expandedEmployeeId;
     private Dictionary<int, IReadOnlyList<VacationQueueRequestDto>> queueRequests = [];
     private string? previewMessage;
+    private bool superponiendo;
     private int activeStep;
+    private int step2Tab;
     private int draftTab;
     private bool fullView;
     private bool readOnly;
@@ -362,14 +361,13 @@ else
         ["Legales", "Legales_Vencidas", "Truncas", "Adelantada"];
 
     private static readonly string[] QueueFilters =
-        ["Todos", "Pendientes de Mapeo", "Con Adelantadas", "Mapeados"];
+        ["Todos", "Pendientes de Mapeo", "Mapeados"];
 
     private IEnumerable<VacationQueueItemDto> FilteredQueueItems => (queue?.Items ?? [])
         .Where(item => queueFilter switch
         {
-            "Pendientes de Mapeo" => item.PendingRequests > 0,
-            "Con Adelantadas" => item.HasAdelantadas,
-            "Mapeados" => item.PendingRequests == 0,
+            "Pendientes de Mapeo" => item.State == VacationQueueState.PendienteMapeo,
+            "Mapeados" => item.State == VacationQueueState.Mapeado,
             _ => true
         });
 
@@ -445,13 +443,22 @@ else
             <RadzenAlert AlertStyle="AlertStyle.Info" AllowClose="true" Close="() => previewMessage = null">@previewMessage</RadzenAlert>
         }
 
-        <RadzenTabs>
-            <RadzenTabsItem Text="Situación Actual (Ledger)">
-                <div class="step-card__body">
-                    <p class="step-card__sub">Datos vigentes de Vacaciones_LedgerFinal, solo como referencia. No alimentan el cálculo FIFO.</p>
+        <div class="draft-tabs" role="tablist" aria-label="Secciones del paso 2">
+            <button type="button" role="tab" aria-selected="@(step2Tab == 0)"
+                    class="draft-tab @(step2Tab == 0 ? "draft-tab--active" : null)"
+                    @onclick="() => step2Tab = 0">Histórico (situación actual)</button>
+            <button type="button" role="tab" aria-selected="@(step2Tab == 1)"
+                    class="draft-tab @(step2Tab == 1 ? "draft-tab--active" : null)"
+                    @onclick="() => step2Tab = 1">Movimientos y cambios propuestos</button>
+        </div>
+
+        @if (step2Tab == 0)
+        {
+            <div class="step-card__body">
+                    <p class="step-card__sub">Histórico vigente del colaborador. Es solo lectura: se corrige únicamente al superponer los movimientos.</p>
                     @if (ledgerReference is null || ledgerReference.Rows.Count == 0)
                     {
-                        <p class="step-empty">Sin filas vigentes en el LedgerFinal para este colaborador.</p>
+                        <p class="step-empty">Sin filas vigentes en el Histórico para este colaborador.</p>
                     }
                     else
                     {
@@ -485,16 +492,19 @@ else
                         </div>
                     }
                 </div>
-            </RadzenTabsItem>
-
-            <RadzenTabsItem Text="Cambios Propuestos">
+        }
+        else
+        {
                 <div class="step-stack">
                     <section class="ibr-card step-card">
                         <div class="step-card__head">
                             <div>
-                                <h3>Cambios propuestos</h3>
-                                <span class="step-card__sub">Acciones que generan movimientos reales. Nada se persiste sin aceptar.</span>
+                                <h3>Movimientos y cambios propuestos</h3>
+                                <span class="step-card__sub">Los movimientos son la verdad. Antes de superponer se valida que las solicitudes estén asignadas y que los consumos tengan sentido.</span>
                             </div>
+                            <RadzenButton Text="Superponer al Histórico" Icon="publish" ButtonStyle="ButtonStyle.Base"
+                                          Click="SuperponerAsync" IsBusy="superponiendo"
+                                          Disabled="@(readOnly || superponiendo || string.IsNullOrWhiteSpace(actorEmail) || matrix is null || matrix.Rows.Count == 0)" />
                         </div>
                         <NaturalActionsCard Periods="matrix?.Periods ?? []"
                                             ReadOnly="readOnly"
@@ -508,11 +518,21 @@ else
                                 <span class="step-card__sub">Valores actuales y previstos; los cambios se marcan en verde y los errores en rojo.</span>
                             </div>
                         </div>
-                        <MatrixTable Matrix="matrix" Preview="preview" />
+                        @if (matrix is null || matrix.Rows.Count == 0)
+                        {
+                            <div class="ibr-empty step-card__body">
+                                <RadzenIcon Icon="event_busy" />
+                                <strong>Aún no hay movimientos registrados</strong>
+                                <span>Usa las acciones de arriba para registrar ganadas, vencidos, acumulados o compras. Luego podrás superponer al Histórico.</span>
+                            </div>
+                        }
+                        else
+                        {
+                            <MatrixTable Matrix="matrix" Preview="preview" />
+                        }
                     </section>
                 </div>
-            </RadzenTabsItem>
-        </RadzenTabs>
+        }
     </div>;
 
     private RenderFragment RenderStep3() => @<section class="ibr-card step-card">
@@ -524,10 +544,7 @@ else
             @if (!readOnly)
             {
                 <div class="draft-actions">
-                    <div class="label-row">
-                        <span class="compact-label">Autor</span>
-                        <RadzenTextBox @bind-Value="draftAuthor" Placeholder="Nombre o correo" MaxLength="150" style="width:170px" />
-                    </div>
+                    <span class="compact-label">Auditoría: @actorEmail</span>
                     <RadzenButton Text="Guardar borrador" Icon="save" ButtonStyle="ButtonStyle.Primary"
                                   Click="GuardarBorradorAsync" IsBusy="savingDraft" Disabled="@savingDraft" />
                     <RadzenButton Text="Limpiar" Icon="delete_sweep" ButtonStyle="ButtonStyle.Base"
@@ -852,6 +869,7 @@ else
         searchTerm = string.Empty;
         searching = false;
         activeStep = 0;
+        step2Tab = 0;
         draftTab = 0;
         fullView = false;
         await LoadAsync();
@@ -875,6 +893,7 @@ else
         error = null;
         searching = false;
         activeStep = 0;
+        step2Tab = 0;
         draftTab = 0;
         fullView = false;
     }
@@ -934,6 +953,18 @@ else
             readOnly = false;
         }
 
+        try
+        {
+            var auth = await AuthState.GetAuthenticationStateAsync();
+            actorEmail = auth.User.FindFirst(ClaimTypes.Email)?.Value
+                         ?? auth.User.Identity?.Name
+                         ?? string.Empty;
+        }
+        catch (Exception)
+        {
+            actorEmail = string.Empty;
+        }
+
         await LoadQueueAsync();
     }
 
@@ -947,7 +978,7 @@ else
 
         try
         {
-            queue = await Queue.GetQueueAsync(queueSearch, timeout.Token);
+            queue = await Queue.GetQueueAsync(null, timeout.Token);
         }
         catch (Exception)
         {
@@ -994,14 +1025,15 @@ else
         searching = false;
         await LoadAsync();
         activeStep = Math.Clamp(step, 0, 3);
+        step2Tab = 1;
         fullView = false;
     }
 
     private async Task AceptarSugerenciaAsync(VacationQueueItemDto item, VacationQueueRequestDto request)
     {
-        if (string.IsNullOrWhiteSpace(queueAuthor))
+        if (string.IsNullOrWhiteSpace(actorEmail))
         {
-            queueMessage = "Indica el autor para aceptar la sugerencia.";
+            queueMessage = "No se pudo identificar el correo del usuario para la auditoría.";
             return;
         }
 
@@ -1019,7 +1051,7 @@ else
                 item.EmployeeId,
                 request.VacationId,
                 Clock.PeruToday(),
-                queueAuthor.Trim(),
+                actorEmail,
                 allocations), timeout.Token);
 
             queueMessage = "Sugerencia aceptada: se creó el Goce y su asignación.";
@@ -1040,7 +1072,6 @@ else
     {
         VacationQueueState.Mapeado => "success",
         VacationQueueState.PendienteMapeo => "warning",
-        VacationQueueState.ConAdelantadas => "warning",
         _ => "neutral"
     };
 
@@ -1088,9 +1119,9 @@ else
     private async Task AplicarAccionAsync(VacationActionUiRequest request)
     {
         if (selectedEmployee is null) return;
-        if (string.IsNullOrWhiteSpace(draftAuthor))
+        if (string.IsNullOrWhiteSpace(actorEmail))
         {
-            previewMessage = "Indica el autor en el paso 3 antes de aplicar cambios.";
+            previewMessage = "No se pudo identificar el correo del usuario para la auditoría.";
             return;
         }
 
@@ -1098,7 +1129,7 @@ else
 
         try
         {
-            var actor = draftAuthor.Trim();
+            var actor = actorEmail;
             var date = Clock.PeruToday();
 
             var effect = request.Kind switch
@@ -1129,6 +1160,40 @@ else
         catch (Exception)
         {
             previewMessage = "No se pudo aplicar la acción. Vuelve a intentarlo.";
+        }
+    }
+
+    private async Task SuperponerAsync()
+    {
+        if (selectedEmployee is null) return;
+        if (string.IsNullOrWhiteSpace(actorEmail))
+        {
+            previewMessage = "No se pudo identificar el correo del usuario para la auditoría.";
+            return;
+        }
+
+        superponiendo = true;
+        previewMessage = null;
+        using var timeout = UiTimeout.Create();
+
+        try
+        {
+            var result = await History.SuperponerAsync(selectedEmployee.EmployeeId, actorEmail, timeout.Token);
+            previewMessage = result.Message;
+            await LoadAsync();
+            await LoadQueueAsync();
+        }
+        catch (InvalidOperationException exception)
+        {
+            previewMessage = exception.Message;
+        }
+        catch (Exception)
+        {
+            previewMessage = "No se pudo superponer el Histórico. Vuelve a intentarlo.";
+        }
+        finally
+        {
+            superponiendo = false;
         }
     }
 
@@ -1204,9 +1269,9 @@ else
     private async Task GuardarBorradorAsync()
     {
         if (selectedEmployee is null) return;
-        if (string.IsNullOrWhiteSpace(draftAuthor))
+        if (string.IsNullOrWhiteSpace(actorEmail))
         {
-            draftMessage = "Indica el autor del borrador.";
+            draftMessage = "No se pudo identificar el correo del usuario para la auditoría.";
             return;
         }
 
@@ -1218,7 +1283,7 @@ else
         {
             var input = new VacationDraftSaveInput(
                 selectedEmployee.EmployeeId,
-                draftAuthor.Trim(),
+                actorEmail,
                 draftLines.Select(line => new VacationDraftLineInput(
                     line.VacationId, line.Bag, line.Period, line.EsAcumulada, line.Days)).ToList());
 
@@ -1250,7 +1315,7 @@ else
 
         try
         {
-            board = await Drafts.ClearAsync(selectedEmployee.EmployeeId, draftAuthor, timeout.Token);
+            board = await Drafts.ClearAsync(selectedEmployee.EmployeeId, actorEmail, timeout.Token);
             draftLines = [];
             draftMessage = "Borrador limpiado.";
         }

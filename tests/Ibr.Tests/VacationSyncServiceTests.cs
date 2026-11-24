@@ -139,6 +139,14 @@ public sealed class VacationSyncServiceTests : IAsyncLifetime
 
         // Saldo = (0 - 0 - 0 - 0) + 26.5 = 26.5. Nunca el 27.5 heredado del Excel.
         Assert.Equal(26.5m, legales.PendingBalance);
+
+        var truncasMovement = await db.VacationMovements.SingleAsync(movement =>
+            movement.EmployeeId == 6887
+            && movement.Type == VacationMovementType.Truncas
+            && movement.Bag == VacationMovementBag.Truncas
+            && movement.Period == "2026-2027"
+            && movement.State == VacationMovementState.Vigente);
+        Assert.Equal(26.5m, truncasMovement.Days);
     }
     [Fact]
     public async Task SyncEmployeeAsync_keeps_the_full_history_scan_without_cron_optimization()

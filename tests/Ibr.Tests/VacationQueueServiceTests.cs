@@ -99,7 +99,7 @@ public sealed class VacationQueueServiceTests : IAsyncLifetime
         Assert.Equal(1, item.PendingRequests);
         Assert.Equal(VacationQueueState.PendienteMapeo, item.State);
         Assert.Equal(0m, item.CalculatedBalance);
-        Assert.Equal(10m, item.LedgerBalance);
+        Assert.Equal(10m, item.HistoryBalance);
         Assert.Equal(-10m, item.Difference);
         Assert.Equal("2026-2027", item.CurrentPeriod);
         Assert.Empty(item.Requests);
@@ -108,6 +108,53 @@ public sealed class VacationQueueServiceTests : IAsyncLifetime
         var request = Assert.Single(requests);
         Assert.Equal("Sin sugerencia", request.Suggestion);
         Assert.True(request.RequiresReview);
+    }
+
+    [Fact]
+    public async Task Cola_marca_mapeado_cuando_historico_coincide_con_movimientos()
+    {
+        _db.VacationMovements.AddRange(
+            new VacationMovement
+            {
+                EmployeeId = EmployeeId,
+                Type = VacationMovementType.Devengo,
+                Bag = VacationMovementBag.Legales,
+                Period = "2025-2026",
+                Date = new DateOnly(2026, 1, 1),
+                Days = 30m,
+                State = VacationMovementState.Vigente,
+                CreatedAt = Now.UtcDateTime,
+            },
+            new VacationMovement
+            {
+                EmployeeId = EmployeeId,
+                Type = VacationMovementType.Goce,
+                Bag = VacationMovementBag.Legales,
+                Period = "2025-2026",
+                Date = new DateOnly(2026, 6, 22),
+                Days = -1m,
+                ReferenceType = VacationMovementReference.Solicitud,
+                ReferenceId = 16795,
+                State = VacationMovementState.Vigente,
+                CreatedAt = Now.UtcDateTime,
+            });
+        await _db.SaveChangesAsync();
+
+        var ledger = await _db.LedgerFinales.FirstAsync(row => row.EmployeeId == EmployeeId);
+        ledger.EarnedDays = 30m;
+        ledger.TakenDays = 1m;
+        ledger.PendingBalance = 29m;
+        await _db.SaveChangesAsync();
+        _db.ChangeTracker.Clear();
+
+        var queue = await _service.GetQueueAsync(null);
+
+        var item = Assert.Single(queue.Items);
+        Assert.Equal(VacationQueueState.Mapeado, item.State);
+        Assert.Equal(0, item.PendingRequests);
+        Assert.Equal(29m, item.CalculatedBalance);
+        Assert.Equal(29m, item.HistoryBalance);
+        Assert.Equal(0m, item.Difference);
     }
 }
 
