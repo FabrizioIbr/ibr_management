@@ -29,6 +29,8 @@ public class VacationMovementConfiguration : IEntityTypeConfiguration<VacationMo
         builder.Property(e => e.VoidedBy).HasColumnName("AnuladoPor").HasMaxLength(150);
         builder.Property(e => e.VoidedAt).HasColumnName("AnuladoEl").HasColumnType("datetime2");
         builder.Property(e => e.VoidReason).HasColumnName("MotivoAnulacion").HasMaxLength(500);
+        builder.Property(e => e.EsAcumulada).HasColumnName("EsAcumulada").HasDefaultValue(false);
+        builder.Property(e => e.PreviousMovementId).HasColumnName("MovimientoAnteriorID");
 
         builder.HasIndex(e => new { e.EmployeeId, e.Date }).HasDatabaseName("IX_Mov_Empleado_Fecha");
         builder.HasIndex(e => new { e.EmployeeId, e.Bag, e.Period })
@@ -41,10 +43,18 @@ public class VacationMovementConfiguration : IEntityTypeConfiguration<VacationMo
             .HasFilter("ReferenciaID IS NOT NULL AND Estado = 'Vigente'")
             .HasDatabaseName("UX_Mov_Idempotencia");
 
+        builder.HasIndex(e => e.PreviousMovementId).HasDatabaseName("IX_Mov_MovimientoAnterior");
+
         builder.HasOne(e => e.Employee)
             .WithMany()
             .HasForeignKey(e => e.EmployeeId)
             .HasConstraintName("FK_Mov_Empleados")
+            .OnDelete(DeleteBehavior.ClientSetNull);
+
+        builder.HasOne(e => e.PreviousMovement)
+            .WithMany()
+            .HasForeignKey(e => e.PreviousMovementId)
+            .HasConstraintName("FK_Mov_MovimientoAnterior")
             .OnDelete(DeleteBehavior.ClientSetNull);
     }
 }

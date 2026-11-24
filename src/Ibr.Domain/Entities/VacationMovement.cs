@@ -40,7 +40,20 @@ public class VacationMovement
     public DateTime? VoidedAt { get; set; }
     public string? VoidReason { get; set; }
 
+    /// <summary>
+    /// Atributo de una <c>Legales_Vencida</c> no indemnizada. No crea bolsa ni traspaso y no altera
+    /// el saldo: solo la etiqueta como acumulada para el reporte.
+    /// </summary>
+    public bool EsAcumulada { get; set; }
+
+    /// <summary>
+    /// Goce anterior reemplazado por este. Si no es nulo, la solicitud ya fue reasignada y la
+    /// propuesta FIFO no debe reprocesarla.
+    /// </summary>
+    public int? PreviousMovementId { get; set; }
+
     public Employee Employee { get; set; } = null!;
+    public VacationMovement? PreviousMovement { get; set; }
 }
 
 /// <summary>Valores de <c>Vacaciones_Movimientos.TipoMovimiento</c>.</summary>
