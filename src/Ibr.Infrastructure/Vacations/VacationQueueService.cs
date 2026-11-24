@@ -102,9 +102,7 @@ public sealed class VacationQueueService(
                     : VacationQueueState.Cuadra;
 
             var ledgerBalance = ledger.GetValueOrDefault(employee.EmployeeId);
-            var currentPeriod = matrix.Periods.Count >= 2
-                ? matrix.Periods[^2]
-                : matrix.Periods.LastOrDefault();
+            var currentPeriod = matrix.Periods.LastOrDefault();
 
             items.Add(new VacationQueueItemDto(
                 employee.EmployeeId,
@@ -134,3 +132,4 @@ public sealed class VacationQueueService(
         return "Sugerencia: " + string.Join(" + ", parts);
     }
 }
+

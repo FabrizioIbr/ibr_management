@@ -1,4 +1,4 @@
-using Ibr.Application.Time;
+﻿using Ibr.Application.Time;
 using Ibr.Application.Vacations;
 using Ibr.Domain.Entities;
 using Ibr.Infrastructure.Persistence;
@@ -34,7 +34,7 @@ public sealed class VacationMatrixService(
         var asOf = clock.PeruToday();
         var anchor = VacationPeriodResolver.ResolveAnchor(employee.HireDate, employeePeriods);
         var periods = anchor is { } start
-            ? VacationPeriodResolver.Generate(start, asOf).Select(period => period.Label).ToList()
+            ? VacationPeriodResolver.Generate(start, asOf, extraFuture: 0).Select(period => period.Label).ToList()
             : [];
 
         var movements = await db.VacationMovements
@@ -167,3 +167,4 @@ public sealed class VacationMatrixService(
         public decimal Saldo { get; set; }
     }
 }
+

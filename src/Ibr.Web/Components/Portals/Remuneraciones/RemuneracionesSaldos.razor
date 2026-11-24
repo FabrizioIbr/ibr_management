@@ -549,7 +549,8 @@ else
                         </div>
                         <div class="label-row">
                             <span class="compact-label">Periodo</span>
-                            <RadzenTextBox @bind-Value="newLinePeriod" Placeholder="YYYY-YYYY" MaxLength="20" style="width:130px" />
+                            <RadzenDropDown TValue="string" Data="@(matrix?.Periods ?? [])"
+                                            @bind-Value="newLinePeriod" Placeholder="Selecciona periodo" style="width:150px" />
                         </div>
                         <div class="label-row">
                             <span class="compact-label">Días</span>
@@ -665,6 +666,7 @@ else
                           Allocations="pendingAllocations"
                           Cells="board?.Celdas ?? []"
                           BagOptions="BagOptions"
+                          Periods="@(matrix?.Periods ?? [])"
                           OnAssign="AceptarAsignacionAsync"
                           OnRemove="DescartarAsignacionAsync"
                           ReadOnly="readOnly" />

@@ -85,4 +85,14 @@ public sealed class VacationPeriodResolverTests
         Assert.True(periods[0].IsFirst);
         Assert.All(periods.Skip(1), period => Assert.False(period.IsFirst));
     }
+
+    [Fact]
+    public void Dropdown_solo_hasta_el_periodo_actual()
+    {
+        var periods = VacationPeriodResolver.Generate(HireDate, new DateOnly(2026, 11, 23), extraFuture: 0);
+
+        Assert.Equal(
+            ["2024-2025", "2025-2026", "2026-2027"],
+            periods.Select(period => period.Label));
+    }
 }
