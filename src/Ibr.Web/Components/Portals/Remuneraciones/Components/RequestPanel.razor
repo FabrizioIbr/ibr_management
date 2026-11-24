@@ -1,0 +1,148 @@
+@* Panel de solicitudes de /remuneraciones/saldos. Presentacional: muestra fechas, días, sugerencia
+   FIFO, asignación y cuadre por celda. Emite asignar/quitar; no persiste ni calcula negocio. *@
+@using System.Globalization
+@using Ibr.Application.Vacations
+
+<div class="req-panel">
+    <div class="req-panel__head">
+        <strong>Solicitudes</strong>
+        <span class="req-panel__count">@Requests.Count solicitud@(Requests.Count == 1 ? string.Empty : "es")</span>
+    </div>
+
+    @if (!ReadOnly)
+    {
+        <div class="req-panel__form">
+            <RadzenDropDown TValue="int" Data="@Requests.Select(request => request.VacationId)"
+                            @bind-Value="vacationId" Placeholder="Solicitud" style="width:120px" />
+            <RadzenDropDown TValue="string" Data="@BagOptions" @bind-Value="bag" style="width:155px" />
+            <RadzenTextBox @bind-Value="period" Placeholder="Periodo" MaxLength="20" style="width:120px" />
+            <RadzenNumeric TValue="decimal" @bind-Value="days" Min="0.01m" style="width:100px" />
+            <RadzenButton Text="Asignar" Icon="add" ButtonStyle="ButtonStyle.Base" Click="AssignAsync" />
+        </div>
+    }
+
+    @if (Requests.Count == 0)
+    {
+        <div class="req-panel__empty">Sin solicitudes aprobadas pendientes.</div>
+    }
+    else
+    {
+        <div class="req-panel__list">
+            @foreach (var request in Requests)
+            {
+                var assigned = Allocations.Where(item => item.VacationId == request.VacationId).Sum(item => item.Days);
+                var percent = request.Days <= 0m ? 0 : Math.Min(100m, assigned / request.Days * 100m);
+                var square = assigned == request.Days;
+                <article class="req-card">
+                    <div class="req-card__head">
+                        <div>
+                            <strong>#@request.VacationId</strong>
+                            <span class="req-card__meta">
+                                @request.StartDate.ToString("dd/MM/yyyy", Peru) → @request.EndDate.ToString("dd/MM/yyyy", Peru)
+                            </span>
+                        </div>
+                        <span class="req-card__days">@Dias(request.Days) d</span>
+                    </div>
+
+                    <div class="req-card__suggestion">
+                        @if (request.Sugerencias.Count == 0)
+                        {
+                            <span class="req-card__muted">Sin sugerencia FIFO</span>
+                        }
+                        else
+                        {
+                            @foreach (var suggestion in request.Sugerencias)
+                            {
+                                <span class="req-card__chip">
+                                    @suggestion.Bag/@(suggestion.Period ?? "s/periodo") · @Dias(suggestion.Days)
+                                </span>
+                            }
+                        }
+                    </div>
+
+                    <div class="req-card__assigned">
+                        @foreach (var (allocation, index) in Allocations.Select((item, i) => (item, i))
+                                     .Where(pair => pair.item.VacationId == request.VacationId))
+                        {
+                            <span class="req-card__chip req-card__chip--assigned">
+                                @allocation.Bag/@(allocation.Period ?? "s/periodo") · @Dias(allocation.Days)
+                                @if (!ReadOnly)
+                                {
+                                    <button type="button" class="req-card__remove" title="Quitar asignación"
+                                            @onclick="() => OnRemove.InvokeAsync(index)">×</button>
+                                }
+                            </span>
+                        }
+                    </div>
+
+                    <div class="req-card__progress" role="progressbar"
+                         aria-valuemin="0" aria-valuemax="@request.Days" aria-valuenow="@assigned">
+                        <div class="req-card__bar @(square ? "req-card__bar--ok" : "req-card__bar--pending")"
+                             style="width:@percent.ToString("0.##", Peru)%"></div>
+                    </div>
+                    <div class="req-card__foot">
+                        <span>@Dias(assigned) de @Dias(request.Days) asignados</span>
+                        <span class="ibr-badge ibr-badge--@(square ? "success" : "warning")">
+                            @(square ? "Cuadra" : "No cuadra")
+                        </span>
+                    </div>
+                </article>
+            }
+        </div>
+    }
+
+    <div class="req-panel__cells">
+        <h4>Tomadas por celda</h4>
+        <table class="req-cells">
+            <thead><tr><th>Periodo</th><th>Bolsa</th><th class="num">Declarado</th><th class="num">Asignado</th><th>Cuadra</th></tr></thead>
+            <tbody>
+                @foreach (var cell in Cells)
+                {
+                    var assigned = Allocations
+                        .Where(item => item.Period == cell.Period && item.Bag == cell.Bag && item.EsAcumulada == cell.EsAcumulada)
+                        .Sum(item => item.Days);
+                    var square = assigned == cell.Declarado;
+                    <tr>
+                        <td>@(cell.Period ?? "—")</td>
+                        <td>@cell.Bag@(cell.EsAcumulada ? " (acumulada)" : "")</td>
+                        <td class="num">@Dias(cell.Declarado)</td>
+                        <td class="num">@Dias(assigned)</td>
+                        <td>
+                            <span class="ibr-badge ibr-badge--@(square ? "success" : "warning")">
+                                @(square ? "Cuadra" : "No cuadra")
+                            </span>
+                        </td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    </div>
+</div>
+
+@code {
+    private static readonly CultureInfo Peru = CultureInfo.GetCultureInfo("es-PE");
+
+    [Parameter] public IReadOnlyList<VacationPreviewRequestDto> Requests { get; set; } = [];
+    [Parameter] public IReadOnlyList<VacationPreviewAllocationInput> Allocations { get; set; } = [];
+    [Parameter] public IReadOnlyList<VacationDraftCellDto> Cells { get; set; } = [];
+    [Parameter] public IReadOnlyList<string> BagOptions { get; set; } = [];
+    [Parameter] public bool ReadOnly { get; set; }
+    [Parameter] public EventCallback<VacationPreviewAllocationInput> OnAssign { get; set; }
+    [Parameter] public EventCallback<int> OnRemove { get; set; }
+
+    private int vacationId;
+    private string bag = "Legales";
+    private string period = string.Empty;
+    private decimal days = 1m;
+
+    private Task AssignAsync()
+    {
+        if (vacationId == 0 || string.IsNullOrWhiteSpace(period) || days <= 0m) return Task.CompletedTask;
+
+        var allocation = new VacationPreviewAllocationInput(vacationId, bag, period.Trim(), false, days);
+        period = string.Empty;
+        return OnAssign.InvokeAsync(allocation);
+    }
+
+    private static string Dias(decimal value) => value.ToString("0.##", Peru);
+}
