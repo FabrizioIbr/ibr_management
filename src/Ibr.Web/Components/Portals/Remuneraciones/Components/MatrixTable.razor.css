@@ -1,0 +1,88 @@
+.matrix-scroll {
+    overflow: auto;
+    max-height: 62vh;
+    border-top: 1px solid var(--ibr-border);
+}
+
+.matrix-table {
+    width: 100%;
+    min-width: 980px;
+    border-collapse: collapse;
+    font-size: 13px;
+}
+
+.matrix-table thead th {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    background: var(--ibr-surface);
+    color: var(--ibr-text-strong);
+    text-align: left;
+    font-size: 12px;
+    font-weight: 700;
+    padding: .55rem .7rem;
+    border-bottom: 1px solid var(--ibr-border-strong);
+    white-space: nowrap;
+}
+
+.matrix-table tbody td,
+.matrix-table tbody th {
+    padding: .5rem .7rem;
+    border-bottom: 1px solid var(--ibr-border);
+    white-space: nowrap;
+}
+
+.matrix-table tbody tr:hover td,
+.matrix-table tbody tr:hover th {
+    background: var(--ibr-bg);
+}
+
+.matrix-num {
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+}
+
+.matrix-group th {
+    background: var(--ibr-bg);
+    color: var(--ibr-text-strong);
+    font-size: 12px;
+    letter-spacing: .03em;
+    text-transform: uppercase;
+    text-align: left;
+}
+
+.matrix-row--error td,
+.matrix-row--error th {
+    background: var(--ibr-danger-soft);
+}
+
+.matrix-old {
+    color: var(--ibr-danger);
+    text-decoration: line-through;
+    margin-right: .25rem;
+}
+
+.matrix-new {
+    color: var(--ibr-success);
+}
+
+.matrix-sub {
+    display: block;
+    font-size: 11px;
+    color: var(--ibr-text-muted);
+}
+
+.matrix-value--error {
+    color: var(--ibr-danger);
+}
+
+.matrix-badge--error {
+    background: var(--ibr-danger-soft);
+    color: var(--ibr-danger);
+}
+
+@media (max-width: 1024px) {
+    .matrix-scroll {
+        max-height: 45vh;
+    }
+}

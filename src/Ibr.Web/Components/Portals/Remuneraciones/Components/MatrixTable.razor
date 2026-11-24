@@ -1,0 +1,188 @@
+@* Matriz periodo × bolsa de /remuneraciones/saldos. Presentacional: recibe la matriz actual y la
+   vista previa, y muestra el diff antes → después. No consulta servicios ni BD. *@
+@using System.Globalization
+@using Ibr.Application.Vacations
+
+@if (Matrix is null)
+{
+    <div class="ibr-empty">
+        <RadzenIcon Icon="event_busy" />
+        <strong>Sin matriz para mostrar</strong>
+        <span>Selecciona un colaborador y vuelve a intentarlo.</span>
+    </div>
+}
+else
+{
+    var rows = BuildRows();
+    <div class="matrix-scroll" role="region" aria-label="Matriz de saldos por periodo y bolsa" tabindex="0">
+        <table class="matrix-table">
+            <thead>
+                <tr>
+                    <th scope="col">Bolsa</th>
+                    <th scope="col" class="matrix-num">Ganadas</th>
+                    <th scope="col" class="matrix-num">Tomadas</th>
+                    <th scope="col" class="matrix-num">Compensadas</th>
+                    <th scope="col" class="matrix-num">Adelantadas</th>
+                    <th scope="col" class="matrix-num">Vencidas</th>
+                    <th scope="col" class="matrix-num">Truncas</th>
+                    <th scope="col" class="matrix-num">Saldo</th>
+                    <th scope="col">Estado</th>
+                </tr>
+            </thead>
+            <tbody>
+                @foreach (var group in rows.GroupBy(row => row.Period))
+                {
+                    <tr class="matrix-group">
+                        <th scope="rowgroup" colspan="9">Periodo @(group.Key ?? "—")</th>
+                    </tr>
+
+                    @foreach (var row in group)
+                    {
+                        <tr class="@(row.Excede ? "matrix-row--error" : null)"
+                            title="@(row.Excede ? row.MotivoExceso : null)">
+                            <td>
+                                <span class="ibr-badge ibr-badge--@Tone(row.Bag)">@Label(row.Bag)</span>
+                                @if (row.EsAcumulada)
+                                {
+                                    <span class="ibr-badge ibr-badge--success">Acumulada</span>
+                                }
+                            </td>
+                            <td class="matrix-num">
+                                @Cell(row.GanadasOld, row.GanadasNew)
+                                <span class="matrix-sub" title="Días de apertura incluidos en la base">
+                                    Apertura: @Dias(row.AperturaNew ?? row.AperturaOld)
+                                </span>
+                            </td>
+                            <td class="matrix-num">@Cell(row.TomadasOld, row.TomadasNew)</td>
+                            <td class="matrix-num">@Cell(row.CompensadasOld, row.CompensadasNew)</td>
+                            <td class="matrix-num">@Dias(row.AdelantadasOld)</td>
+                            <td class="matrix-num">@Cell(row.VencidasOld, row.VencidasNew)</td>
+                            <td class="matrix-num">@Cell(row.TruncasOld, row.TruncasNew)</td>
+                            <td class="matrix-num">
+                                <strong class="@(row.Excede ? "matrix-value--error" : null)">
+                                    @Cell(row.SaldoOld, row.SaldoNew)
+                                </strong>
+                            </td>
+                            <td>
+                                @if (row.Excede)
+                                {
+                                    <span class="ibr-badge matrix-badge--error" title="@row.MotivoExceso">Excede</span>
+                                }
+                                else if (row.CuadraOld == false)
+                                {
+                                    <span class="ibr-badge ibr-badge--warning">No cuadra</span>
+                                }
+                                else
+                                {
+                                    <span class="ibr-badge ibr-badge--success">OK</span>
+                                }
+                            </td>
+                        </tr>
+                    }
+                }
+            </tbody>
+        </table>
+    </div>
+}
+
+@code {
+    private static readonly CultureInfo Peru = CultureInfo.GetCultureInfo("es-PE");
+
+    [Parameter] public VacationMatrixDto? Matrix { get; set; }
+    [Parameter] public VacationPreviewDto? Preview { get; set; }
+
+    private IReadOnlyList<MatrixViewRow> BuildRows()
+    {
+        if (Matrix is null) return [];
+
+        var current = Matrix.Rows.ToDictionary(
+            row => (row.Period, row.Bag, row.EsAcumulada));
+        var next = (Preview?.Rows ?? [])
+            .ToDictionary(row => (row.Period, row.Bag, row.EsAcumulada));
+
+        return current.Keys
+            .Union(next.Keys)
+            .Select(key =>
+            {
+                current.TryGetValue(key, out var oldRow);
+                next.TryGetValue(key, out var newRow);
+                return new MatrixViewRow(
+                    key.Period,
+                    key.Bag,
+                    key.EsAcumulada,
+                    oldRow?.Ganadas,
+                    newRow?.Ganadas,
+                    oldRow?.Apertura,
+                    newRow?.Apertura,
+                    oldRow?.Tomadas,
+                    newRow?.Tomadas,
+                    oldRow?.Compensadas,
+                    newRow?.Compensadas,
+                    oldRow?.Adelantadas,
+                    oldRow?.Vencidas,
+                    newRow?.Vencidas,
+                    oldRow?.Truncas,
+                    newRow?.Truncas,
+                    oldRow?.Saldo,
+                    newRow?.Saldo,
+                    newRow?.Excede ?? oldRow?.Excede ?? false,
+                    newRow?.MotivoExceso ?? oldRow?.MotivoExceso,
+                    oldRow?.Cuadra);
+            })
+            .OrderByDescending(row => row.Period)
+            .ThenBy(row => row.Bag)
+            .ToList();
+    }
+
+    private static MarkupString Cell(decimal? oldValue, decimal? newValue)
+    {
+        if (oldValue is null && newValue is null) return new MarkupString("—");
+        if (newValue is null) return new MarkupString(Dias(oldValue));
+        if (oldValue is null || oldValue == newValue) return new MarkupString(Dias(newValue));
+
+        return new MarkupString(
+            $"<s class=\"matrix-old\">{Dias(oldValue)}</s> <strong class=\"matrix-new\">{Dias(newValue)}</strong>");
+    }
+
+    private static string Dias(decimal? value) => value is null ? "—" : value.Value.ToString("0.##", Peru);
+
+    private static string Label(string bag) => bag switch
+    {
+        "Legales" => "Legales",
+        "Legales_Vencidas" => "Vencidas",
+        "Truncas" => "Truncas",
+        "Adelantada" => "Adelantada",
+        _ => bag
+    };
+
+    private static string Tone(string bag) => bag switch
+    {
+        "Legales" => "info",
+        "Legales_Vencidas" => "warning",
+        "Truncas" => "success",
+        _ => "neutral"
+    };
+
+    private sealed record MatrixViewRow(
+        string? Period,
+        string Bag,
+        bool EsAcumulada,
+        decimal? GanadasOld,
+        decimal? GanadasNew,
+        decimal? AperturaOld,
+        decimal? AperturaNew,
+        decimal? TomadasOld,
+        decimal? TomadasNew,
+        decimal? CompensadasOld,
+        decimal? CompensadasNew,
+        decimal? AdelantadasOld,
+        decimal? VencidasOld,
+        decimal? VencidasNew,
+        decimal? TruncasOld,
+        decimal? TruncasNew,
+        decimal? SaldoOld,
+        decimal? SaldoNew,
+        bool Excede,
+        string? MotivoExceso,
+        bool? CuadraOld);
+}
