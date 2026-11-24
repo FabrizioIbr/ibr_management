@@ -1,0 +1,75 @@
+.saldos-steps {
+    display: flex;
+    gap: .5rem;
+    flex-wrap: wrap;
+    margin-bottom: 1rem;
+}
+
+.saldos-step {
+    display: flex;
+    align-items: center;
+    gap: .6rem;
+    border: 1px solid var(--ibr-border);
+    background: var(--ibr-surface);
+    color: var(--ibr-text-muted);
+    border-radius: var(--ibr-radius-sm);
+    padding: .55rem .85rem;
+    cursor: pointer;
+    font: inherit;
+    text-align: left;
+}
+
+.saldos-step:hover {
+    border-color: var(--ibr-blue);
+}
+
+.saldos-step--active {
+    border-color: var(--ibr-blue);
+    background: var(--ibr-blue-soft);
+    color: var(--ibr-text);
+}
+
+.saldos-step__number {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 1.6rem;
+    height: 1.6rem;
+    border-radius: 999px;
+    background: var(--ibr-bg);
+    font-weight: 700;
+    font-size: .85rem;
+}
+
+.saldos-step--active .saldos-step__number {
+    background: var(--ibr-blue);
+    color: #fff;
+}
+
+.saldos-step__body {
+    display: inline-flex;
+    align-items: center;
+    gap: .4rem;
+}
+
+.saldos-step__label {
+    font-size: .88rem;
+    font-weight: 600;
+}
+
+.saldos-step__badge {
+    min-width: 1.25rem;
+    padding: 0 .35rem;
+    border-radius: 999px;
+    background: #fee2e2;
+    color: #991b1b;
+    font-size: .75rem;
+    font-weight: 700;
+    text-align: center;
+}
+
+@media (max-width: 768px) {
+    .saldos-step__label {
+        font-size: .8rem;
+    }
+}

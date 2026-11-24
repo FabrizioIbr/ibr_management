@@ -1,0 +1,57 @@
+@* Stepper de 4 pasos de /remuneraciones/saldos. Presentacional: recibe conteos y emite el paso elegido. *@
+<nav class="saldos-steps" aria-label="Pasos de saldos">
+    @for (var index = 0; index < Steps.Length; index++)
+    {
+        var step = Steps[index];
+        var current = index;
+        var alerts = BadgeFor(current);
+        <button type="button"
+                class="saldos-step @(current == ActiveStep ? "saldos-step--active" : null)"
+                aria-current="@(current == ActiveStep ? "step" : null)"
+                @onclick="() => OnStepChanged.InvokeAsync(current)">
+            <span class="saldos-step__number">@(current + 1)</span>
+            <span class="saldos-step__body">
+                <span class="saldos-step__label">@step</span>
+                @if (alerts > 0)
+                {
+                    <span class="saldos-step__badge" title="@BadgeTitle(current)">@alerts</span>
+                }
+            </span>
+        </button>
+    }
+</nav>
+
+@code {
+    [Parameter] public int ActiveStep { get; set; }
+    [Parameter] public int PendingChanges { get; set; }
+    [Parameter] public int MissingAssignments { get; set; }
+    [Parameter] public int CellsNotSquare { get; set; }
+    [Parameter] public int Errors { get; set; }
+    [Parameter] public EventCallback<int> OnStepChanged { get; set; }
+
+    private static readonly string[] Steps =
+    [
+        "Matriz actual",
+        "Cambios propuestos",
+        "Asignación de solicitudes",
+        "Revisión y confirmación"
+    ];
+
+    private int BadgeFor(int step) => step switch
+    {
+        0 => Errors,
+        1 => PendingChanges,
+        2 => MissingAssignments + CellsNotSquare,
+        3 => Errors,
+        _ => 0
+    };
+
+    private string BadgeTitle(int step) => step switch
+    {
+        0 => "Errores en la matriz actual",
+        1 => "Cambios pendientes",
+        2 => "Solicitudes sin asignar o celdas que no cuadran",
+        3 => "Bloqueos para confirmar",
+        _ => string.Empty
+    };
+}

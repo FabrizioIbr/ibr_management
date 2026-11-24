@@ -4,6 +4,7 @@
 @using System.Globalization
 @using Ibr.Application.Remuneraciones
 @using Ibr.Application.Vacations
+@using Ibr.Web.Components.Portals.Remuneraciones.Components
 @inject IRemuneracionesWorkbenchService Workbench
 @inject IVacationMatrixService Matrix
 @inject IVacationDraftService Drafts
@@ -87,6 +88,13 @@
 }
 else
 {
+    <StepHeader ActiveStep="activeStep"
+                PendingChanges="pendingChanges.Count"
+                MissingAssignments="MissingAssignments"
+                CellsNotSquare="CellsNotSquare"
+                Errors="ErrorsCount"
+                OnStepChanged="OnStepChanged" />
+
     <section class="ibr-card ibr-card--flush">
         <div class="saldos-person-bar">
             <RadzenIcon Icon="person" />
@@ -611,6 +619,13 @@ else
     private string allocPeriod = string.Empty;
     private decimal allocDays = 1m;
     private string? previewMessage;
+    private int activeStep;
+    private int MissingAssignments => board?.Solicitudes.Count ?? 0;
+    private int CellsNotSquare => board?.Celdas.Count(cell => !cell.Cuadra) ?? 0;
+    private int ErrorsCount =>
+        (preview?.Rows.Count(row => row.Excede) ?? 0)
+        + (preview?.Advertencias.Count(warning => warning.Kind is "CompensacionInvalida"
+            or "BorradorExcedeSolicitud" or "AcumuladaSinVencida") ?? 0);
     private string searchTerm = string.Empty;
     private bool searching;
     private bool loading;
@@ -743,6 +758,12 @@ else
     private async Task RefreshAsync()
     {
         if (selectedEmployee is not null) await LoadAsync();
+    }
+
+    private Task OnStepChanged(int step)
+    {
+        activeStep = step;
+        return Task.CompletedTask;
     }
 
     private async Task RefreshPreviewAsync()
