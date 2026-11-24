@@ -242,6 +242,34 @@ public sealed class VacationMovementService(
         return await SaveSingleAsync(movement, cancellationToken);
     }
 
+    public async Task<VacationMovementDto> AnularAsync(
+        int movementId,
+        VacationVoidInput input,
+        CancellationToken cancellationToken = default)
+    {
+        await writeGuard.EnsureCanWriteAsync(cancellationToken);
+        if (string.IsNullOrWhiteSpace(input.Motivo))
+            throw new InvalidOperationException("La anulación exige un motivo.");
+        if (string.IsNullOrWhiteSpace(input.AnuladoPor))
+            throw new InvalidOperationException("La anulación exige el autor.");
+
+        await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
+        var movement = await db.VacationMovements
+            .FirstOrDefaultAsync(item => item.Id == movementId, cancellationToken);
+        if (movement is null)
+            throw new InvalidOperationException($"El movimiento {movementId} no existe.");
+        if (movement.State == VacationMovementState.Anulado)
+            throw new InvalidOperationException($"El movimiento {movementId} ya está anulado.");
+
+        movement.State = VacationMovementState.Anulado;
+        movement.VoidedBy = input.AnuladoPor;
+        movement.VoidedAt = clock.UtcStamp();
+        movement.VoidReason = input.Motivo;
+
+        await db.SaveChangesAsync(cancellationToken);
+        return ToDto(movement);
+    }
+
     private async Task<VacationMovementDto> SaveSingleAsync(
         VacationMovement movement,
         CancellationToken cancellationToken)

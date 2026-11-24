@@ -24,6 +24,15 @@ public interface IVacationMovementService
 
     /// <summary>Registra una compensación (resta). Solo se admite en la bolsa Legales.</summary>
     Task<VacationMovementDto> RegistrarCompensacionAsync(VacationCompensationInput input, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Anula lógicamente un asiento (nunca lo borra): exige motivo y autor. Deja de sumar al saldo
+    /// pero permanece en el libro como auditoría.
+    /// </summary>
+    Task<VacationMovementDto> AnularAsync(
+        int movementId,
+        VacationVoidInput input,
+        CancellationToken cancellationToken = default);
 }
 
 /// <summary>Saldo total y su desglose. <c>Total</c> = suma de todas las líneas vigentes.</summary>
@@ -108,3 +117,8 @@ public sealed record VacationCompensationInput(
     int? VacationId = null,
     string? Reason = null,
     string? CreatedBy = null);
+
+/// <summary>Datos obligatorios de la anulación lógica.</summary>
+public sealed record VacationVoidInput(
+    string Motivo,
+    string AnuladoPor);
