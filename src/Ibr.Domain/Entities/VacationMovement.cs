@@ -96,4 +96,5 @@ public static class VacationMovementReference
     public const string Vencimiento = "Vencimiento";
     public const string Cierre = "Cierre";
     public const string Manual = "Manual";
+    public const string Apertura = "Apertura";
 }

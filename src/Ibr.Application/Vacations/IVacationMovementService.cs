@@ -51,6 +51,15 @@ public interface IVacationMovementService
         int movementId,
         VacationAccumulatedInput input,
         CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Carga manual de la base histórica de un empleado: un movimiento <c>Ajuste</c> por periodo y
+    /// bolsa, con <c>ReferenciaTipo='Apertura'</c> y la fecha de corte en <c>Fecha</c>. La fuente es
+    /// la apertura entregada a mano; no usa Excel, ApiBuk ni LedgerFinal.
+    /// </summary>
+    Task<IReadOnlyList<VacationMovementDto>> RegistrarAperturaAsync(
+        VacationOpeningInput input,
+        CancellationToken cancellationToken = default);
 }
 
 /// <summary>Saldo total y su desglose. <c>Total</c> = suma de todas las líneas vigentes.</summary>
@@ -158,3 +167,21 @@ public sealed record VacationAccumulatedInput(
     bool EsAcumulada,
     string Motivo,
     string Actor);
+
+/// <summary>
+/// Apertura manual de un empleado: todas las líneas comparten la fecha de corte, que queda en
+/// <c>Fecha</c> de cada movimiento de apertura.
+/// </summary>
+public sealed record VacationOpeningInput(
+    int EmployeeId,
+    DateOnly CutoffDate,
+    string Motivo,
+    string Actor,
+    IReadOnlyList<VacationOpeningLineInput> Lineas);
+
+/// <summary>Una bolsa/periodo de la apertura. Días siempre positivos.</summary>
+public sealed record VacationOpeningLineInput(
+    string Bag,
+    string Period,
+    decimal Days,
+    bool EsAcumulada = false);

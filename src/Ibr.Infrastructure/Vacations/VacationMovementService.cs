@@ -439,6 +439,62 @@ public sealed class VacationMovementService(
         return ToDto(movement);
     }
 
+    public async Task<IReadOnlyList<VacationMovementDto>> RegistrarAperturaAsync(
+        VacationOpeningInput input,
+        CancellationToken cancellationToken = default)
+    {
+        await writeGuard.EnsureCanWriteAsync(cancellationToken);
+        if (string.IsNullOrWhiteSpace(input.Motivo))
+            throw new InvalidOperationException("La apertura exige un motivo.");
+        if (string.IsNullOrWhiteSpace(input.Actor))
+            throw new InvalidOperationException("La apertura exige el autor.");
+        if (input.Lineas.Count == 0)
+            throw new InvalidOperationException("La apertura exige al menos una línea de periodo/bolsa.");
+
+        foreach (var line in input.Lineas)
+        {
+            ValidateMagnitude(line.Days, "apertura");
+            EnsureBag(line.Bag);
+            if (string.IsNullOrWhiteSpace(line.Period))
+                throw new InvalidOperationException("Cada línea de apertura exige un periodo.");
+        }
+
+        await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
+
+        var alreadyLoaded = await db.VacationMovements
+            .AsNoTracking()
+            .AnyAsync(movement => movement.EmployeeId == input.EmployeeId
+                                  && movement.ReferenceType == VacationMovementReference.Apertura,
+                cancellationToken);
+        if (alreadyLoaded)
+            throw new InvalidOperationException(
+                $"El empleado {input.EmployeeId} ya tiene una apertura cargada; no se duplica.");
+
+        var now = clock.UtcStamp();
+        var rows = input.Lineas
+            .Select(line => new VacationMovement
+            {
+                EmployeeId = input.EmployeeId,
+                Type = VacationMovementType.Ajuste,
+                Bag = line.Bag,
+                Period = line.Period,
+                Date = input.CutoffDate,
+                Days = line.Days,
+                ReferenceType = VacationMovementReference.Apertura,
+                ReferenceId = null,
+                Reason = input.Motivo,
+                State = VacationMovementState.Vigente,
+                CreatedBy = input.Actor,
+                CreatedAt = now,
+                EsAcumulada = line.EsAcumulada,
+            })
+            .ToList();
+
+        db.VacationMovements.AddRange(rows);
+        await db.SaveChangesAsync(cancellationToken);
+        return rows.Select(ToDto).ToList();
+    }
+
     private async Task<VacationMovementDto> SaveSingleAsync(
         VacationMovement movement,
         CancellationToken cancellationToken)

@@ -308,5 +308,69 @@ public sealed class VacationMovementServiceTests : IAsyncLifetime
             .CountAsync(movement => movement.PreviousMovementId != null));
     }
 
+    [Fact]
+    public async Task Apertura_crea_ajustes_por_periodo_y_bolsa_con_la_fecha_de_corte()
+    {
+        var rows = await _service.RegistrarAperturaAsync(new VacationOpeningInput(
+            ErickId,
+            D(2026, 1, 1),
+            "Apertura histórica entregada por RRHH",
+            "tester",
+            [
+                new VacationOpeningLineInput(VacationMovementBag.Legales, "2025-2026", 30m),
+                new VacationOpeningLineInput(VacationMovementBag.LegalesVencidas, "2024-2025", 5m, EsAcumulada: true),
+            ]));
+
+        Assert.Equal(2, rows.Count);
+
+        var persisted = await _db.VacationMovements.AsNoTracking()
+            .Where(movement => movement.ReferenceType == VacationMovementReference.Apertura)
+            .ToListAsync();
+
+        Assert.Equal(2, persisted.Count);
+        Assert.All(persisted, movement =>
+        {
+            Assert.Equal(VacationMovementType.Ajuste, movement.Type);
+            Assert.Equal(D(2026, 1, 1), movement.Date);
+            Assert.Equal(VacationMovementState.Vigente, movement.State);
+        });
+        Assert.Contains(persisted, movement => movement.Bag == VacationMovementBag.LegalesVencidas
+                                               && movement.EsAcumulada);
+    }
+
+    [Fact]
+    public async Task Apertura_duplicada_se_rechaza()
+    {
+        var input = new VacationOpeningInput(
+            ErickId,
+            D(2026, 1, 1),
+            "Apertura",
+            "tester",
+            [new VacationOpeningLineInput(VacationMovementBag.Legales, "2025-2026", 30m)]);
+
+        await _service.RegistrarAperturaAsync(input);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            _service.RegistrarAperturaAsync(input));
+
+        Assert.Equal(1, await _db.VacationMovements.CountAsync(
+            movement => movement.ReferenceType == VacationMovementReference.Apertura));
+    }
+
+    [Fact]
+    public async Task Apertura_bajo_suplantacion_se_deniega()
+    {
+        var denied = new VacationMovementService(
+            new TestDbContextFactory(_options), new DenyWriteGuard(), new FixedClock(Now));
+
+        await Assert.ThrowsAsync<ImpersonationWriteDeniedException>(() =>
+            denied.RegistrarAperturaAsync(new VacationOpeningInput(
+                ErickId,
+                D(2026, 1, 1),
+                "Apertura",
+                "tester",
+                [new VacationOpeningLineInput(VacationMovementBag.Legales, "2025-2026", 30m)])));
+    }
+
     private static DateOnly D(int year, int month, int day) => new(year, month, day);
 }

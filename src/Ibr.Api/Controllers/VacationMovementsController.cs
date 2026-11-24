@@ -63,4 +63,15 @@ public sealed class VacationMovementsController(IVacationMovementService movemen
         [FromBody] VacationVoidInput input,
         CancellationToken cancellationToken) =>
         Ok(await movements.AnularAsync(movementId, input, cancellationToken));
+
+    /// <summary>
+    /// Carga manual de la apertura histórica de un empleado (una fila por periodo y bolsa).
+    /// No usa Excel, ApiBuk ni LedgerFinal como fuente.
+    /// </summary>
+    [HttpPost("apertura")]
+    [Authorize(Policy = PortalPolicies.RemuneracionesWrite)]
+    public async Task<ActionResult<IReadOnlyList<VacationMovementDto>>> RegistrarApertura(
+        [FromBody] VacationOpeningInput input,
+        CancellationToken cancellationToken) =>
+        Ok(await movements.RegistrarAperturaAsync(input, cancellationToken));
 }
