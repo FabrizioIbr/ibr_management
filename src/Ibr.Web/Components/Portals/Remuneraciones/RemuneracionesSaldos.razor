@@ -2,6 +2,7 @@
 @layout PortalLayout
 @attribute [Authorize]
 @using System.Globalization
+@using Ibr.Application.Auth
 @using Ibr.Application.Remuneraciones
 @using Ibr.Application.Vacations
 @using Ibr.Web.Components.Portals.Remuneraciones.Components
@@ -9,6 +10,7 @@
 @inject IVacationMatrixService Matrix
 @inject IVacationDraftService Drafts
 @inject IVacationPreviewService Preview
+@inject IImpersonationWriteGuard WriteGuard
 
 <PageTitle>Saldos por empleado</PageTitle>
 
@@ -19,6 +21,13 @@
                       Variant="Variant.Outlined" Click="RefreshAsync" Disabled="@loading" />
     </Actions>
 </PageHeader>
+
+@if (readOnly)
+{
+    <RadzenAlert AlertStyle="AlertStyle.Info" AllowClose="false" Style="margin-bottom:1rem">
+        <strong>Modo lectura.</strong> La suplantación está activa: las acciones de escritura de esta pantalla están deshabilitadas.
+    </RadzenAlert>
+}
 
 <div class="ibr-card" style="margin-bottom:1rem">
     <div class="ibr-workbench-filters">
@@ -169,9 +178,9 @@ else
                 <div style="display:flex;gap:.5rem;align-items:center;flex-wrap:wrap">
                     <RadzenTextBox @bind-Value="draftAuthor" Placeholder="Autor" MaxLength="150" style="width:180px" />
                     <RadzenButton Text="Guardar borrador" Icon="save" ButtonStyle="ButtonStyle.Primary"
-                                  Click="GuardarBorradorAsync" IsBusy="savingDraft" Disabled="@savingDraft" />
+                                  Click="GuardarBorradorAsync" IsBusy="savingDraft" Disabled="@(savingDraft || readOnly)" />
                     <RadzenButton Text="Limpiar" Icon="delete_sweep" ButtonStyle="ButtonStyle.Base"
-                                  Variant="Variant.Outlined" Click="LimpiarBorradorAsync" Disabled="@savingDraft" />
+                                  Variant="Variant.Outlined" Click="LimpiarBorradorAsync" Disabled="@(savingDraft || readOnly)" />
                 </div>
             </div>
 
@@ -222,7 +231,7 @@ else
                                     </td>
                                     <td>
                                         <RadzenButton Text="Usar" Size="ButtonSize.Small" ButtonStyle="ButtonStyle.Base"
-                                                      Variant="Variant.Text" Disabled="@(request.Sugerencias.Count == 0)"
+                                                      Variant="Variant.Text" Disabled="@(request.Sugerencias.Count == 0 || readOnly)"
                                                       Click="() => UsarSugerencia(request)" />
                                     </td>
                                 </tr>
@@ -241,7 +250,7 @@ else
                                     Placeholder="Bolsa" style="width:160px" />
                     <RadzenTextBox @bind-Value="newLinePeriod" Placeholder="Periodo" MaxLength="20" style="width:130px" />
                     <RadzenNumeric TValue="decimal" @bind-Value="newLineDays" Min="0.01m" style="width:110px" />
-                    <RadzenButton Text="Agregar" Icon="add" ButtonStyle="ButtonStyle.Base" Click="AgregarLinea" />
+                        <RadzenButton Text="Agregar" Icon="add" ButtonStyle="ButtonStyle.Base" Click="AgregarLinea" Disabled="@readOnly" />
                 </div>
             </div>
 
@@ -347,14 +356,16 @@ else
                         CanUndo="undoStack.Count > 0"
                         OnAccept="AceptarCambioAsync"
                         OnDiscard="DescartarCambioAsync"
-                        OnUndo="DeshacerCambioAsync" />
+                        OnUndo="DeshacerCambioAsync"
+                        ReadOnly="readOnly" />
 
             <RequestPanel Requests="preview.Solicitudes"
                           Allocations="pendingAllocations"
                           Cells="board?.Celdas ?? []"
                           BagOptions="BagOptions"
                           OnAssign="AceptarAsignacionAsync"
-                          OnRemove="DescartarAsignacionAsync" />
+                          OnRemove="DescartarAsignacionAsync"
+                          ReadOnly="readOnly" />
 
             @if (preview.Efectos.Count > 0)
             {
@@ -445,6 +456,7 @@ else
     private string searchTerm = string.Empty;
     private bool searching;
     private bool loading;
+    private bool readOnly;
     private string? error;
     private int searchVersion;
 
@@ -576,6 +588,18 @@ else
     private async Task RefreshAsync()
     {
         if (selectedEmployee is not null) await LoadAsync();
+    }
+
+    protected override async Task OnInitializedAsync()
+    {
+        try
+        {
+            readOnly = !await WriteGuard.CanWriteAsync();
+        }
+        catch (Exception)
+        {
+            readOnly = false;
+        }
     }
 
     private Task OnStepChanged(int step)

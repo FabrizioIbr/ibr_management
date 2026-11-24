@@ -11,3 +11,6 @@
 - Componentes mal ubicados en `Shared`: `VacationDefinitionLegend` (CV), `IntegrationRunInfo`,
   `CatalogGrid`, `CatalogUiText`, `CronEditor`, `MonacoJsonEditor`, `SchemaDetailDialog` (GM).
 - Huérfanos sin referencias: `BalanceDetailDialog.razor`, `NavMenu.razor` (retirar tras validar).
+- Saldos UI (diferido tras el rediseño de pasos): barra superior fija (`SummaryBar`), skeletons de carga,
+  accesibilidad fina (foco programático, atajos de teclado, revisión de contraste) y captura automatizada
+  de la pantalla real con sesión autenticada.
