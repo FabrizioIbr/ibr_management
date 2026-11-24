@@ -6,6 +6,7 @@
 @using Ibr.Application.Vacations
 @inject IRemuneracionesWorkbenchService Workbench
 @inject IVacationMatrixService Matrix
+@inject IVacationDraftService Drafts
 
 <PageTitle>Saldos por empleado</PageTitle>
 
@@ -220,6 +221,172 @@ else
             }
         }
     </section>
+
+    @if (!loading && board is not null)
+    {
+        <section class="ibr-card" style="margin-top:1rem">
+            <div style="padding:1rem 1.25rem;border-bottom:1px solid #e5e7eb;display:flex;gap:1rem;align-items:center;justify-content:space-between;flex-wrap:wrap">
+                <div>
+                    <h3 style="margin:0">Asignación en borrador</h3>
+                    <span class="ibr-field__label">Sugerencia FIFO + marcado manual. No afecta saldos hasta confirmar.</span>
+                </div>
+                <div style="display:flex;gap:.5rem;align-items:center;flex-wrap:wrap">
+                    <RadzenTextBox @bind-Value="draftAuthor" Placeholder="Autor" MaxLength="150" style="width:180px" />
+                    <RadzenButton Text="Guardar borrador" Icon="save" ButtonStyle="ButtonStyle.Primary"
+                                  Click="GuardarBorradorAsync" IsBusy="savingDraft" Disabled="@savingDraft" />
+                    <RadzenButton Text="Limpiar" Icon="delete_sweep" ButtonStyle="ButtonStyle.Base"
+                                  Variant="Variant.Outlined" Click="LimpiarBorradorAsync" Disabled="@savingDraft" />
+                </div>
+            </div>
+
+            @if (draftMessage is not null)
+            {
+                <div style="padding:1rem 1rem 0">
+                    <RadzenAlert AlertStyle="AlertStyle.Info" AllowClose="true" Close="() => draftMessage = null">
+                        @draftMessage
+                    </RadzenAlert>
+                </div>
+            }
+
+            <div style="padding:1rem">
+                <h4 style="margin:0 0 .5rem">Solicitudes sin asignar</h4>
+                @if (board.Solicitudes.Count == 0)
+                {
+                    <p class="meta">Sin solicitudes aprobadas pendientes de asignar.</p>
+                }
+                else
+                {
+                    <table class="draft-table">
+                        <thead>
+                            <tr>
+                                <th>#</th><th>Fechas</th><th class="num">Días</th><th>Sugerencia FIFO</th><th></th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var request in board.Solicitudes)
+                            {
+                                <tr>
+                                    <td>@request.VacationId</td>
+                                    <td>@request.StartDate.ToString("dd/MM/yyyy", Peru) → @request.EndDate.ToString("dd/MM/yyyy", Peru)</td>
+                                    <td class="num">@Dias(request.Days)</td>
+                                    <td>
+                                        @if (request.Sugerencias.Count == 0)
+                                        {
+                                            <span class="meta">Sin sugerencia (falta saldo/apertura)</span>
+                                        }
+                                        else
+                                        {
+                                            @foreach (var suggestion in request.Sugerencias)
+                                            {
+                                                <span class="ibr-badge ibr-badge--info" style="margin-right:.25rem">
+                                                    @suggestion.Bag/@(suggestion.Period ?? "s/periodo") · @Dias(suggestion.Days)
+                                                </span>
+                                            }
+                                        }
+                                    </td>
+                                    <td>
+                                        <RadzenButton Text="Usar" Size="ButtonSize.Small" ButtonStyle="ButtonStyle.Base"
+                                                      Variant="Variant.Text" Disabled="@(request.Sugerencias.Count == 0)"
+                                                      Click="() => UsarSugerencia(request)" />
+                                    </td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                }
+            </div>
+
+            <div style="padding:0 1rem 1rem">
+                <h4 style="margin:0 0 .5rem">Marcado manual</h4>
+                <div style="display:flex;gap:.5rem;flex-wrap:wrap;align-items:end">
+                    <RadzenDropDown TValue="int" Data="@SolicitudIds" @bind-Value="newLineVacationId"
+                                    Placeholder="Solicitud" style="width:130px" />
+                    <RadzenDropDown TValue="string" Data="@BagOptions" @bind-Value="newLineBag"
+                                    Placeholder="Bolsa" style="width:160px" />
+                    <RadzenTextBox @bind-Value="newLinePeriod" Placeholder="Periodo" MaxLength="20" style="width:130px" />
+                    <RadzenNumeric TValue="decimal" @bind-Value="newLineDays" Min="0.01m" style="width:110px" />
+                    <RadzenButton Text="Agregar" Icon="add" ButtonStyle="ButtonStyle.Base" Click="AgregarLinea" />
+                </div>
+            </div>
+
+            <div style="padding:0 1rem 1rem">
+                <h4 style="margin:0 0 .5rem">Borrador actual</h4>
+                @if (draftLines.Count == 0)
+                {
+                    <p class="meta">Sin líneas en el borrador.</p>
+                }
+                else
+                {
+                    <table class="draft-table">
+                        <thead>
+                            <tr><th>#</th><th>Bolsa</th><th>Periodo</th><th class="num">Días</th><th></th></tr>
+                        </thead>
+                        <tbody>
+                            @for (var index = 0; index < draftLines.Count; index++)
+                            {
+                                var line = draftLines[index];
+                                var position = index;
+                                <tr>
+                                    <td>@line.VacationId</td>
+                                    <td>@line.Bag</td>
+                                    <td>@(line.Period ?? "—")</td>
+                                    <td class="num">@Dias(line.Days)</td>
+                                    <td>
+                                        <RadzenButton Icon="close" Size="ButtonSize.Small" ButtonStyle="ButtonStyle.Danger"
+                                                      Variant="Variant.Text" Click="() => QuitarLinea(position)" />
+                                    </td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                }
+            </div>
+
+            <div style="padding:0 1rem 1rem">
+                <h4 style="margin:0 0 .5rem">Cuadre por celda</h4>
+                <table class="draft-table">
+                    <thead>
+                        <tr>
+                            <th>Periodo</th><th>Bolsa</th><th class="num">Declarado</th>
+                            <th class="num">Borrador</th><th class="num">Diferencia</th><th>Cuadra</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var cell in board.Celdas)
+                        {
+                            <tr>
+                                <td>@(cell.Period ?? "—")</td>
+                                <td>@cell.Bag@(cell.EsAcumulada ? " (acumulada)" : "")</td>
+                                <td class="num">@Dias(cell.Declarado)</td>
+                                <td class="num">@Dias(cell.EnBorrador)</td>
+                                <td class="num">@Dias(cell.Diferencia)</td>
+                                <td>
+                                    <span class="ibr-badge ibr-badge--@(cell.Cuadra ? "success" : "warning")">
+                                        @(cell.Cuadra ? "Sí" : "No")
+                                    </span>
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+
+            @if (board.Advertencias.Count > 0)
+            {
+                <div style="padding:0 1rem 1rem">
+                    <h4 style="margin:0 0 .5rem">Advertencias</h4>
+                    @foreach (var warning in board.Advertencias)
+                    {
+                        <RadzenAlert AlertStyle="AlertStyle.Warning" AllowClose="false" Style="margin-bottom:.4rem">
+                            <strong>@warning.Kind</strong>
+                            @if (warning.VacationId is { } id) { <span> · solicitud #@id</span> }
+                            <span> — @warning.Detail</span>
+                        </RadzenAlert>
+                    }
+                </div>
+            }
+        </section>
+    }
 }
 
 @code {
@@ -229,11 +396,25 @@ else
     private IReadOnlyList<EmpleadoWorkbenchDto> matches = [];
     private EmpleadoWorkbenchDto? selectedEmployee;
     private VacationMatrixDto? matrix;
+    private VacationDraftBoardDto? board;
+    private List<DraftLineEdit> draftLines = [];
+    private string draftAuthor = string.Empty;
+    private bool savingDraft;
+    private string? draftMessage;
+    private int newLineVacationId;
+    private string newLineBag = "Legales";
+    private string newLinePeriod = string.Empty;
+    private decimal newLineDays = 1m;
     private string searchTerm = string.Empty;
     private bool searching;
     private bool loading;
     private string? error;
     private int searchVersion;
+
+    private static readonly string[] BagOptions =
+        ["Legales", "Legales_Vencidas", "Truncas", "Adelantada"];
+
+    private IEnumerable<int> SolicitudIds => board?.Solicitudes.Select(request => request.VacationId) ?? [];
 
     private string Term => searchTerm?.Trim() ?? string.Empty;
 
@@ -299,6 +480,9 @@ else
         searchVersion++;
         selectedEmployee = null;
         matrix = null;
+        board = null;
+        draftLines = [];
+        draftMessage = null;
         matches = [];
         searchTerm = string.Empty;
         error = null;
@@ -310,6 +494,8 @@ else
         if (selectedEmployee is null)
         {
             matrix = null;
+            board = null;
+            draftLines = [];
             return;
         }
 
@@ -320,6 +506,8 @@ else
         try
         {
             matrix = await Matrix.GetMatrixAsync(selectedEmployee.EmployeeId, timeout.Token);
+            board = await Drafts.GetBoardAsync(selectedEmployee.EmployeeId, timeout.Token);
+            draftLines = board.Borrador.Select(ToEdit).ToList();
         }
         catch (OperationCanceledException)
         {
@@ -338,6 +526,142 @@ else
     private async Task RefreshAsync()
     {
         if (selectedEmployee is not null) await LoadAsync();
+    }
+
+    private void UsarSugerencia(VacationDraftRequestDto request)
+    {
+        foreach (var suggestion in request.Sugerencias)
+        {
+            draftLines.Add(new DraftLineEdit
+            {
+                VacationId = request.VacationId,
+                Bag = suggestion.Bag,
+                Period = suggestion.Period,
+                EsAcumulada = false,
+                Days = suggestion.Days,
+            });
+        }
+
+        draftMessage = request.Sugerencias.Count == 0
+            ? "La solicitud no tiene sugerencia FIFO; márcala manualmente."
+            : $"{request.Sugerencias.Count} línea(s) agregada(s) al borrador.";
+    }
+
+    private void AgregarLinea()
+    {
+        if (newLineVacationId == 0)
+        {
+            draftMessage = "Selecciona una solicitud.";
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(newLinePeriod))
+        {
+            draftMessage = "Indica el periodo de la línea.";
+            return;
+        }
+
+        if (newLineDays <= 0m)
+        {
+            draftMessage = "Los días deben ser mayores que cero.";
+            return;
+        }
+
+        draftLines.Add(new DraftLineEdit
+        {
+            VacationId = newLineVacationId,
+            Bag = newLineBag,
+            Period = newLinePeriod.Trim(),
+            EsAcumulada = false,
+            Days = newLineDays,
+        });
+        draftMessage = "Línea agregada al borrador.";
+    }
+
+    private void QuitarLinea(int index)
+    {
+        if (index >= 0 && index < draftLines.Count) draftLines.RemoveAt(index);
+    }
+
+    private async Task GuardarBorradorAsync()
+    {
+        if (selectedEmployee is null) return;
+        if (string.IsNullOrWhiteSpace(draftAuthor))
+        {
+            draftMessage = "Indica el autor del borrador.";
+            return;
+        }
+
+        savingDraft = true;
+        draftMessage = null;
+        using var timeout = UiTimeout.Create();
+
+        try
+        {
+            var input = new VacationDraftSaveInput(
+                selectedEmployee.EmployeeId,
+                draftAuthor.Trim(),
+                draftLines.Select(line => new VacationDraftLineInput(
+                    line.VacationId, line.Bag, line.Period, line.EsAcumulada, line.Days)).ToList());
+
+            board = await Drafts.SaveAsync(input, timeout.Token);
+            draftLines = board.Borrador.Select(ToEdit).ToList();
+            draftMessage = "Borrador guardado.";
+        }
+        catch (InvalidOperationException exception)
+        {
+            draftMessage = exception.Message;
+        }
+        catch (Exception)
+        {
+            draftMessage = "No se pudo guardar el borrador. Vuelve a intentarlo.";
+        }
+        finally
+        {
+            savingDraft = false;
+        }
+    }
+
+    private async Task LimpiarBorradorAsync()
+    {
+        if (selectedEmployee is null) return;
+
+        savingDraft = true;
+        draftMessage = null;
+        using var timeout = UiTimeout.Create();
+
+        try
+        {
+            board = await Drafts.ClearAsync(selectedEmployee.EmployeeId, draftAuthor, timeout.Token);
+            draftLines = [];
+            draftMessage = "Borrador limpiado.";
+        }
+        catch (Exception)
+        {
+            draftMessage = "No se pudo limpiar el borrador. Vuelve a intentarlo.";
+        }
+        finally
+        {
+            savingDraft = false;
+        }
+    }
+
+    private static DraftLineEdit ToEdit(VacationDraftLineDto line) => new()
+    {
+        VacationId = line.VacationId,
+        Bag = line.Bag,
+        Period = line.Period,
+        EsAcumulada = line.EsAcumulada,
+        Days = line.Days,
+    };
+
+    private sealed class DraftLineEdit
+    {
+        public int VacationId { get; set; }
+        public string Bag { get; set; } = "Legales";
+        public string? Period { get; set; }
+        public bool EsAcumulada { get; set; }
+        public decimal Days { get; set; }
     }
 
     private static string Dias(decimal value) => value.ToString("0.##", Peru);

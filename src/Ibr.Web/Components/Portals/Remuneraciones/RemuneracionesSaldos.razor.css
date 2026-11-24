@@ -197,3 +197,28 @@
     text-overflow: clip;
     white-space: nowrap;
 }
+
+.draft-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 13px;
+}
+
+.draft-table th {
+    text-align: left;
+    padding: 8px 10px;
+    background: #f9fafb;
+    border-bottom: 1px solid #e5e7eb;
+    font-weight: 600;
+}
+
+.draft-table td {
+    padding: 8px 10px;
+    border-bottom: 1px solid #f1f5f9;
+}
+
+.draft-table .num {
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+}
+
