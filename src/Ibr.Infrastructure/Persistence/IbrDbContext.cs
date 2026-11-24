@@ -30,6 +30,9 @@ public class IbrDbContext(DbContextOptions<IbrDbContext> options) : DbContext(op
     public DbSet<VacationApiBuk> PeriodosApiBuk => Set<VacationApiBuk>();
     public DbSet<VacationLedgerFinal> LedgerFinales => Set<VacationLedgerFinal>();
     public DbSet<VacationConciliacion> Conciliaciones => Set<VacationConciliacion>();
+    public DbSet<VacationMovement> VacationMovements => Set<VacationMovement>();
+    public DbSet<VacationRequestAssignment> VacationRequestAssignments => Set<VacationRequestAssignment>();
+    public DbSet<VacationClosure> VacationClosures => Set<VacationClosure>();
     public DbSet<VacationPlan> VacationPlans => Set<VacationPlan>();
     public DbSet<VacationDefinition> VacationDefinitions => Set<VacationDefinition>();
     public DbSet<VacationRequest> VacationRequests => Set<VacationRequest>();
