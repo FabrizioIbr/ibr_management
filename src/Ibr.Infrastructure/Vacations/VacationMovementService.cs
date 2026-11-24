@@ -488,6 +488,98 @@ public sealed class VacationMovementService(
         return ToDto(movement);
     }
 
+    public async Task<VacationMovementDto> AceptarSugerenciaAsync(
+        VacationSuggestionAcceptInput input,
+        CancellationToken cancellationToken = default)
+    {
+        await writeGuard.EnsureCanWriteAsync(cancellationToken);
+        if (string.IsNullOrWhiteSpace(input.Actor))
+            throw new InvalidOperationException("Aceptar la sugerencia exige autor.");
+        if (input.Allocations.Count == 0)
+            throw new InvalidOperationException("La sugerencia no tiene asignaciones.");
+
+        foreach (var allocation in input.Allocations)
+        {
+            ValidateMagnitude(allocation.Days, "sugerencia");
+            EnsureBag(allocation.Bag);
+        }
+
+        await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
+
+        var request = await db.VacationRequests
+            .AsNoTracking()
+            .FirstOrDefaultAsync(item => item.VacationId == input.VacationId, cancellationToken)
+            ?? throw new InvalidOperationException($"La solicitud {input.VacationId} no existe.");
+        if (request.EmployeeId != input.EmployeeId)
+            throw new InvalidOperationException("La solicitud no pertenece al empleado indicado.");
+        if (!string.Equals(request.Status, "approved", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("Solo se aceptan solicitudes aprobadas.");
+
+        var total = input.Allocations.Sum(allocation => allocation.Days);
+        if (Math.Abs(total - request.CalendarDays) > 0.01m)
+            throw new InvalidOperationException(
+                $"La sugerencia suma {total:0.##} días y la solicitud tiene {request.CalendarDays:0.##}.");
+
+        var alreadyMoved = await db.VacationMovements
+            .AsNoTracking()
+            .AnyAsync(movement => movement.EmployeeId == input.EmployeeId
+                                  && movement.Type == VacationMovementType.Goce
+                                  && movement.ReferenceType == VacationMovementReference.Solicitud
+                                  && movement.ReferenceId == input.VacationId
+                                  && movement.State == VacationMovementState.Vigente,
+                cancellationToken);
+        if (alreadyMoved)
+            throw new InvalidOperationException($"La solicitud {input.VacationId} ya tiene un Goce vigente.");
+
+        var now = clock.UtcStamp();
+
+        return await db.Database.CreateExecutionStrategy().ExecuteAsync(async () =>
+        {
+            await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+            try
+            {
+                var movement = new VacationMovement
+                {
+                    EmployeeId = input.EmployeeId,
+                    Type = VacationMovementType.Goce,
+                    Bag = input.Allocations.Count == 1 ? input.Allocations[0].Bag : null,
+                    Period = input.Allocations.Count == 1 ? input.Allocations[0].Period : null,
+                    Date = input.Date,
+                    Days = -total,
+                    ReferenceType = VacationMovementReference.Solicitud,
+                    ReferenceId = input.VacationId,
+                    State = VacationMovementState.Vigente,
+                    CreatedBy = input.Actor,
+                    CreatedAt = now,
+                };
+                db.VacationMovements.Add(movement);
+                await db.SaveChangesAsync(cancellationToken);
+
+                foreach (var allocation in input.Allocations)
+                {
+                    db.VacationRequestAssignments.Add(new VacationRequestAssignment
+                    {
+                        VacationId = input.VacationId,
+                        MovementId = movement.Id,
+                        Bag = allocation.Bag,
+                        Period = allocation.Period,
+                        Days = allocation.Days,
+                        CreatedAt = now,
+                    });
+                }
+
+                await db.SaveChangesAsync(cancellationToken);
+                await transaction.CommitAsync(cancellationToken);
+                return ToDto(movement);
+            }
+            catch
+            {
+                await transaction.RollbackAsync(cancellationToken);
+                throw;
+            }
+        });
+    }
+
     public async Task<IReadOnlyList<VacationMovementDto>> RegistrarAperturaAsync(
         VacationOpeningInput input,
         CancellationToken cancellationToken = default)

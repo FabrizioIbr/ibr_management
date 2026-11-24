@@ -12,6 +12,8 @@
 @inject IVacationDraftService Drafts
 @inject IVacationPreviewService Preview
 @inject IVacationActionService Actions
+@inject IVacationQueueService Queue
+@inject IVacationMovementService Movements
 @inject IImpersonationWriteGuard WriteGuard
 @inject TimeProvider Clock
 
@@ -90,11 +92,131 @@
 
 @if (selectedEmployee is null)
 {
-    <div class="ibr-card ibr-empty saldos-guided">
-        <RadzenIcon Icon="person_search" />
-        <strong>Selecciona un colaborador para consultar sus saldos</strong>
-        <span>Escribe su nombre o DNI y elige una coincidencia de la lista desplegable.</span>
-    </div>
+    <section class="ibr-card">
+        <div class="step-card__head">
+            <div>
+                <h3>Cola de conciliación</h3>
+                <span class="step-card__sub">Empleados con solicitudes aprobadas pendientes. El LedgerFinal se muestra solo como referencia.</span>
+            </div>
+            <div class="queue-toolbar">
+                <RadzenTextBox @bind-Value="queueSearch" Placeholder="Buscar nombre o DNI" MaxLength="100" style="width:200px" />
+                <RadzenButton Text="Buscar" Icon="search" ButtonStyle="ButtonStyle.Base" Click="LoadQueueAsync" />
+                <RadzenTextBox @bind-Value="queueAuthor" Placeholder="Autor para aceptar" MaxLength="150" style="width:180px" />
+            </div>
+        </div>
+
+        @if (queueMessage is not null)
+        {
+            <div class="step-card__body">
+                <RadzenAlert AlertStyle="AlertStyle.Info" AllowClose="true" Close="() => queueMessage = null">@queueMessage</RadzenAlert>
+            </div>
+        }
+
+        @if (queueLoading)
+        {
+            <div class="ibr-loading" style="padding:2rem">
+                <RadzenProgressBarCircular ShowValue="false" Mode="ProgressBarMode.Indeterminate"
+                                           Size="ProgressBarCircularSize.Medium" />
+                <span>Cargando la cola de conciliación…</span>
+            </div>
+        }
+        else if (queue is null || queue.Items.Count == 0)
+        {
+            <div class="ibr-empty step-card__body">
+                <RadzenIcon Icon="inbox" />
+                <strong>No hay solicitudes aprobadas pendientes de asignar</strong>
+                <span>Cuando existan solicitudes sin Goce, aparecerán en esta cola.</span>
+            </div>
+        }
+        else
+        {
+            <div class="compact-table-wrap">
+                <table class="draft-table queue-table">
+                    <thead>
+                        <tr>
+                            <th>Colaborador</th><th>DNI</th><th>Periodo actual</th><th class="num">Pendientes</th>
+                            <th>Estado</th><th class="num">Saldo calculado</th><th class="num">Ledger (ref.)</th>
+                            <th class="num">Diferencia</th><th>Acciones</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var item in queue.Items)
+                        {
+                            <tr>
+                                <td>@item.FullName</td>
+                                <td>@(item.DocumentNumber ?? "—")</td>
+                                <td>@(item.CurrentPeriod ?? "—")</td>
+                                <td class="num">@item.PendingRequests</td>
+                                <td>
+                                    <span class="ibr-badge ibr-badge--@QueueTone(item.State)">@item.State</span>
+                                </td>
+                                <td class="num">@Dias(item.CalculatedBalance)</td>
+                                <td class="num">@Dias(item.LedgerBalance)</td>
+                                <td class="num">@Dias(item.Difference)</td>
+                                <td>
+                                    <RadzenButton Text="Abrir" Size="ButtonSize.Small" ButtonStyle="ButtonStyle.Base"
+                                                  Variant="Variant.Text" Click="() => AbrirEmpleadoAsync(item, 0)" />
+                                    <RadzenButton Text="Solicitudes" Size="ButtonSize.Small" ButtonStyle="ButtonStyle.Base"
+                                                  Variant="Variant.Text"
+                                                  Click="() => expandedEmployeeId = expandedEmployeeId == item.EmployeeId ? null : item.EmployeeId" />
+                                </td>
+                            </tr>
+
+                            @if (expandedEmployeeId == item.EmployeeId)
+                            {
+                                <tr>
+                                    <td colspan="9">
+                                        <div class="queue-requests">
+                                            @if (item.Requests.Count == 0)
+                                            {
+                                                <span class="step-empty">Sin solicitudes pendientes.</span>
+                                            }
+                                            else
+                                            {
+                                                <table class="draft-table">
+                                                    <thead><tr><th>#</th><th>Fechas</th><th class="num">Días</th><th>Sugerencia</th><th>Estado</th><th>Acciones</th></tr></thead>
+                                                    <tbody>
+                                                        @foreach (var request in item.Requests)
+                                                        {
+                                                            <tr>
+                                                                <td>@request.VacationId</td>
+                                                                <td>@request.StartDate.ToString("dd/MM/yyyy", Peru) → @request.EndDate.ToString("dd/MM/yyyy", Peru)</td>
+                                                                <td class="num">@Dias(request.Days)</td>
+                                                                <td>@request.Suggestion</td>
+                                                                <td>
+                                                                    @if (request.RequiresReview)
+                                                                    {
+                                                                        <span class="ibr-badge ibr-badge--warning">Revisar</span>
+                                                                    }
+                                                                    else
+                                                                    {
+                                                                        <span class="ibr-badge ibr-badge--success">Cuadra</span>
+                                                                    }
+                                                                </td>
+                                                                <td>
+                                                                    <RadzenButton Text="Aceptar" Size="ButtonSize.Small" ButtonStyle="ButtonStyle.Base"
+                                                                                  Variant="Variant.Text"
+                                                                                  Disabled="@(readOnly || request.Allocations.Count == 0)"
+                                                                                  Click="() => AceptarSugerenciaAsync(item, request)" />
+                                                                    <RadzenButton Text="Cambiar" Size="ButtonSize.Small" ButtonStyle="ButtonStyle.Base"
+                                                                                  Variant="Variant.Text"
+                                                                                  Click="() => AbrirEmpleadoAsync(item, 2)" />
+                                                                </td>
+                                                            </tr>
+                                                        }
+                                                    </tbody>
+                                                </table>
+                                            }
+                                        </div>
+                                    </td>
+                                </tr>
+                            }
+                        }
+                    </tbody>
+                </table>
+            </div>
+        }
+    </section>
 }
 else
 {
@@ -194,6 +316,12 @@ else
     private VacationPreviewDto? preview;
     private List<VacationPreviewChangeInput> pendingChanges = [];
     private List<VacationPreviewAllocationInput> pendingAllocations = [];
+    private VacationQueueDto? queue;
+    private string queueSearch = string.Empty;
+    private string queueAuthor = string.Empty;
+    private string? queueMessage;
+    private bool queueLoading;
+    private int? expandedEmployeeId;
     private string? previewMessage;
     private int activeStep;
     private int draftTab;
@@ -726,7 +854,86 @@ else
         {
             readOnly = false;
         }
+
+        await LoadQueueAsync();
     }
+
+    private async Task LoadQueueAsync()
+    {
+        queueLoading = true;
+        queueMessage = null;
+        using var timeout = UiTimeout.Create();
+
+        try
+        {
+            queue = await Queue.GetQueueAsync(queueSearch, timeout.Token);
+        }
+        catch (Exception)
+        {
+            queueMessage = "No se pudo cargar la cola de conciliación.";
+        }
+        finally
+        {
+            queueLoading = false;
+        }
+    }
+
+    private async Task AbrirEmpleadoAsync(VacationQueueItemDto item, int step)
+    {
+        selectedEmployee = new EmpleadoWorkbenchDto(item.EmployeeId, item.DocumentNumber, item.FullName, 0);
+        matches = [];
+        searchTerm = string.Empty;
+        searching = false;
+        await LoadAsync();
+        activeStep = Math.Clamp(step, 0, 3);
+        fullView = false;
+    }
+
+    private async Task AceptarSugerenciaAsync(VacationQueueItemDto item, VacationQueueRequestDto request)
+    {
+        if (string.IsNullOrWhiteSpace(queueAuthor))
+        {
+            queueMessage = "Indica el autor para aceptar la sugerencia.";
+            return;
+        }
+
+        if (request.Allocations.Count == 0) return;
+
+        using var timeout = UiTimeout.Create();
+        try
+        {
+            var allocations = request.Allocations
+                .Select(allocation => new VacationSuggestionAllocationInput(
+                    allocation.Bag, allocation.Period, allocation.Days, allocation.EsAdelantada))
+                .ToList();
+
+            await Movements.AceptarSugerenciaAsync(new VacationSuggestionAcceptInput(
+                item.EmployeeId,
+                request.VacationId,
+                Clock.PeruToday(),
+                queueAuthor.Trim(),
+                allocations), timeout.Token);
+
+            queueMessage = "Sugerencia aceptada: se creó el Goce y su asignación.";
+            await LoadQueueAsync();
+            if (selectedEmployee?.EmployeeId == item.EmployeeId) await LoadAsync();
+        }
+        catch (InvalidOperationException exception)
+        {
+            queueMessage = exception.Message;
+        }
+        catch (Exception)
+        {
+            queueMessage = "No se pudo aceptar la sugerencia. Vuelve a intentarlo.";
+        }
+    }
+
+    private static string QueueTone(string state) => state switch
+    {
+        VacationQueueState.Cuadra => "success",
+        VacationQueueState.Revision => "warning",
+        _ => "neutral"
+    };
 
     private Task OnStepChanged(int step)
     {

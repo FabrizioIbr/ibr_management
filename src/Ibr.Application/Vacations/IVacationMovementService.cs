@@ -65,6 +65,13 @@ public interface IVacationMovementService
     Task<VacationMovementDto> RegistrarAjusteGanadasAsync(
         VacationGanadasAdjustmentInput input,
         CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Acepta una sugerencia FIFO: crea el Goce y sus <c>Solicitud_Asignaciones</c> en una transacción.
+    /// </summary>
+    Task<VacationMovementDto> AceptarSugerenciaAsync(
+        VacationSuggestionAcceptInput input,
+        CancellationToken cancellationToken = default);
 }
 
 /// <summary>Saldo total y su desglose. <c>Total</c> = suma de todas las líneas vigentes.</summary>
@@ -158,6 +165,19 @@ public sealed record VacationGanadasAdjustmentInput(
     DateOnly Date,
     string? Reason = null,
     string? CreatedBy = null);
+
+public sealed record VacationSuggestionAcceptInput(
+    int EmployeeId,
+    int VacationId,
+    DateOnly Date,
+    string Actor,
+    IReadOnlyList<VacationSuggestionAllocationInput> Allocations);
+
+public sealed record VacationSuggestionAllocationInput(
+    string Bag,
+    string? Period,
+    decimal Days,
+    bool EsAcumulada = false);
 
 /// <summary>Datos obligatorios de la anulación lógica.</summary>
 public sealed record VacationVoidInput(

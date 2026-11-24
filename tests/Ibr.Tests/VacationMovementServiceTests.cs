@@ -226,6 +226,39 @@ public sealed class VacationMovementServiceTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Aceptar_sugerencia_crea_goce_y_asignacion()
+    {
+        var movement = await _service.AceptarSugerenciaAsync(new VacationSuggestionAcceptInput(
+            ErickId,
+            RequestId,
+            D(2026, 1, 5),
+            "tester",
+            [new VacationSuggestionAllocationInput(VacationMovementBag.Legales, "2025-2026", 5m)]));
+
+        Assert.Equal(-5m, movement.Days);
+        Assert.Equal(VacationMovementReference.Solicitud, movement.ReferenceType);
+        var assignments = await _db.VacationRequestAssignments.AsNoTracking()
+            .Where(assignment => assignment.MovementId == movement.MovementId)
+            .ToListAsync();
+        Assert.Single(assignments);
+        Assert.Equal(5m, assignments[0].Days);
+    }
+
+    [Fact]
+    public async Task Aceptar_sugerencia_con_suma_distinta_se_rechaza()
+    {
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            _service.AceptarSugerenciaAsync(new VacationSuggestionAcceptInput(
+                ErickId,
+                RequestId,
+                D(2026, 1, 5),
+                "tester",
+                [new VacationSuggestionAllocationInput(VacationMovementBag.Legales, "2025-2026", 3m)])));
+
+        Assert.Equal(0, await _db.VacationMovements.CountAsync());
+    }
+
+    [Fact]
     public async Task Reasignacion_anula_el_goce_y_crea_uno_nuevo_enlazado()
     {
         await _service.RegistrarDevengoAsync(new VacationAccrualInput(
