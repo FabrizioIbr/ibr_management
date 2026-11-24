@@ -1,0 +1,47 @@
+.actions-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: .75rem;
+    padding: 1rem 1.25rem;
+}
+
+.action-card {
+    border: 1px solid var(--ibr-border);
+    border-radius: var(--ibr-radius-sm);
+    padding: .75rem .85rem;
+    background: var(--ibr-surface);
+    display: grid;
+    gap: .35rem;
+}
+
+.action-card h4 {
+    margin: 0;
+    font-size: .9rem;
+}
+
+.action-help {
+    margin: 0;
+    color: var(--ibr-text-muted);
+    font-size: 12px;
+}
+
+.action-row {
+    display: flex;
+    align-items: center;
+    gap: .4rem;
+    flex-wrap: wrap;
+}
+
+.action-effect {
+    margin: .25rem 0 0;
+    color: var(--ibr-text-muted);
+    font-size: 12px;
+    font-style: italic;
+}
+
+@media (max-width: 1024px) {
+    .actions-grid {
+        grid-template-columns: 1fr;
+        padding: .85rem;
+    }
+}

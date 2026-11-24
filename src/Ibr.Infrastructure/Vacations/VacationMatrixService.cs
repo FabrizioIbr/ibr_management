@@ -26,6 +26,17 @@ public sealed class VacationMatrixService(
             .FirstOrDefaultAsync(item => item.EmployeeId == employeeId, cancellationToken)
             ?? throw new InvalidOperationException($"El empleado {employeeId} no existe.");
 
+        var employeePeriods = await db.EmployeePeriods
+            .AsNoTracking()
+            .Where(period => period.EmployeeId == employeeId)
+            .ToListAsync(cancellationToken);
+
+        var asOf = clock.PeruToday();
+        var anchor = VacationPeriodResolver.ResolveAnchor(employee.HireDate, employeePeriods);
+        var periods = anchor is { } start
+            ? VacationPeriodResolver.Generate(start, asOf).Select(period => period.Label).ToList()
+            : [];
+
         var movements = await db.VacationMovements
             .AsNoTracking()
             .Where(movement => movement.EmployeeId == employeeId
@@ -123,12 +134,13 @@ public sealed class VacationMatrixService(
             employeeId,
             employee.FullName,
             employee.DocumentNumber,
-            clock.PeruToday(),
+            asOf,
             cutoff,
             rows,
             rows.Sum(row => row.Saldo),
             rows.Where(row => row.Diferencia > 0m).Sum(row => row.Diferencia),
-            quality);
+            quality,
+            periods);
     }
 
     private async Task<IReadOnlyList<VacationMatrixQualityCaseDto>> BuildQualityAsync(

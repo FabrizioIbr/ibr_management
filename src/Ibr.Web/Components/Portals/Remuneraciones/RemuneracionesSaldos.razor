@@ -4,13 +4,16 @@
 @using System.Globalization
 @using Ibr.Application.Auth
 @using Ibr.Application.Remuneraciones
+@using Ibr.Application.Time
 @using Ibr.Application.Vacations
 @using Ibr.Web.Components.Portals.Remuneraciones.Components
 @inject IRemuneracionesWorkbenchService Workbench
 @inject IVacationMatrixService Matrix
 @inject IVacationDraftService Drafts
 @inject IVacationPreviewService Preview
+@inject IVacationActionService Actions
 @inject IImpersonationWriteGuard WriteGuard
+@inject TimeProvider Clock
 
 <PageTitle>Saldos por empleado</PageTitle>
 
@@ -29,7 +32,7 @@
     </RadzenAlert>
 }
 
-<div class="ibr-card" style="margin-bottom:1rem">
+<div class="ibr-card search-card">
     <div class="ibr-workbench-filters">
         <div class="ibr-field employee-combo-field">
             <label class="ibr-field__label" for="saldos-colaborador">Colaborador</label>
@@ -63,7 +66,7 @@
                         <span class="employee-combo__empty">Buscando coincidencias…</span>
                     </div>
                 }
-                else if (Term.Length >= 2)
+                else if (Term.Length >= MinSearchLength)
                 {
                     <div class="employee-combo__list">
                         <span class="employee-combo__empty">Sin coincidencias para «@Term».</span>
@@ -73,9 +76,7 @@
         </div>
     </div>
 
-    <p class="ibr-workbench-filters__hint" aria-live="polite">
-        @Hint
-    </p>
+    <p class="ibr-workbench-filters__hint" aria-live="polite">@Hint</p>
 </div>
 
 @if (error is not null)
@@ -104,6 +105,22 @@ else
                 Errors="ErrorsCount"
                 OnStepChanged="OnStepChanged" />
 
+    <div class="saldos-toolbar">
+        <div class="saldos-toolbar__hint">
+            <strong>Paso @(activeStep + 1) de 4</strong>
+            <span>@StepTitle(activeStep)</span>
+        </div>
+        <div class="saldos-toolbar__actions">
+            <RadzenButton Text="Paso anterior" Icon="arrow_back" ButtonStyle="ButtonStyle.Base"
+                          Variant="Variant.Outlined" Click="PreviousStep" Disabled="@(activeStep == 0)" />
+            <RadzenButton Text="Siguiente paso" Icon="arrow_forward" ButtonStyle="ButtonStyle.Base"
+                          Variant="Variant.Outlined" Click="NextStep" Disabled="@(activeStep == 3)" />
+            <RadzenButton Text="@(fullView ? "Vista por pasos" : "Vista completa")"
+                          Icon="@(fullView ? "view_agenda" : "view_stream")"
+                          ButtonStyle="ButtonStyle.Base" Variant="Variant.Text" Click="ToggleFullView" />
+        </div>
+    </div>
+
     <section class="ibr-card ibr-card--flush">
         <div class="saldos-person-bar">
             <RadzenIcon Icon="person" />
@@ -119,245 +136,402 @@ else
                               Variant="Variant.Text" Size="ButtonSize.Small" Click="LimpiarEmpleado" />
             </div>
         </div>
+    </section>
 
-        @if (loading)
-        {
+    @if (loading)
+    {
+        <section class="ibr-card">
             <div class="ibr-loading" style="padding:2rem">
                 <RadzenProgressBarCircular ShowValue="false" Mode="ProgressBarMode.Indeterminate"
                                            Size="ProgressBarCircularSize.Medium" />
                 <span>Calculando la matriz del colaborador…</span>
             </div>
-        }
-        else if (matrix is null || matrix.Rows.Count == 0)
+        </section>
+    }
+    else if (fullView)
+    {
+        <div class="step-stack">
+            @RenderStep1()
+            @RenderStep2()
+            @RenderStep3()
+            @RenderStep4()
+        </div>
+    }
+    else if (activeStep == 0)
+    {
+        @RenderStep1()
+    }
+    else if (activeStep == 1)
+    {
+        @RenderStep2()
+    }
+    else if (activeStep == 2)
+    {
+        @RenderStep3()
+    }
+    else
+    {
+        @RenderStep4()
+    }
+}
+
+@code {
+    private const int MinSearchLength = 5;
+    private static readonly CultureInfo Peru = CultureInfo.GetCultureInfo("es-PE");
+
+    private IReadOnlyList<EmpleadoWorkbenchDto> matches = [];
+    private EmpleadoWorkbenchDto? selectedEmployee;
+    private VacationMatrixDto? matrix;
+    private VacationDraftBoardDto? board;
+    private List<DraftLineEdit> draftLines = [];
+    private string draftAuthor = string.Empty;
+    private bool savingDraft;
+    private string? draftMessage;
+    private int? newLineVacationId;
+    private string newLineBag = "Legales";
+    private string newLinePeriod = string.Empty;
+    private decimal newLineDays = 1m;
+    private VacationPreviewDto? preview;
+    private List<VacationPreviewChangeInput> pendingChanges = [];
+    private List<VacationPreviewAllocationInput> pendingAllocations = [];
+    private string? previewMessage;
+    private int activeStep;
+    private int draftTab;
+    private bool fullView;
+    private bool readOnly;
+    private string searchTerm = string.Empty;
+    private bool searching;
+    private bool loading;
+    private string? error;
+    private int searchVersion;
+
+    private int MissingAssignments => board?.Solicitudes.Count ?? 0;
+    private int CellsNotSquare => board?.Celdas.Count(cell => !cell.Cuadra) ?? 0;
+    private int ErrorsCount =>
+        (preview?.Rows.Count(row => row.Excede) ?? 0)
+        + (preview?.Advertencias.Count(warning => warning.Kind is "CompensacionInvalida"
+            or "BorradorExcedeSolicitud" or "AcumuladaSinVencida") ?? 0);
+
+    private static readonly string[] BagOptions =
+        ["Legales", "Legales_Vencidas", "Truncas", "Adelantada"];
+
+    private IEnumerable<int?> SolicitudIds =>
+        board?.Solicitudes.Select(request => (int?)request.VacationId) ?? [];
+
+    private string Term => searchTerm?.Trim() ?? string.Empty;
+
+    private string Hint =>
+        selectedEmployee is null
+            ? "Escribe al menos 5 caracteres y selecciona un colaborador de la lista."
+            : $"Matriz de {selectedEmployee.NombreCompleto} · {(matrix is null ? 0 : matrix.Rows.Count)} celdas.";
+
+    private static string StepTitle(int step) => step switch
+    {
+        0 => "Matriz actual: saldos y calidad de datos.",
+        1 => "Cambios propuestos: ajustes en memoria y comparación.",
+        2 => "Asignación de solicitudes: borrador y cuadre.",
+        3 => "Revisión y confirmación: matriz prevista y bloqueos.",
+        _ => string.Empty
+    };
+
+    private RenderFragment RenderStep1() => @<section class="ibr-card step-card">
+        <div class="step-card__head">
+            <div>
+                <h3>Matriz actual</h3>
+                <span class="step-card__sub">Saldos por periodo y bolsa calculados desde los movimientos.</span>
+            </div>
+        </div>
+
+        @if (matrix is null || matrix.Rows.Count == 0)
         {
-            <div class="ibr-empty">
+            <div class="ibr-empty step-card__body">
                 <RadzenIcon Icon="event_busy" />
                 <strong>Sin movimientos para este colaborador</strong>
-                <span>La matriz se calcula desde Vacaciones_Movimientos. Aún no hay apertura ni movimientos cargados.</span>
+                <span>La matriz se calcula desde los movimientos. Aún no hay apertura ni movimientos cargados.</span>
             </div>
         }
         else
         {
-            <MatrixTable Matrix="matrix" Preview="preview" />
-
-            <div class="ibr-workbench-filters" style="padding:1rem">
-                <span class="ibr-field__label">Saldo no respaldado por asignaciones:</span>
-                <strong>@Dias(matrix.SinJustificar)</strong>
-                <span class="ibr-field__label" style="margin-left:1.5rem">Corte de apertura:</span>
-                <strong>@(matrix.AperturaCutoff is { } corte ? corte.ToString("dd/MM/yyyy", Peru) : "sin apertura")</strong>
+            <MatrixTable Matrix="matrix" Preview="null" />
+            <div class="step-summary">
+                <span>Saldo no respaldado por asignaciones: <strong>@Dias(matrix.SinJustificar)</strong></span>
+                <span>Corte de apertura: <strong>@(matrix.AperturaCutoff is { } corte ? corte.ToString("dd/MM/yyyy", Peru) : "sin apertura")</strong></span>
+                <span>Total: <strong>@Dias(matrix.TotalSaldo)</strong></span>
             </div>
 
             @if (matrix.Quality.Count > 0)
             {
-                <div style="padding:0 1rem 1rem">
-                    <h4>Calidad de datos</h4>
-                    @foreach (var issue in matrix.Quality)
+                <div class="step-card__body">
+                    <h4 class="step-subtitle">Calidad de datos</h4>
+                    <div class="warnings-scroll">
+                        @foreach (var issue in matrix.Quality)
+                        {
+                            <div class="warning-row warning-row--warning">
+                                <RadzenIcon Icon="warning" />
+                                <span>
+                                    <strong>@issue.Kind</strong>
+                                    @if (issue.VacationId is { } id) { <span> · solicitud #@id</span> }
+                                    <span> — @issue.Detail</span>
+                                </span>
+                            </div>
+                        }
+                    </div>
+                </div>
+            }
+        }
+    </section>;
+
+    private RenderFragment RenderStep2() => @<div class="step-stack">
+        <section class="ibr-card step-card">
+            <div class="step-card__head">
+                <div>
+                    <h3>Cambios propuestos</h3>
+                    <span class="step-card__sub">Ajustes en memoria con su efecto. Nada se persiste en este paso.</span>
+                </div>
+            </div>
+            @if (previewMessage is not null)
+            {
+                <div class="step-card__body">
+                    <RadzenAlert AlertStyle="AlertStyle.Info" AllowClose="true" Close="() => previewMessage = null">@previewMessage</RadzenAlert>
+                </div>
+            }
+
+            <NaturalActionsCard Periods="matrix?.Periods ?? []"
+                                ReadOnly="readOnly"
+                                OnApply="AplicarAccionAsync" />
+        </section>
+
+        <section class="ibr-card step-card">
+            <div class="step-card__head">
+                <div>
+                    <h3>Vista comparativa</h3>
+                    <span class="step-card__sub">Valores actuales y previstos; los cambios se marcan en verde y los errores en rojo.</span>
+                </div>
+            </div>
+            <MatrixTable Matrix="matrix" Preview="preview" />
+        </section>
+    </div>;
+
+    private RenderFragment RenderStep3() => @<section class="ibr-card step-card">
+        <div class="step-card__head">
+            <div>
+                <h3>Asignación de solicitudes</h3>
+                <span class="step-card__sub">Borrador persistido por empleado. No afecta saldos hasta confirmar.</span>
+            </div>
+            @if (!readOnly)
+            {
+                <div class="draft-actions">
+                    <div class="label-row">
+                        <span class="compact-label">Autor</span>
+                        <RadzenTextBox @bind-Value="draftAuthor" Placeholder="Nombre o correo" MaxLength="150" style="width:170px" />
+                    </div>
+                    <RadzenButton Text="Guardar borrador" Icon="save" ButtonStyle="ButtonStyle.Primary"
+                                  Click="GuardarBorradorAsync" IsBusy="savingDraft" Disabled="@savingDraft" />
+                    <RadzenButton Text="Limpiar" Icon="delete_sweep" ButtonStyle="ButtonStyle.Base"
+                                  Variant="Variant.Outlined" Click="LimpiarBorradorAsync" Disabled="@savingDraft" />
+                </div>
+            }
+        </div>
+
+        @if (draftMessage is not null)
+        {
+            <div class="step-card__body">
+                <RadzenAlert AlertStyle="AlertStyle.Info" AllowClose="true" Close="() => draftMessage = null">@draftMessage</RadzenAlert>
+            </div>
+        }
+
+        @if (board is null)
+        {
+            <div class="ibr-empty step-card__body">No se pudo cargar el borrador del colaborador.</div>
+        }
+        else
+        {
+            <div class="draft-tabs" role="tablist" aria-label="Secciones del borrador">
+                <button type="button" role="tab" aria-selected="@(draftTab == 0)"
+                        class="draft-tab @(draftTab == 0 ? "draft-tab--active" : null)"
+                        @onclick="() => draftTab = 0">Solicitudes y FIFO</button>
+                <button type="button" role="tab" aria-selected="@(draftTab == 1)"
+                        class="draft-tab @(draftTab == 1 ? "draft-tab--active" : null)"
+                        @onclick="() => draftTab = 1">Marcado y borrador</button>
+                <button type="button" role="tab" aria-selected="@(draftTab == 2)"
+                        class="draft-tab @(draftTab == 2 ? "draft-tab--active" : null)"
+                        @onclick="() => draftTab = 2">Cuadre y advertencias</button>
+            </div>
+
+            @if (draftTab == 0)
+            {
+                <div class="step-card__body">
+                    <h4 class="step-subtitle">Solicitudes sin asignar y sugerencia FIFO</h4>
+                    @if (board.Solicitudes.Count == 0)
                     {
-                        <RadzenAlert AlertStyle="AlertStyle.Warning" AllowClose="false" Style="margin-bottom:.5rem">
-                            <strong>@issue.Kind</strong>
-                            @if (issue.VacationId is { } id)
+                        <p class="step-empty">Sin solicitudes aprobadas pendientes de asignar.</p>
+                    }
+                    else
+                    {
+                        <div class="compact-table-wrap">
+                            <table class="draft-table">
+                                <thead><tr><th>#</th><th>Fechas</th><th class="num">Días</th><th>Sugerencia FIFO</th><th>Acción</th></tr></thead>
+                                <tbody>
+                                    @foreach (var request in board.Solicitudes)
+                                    {
+                                        <tr>
+                                            <td>@request.VacationId</td>
+                                            <td>@request.StartDate.ToString("dd/MM/yyyy", Peru) → @request.EndDate.ToString("dd/MM/yyyy", Peru)</td>
+                                            <td class="num">@Dias(request.Days)</td>
+                                            <td>
+                                                @if (request.Sugerencias.Count == 0)
+                                                {
+                                                    <span class="step-empty">Sin sugerencia (falta saldo/apertura)</span>
+                                                }
+                                                else
+                                                {
+                                                    @foreach (var suggestion in request.Sugerencias)
+                                                    {
+                                                        <span class="mini-chip">@suggestion.Bag/@(suggestion.Period ?? "s/periodo") · @Dias(suggestion.Days)</span>
+                                                    }
+                                                }
+                                            </td>
+                                            <td>
+                                                <RadzenButton Text="Usar" Size="ButtonSize.Small" ButtonStyle="ButtonStyle.Base"
+                                                              Variant="Variant.Text" Disabled="@(request.Sugerencias.Count == 0 || readOnly)"
+                                                              Click="() => UsarSugerencia(request)" />
+                                            </td>
+                                        </tr>
+                                    }
+                                </tbody>
+                            </table>
+                        </div>
+                    }
+                </div>
+            }
+            else if (draftTab == 1)
+            {
+                <div class="step-card__body">
+                    <h4 class="step-subtitle">Marcado manual</h4>
+                    <div class="manual-grid">
+                        <div class="label-row">
+                            <span class="compact-label">Solicitud</span>
+                            <RadzenDropDown TValue="int?" Data="@SolicitudIds" @bind-Value="newLineVacationId"
+                                            Placeholder="Selecciona una solicitud" style="width:160px" />
+                        </div>
+                        <div class="label-row">
+                            <span class="compact-label">Bolsa</span>
+                            <RadzenDropDown TValue="string" Data="@BagOptions" @bind-Value="newLineBag"
+                                            Placeholder="Bolsa" style="width:160px" />
+                        </div>
+                        <div class="label-row">
+                            <span class="compact-label">Periodo</span>
+                            <RadzenTextBox @bind-Value="newLinePeriod" Placeholder="YYYY-YYYY" MaxLength="20" style="width:130px" />
+                        </div>
+                        <div class="label-row">
+                            <span class="compact-label">Días</span>
+                            <RadzenNumeric TValue="decimal" @bind-Value="newLineDays" Min="0.01m" style="width:110px" />
+                        </div>
+                        <RadzenButton Text="Agregar línea" Icon="add" ButtonStyle="ButtonStyle.Base" Click="AgregarLinea" Disabled="@readOnly" />
+                    </div>
+
+                    <h4 class="step-subtitle">Borrador actual</h4>
+                    @if (draftLines.Count == 0)
+                    {
+                        <p class="step-empty">Sin líneas en el borrador.</p>
+                    }
+                    else
+                    {
+                        <div class="compact-table-wrap">
+                            <table class="draft-table">
+                                <thead><tr><th>#</th><th>Bolsa</th><th>Periodo</th><th class="num">Días</th><th></th></tr></thead>
+                                <tbody>
+                                    @for (var index = 0; index < draftLines.Count; index++)
+                                    {
+                                        var line = draftLines[index];
+                                        var position = index;
+                                        <tr>
+                                            <td>@line.VacationId</td>
+                                            <td>@line.Bag</td>
+                                            <td>@(line.Period ?? "—")</td>
+                                            <td class="num">@Dias(line.Days)</td>
+                                            <td>
+                                                <RadzenButton Icon="close" Size="ButtonSize.Small" ButtonStyle="ButtonStyle.Danger"
+                                                              Variant="Variant.Text" Disabled="@readOnly"
+                                                              Click="() => QuitarLinea(position)" />
+                                            </td>
+                                        </tr>
+                                    }
+                                </tbody>
+                            </table>
+                        </div>
+                    }
+                </div>
+            }
+            else
+            {
+                <div class="step-card__body">
+                    <h4 class="step-subtitle">Cuadre por celda</h4>
+                    <div class="compact-table-wrap">
+                        <table class="draft-table">
+                            <thead><tr><th>Periodo</th><th>Bolsa</th><th class="num">Declarado</th><th class="num">Borrador</th><th class="num">Diferencia</th><th>Cuadra</th></tr></thead>
+                            <tbody>
+                                @foreach (var cell in board.Celdas)
+                                {
+                                    <tr>
+                                        <td>@(cell.Period ?? "—")</td>
+                                        <td>@cell.Bag@(cell.EsAcumulada ? " (acumulada)" : "")</td>
+                                        <td class="num">@Dias(cell.Declarado)</td>
+                                        <td class="num">@Dias(cell.EnBorrador)</td>
+                                        <td class="num">@Dias(cell.Diferencia)</td>
+                                        <td><span class="ibr-badge ibr-badge--@(cell.Cuadra ? "success" : "warning")">@(cell.Cuadra ? "Sí" : "No")</span></td>
+                                    </tr>
+                                }
+                            </tbody>
+                        </table>
+                    </div>
+
+                    <h4 class="step-subtitle">Advertencias</h4>
+                    @if (board.Advertencias.Count == 0)
+                    {
+                        <p class="step-empty">Sin advertencias del borrador.</p>
+                    }
+                    else
+                    {
+                        <div class="warnings-scroll">
+                            @foreach (var warning in board.Advertencias)
                             {
-                                <span> · solicitud #@id</span>
+                                <div class="warning-row warning-row--@DraftSeverity(warning.Kind)">
+                                    <RadzenIcon Icon="@DraftIcon(warning.Kind)" />
+                                    <span>
+                                        <strong>@warning.Kind</strong>
+                                        @if (warning.VacationId is { } id) { <span> · solicitud #@id</span> }
+                                        <span> — @warning.Detail</span>
+                                    </span>
+                                </div>
                             }
-                            <span> — @issue.Detail</span>
-                        </RadzenAlert>
+                        </div>
                     }
                 </div>
             }
         }
-    </section>
+    </section>;
 
-    @if (!loading && board is not null)
-    {
-        <section class="ibr-card" style="margin-top:1rem">
-            <div style="padding:1rem 1.25rem;border-bottom:1px solid #e5e7eb;display:flex;gap:1rem;align-items:center;justify-content:space-between;flex-wrap:wrap">
-                <div>
-                    <h3 style="margin:0">Asignación en borrador</h3>
-                    <span class="ibr-field__label">Sugerencia FIFO + marcado manual. No afecta saldos hasta confirmar.</span>
-                </div>
-                <div style="display:flex;gap:.5rem;align-items:center;flex-wrap:wrap">
-                    <RadzenTextBox @bind-Value="draftAuthor" Placeholder="Autor" MaxLength="150" style="width:180px" />
-                    <RadzenButton Text="Guardar borrador" Icon="save" ButtonStyle="ButtonStyle.Primary"
-                                  Click="GuardarBorradorAsync" IsBusy="savingDraft" Disabled="@(savingDraft || readOnly)" />
-                    <RadzenButton Text="Limpiar" Icon="delete_sweep" ButtonStyle="ButtonStyle.Base"
-                                  Variant="Variant.Outlined" Click="LimpiarBorradorAsync" Disabled="@(savingDraft || readOnly)" />
-                </div>
+    private RenderFragment RenderStep4() => @<section class="ibr-card step-card">
+        <div class="step-card__head">
+            <div>
+                <h3>Revisión y confirmación</h3>
+                <span class="step-card__sub">Vista previa con asignaciones en memoria, efectos y bloqueos.</span>
             </div>
+        </div>
 
-            @if (draftMessage is not null)
-            {
-                <div style="padding:1rem 1rem 0">
-                    <RadzenAlert AlertStyle="AlertStyle.Info" AllowClose="true" Close="() => draftMessage = null">
-                        @draftMessage
-                    </RadzenAlert>
-                </div>
-            }
-
-            <div style="padding:1rem">
-                <h4 style="margin:0 0 .5rem">Solicitudes sin asignar</h4>
-                @if (board.Solicitudes.Count == 0)
-                {
-                    <p class="meta">Sin solicitudes aprobadas pendientes de asignar.</p>
-                }
-                else
-                {
-                    <table class="draft-table">
-                        <thead>
-                            <tr>
-                                <th>#</th><th>Fechas</th><th class="num">Días</th><th>Sugerencia FIFO</th><th></th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            @foreach (var request in board.Solicitudes)
-                            {
-                                <tr>
-                                    <td>@request.VacationId</td>
-                                    <td>@request.StartDate.ToString("dd/MM/yyyy", Peru) → @request.EndDate.ToString("dd/MM/yyyy", Peru)</td>
-                                    <td class="num">@Dias(request.Days)</td>
-                                    <td>
-                                        @if (request.Sugerencias.Count == 0)
-                                        {
-                                            <span class="meta">Sin sugerencia (falta saldo/apertura)</span>
-                                        }
-                                        else
-                                        {
-                                            @foreach (var suggestion in request.Sugerencias)
-                                            {
-                                                <span class="ibr-badge ibr-badge--info" style="margin-right:.25rem">
-                                                    @suggestion.Bag/@(suggestion.Period ?? "s/periodo") · @Dias(suggestion.Days)
-                                                </span>
-                                            }
-                                        }
-                                    </td>
-                                    <td>
-                                        <RadzenButton Text="Usar" Size="ButtonSize.Small" ButtonStyle="ButtonStyle.Base"
-                                                      Variant="Variant.Text" Disabled="@(request.Sugerencias.Count == 0 || readOnly)"
-                                                      Click="() => UsarSugerencia(request)" />
-                                    </td>
-                                </tr>
-                            }
-                        </tbody>
-                    </table>
-                }
-            </div>
-
-            <div style="padding:0 1rem 1rem">
-                <h4 style="margin:0 0 .5rem">Marcado manual</h4>
-                <div style="display:flex;gap:.5rem;flex-wrap:wrap;align-items:end">
-                    <RadzenDropDown TValue="int" Data="@SolicitudIds" @bind-Value="newLineVacationId"
-                                    Placeholder="Solicitud" style="width:130px" />
-                    <RadzenDropDown TValue="string" Data="@BagOptions" @bind-Value="newLineBag"
-                                    Placeholder="Bolsa" style="width:160px" />
-                    <RadzenTextBox @bind-Value="newLinePeriod" Placeholder="Periodo" MaxLength="20" style="width:130px" />
-                    <RadzenNumeric TValue="decimal" @bind-Value="newLineDays" Min="0.01m" style="width:110px" />
-                        <RadzenButton Text="Agregar" Icon="add" ButtonStyle="ButtonStyle.Base" Click="AgregarLinea" Disabled="@readOnly" />
-                </div>
-            </div>
-
-            <div style="padding:0 1rem 1rem">
-                <h4 style="margin:0 0 .5rem">Borrador actual</h4>
-                @if (draftLines.Count == 0)
-                {
-                    <p class="meta">Sin líneas en el borrador.</p>
-                }
-                else
-                {
-                    <table class="draft-table">
-                        <thead>
-                            <tr><th>#</th><th>Bolsa</th><th>Periodo</th><th class="num">Días</th><th></th></tr>
-                        </thead>
-                        <tbody>
-                            @for (var index = 0; index < draftLines.Count; index++)
-                            {
-                                var line = draftLines[index];
-                                var position = index;
-                                <tr>
-                                    <td>@line.VacationId</td>
-                                    <td>@line.Bag</td>
-                                    <td>@(line.Period ?? "—")</td>
-                                    <td class="num">@Dias(line.Days)</td>
-                                    <td>
-                                        <RadzenButton Icon="close" Size="ButtonSize.Small" ButtonStyle="ButtonStyle.Danger"
-                                                      Variant="Variant.Text" Click="() => QuitarLinea(position)" />
-                                    </td>
-                                </tr>
-                            }
-                        </tbody>
-                    </table>
-                }
-            </div>
-
-            <div style="padding:0 1rem 1rem">
-                <h4 style="margin:0 0 .5rem">Cuadre por celda</h4>
-                <table class="draft-table">
-                    <thead>
-                        <tr>
-                            <th>Periodo</th><th>Bolsa</th><th class="num">Declarado</th>
-                            <th class="num">Borrador</th><th class="num">Diferencia</th><th>Cuadra</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        @foreach (var cell in board.Celdas)
-                        {
-                            <tr>
-                                <td>@(cell.Period ?? "—")</td>
-                                <td>@cell.Bag@(cell.EsAcumulada ? " (acumulada)" : "")</td>
-                                <td class="num">@Dias(cell.Declarado)</td>
-                                <td class="num">@Dias(cell.EnBorrador)</td>
-                                <td class="num">@Dias(cell.Diferencia)</td>
-                                <td>
-                                    <span class="ibr-badge ibr-badge--@(cell.Cuadra ? "success" : "warning")">
-                                        @(cell.Cuadra ? "Sí" : "No")
-                                    </span>
-                                </td>
-                            </tr>
-                        }
-                    </tbody>
-                </table>
-            </div>
-
-            @if (board.Advertencias.Count > 0)
-            {
-                <div style="padding:0 1rem 1rem">
-                    <h4 style="margin:0 0 .5rem">Advertencias</h4>
-                    @foreach (var warning in board.Advertencias)
-                    {
-                        <RadzenAlert AlertStyle="AlertStyle.Warning" AllowClose="false" Style="margin-bottom:.4rem">
-                            <strong>@warning.Kind</strong>
-                            @if (warning.VacationId is { } id) { <span> · solicitud #@id</span> }
-                            <span> — @warning.Detail</span>
-                        </RadzenAlert>
-                    }
-                </div>
-            }
-        </section>
-    }
-
-    @if (!loading && preview is not null)
-    {
-        <section class="ibr-card" style="margin-top:1rem">
-            <div style="padding:1rem 1.25rem;border-bottom:1px solid #e5e7eb">
-                <h3 style="margin:0">Vista previa de cambios (sin persistir)</h3>
-                <span class="ibr-field__label">Los cambios y asignaciones se aplican solo en memoria hasta confirmar.</span>
-            </div>
-
+        @if (preview is null)
+        {
+            <div class="ibr-empty step-card__body">No se pudo calcular la vista previa.</div>
+        }
+        else
+        {
             @if (previewMessage is not null)
             {
-                <div style="padding:1rem 1rem 0">
-                    <RadzenAlert AlertStyle="AlertStyle.Info" AllowClose="false">@previewMessage</RadzenAlert>
+                <div class="step-card__body">
+                    <RadzenAlert AlertStyle="AlertStyle.Info" AllowClose="true" Close="() => previewMessage = null">@previewMessage</RadzenAlert>
                 </div>
             }
-
-            <ChangeCart Pending="pendingChanges"
-                        Effects="preview.Efectos"
-                        Warnings="preview.Advertencias"
-                        ChangeKinds="ChangeKinds"
-                        BagOptions="BagOptions"
-                        CanUndo="undoStack.Count > 0"
-                        OnAccept="AceptarCambioAsync"
-                        OnDiscard="DescartarCambioAsync"
-                        OnUndo="DeshacerCambioAsync"
-                        ReadOnly="readOnly" />
 
             <RequestPanel Requests="preview.Solicitudes"
                           Allocations="pendingAllocations"
@@ -369,111 +543,59 @@ else
 
             @if (preview.Efectos.Count > 0)
             {
-                <div style="padding:0 1rem 1rem">
-                    <h4 style="margin:0 0 .5rem">Efectos de los cambios aceptados</h4>
-                    @foreach (var effect in preview.Efectos)
-                    {
-                        <div class="meta">· <strong>@effect.Kind</strong> — @effect.Description</div>
-                    }
+                <div class="step-card__body">
+                    <h4 class="step-subtitle">Efectos de los cambios aceptados</h4>
+                    <ul class="effect-list">
+                        @foreach (var effect in preview.Efectos)
+                        {
+                            <li><strong>@effect.Kind</strong> — @effect.Description</li>
+                        }
+                    </ul>
                 </div>
             }
 
-            <div style="padding:0 1rem 1rem">
-                <h4 style="margin:0 0 .5rem">Matriz prevista</h4>
-                <table class="draft-table">
-                    <thead>
-                        <tr>
-                            <th>Periodo</th><th>Bolsa</th><th class="num">Base</th><th class="num">Ganadas</th>
-                            <th class="num">Apertura</th><th class="num">Tomadas</th><th class="num">Compensadas</th>
-                            <th class="num">Vencidas</th><th class="num">Truncas</th><th class="num">Saldo</th><th>Validación</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        @foreach (var row in preview.Rows)
-                        {
-                            <tr>
-                                <td>@(row.Period ?? "—")</td>
-                                <td>@row.Bag@(row.EsAcumulada ? " (acumulada)" : "")</td>
-                                <td class="num">@Dias(row.Base)</td>
-                                <td class="num">@Dias(row.Ganadas)</td>
-                                <td class="num">@Dias(row.Apertura)</td>
-                                <td class="num">@Dias(row.Tomadas)</td>
-                                <td class="num">@Dias(row.Compensadas)</td>
-                                <td class="num">@Dias(row.Vencidas)</td>
-                                <td class="num">@Dias(row.Truncas)</td>
-                                <td class="num"><strong style="@(row.Excede ? "color:#b91c1c" : null)">@Dias(row.Saldo)</strong></td>
-                                <td>
-                                    @if (row.Excede)
-                                    {
-                                        <span class="ibr-badge" style="background:#fee2e2;color:#991b1b">Excede</span>
-                                        <span style="display:block;color:#b91c1c;font-size:11px">@row.MotivoExceso</span>
-                                    }
-                                    else
-                                    {
-                                        <span class="ibr-badge ibr-badge--success">OK</span>
-                                    }
-                                </td>
-                            </tr>
-                        }
-                    </tbody>
-                </table>
-                <div class="meta" style="margin-top:.5rem">Total saldo previsto: <strong>@Dias(preview.TotalSaldo)</strong></div>
+            <div class="step-card__body">
+                <h4 class="step-subtitle">Matriz prevista</h4>
+                <MatrixTable Matrix="matrix" Preview="preview" />
+                <div class="step-summary">
+                    <span>Total saldo previsto: <strong>@Dias(preview.TotalSaldo)</strong></span>
+                </div>
             </div>
 
-        </section>
-    }
-}
+            @if (preview.Advertencias.Count > 0)
+            {
+                <div class="step-card__body">
+                    <h4 class="step-subtitle">Advertencias y bloqueos</h4>
+                    <div class="warnings-scroll">
+                        @foreach (var warning in preview.Advertencias)
+                        {
+                            <div class="warning-row warning-row--@DraftSeverity(warning.Kind)">
+                                <RadzenIcon Icon="@DraftIcon(warning.Kind)" />
+                                <span>
+                                    <strong>@warning.Kind</strong>
+                                    @if (warning.VacationId is { } id) { <span> · solicitud #@id</span> }
+                                    <span> — @warning.Detail</span>
+                                </span>
+                            </div>
+                        }
+                    </div>
+                </div>
+            }
 
-@code {
-    private const int MinSearchLength = 2;
-    private static readonly CultureInfo Peru = CultureInfo.GetCultureInfo("es-PE");
-
-    private IReadOnlyList<EmpleadoWorkbenchDto> matches = [];
-    private EmpleadoWorkbenchDto? selectedEmployee;
-    private VacationMatrixDto? matrix;
-    private VacationDraftBoardDto? board;
-    private List<DraftLineEdit> draftLines = [];
-    private string draftAuthor = string.Empty;
-    private bool savingDraft;
-    private string? draftMessage;
-    private int newLineVacationId;
-    private string newLineBag = "Legales";
-    private string newLinePeriod = string.Empty;
-    private decimal newLineDays = 1m;
-    private VacationPreviewDto? preview;
-    private List<VacationPreviewChangeInput> pendingChanges = [];
-    private List<VacationPreviewChangeInput> undoStack = [];
-    private List<VacationPreviewAllocationInput> pendingAllocations = [];
-
-    private string? previewMessage;
-    private int activeStep;
-    private int MissingAssignments => board?.Solicitudes.Count ?? 0;
-    private int CellsNotSquare => board?.Celdas.Count(cell => !cell.Cuadra) ?? 0;
-    private int ErrorsCount =>
-        (preview?.Rows.Count(row => row.Excede) ?? 0)
-        + (preview?.Advertencias.Count(warning => warning.Kind is "CompensacionInvalida"
-            or "BorradorExcedeSolicitud" or "AcumuladaSinVencida") ?? 0);
-    private string searchTerm = string.Empty;
-    private bool searching;
-    private bool loading;
-    private bool readOnly;
-    private string? error;
-    private int searchVersion;
-
-    private static readonly string[] ChangeKinds =
-        ["Ganadas", "Vencidas", "Acumulada", "Compra", "Truncas"];
-
-    private static readonly string[] BagOptions =
-        ["Legales", "Legales_Vencidas", "Truncas", "Adelantada"];
-
-    private IEnumerable<int> SolicitudIds => board?.Solicitudes.Select(request => request.VacationId) ?? [];
-
-    private string Term => searchTerm?.Trim() ?? string.Empty;
-
-    private string Hint =>
-        selectedEmployee is null
-            ? "Escribe al menos 2 caracteres y selecciona un colaborador de la lista."
-            : $"Matriz de {selectedEmployee.NombreCompleto} · {(matrix is null ? 0 : matrix.Rows.Count)} celdas.";
+            <div class="confirm-block">
+                <div>
+                    <strong>Confirmar y cerrar</strong>
+                    <span class="step-card__sub">El paso 4 de confirmación aún no está habilitado: no se escriben movimientos ni asignaciones.</span>
+                </div>
+                <div class="confirm-actions">
+                    <span class="ibr-badge ibr-badge--neutral">Cierre deshabilitado en esta versión</span>
+                    <RadzenButton Text="Confirmar y cerrar" Icon="lock" ButtonStyle="ButtonStyle.Base"
+                                  Variant="Variant.Outlined" Disabled="true"
+                                  title="Paso 4 pendiente de implementación" />
+                </div>
+            </div>
+        }
+    </section>;
 
     private async Task OnSearchChangedAsync()
     {
@@ -524,6 +646,9 @@ else
         matches = [];
         searchTerm = string.Empty;
         searching = false;
+        activeStep = 0;
+        draftTab = 0;
+        fullView = false;
         await LoadAsync();
     }
 
@@ -535,7 +660,6 @@ else
         board = null;
         preview = null;
         pendingChanges = [];
-        undoStack = [];
         pendingAllocations = [];
         draftLines = [];
         draftMessage = null;
@@ -544,6 +668,9 @@ else
         searchTerm = string.Empty;
         error = null;
         searching = false;
+        activeStep = 0;
+        draftTab = 0;
+        fullView = false;
     }
 
     private async Task LoadAsync()
@@ -566,7 +693,6 @@ else
             board = await Drafts.GetBoardAsync(selectedEmployee.EmployeeId, timeout.Token);
             draftLines = board.Borrador.Select(ToEdit).ToList();
             pendingChanges = [];
-            undoStack = [];
             pendingAllocations = [];
             preview = await Preview.PreviewAsync(new VacationPreviewInput(
                 selectedEmployee.EmployeeId, pendingChanges, pendingAllocations), timeout.Token);
@@ -604,9 +730,24 @@ else
 
     private Task OnStepChanged(int step)
     {
-        activeStep = step;
+        activeStep = Math.Clamp(step, 0, 3);
+        fullView = false;
         return Task.CompletedTask;
     }
+
+    private void PreviousStep()
+    {
+        activeStep = Math.Max(0, activeStep - 1);
+        fullView = false;
+    }
+
+    private void NextStep()
+    {
+        activeStep = Math.Min(3, activeStep + 1);
+        fullView = false;
+    }
+
+    private void ToggleFullView() => fullView = !fullView;
 
     private async Task RefreshPreviewAsync()
     {
@@ -628,29 +769,51 @@ else
         }
     }
 
-    private async Task AceptarCambioAsync(VacationPreviewChangeInput change)
+    private async Task AplicarAccionAsync(VacationActionUiRequest request)
     {
-        pendingChanges.Add(change);
-        undoStack.Clear();
-        await RefreshPreviewAsync();
-        previewMessage = "Cambio aceptado en la vista previa (sin persistir).";
-    }
+        if (selectedEmployee is null) return;
+        if (string.IsNullOrWhiteSpace(draftAuthor))
+        {
+            previewMessage = "Indica el autor en el paso 3 antes de aplicar cambios.";
+            return;
+        }
 
-    private async Task DescartarCambioAsync(int index)
-    {
-        if (index < 0 || index >= pendingChanges.Count) return;
-        undoStack.Add(pendingChanges[index]);
-        pendingChanges.RemoveAt(index);
-        await RefreshPreviewAsync();
-    }
+        using var timeout = UiTimeout.Create();
 
-    private async Task DeshacerCambioAsync()
-    {
-        if (undoStack.Count == 0) return;
-        var last = undoStack[^1];
-        undoStack.RemoveAt(undoStack.Count - 1);
-        pendingChanges.Add(last);
-        await RefreshPreviewAsync();
+        try
+        {
+            var actor = draftAuthor.Trim();
+            var date = Clock.PeruToday();
+
+            var effect = request.Kind switch
+            {
+                VacationActionKind.Vencidos => await Actions.RegistrarVencimientoAsync(
+                    new VacationExpireActionInput(selectedEmployee.EmployeeId, request.Period, request.Days, date, actor),
+                    timeout.Token),
+                VacationActionKind.Acumulados => await Actions.MarcarAcumuladosAsync(
+                    new VacationAccumulateActionInput(selectedEmployee.EmployeeId, request.Period, request.Days, date, actor),
+                    timeout.Token),
+                VacationActionKind.Compra => await Actions.RegistrarCompraAsync(
+                    new VacationPurchaseActionInput(selectedEmployee.EmployeeId, request.Period, request.Days, date,
+                        request.AcuerdoCompraId ?? 0, actor),
+                    timeout.Token),
+                VacationActionKind.CorregirGanadas => await Actions.CorregirGanadasAsync(
+                    new VacationEarnedCorrectionActionInput(selectedEmployee.EmployeeId, request.Period, request.NewTotal, date, actor),
+                    timeout.Token),
+                _ => throw new InvalidOperationException("Acción no reconocida.")
+            };
+
+            previewMessage = effect.Effect;
+            await LoadAsync();
+        }
+        catch (InvalidOperationException exception)
+        {
+            previewMessage = exception.Message;
+        }
+        catch (Exception)
+        {
+            previewMessage = "No se pudo aplicar la acción. Vuelve a intentarlo.";
+        }
     }
 
     private async Task AceptarAsignacionAsync(VacationPreviewAllocationInput allocation)
@@ -688,7 +851,7 @@ else
 
     private void AgregarLinea()
     {
-        if (newLineVacationId == 0)
+        if (newLineVacationId is null or 0)
         {
             draftMessage = "Selecciona una solicitud.";
             return;
@@ -708,7 +871,7 @@ else
 
         draftLines.Add(new DraftLineEdit
         {
-            VacationId = newLineVacationId,
+            VacationId = newLineVacationId.Value,
             Bag = newLineBag,
             Period = newLinePeriod.Trim(),
             EsAcumulada = false,
@@ -794,6 +957,20 @@ else
         Days = line.Days,
     };
 
+    private static string DraftSeverity(string kind) => kind switch
+    {
+        "CompensacionInvalida" or "BorradorExcedeSolicitud" => "danger",
+        "AcumuladaSinVencida" or "CeldaNoCuadra" => "warning",
+        _ => "info"
+    };
+
+    private static string DraftIcon(string kind) => DraftSeverity(kind) switch
+    {
+        "danger" => "error",
+        "warning" => "warning",
+        _ => "info"
+    };
+
     private sealed class DraftLineEdit
     {
         public int VacationId { get; set; }
@@ -804,22 +981,5 @@ else
     }
 
     private static string Dias(decimal value) => value.ToString("0.##", Peru);
-
-    private static string BolsaLabel(string bolsa) => bolsa switch
-    {
-        "Legales" => "Legales",
-        "Legales_Vencidas" => "Vencidas",
-        "Truncas" => "Truncas",
-        "Adelantada" => "Adelantada",
-        _ => bolsa
-    };
-
-    private static string BolsaTone(string bolsa) => bolsa switch
-    {
-        "Legales" => "info",
-        "Legales_Vencidas" => "warning",
-        "Truncas" => "success",
-        "Adelantada" => "neutral",
-        _ => "neutral"
-    };
 }
+

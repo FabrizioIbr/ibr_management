@@ -60,6 +60,11 @@ public interface IVacationMovementService
     Task<IReadOnlyList<VacationMovementDto>> RegistrarAperturaAsync(
         VacationOpeningInput input,
         CancellationToken cancellationToken = default);
+
+    /// <summary>Ajuste de días ganados en Legales. Positivo = Devengo; negativo = Ajuste.</summary>
+    Task<VacationMovementDto> RegistrarAjusteGanadasAsync(
+        VacationGanadasAdjustmentInput input,
+        CancellationToken cancellationToken = default);
 }
 
 /// <summary>Saldo total y su desglose. <c>Total</c> = suma de todas las líneas vigentes.</summary>
@@ -142,6 +147,15 @@ public sealed record VacationCompensationInput(
     DateOnly Date,
     string? Period = null,
     int? VacationId = null,
+    string? Reason = null,
+    string? CreatedBy = null,
+    int? AcuerdoCompraId = null);
+
+public sealed record VacationGanadasAdjustmentInput(
+    int EmployeeId,
+    string Period,
+    decimal Days,
+    DateOnly Date,
     string? Reason = null,
     string? CreatedBy = null);
 

@@ -1,0 +1,99 @@
+@* Acciones naturales del paso 2 de /remuneraciones/saldos. Presentacional: recoge periodo/días y
+   emite la acción; la página llama al servicio y muestra el efecto real. *@
+@using Ibr.Application.Vacations
+
+<div class="actions-grid">
+    <section class="action-card">
+        <h4>Estos días vencieron</h4>
+        <p class="action-help">Mueve días de Legales a Legales Vencidas.</p>
+        <div class="action-row">
+            <RadzenDropDown TValue="string" Data="@Periods" @bind-Value="expirePeriod"
+                            Placeholder="Periodo" style="width:135px" />
+            <RadzenNumeric TValue="decimal" @bind-Value="expireDays" Min="0.01m" style="width:105px" />
+            <RadzenButton Text="Registrar vencimiento" Icon="event_busy" ButtonStyle="ButtonStyle.Base"
+                          Click="EmitExpire" Disabled="@(ReadOnly || Periods.Count == 0)" />
+        </div>
+        <p class="action-effect">Se moverán @Dias(expireDays) días de @(Label(expirePeriod)) a vencidas.</p>
+    </section>
+
+    <section class="action-card">
+        <h4>Marcar vencidos como acumulados</h4>
+        <p class="action-help">Etiqueta la vencida; no crea bolsa ni cambia el saldo.</p>
+        <div class="action-row">
+            <RadzenDropDown TValue="string" Data="@Periods" @bind-Value="accumulatePeriod"
+                            Placeholder="Periodo" style="width:135px" />
+            <RadzenNumeric TValue="decimal" @bind-Value="accumulateDays" Min="0.01m" style="width:105px" />
+            <RadzenButton Text="Marcar acumulados" Icon="bookmark" ButtonStyle="ButtonStyle.Base"
+                          Click="EmitAccumulate" Disabled="@(ReadOnly || Periods.Count == 0)" />
+        </div>
+        <p class="action-effect">Se marcarán @Dias(accumulateDays) días de @(Label(accumulatePeriod)) como acumulados; no cambia el saldo.</p>
+    </section>
+
+    <section class="action-card">
+        <h4>Se compraron días</h4>
+        <p class="action-help">Registra una compensación negativa en Legales y exige un acuerdo.</p>
+        <div class="action-row">
+            <RadzenDropDown TValue="string" Data="@Periods" @bind-Value="purchasePeriod"
+                            Placeholder="Periodo" style="width:125px" />
+            <RadzenNumeric TValue="decimal" @bind-Value="purchaseDays" Min="0.01m" style="width:95px" />
+            <RadzenNumeric TValue="int?" @bind-Value="purchaseAgreement" Min="1" Placeholder="Acuerdo" style="width:105px" />
+            <RadzenButton Text="Registrar compra" Icon="shopping_cart" ButtonStyle="ButtonStyle.Base"
+                          Click="EmitPurchase" Disabled="@(ReadOnly || Periods.Count == 0)" />
+        </div>
+        <p class="action-effect">Se registrarán @Dias(purchaseDays) días comprados en @(Label(purchasePeriod)) con el acuerdo #@(purchaseAgreement?.ToString() ?? "—").</p>
+    </section>
+
+    <section class="action-card">
+        <h4>Corregir días ganados</h4>
+        <p class="action-help">Ajusta las ganadas de Legales en el periodo elegido.</p>
+        <div class="action-row">
+            <RadzenDropDown TValue="string" Data="@Periods" @bind-Value="earnedPeriod"
+                            Placeholder="Periodo" style="width:135px" />
+            <RadzenNumeric TValue="decimal" @bind-Value="earnedTotal" Min="0" style="width:105px" />
+            <RadzenButton Text="Corregir ganadas" Icon="edit" ButtonStyle="ButtonStyle.Base"
+                          Click="EmitEarned" Disabled="@(ReadOnly || Periods.Count == 0)" />
+        </div>
+        <p class="action-effect">Las ganadas de @(Label(earnedPeriod)) quedarán en @Dias(earnedTotal) días.</p>
+    </section>
+</div>
+
+@code {
+    private static readonly System.Globalization.CultureInfo Peru =
+        System.Globalization.CultureInfo.GetCultureInfo("es-PE");
+
+    [Parameter] public IReadOnlyList<string> Periods { get; set; } = [];
+    [Parameter] public bool ReadOnly { get; set; }
+    [Parameter] public EventCallback<VacationActionUiRequest> OnApply { get; set; }
+
+    private string expirePeriod = string.Empty;
+    private decimal expireDays = 1m;
+    private string accumulatePeriod = string.Empty;
+    private decimal accumulateDays = 1m;
+    private string purchasePeriod = string.Empty;
+    private decimal purchaseDays = 1m;
+    private int? purchaseAgreement;
+    private string earnedPeriod = string.Empty;
+    private decimal earnedTotal;
+
+    private Task EmitExpire() =>
+        Emit(VacationActionKind.Vencidos, expirePeriod, expireDays, 0m, null);
+
+    private Task EmitAccumulate() =>
+        Emit(VacationActionKind.Acumulados, accumulatePeriod, accumulateDays, 0m, null);
+
+    private Task EmitPurchase() =>
+        Emit(VacationActionKind.Compra, purchasePeriod, purchaseDays, 0m, purchaseAgreement);
+
+    private Task EmitEarned() =>
+        Emit(VacationActionKind.CorregirGanadas, earnedPeriod, 0m, earnedTotal, null);
+
+    private Task Emit(string kind, string period, decimal days, decimal newTotal, int? agreement)
+    {
+        if (string.IsNullOrWhiteSpace(period)) return Task.CompletedTask;
+        return OnApply.InvokeAsync(new VacationActionUiRequest(kind, period, days, newTotal, agreement));
+    }
+
+    private static string Label(string period) => string.IsNullOrWhiteSpace(period) ? "{periodo}" : period;
+
+    private static string Dias(decimal value) => value.ToString("0.##", Peru);
+}

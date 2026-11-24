@@ -18,7 +18,8 @@ public sealed record VacationMatrixDto(
     IReadOnlyList<VacationMatrixRowDto> Rows,
     decimal TotalSaldo,
     decimal SinJustificar,
-    IReadOnlyList<VacationMatrixQualityCaseDto> Quality);
+    IReadOnlyList<VacationMatrixQualityCaseDto> Quality,
+    IReadOnlyList<string> Periods);
 
 /// <summary>Una celda: periodo + bolsa (+ acumulada para Legales_Vencidas).</summary>
 public sealed record VacationMatrixRowDto(

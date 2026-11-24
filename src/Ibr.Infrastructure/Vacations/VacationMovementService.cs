@@ -221,6 +221,31 @@ public sealed class VacationMovementService(
         if (!string.Equals(input.Bag, VacationMovementBag.Legales, StringComparison.Ordinal))
             throw new InvalidOperationException("La compensación solo se admite en la bolsa Legales.");
 
+        string referenceType;
+        int? referenceId;
+
+        if (input.AcuerdoCompraId is { } acuerdoId)
+        {
+            await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
+            var exists = await db.AcuerdosCompra
+                .AsNoTracking()
+                .AnyAsync(acuerdo => acuerdo.Id == acuerdoId && acuerdo.EmployeeId == input.EmployeeId,
+                    cancellationToken);
+            if (!exists)
+                throw new InvalidOperationException(
+                    $"El acuerdo de compra {acuerdoId} no existe para el empleado {input.EmployeeId}.");
+
+            referenceType = "Compra";
+            referenceId = acuerdoId;
+        }
+        else
+        {
+            referenceType = input.VacationId is null
+                ? VacationMovementReference.Manual
+                : VacationMovementReference.Solicitud;
+            referenceId = input.VacationId;
+        }
+
         var movement = new VacationMovement
         {
             EmployeeId = input.EmployeeId,
@@ -229,10 +254,34 @@ public sealed class VacationMovementService(
             Period = input.Period,
             Date = input.Date,
             Days = -input.Days,
-            ReferenceType = input.VacationId is null
-                ? VacationMovementReference.Manual
-                : VacationMovementReference.Solicitud,
-            ReferenceId = input.VacationId,
+            ReferenceType = referenceType,
+            ReferenceId = referenceId,
+            Reason = input.Reason,
+            State = VacationMovementState.Vigente,
+            CreatedBy = input.CreatedBy,
+            CreatedAt = clock.UtcStamp(),
+        };
+
+        return await SaveSingleAsync(movement, cancellationToken);
+    }
+
+    public async Task<VacationMovementDto> RegistrarAjusteGanadasAsync(
+        VacationGanadasAdjustmentInput input,
+        CancellationToken cancellationToken = default)
+    {
+        await writeGuard.EnsureCanWriteAsync(cancellationToken);
+        if (input.Days == 0m)
+            throw new InvalidOperationException("El ajuste de ganadas no puede ser cero.");
+
+        var movement = new VacationMovement
+        {
+            EmployeeId = input.EmployeeId,
+            Type = input.Days > 0m ? VacationMovementType.Devengo : VacationMovementType.Ajuste,
+            Bag = VacationMovementBag.Legales,
+            Period = input.Period,
+            Date = input.Date,
+            Days = input.Days,
+            ReferenceType = VacationMovementReference.Manual,
             Reason = input.Reason,
             State = VacationMovementState.Vigente,
             CreatedBy = input.CreatedBy,
