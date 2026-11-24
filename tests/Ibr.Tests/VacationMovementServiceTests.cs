@@ -225,5 +225,88 @@ public sealed class VacationMovementServiceTests : IAsyncLifetime
         Assert.Equal(0, await _db.VacationMovements.CountAsync());
     }
 
+    [Fact]
+    public async Task Reasignacion_anula_el_goce_y_crea_uno_nuevo_enlazado()
+    {
+        await _service.RegistrarDevengoAsync(new VacationAccrualInput(
+            ErickId, 10m, VacationMovementBag.Legales, "2025-2026", D(2026, 1, 1)));
+        var goce = await _service.RegistrarGoceAsync(new VacationGoceInput(
+            ErickId, RequestId, 5m, D(2026, 1, 5), "2025-2026", VacationMovementBag.Legales));
+        await _service.RegistrarDevengoAsync(new VacationAccrualInput(
+            ErickId, 5m, VacationMovementBag.LegalesVencidas, "2024-2025", D(2025, 1, 1)));
+
+        var replacement = await _service.ReasignarGoceAsync(RequestId, new VacationReassignmentInput(
+            "Corregir bolsa",
+            "tester",
+            D(2026, 2, 1),
+            [new VacationReassignmentAllocationInput(VacationMovementBag.LegalesVencidas, "2024-2025", 5m)]));
+
+        var previous = await _db.VacationMovements.AsNoTracking()
+            .SingleAsync(movement => movement.Id == goce.MovementId);
+        var created = await _db.VacationMovements.AsNoTracking()
+            .SingleAsync(movement => movement.Id == replacement.MovementId);
+
+        Assert.Equal(VacationMovementState.Anulado, previous.State);
+        Assert.Equal(goce.MovementId, created.PreviousMovementId);
+        Assert.Equal(-5m, created.Days);
+        Assert.Equal(VacationMovementBag.LegalesVencidas, created.Bag);
+        Assert.Equal(1, await _db.VacationRequestAssignments
+            .CountAsync(assignment => assignment.MovementId == replacement.MovementId));
+    }
+
+    [Fact]
+    public async Task Reasignacion_se_bloquea_si_hay_un_cierre_posterior()
+    {
+        await _service.RegistrarDevengoAsync(new VacationAccrualInput(
+            ErickId, 10m, VacationMovementBag.Legales, "2025-2026", D(2026, 1, 1)));
+        var goce = await _service.RegistrarGoceAsync(new VacationGoceInput(
+            ErickId, RequestId, 5m, D(2026, 1, 5), "2025-2026", VacationMovementBag.Legales));
+
+        _db.VacationClosures.Add(new VacationClosure
+        {
+            EmployeeId = ErickId,
+            CutoffDate = D(2026, 2, 1),
+            ClosedBy = "tester",
+            ClosedAt = Now.UtcDateTime,
+        });
+        await _db.SaveChangesAsync();
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            _service.ReasignarGoceAsync(RequestId, new VacationReassignmentInput(
+                "Intento",
+                "tester",
+                D(2026, 2, 2),
+                [new VacationReassignmentAllocationInput(VacationMovementBag.Legales, "2025-2026", 5m)])));
+
+        var still = await _db.VacationMovements.AsNoTracking()
+            .SingleAsync(movement => movement.Id == goce.MovementId);
+        Assert.Equal(VacationMovementState.Vigente, still.State);
+    }
+
+    [Fact]
+    public async Task Reasignacion_con_fallo_a_mitad_deja_el_goce_anterior_vigente()
+    {
+        await _service.RegistrarDevengoAsync(new VacationAccrualInput(
+            ErickId, 10m, VacationMovementBag.Legales, "2025-2026", D(2026, 1, 1)));
+        var goce = await _service.RegistrarGoceAsync(new VacationGoceInput(
+            ErickId, RequestId, 5m, D(2026, 1, 5), "2025-2026", VacationMovementBag.Legales));
+
+        await Assert.ThrowsAsync<DbUpdateException>(() =>
+            _service.ReasignarGoceAsync(RequestId, new VacationReassignmentInput(
+                "Detalle duplicado",
+                "tester",
+                D(2026, 2, 1),
+                [
+                    new VacationReassignmentAllocationInput(VacationMovementBag.Legales, "2025-2026", 3m),
+                    new VacationReassignmentAllocationInput(VacationMovementBag.Legales, "2025-2026", 3m),
+                ])));
+
+        var still = await _db.VacationMovements.AsNoTracking()
+            .SingleAsync(movement => movement.Id == goce.MovementId);
+        Assert.Equal(VacationMovementState.Vigente, still.State);
+        Assert.Equal(0, await _db.VacationMovements
+            .CountAsync(movement => movement.PreviousMovementId != null));
+    }
+
     private static DateOnly D(int year, int month, int day) => new(year, month, day);
 }
