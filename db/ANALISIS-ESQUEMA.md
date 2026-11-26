@@ -8,19 +8,23 @@
 
 ## 1. Tablas creadas por scripts sin referencias en el código (confianza alta)
 
-| Tabla | Evidencia | Script que la toca | Confianza |
-|---|---|---|---|
-| `Vacaciones_EstadoEmpleado` | 0 referencias en `src/`; sin entidad ni `DbSet` | creada en `38`, eliminada en `40` | Alta |
-| `Remapeo_Lotes` | 0 referencias en `src/`; sin entidad | creada en `47` (no se elimina) | Alta |
-| `Vacaciones_Movimientos_Temp` | 0 referencias; sin entidad | creada en `47` (no se elimina) | Alta |
-| `Solicitud_Asignaciones_Temp` | 0 referencias; sin entidad | creada en `47` (no se elimina) | Alta |
-| `Convenios_Acumulacion_Temp` | 0 referencias; sin entidad | creada en `49` (no se elimina) | Alta |
-| `Acuerdos_Compra_Temp` | 0 referencias; sin entidad | creada en `49` (no se elimina) | Alta |
-| `Vacaciones_LedgerFinal_Temp` | 0 referencias; sin entidad | creada en `49` (no se elimina) | Alta |
+> ⚠️ **`Remapeo_Lotes` y todas las tablas `*_Temp` están EN ESPERA con uso planificado. NO ELIMINAR.**
+> No son candidatas a borrado ni deben recibir `DROP` en ninguna fase futura sin aprobación explícita.
+> Que no tengan referencias en el código hoy no significa que sean descartables.
 
-Interpretación: las tablas `*_Temp` y `Remapeo_Lotes` son artefactos de migración puntual (staging
-del remapeo). La app no las usa. `Vacaciones_EstadoEmpleado` quedó eliminada por el script 40.
-**No eliminar todavía**: primero validar el baseline contra la BD real y decidir con un script 53+.
+| Tabla | Evidencia | Script que la toca | Confianza | Estado |
+|---|---|---|---|---|
+| `Vacaciones_EstadoEmpleado` | 0 referencias en `src/`; sin entidad ni `DbSet` | creada en `38`, eliminada en `40` | Alta | Eliminada por script 40; validar contra BD real |
+| `Remapeo_Lotes` | 0 referencias en `src/`; sin entidad | creada en `47` (no se elimina) | Alta | **En espera, uso planificado. NO ELIMINAR** |
+| `Vacaciones_Movimientos_Temp` | 0 referencias; sin entidad | creada en `47` (no se elimina) | Alta | **En espera, uso planificado. NO ELIMINAR** |
+| `Solicitud_Asignaciones_Temp` | 0 referencias; sin entidad | creada en `47` (no se elimina) | Alta | **En espera, uso planificado. NO ELIMINAR** |
+| `Convenios_Acumulacion_Temp` | 0 referencias; sin entidad | creada en `49` (no se elimina) | Alta | **En espera, uso planificado. NO ELIMINAR** |
+| `Acuerdos_Compra_Temp` | 0 referencias; sin entidad | creada en `49` (no se elimina) | Alta | **En espera, uso planificado. NO ELIMINAR** |
+| `Vacaciones_LedgerFinal_Temp` | 0 referencias; sin entidad | creada en `49` (no se elimina) | Alta | **En espera, uso planificado. NO ELIMINAR** |
+
+Interpretación: las tablas `*_Temp` y `Remapeo_Lotes` son el staging del remapeo y **se conservan a
+propósito** para un uso futuro planificado. La app no las usa todavía, pero **no deben eliminarse**.
+`Vacaciones_EstadoEmpleado` quedó eliminada por el script 40 y debe validarse contra la BD real.
 
 ## 2. Objetos mapeados por EF pero inconsistentes en la cadena 01–52 (drift, confianza alta)
 
@@ -65,4 +69,5 @@ si la vista y las tablas son de creación externa (DBA) o de scripts que faltan.
    `Vacaciones_MasterState`, `Auditoria_Discrepancias` y de la vista `vw_Solicitudes_Vacaciones_Limpio`.
 2. Confirmar si `Positions` existe. Si no, el baseline no la incluirá y la entidad/catálogo quedan huérfanos.
 3. Confirmar si las tablas `*_Temp` y `Remapeo_Lotes` siguen en la BD (si los scripts 47/49 se aplicaron).
-4. No eliminar nada hasta tener el baseline validado y aprobado.
+   **Deben conservarse**: están en espera para uso planificado (no son candidatas a eliminación).
+4. No eliminar nada hasta tener el baseline validado y aprobado, y nunca `Remapeo_Lotes`/`*_Temp` sin aprobación explícita.
