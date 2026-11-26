@@ -1,0 +1,72 @@
+-- =============================================================================
+-- Script:     53_YYYY-MM-DD_tema_corto.sql
+-- Objetivo:   <qué cambia y por qué>
+-- Autor:      <nombre / equipo>
+-- Fecha:      YYYY-MM-DD
+-- Aplica a:   SQL Server / Azure SQL Database
+-- Idempotente: sí (IF OBJECT_ID / IF COL_LENGTH / IF NOT EXISTS)
+-- Transaccional: sí (SET XACT_ABORT ON + BEGIN TRAN / COMMIT)
+-- -----------------------------------------------------------------------------
+-- Orden de despliegue: ejecutar ANTES del build que necesita este cambio.
+-- La app no aplica migraciones en el arranque.
+--
+-- ROLLBACK (ejecutar a mano solo si hay que revertir):
+--   BEGIN TRAN;
+--   -- <sentencias inversas, p. ej. DROP CONSTRAINT / DROP COLUMN / DROP TABLE>
+--   COMMIT;
+-- =============================================================================
+
+SET NOCOUNT ON;
+SET XACT_ABORT ON;
+SET QUOTED_IDENTIFIER ON;
+
+BEGIN TRANSACTION;
+
+-- -----------------------------------------------------------------------------
+-- 1) Ejemplo: crear tabla si no existe
+-- -----------------------------------------------------------------------------
+IF OBJECT_ID(N'dbo.TablaEjemplo', N'U') IS NULL
+BEGIN
+    CREATE TABLE dbo.TablaEjemplo
+    (
+        Id        INT           IDENTITY(1,1) NOT NULL,
+        Nombre    NVARCHAR(100) NOT NULL,
+        Activo    BIT           NOT NULL CONSTRAINT DF_TablaEjemplo_Activo DEFAULT (1),
+        CreatedAt DATETIME2(3)  NOT NULL CONSTRAINT DF_TablaEjemplo_CreatedAt DEFAULT (SYSUTCDATETIME()),
+        CONSTRAINT PK_TablaEjemplo PRIMARY KEY (Id)
+    );
+END;
+
+-- -----------------------------------------------------------------------------
+-- 2) Ejemplo: agregar columna si no existe
+-- -----------------------------------------------------------------------------
+IF COL_LENGTH(N'dbo.TablaEjemplo', N'Descripcion') IS NULL
+BEGIN
+    ALTER TABLE dbo.TablaEjemplo ADD Descripcion NVARCHAR(255) NULL;
+END;
+
+-- -----------------------------------------------------------------------------
+-- 3) Ejemplo: índice si no existe
+-- -----------------------------------------------------------------------------
+IF NOT EXISTS (
+    SELECT 1 FROM sys.indexes
+    WHERE name = N'IX_TablaEjemplo_Nombre' AND object_id = OBJECT_ID(N'dbo.TablaEjemplo')
+)
+BEGIN
+    CREATE INDEX IX_TablaEjemplo_Nombre ON dbo.TablaEjemplo (Nombre);
+END;
+
+COMMIT TRANSACTION;
+GO
+
+-- =============================================================================
+-- ROLLBACK (descomentar y ejecutar solo si se requiere revertir este script)
+-- =============================================================================
+-- BEGIN TRANSACTION;
+-- IF EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IX_TablaEjemplo_Nombre' AND object_id = OBJECT_ID(N'dbo.TablaEjemplo'))
+--     DROP INDEX IX_TablaEjemplo_Nombre ON dbo.TablaEjemplo;
+-- IF COL_LENGTH(N'dbo.TablaEjemplo', N'Descripcion') IS NOT NULL
+--     ALTER TABLE dbo.TablaEjemplo DROP COLUMN Descripcion;
+-- IF OBJECT_ID(N'dbo.TablaEjemplo', N'U') IS NOT NULL
+--     DROP TABLE dbo.TablaEjemplo;
+-- COMMIT TRANSACTION;
