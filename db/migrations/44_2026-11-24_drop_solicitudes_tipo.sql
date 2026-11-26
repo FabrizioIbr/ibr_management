@@ -1,0 +1,5 @@
+SET NOCOUNT ON;
+SET XACT_ABORT ON;
+
+IF COL_LENGTH('Solicitudes_Vacaciones', 'TIPO') IS NOT NULL
+    ALTER TABLE Solicitudes_Vacaciones DROP COLUMN TIPO;

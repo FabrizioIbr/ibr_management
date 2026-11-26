@@ -43,5 +43,20 @@ Scripts SQL idempotentes y transaccionales. Se ejecutan a mano, en orden, **ante
 | 37 | 37_2026-11-23_vacaciones_acumulada_reasignacion.sql | Requerido antes de este build |
 | 38 | 38_2026-11-23_saldos_enlaces_modo_borradores.sql | Requerido antes de este build |
 | 39 | 39_2026-11-24_truncas_api_movimientos.sql | Backfill unico de Truncas API a movimientos |
+| 40 | 40_2026-11-24_drop_tablas_simplificacion.sql | Destructivo: elimina tablas del flujo anterior. Revisar dependencias |
+| 41 | 41_2026-11-24_widen_bolsa_acumuladas.sql | Ajuste de esquema: amplia Bolsa a VARCHAR(30) en movimientos/asignaciones |
+| 42 | 42_2026-11-24_movimientos_modelo_v2_constraints.sql | Constraints CHECK del modelo v2 de movimientos y asignaciones |
+| 43 | 43_2026-11-24_limpieza_columnas_solicitudes.sql | Limpieza: retira columna EsReconstruccion de asignaciones |
+| 44 | 44_2026-11-24_drop_solicitudes_tipo.sql | Destructivo: retira columna TIPO de Solicitudes_Vacaciones |
+| 45 | 45_2026-11-24_compensadas_bolsa_vencidas.sql | CHECK de compensacion incluye bolsa Vencidas |
+| 46 | 46_2026-11-24_revert_compensadas_solo_legales.sql | Revierte 45: compensacion solo sobre bolsa Legales |
+| 47 | 47_2026-11-25_remapeo_staging.sql | Remapeo: crea Remapeo_Lotes y tablas temporales de movimientos/asignaciones |
+| 48 | 48_2026-11-25_estados_mapeo_corte_temp.sql | Ajuste temporal del CHECK de estado de mapeo |
+| 49 | 49_2026-11-25_staging_convenios_ledger.sql | Staging de convenios/acuerdos/ledger en tablas temporales |
+| 50 | 50_2026-11-25_backfill_maximo_goce.sql | Backfill: MaximoGoce = FinPeriodo + 1 anio |
+| 51 | 51_2026-11-25_indicador_dimensiones_devengo.sql | Indicadores: dimensiones propias de Dias Devengados |
+| 52 | 52_2026-11-25_vacaciones_alertas.sql | Alertas mensuales + detalle + outbox de notificaciones |
 
 > Estado de ejecucion: verificar contra el entorno destino. Los scripts 3A/3B/3C de esta rama son los pendientes habituales.
+>
+> Scripts destructivos (revisar antes de ejecutar sobre datos): 18, 19, 24, 40 y 44. Los scripts 08, 12, 15, 21, 22, 39, 47, 49 y 50 son backfills/ajustes de datos, no solo esquema.
