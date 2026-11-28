@@ -21,5 +21,6 @@ public interface IIntegrationRunner
         int endpointId,
         string triggerType,
         int? triggeredByUserId = null,
+        IReadOnlyCollection<string>? documentNumbers = null,
         CancellationToken cancellationToken = default);
 }

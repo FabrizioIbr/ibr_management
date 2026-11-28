@@ -1,0 +1,38 @@
+@using Ibr.Web.Components.Portals
+
+<div class="ce" role="region" aria-labelledby="ce-title">
+    <h3 id="ce-title">Comparador de escenarios</h3>
+    <table class="ce__table">
+        <caption class="sr-only">Comparación de escenarios de planificación</caption>
+        <thead>
+            <tr><th>Escenario</th><th>Oblig.</th><th>Elección</th><th>Estado</th></tr>
+        </thead>
+        <tbody>
+            @foreach (var item in Scenarios)
+            {
+                <tr class="@(item.Id == SelectedId ? "is-selected" : null)" tabindex="0"
+                    @onclick="() => OnSeleccionar.InvokeAsync(item)"
+                    @onkeydown="args => OnRowKey(args, item)">
+                    <th scope="row">@item.Label</th>
+                    <td>@VacationUi.Days(item.Mandatory) d</td>
+                    <td>@VacationUi.Days(item.Choice) d</td>
+                    <td><span class="ce__state ce__state--@item.StateTone">@item.State</span></td>
+                </tr>
+            }
+        </tbody>
+    </table>
+</div>
+
+@code {
+    [Parameter, EditorRequired] public IReadOnlyList<EscenarioVm> Scenarios { get; set; } = [];
+    [Parameter] public string? SelectedId { get; set; }
+    [Parameter] public EventCallback<EscenarioVm> OnSeleccionar { get; set; }
+
+    private async Task OnRowKey(KeyboardEventArgs args, EscenarioVm item)
+    {
+        if (args.Key is "Enter" or " ")
+        {
+            await OnSeleccionar.InvokeAsync(item);
+        }
+    }
+}

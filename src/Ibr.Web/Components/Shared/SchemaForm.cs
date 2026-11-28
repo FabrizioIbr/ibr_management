@@ -25,6 +25,13 @@ public static class SchemaForm
             foreach (var (key, value) in prefill) values[key] = value;
         }
 
+        // Un formulario con pestañas necesita más ancho para la lista de selección múltiple.
+        // Entidades densas (>10 campos visibles) usan un lienzo más ancho.
+        var formFieldCount = schema.Fields.Count(field => field.ShowInForm);
+        var width = schema.TabbedForm
+            ? "min(920px, 96vw)"
+            : formFieldCount > 10 ? "min(820px, 94vw)" : "min(680px, 94vw)";
+
         var result = await dialogs.OpenAsync<SchemaFormDialog>(
             isNew ? schema.NewText : $"Editar {schema.Singular}",
             new Dictionary<string, object?>
@@ -35,7 +42,7 @@ public static class SchemaForm
                 [nameof(SchemaFormDialog.IsNew)] = isNew,
                 [nameof(SchemaFormDialog.Save)] = save
             },
-            new DialogOptions { Width = "680px", CssClass = "ibr-dialog", CloseDialogOnOverlayClick = false, CloseDialogOnEsc = true });
+            new DialogOptions { Width = width, CssClass = "ibr-dialog ibr-dialog--form", CloseDialogOnOverlayClick = false, CloseDialogOnEsc = true });
 
         return result is true;
     }

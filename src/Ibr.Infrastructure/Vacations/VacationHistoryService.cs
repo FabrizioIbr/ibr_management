@@ -33,9 +33,11 @@ public sealed class VacationHistoryService(
 
         var employeeExists = await db.Employees
             .AsNoTracking()
-            .AnyAsync(employee => employee.EmployeeId == employeeId, cancellationToken);
+            .AnyAsync(employee => employee.EmployeeId == employeeId
+                                  && employee.CompanyId == 2
+                                  && employee.Status == "activo", cancellationToken);
         if (!employeeExists)
-            throw new InvalidOperationException($"El empleado {employeeId} no existe.");
+            throw new InvalidOperationException($"El empleado {employeeId} no existe o no está activo.");
 
         var movements = await db.VacationMovements
             .AsNoTracking()
@@ -108,7 +110,7 @@ public sealed class VacationHistoryService(
             row.CompensatedDays = projected.Compensadas;
             row.AdvancedDays = projected.Adelantadas;
             row.ExpiredDays = projected.Vencidas;
-            row.TruncatedDays = projected.Truncas;
+            row.TruncatedDays = projected.BagType == VacationLedgerCategory.Legales ? row.TruncatedDays : 0m;
             row.AccumulatedDays = projected.Acumuladas;
             row.PendingBalance = projected.Saldo;
             row.IsCurrent = true;
@@ -117,7 +119,7 @@ public sealed class VacationHistoryService(
             if (projected.BagType != VacationLedgerCategory.LegalesAcumuladas)
             {
                 VacationLedgerBalance.Recalculate(row);
-                row.PendingBalance = projected.Saldo;
+                row.PendingBalance = projected.Saldo + row.TruncatedDays;
             }
         }
 
@@ -129,6 +131,7 @@ public sealed class VacationHistoryService(
         foreach (var row in currentRows)
         {
             if (projectedKeys.Contains((row.Period, row.BagType))) continue;
+            if (VacationLedgerProjector.IsEmpty(row)) continue;
             row.IsCurrent = false;
             row.CalculatedAt = now;
             retired++;
@@ -136,7 +139,7 @@ public sealed class VacationHistoryService(
 
         await db.SaveChangesAsync(cancellationToken);
 
-        var saldo = VacationLedgerProjector.SumSaldo(projection);
+        var saldo = byKey.Values.Where(row => row.IsCurrent).Sum(row => row.PendingBalance);
         logger.LogInformation(
             "Histórico superpuesto para el empleado {EmployeeId} por {Actor}: {Created} creadas, " +
             "{Updated} actualizadas, {Retired} retiradas. Saldo {Saldo}.",
@@ -163,12 +166,14 @@ public sealed class VacationHistoryService(
             .AsNoTracking()
             .Where(request => request.EmployeeId == employeeId
                               && request.Status == "approved"
+                              && request.EstadoMapeo != VacationRequestMapeoEstado.Corte
+                              && request.EstadoMapeo != VacationRequestMapeoEstado.MapeadaTemp
                               && request.RequiereAuditoria != true)
             .Select(request => request.VacationId)
             .ToListAsync(cancellationToken);
 
         var goceIds = movements
-            .Where(movement => movement.Type == VacationMovementType.Goce
+            .Where(movement => (movement.Type == VacationMovementType.Goce || movement.Type == VacationMovementType.Tomadas)
                                && movement.ReferenceType == VacationMovementReference.Solicitud
                                && movement.ReferenceId is not null)
             .Select(movement => movement.ReferenceId!.Value)
@@ -187,7 +192,7 @@ public sealed class VacationHistoryService(
             .GroupBy(allocation => allocation.MovementId)
             .ToDictionary(group => group.Key, group => group.ToList());
 
-        foreach (var goce in movements.Where(movement => movement.Type == VacationMovementType.Goce))
+        foreach (var goce in movements.Where(movement => (movement.Type == VacationMovementType.Goce || movement.Type == VacationMovementType.Tomadas)))
         {
             var own = allocationsByMovement.GetValueOrDefault(goce.Id, []);
             if (own.Count == 0)
@@ -199,7 +204,7 @@ public sealed class VacationHistoryService(
             }
 
             var assigned = own.Sum(allocation => allocation.Days);
-            var movementDays = -goce.Days;
+            var movementDays = Math.Abs(goce.Days);
             if (Math.Abs(assigned - movementDays) > 0.01m)
                 throw new InvalidOperationException(
                     $"El Goce #{goce.Id} tiene {movementDays:0.##} días y sus asignaciones suman " +
@@ -228,3 +233,6 @@ public sealed class VacationHistoryService(
         }
     }
 }
+
+
+

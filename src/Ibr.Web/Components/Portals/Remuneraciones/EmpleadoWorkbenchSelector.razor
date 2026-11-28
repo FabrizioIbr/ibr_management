@@ -1,18 +1,6 @@
-@page "/remuneraciones/vacaciones"
-@layout PortalLayout
-@attribute [Authorize]
 @using Ibr.Application.Remuneraciones
 @inject IRemuneracionesWorkbenchService Workbench
-
-<PageTitle>Mesa de trabajo · Vacaciones</PageTitle>
-
-<PageHeader Eyebrow="Remuneraciones IBR" Title="Mesa de trabajo de vacaciones"
-            Subtitle="Ledger final, solicitudes y conciliación de los 5 filtros en un solo lugar.">
-    <Actions>
-        <RadzenButton Text="Actualizar" Icon="refresh" ButtonStyle="ButtonStyle.Base"
-                      Variant="Variant.Outlined" Click="RefreshAsync" Disabled="@searching" />
-    </Actions>
-</PageHeader>
+@inject NavigationManager Navigation
 
 <div class="ibr-card" style="margin-bottom:1rem">
     <div class="ibr-workbench-filters">
@@ -22,16 +10,20 @@
                 <RadzenIcon Icon="search" />
                 <RadzenTextBox id="wb-buscar" @bind-Value="searchTerm" Immediate="true"
                                Change="@(async text => await SearchAsync(text))"
-                               Placeholder="Ej. 45678912 o Pérez Quispe" MaxLength="100"
+                               Placeholder="@SearchPlaceholder" MaxLength="100"
                                aria-label="Buscar colaborador por DNI o nombre" />
             </div>
         </div>
 
-        <div class="ibr-field">
-            <label class="ibr-field__label" for="wb-periodo">Periodo</label>
-            <RadzenDropDown id="wb-periodo" TValue="string" Data="@periodOptions" @bind-Value="selectedPeriod"
-                            AllowClear="true" Placeholder="Todos los periodos" style="width:100%" />
-        </div>
+        @if (ShowPeriodo)
+        {
+            <div class="ibr-field">
+                <label class="ibr-field__label" for="wb-periodo">Periodo</label>
+                <RadzenDropDown id="wb-periodo" TValue="string" Data="@periodOptions" @bind-Value="selectedPeriod"
+                                @bind-Value:after="OnPeriodChanged" AllowClear="true"
+                                Placeholder="Todos los periodos" style="width:100%" />
+            </div>
+        }
 
         <div class="ibr-workbench-filters__actions">
             <RadzenButton Text="Buscar" Icon="search" ButtonStyle="ButtonStyle.Primary"
@@ -45,7 +37,7 @@
         <div class="ibr-field" style="margin-top:1rem;max-width:520px">
             <label class="ibr-field__label" for="wb-coincidencias">Coincidencias</label>
             <RadzenDropDown id="wb-coincidencias" TValue="int" Data="@matches"
-                            Value="@(selectedEmployee?.EmployeeId ?? 0)"
+                            Value="@(Value?.Empleado?.EmployeeId ?? 0)"
                             ValueChanged="@((int id) => SelectEmployeeById(id))"
                             TextProperty="Etiqueta" ValueProperty="EmployeeId"
                             AllowClear="false" style="width:100%" />
@@ -53,8 +45,14 @@
     }
 
     <p class="ibr-workbench-filters__hint">
-        El periodo filtra el <strong>Ledger final</strong>. Las solicitudes y la conciliación se muestran completas
-        para el colaborador elegido.
+        @if (ShowPeriodo)
+        {
+            <span>El periodo filtra el <strong>Ledger final</strong>. Las solicitudes y la conciliación se muestran completas para el colaborador elegido.</span>
+        }
+        else
+        {
+            <span>La información se muestra completa para el colaborador elegido.</span>
+        }
     </p>
 </div>
 
@@ -63,11 +61,11 @@
     <RadzenAlert AlertStyle="AlertStyle.Warning" AllowClose="false" Style="margin-bottom:1rem">
         <span>@error</span>
         <RadzenButton Text="Reintentar" Icon="refresh" ButtonStyle="ButtonStyle.Base"
-                      Variant="Variant.Text" Click="RefreshAsync" Disabled="@searching" />
+                      Variant="Variant.Text" Click="@(() => SearchAsync(searchTerm))" Disabled="@searching" />
     </RadzenAlert>
 }
 
-@if (selectedEmployee is { } employee)
+@if (Value?.Empleado is { } employee)
 {
     <div class="ibr-workbench-person">
         <Avatar Name="@employee.NombreCompleto" />
@@ -76,17 +74,27 @@
             <span class="ibr-workbench-person__name" title="@employee.NombreCompleto">@employee.NombreCompleto</span>
             <div class="ibr-workbench-person__meta">
                 <span>DNI @(employee.NumeroDocumento ?? "—")</span>
-                <span>@(string.IsNullOrWhiteSpace(selectedPeriod) ? "Todos los periodos" : selectedPeriod)</span>
+                <span>@(string.IsNullOrWhiteSpace(Value?.Periodo) ? "Todos los periodos" : Value?.Periodo)</span>
             </div>
         </div>
         <div class="ibr-workbench-person__actions">
             @if (employee.TieneDiscrepancias)
             {
-                <button type="button" class="ibr-alert-chip" @onclick="@(() => selectedTab = 1)"
-                        title="Ver el detalle de la conciliación">
-                    <RadzenIcon Icon="warning" />
-                    @employee.Discrepancias @(employee.Discrepancias == 1 ? "discrepancia" : "discrepancias")
-                </button>
+                @if (ShowConciliacionLink)
+                {
+                    <a class="ibr-alert-chip" href="/remuneraciones/conciliaciones"
+                       title="Ver el detalle de la conciliación">
+                        <RadzenIcon Icon="warning" />
+                        @employee.Discrepancias @(employee.Discrepancias == 1 ? "discrepancia" : "discrepancias")
+                    </a>
+                }
+                else
+                {
+                    <span class="ibr-alert-chip" title="Ver el detalle de la conciliación">
+                        <RadzenIcon Icon="warning" />
+                        @employee.Discrepancias @(employee.Discrepancias == 1 ? "discrepancia" : "discrepancias")
+                    </span>
+                }
             }
             else
             {
@@ -94,9 +102,13 @@
                     <RadzenIcon Icon="check_circle" /> Sin discrepancias
                 </span>
             }
-            <RadzenButton Text="Ir a conciliación" Icon="rule" ButtonStyle="ButtonStyle.Base"
-                          Variant="Variant.Outlined" Size="ButtonSize.Small"
-                          Click="@(() => selectedTab = 1)" />
+
+            @if (ShowConciliacionLink)
+            {
+                <RadzenButton Text="Ir a conciliación" Icon="rule" ButtonStyle="ButtonStyle.Base"
+                              Variant="Variant.Outlined" Size="ButtonSize.Small"
+                              Click="@(() => Navigation.NavigateTo("/remuneraciones/conciliaciones"))" />
+            }
         </div>
     </div>
 }
@@ -104,51 +116,41 @@ else
 {
     <div class="ibr-workbench-note">
         <RadzenIcon Icon="info" />
-        <span>Busca un colaborador por <strong>DNI, nombre o apellido</strong> para abrir su ledger, sus solicitudes y la conciliación.</span>
+        <span>Busca un colaborador por <strong>DNI, nombre o apellido</strong> para continuar.</span>
     </div>
 }
 
-<RadzenTabs @bind-SelectedIndex="@selectedTab">
-    <Tabs>
-        <RadzenTabsItem Text="Panel de control" Icon="dashboard">
-            <VacacionesLedgerPanel Empleado="@selectedEmployee" Periodo="@selectedPeriod"
-                                   RefreshToken="@refreshTick" />
-        </RadzenTabsItem>
-
-        <RadzenTabsItem Text="Conciliación detallada" Icon="rule">
-            <VacacionesConciliacionPanel Empleado="@selectedEmployee" RefreshToken="@refreshTick"
-                                         OnDatosActualizados="OnDatosActualizados"
-                                         OnAuditoriaEliminada="OnAuditoriaEliminada" />
-        </RadzenTabsItem>
-
-        <RadzenTabsItem Text="Gestión Local (Convenios y Compras)" Icon="event_repeat">
-            <VacacionesConveniosPanel Empleado="@selectedEmployee" RefreshToken="@refreshTick"
-                                      OnDatosActualizados="OnDatosActualizados" />
-        </RadzenTabsItem>
-
-        <RadzenTabsItem Text="Auditoría global" Icon="fact_check">
-            <VacacionesAuditoriaGlobalPanel RefreshToken="@refreshTick" />
-        </RadzenTabsItem>
-    </Tabs>
-</RadzenTabs>
-
 @code {
+    [Parameter] public bool ShowPeriodo { get; set; } = true;
+    [Parameter] public bool ShowConciliacionLink { get; set; } = true;
+    [Parameter] public string SearchPlaceholder { get; set; } = "Ej. 45678912 o Pérez Quispe";
+    [Parameter] public int RefreshToken { get; set; }
+    [Parameter] public EmpleadoSeleccionDto? Value { get; set; }
+    [Parameter] public EventCallback<EmpleadoSeleccionDto?> ValueChanged { get; set; }
+
     private string searchTerm = string.Empty;
     private IReadOnlyList<EmpleadoWorkbenchDto> matches = [];
     private IReadOnlyList<PeriodoWorkbenchDto> periodos = [];
-    private EmpleadoWorkbenchDto? selectedEmployee;
     private string? selectedPeriod;
     private string? error;
     private bool searching;
-    private int selectedTab;
-    private int refreshTick;
+    private int? lastRefreshToken;
 
     private IReadOnlyList<string> periodOptions => periodos.Select(periodo => periodo.Periodo).ToList();
 
-    protected override async Task OnInitializedAsync() => await LoadPeriodosAsync();
+    protected override async Task OnParametersSetAsync()
+    {
+        if (lastRefreshToken == RefreshToken) return;
+        lastRefreshToken = RefreshToken;
+
+        await LoadPeriodosAsync();
+        await RefreshBadgeAsync();
+    }
 
     private async Task LoadPeriodosAsync()
     {
+        if (!ShowPeriodo) return;
+
         using var timeout = UiTimeout.Create();
         try
         {
@@ -177,18 +179,19 @@ else
 
             if (matches.Count == 0)
             {
-                selectedEmployee = null;
+                await SetValueAsync(null, selectedPeriod);
                 error = string.IsNullOrWhiteSpace(searchTerm)
                     ? "Escribe un DNI, nombre o apellido para buscar."
                     : $"No se encontró ningún colaborador que coincida con «{searchTerm.Trim()}».";
                 return;
             }
 
-            if (selectedEmployee is null
-                || matches.All(candidate => candidate.EmployeeId != selectedEmployee.EmployeeId))
-            {
-                selectedEmployee = matches[0];
-            }
+            var current = Value?.Empleado;
+            var employee = current is not null && matches.Any(candidate => candidate.EmployeeId == current.EmployeeId)
+                ? current
+                : matches[0];
+
+            await SetValueAsync(employee, selectedPeriod);
         }
         catch (OperationCanceledException)
         {
@@ -204,42 +207,26 @@ else
         }
     }
 
-    private void SelectEmployeeById(int employeeId)
+    private async Task SelectEmployeeById(int employeeId)
     {
         var employee = matches.FirstOrDefault(candidate => candidate.EmployeeId == employeeId);
-        if (employee is not null) selectedEmployee = employee;
+        if (employee is not null) await SetValueAsync(employee, selectedPeriod);
     }
 
-    private async Task RefreshAsync()
-    {
-        error = null;
-        await LoadPeriodosAsync();
-        refreshTick++;
-    }
+    private Task OnPeriodChanged() => SetValueAsync(Value?.Empleado, selectedPeriod);
 
-    private async Task OnDatosActualizados()
+    private async Task SetValueAsync(EmpleadoWorkbenchDto? employee, string? periodo)
     {
-        refreshTick++;
-        StateHasChanged();
-        await RefreshBadgeAsync();
-    }
+        var next = new EmpleadoSeleccionDto(employee, ShowPeriodo ? periodo : null);
+        if (next == Value) return;
 
-    private void OnAuditoriaEliminada()
-    {
-        if (selectedEmployee is { } employee)
-        {
-            selectedEmployee = employee with { Discrepancias = 0 };
-            matches = matches
-                .Select(candidate => candidate.EmployeeId == employee.EmployeeId ? selectedEmployee : candidate)
-                .ToList();
-        }
-
-        refreshTick++;
+        Value = next;
+        await ValueChanged.InvokeAsync(next);
     }
 
     private async Task RefreshBadgeAsync()
     {
-        if (selectedEmployee is not { } employee) return;
+        if (Value?.Empleado is not { } employee) return;
 
         using var timeout = UiTimeout.Create();
         try
@@ -248,13 +235,16 @@ else
                 string.IsNullOrWhiteSpace(employee.NumeroDocumento) ? employee.NombreCompleto : employee.NumeroDocumento,
                 timeout.Token);
             var refreshed = results.FirstOrDefault(candidate => candidate.EmployeeId == employee.EmployeeId);
-            if (refreshed is not null)
+            if (refreshed is null || refreshed == employee) return;
+
+            if (matches.Count > 0)
             {
-                selectedEmployee = refreshed;
                 matches = matches
                     .Select(candidate => candidate.EmployeeId == refreshed.EmployeeId ? refreshed : candidate)
                     .ToList();
             }
+
+            await SetValueAsync(refreshed, selectedPeriod);
         }
         catch (Exception)
         {

@@ -1,0 +1,24 @@
+.solicitudes-dialog__head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    margin-bottom: 1rem;
+}
+
+.solicitudes-dialog__identity {
+    display: flex;
+    flex-direction: column;
+    gap: .15rem;
+}
+
+.solicitudes-dialog__name {
+    color: #0F172A;
+    font-size: 1rem;
+    font-weight: 700;
+}
+
+.solicitudes-dialog__meta {
+    color: #64748B;
+    font-size: .8125rem;
+}

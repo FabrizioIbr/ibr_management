@@ -33,3 +33,4 @@ public class VacationRequestConfiguration : IEntityTypeConfiguration<VacationReq
             .OnDelete(DeleteBehavior.ClientSetNull);
     }
 }
+

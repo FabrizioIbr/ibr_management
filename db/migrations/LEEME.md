@@ -56,7 +56,19 @@ Scripts SQL idempotentes y transaccionales. Se ejecutan a mano, en orden, **ante
 | 50 | 50_2026-11-25_backfill_maximo_goce.sql | Backfill: MaximoGoce = FinPeriodo + 1 anio |
 | 51 | 51_2026-11-25_indicador_dimensiones_devengo.sql | Indicadores: dimensiones propias de Dias Devengados |
 | 52 | 52_2026-11-25_vacaciones_alertas.sql | Alertas mensuales + detalle + outbox de notificaciones |
+| 53 | 53_2026-11-26_empleados_departamento_y_historial.sql | Empleados.Departamento y endpoint employees-history |
+| 54 | 54_2026-11-26_fix_employees_history_path.sql | Corrige el Path de employees-history |
+| 55 | 55_2026-11-27_limpiar_empleados_historicos.sql | Destructivo: borra inactivos fuera de employees.json (con backup) |
+| 56 | 56_2026-11-27_cesados_traslados_portal_externo.sql | Cesados, traslados Zoho y acceso al portal externo |
+| 57 | 57_2026-11-27_cesado_origen_y_desactivacion.sql | CesadoProceso: Origen y seguimiento/desactivación |
+| 58 | 58_2026-11-27_traslado_ultima_consulta_zoho.sql | TrasladoActivos: última consulta a Zoho |
+| 59 | 59_2026-11-27_cesado_permite_duplicados.sql | CesadoProceso: permite varios ceses por empleado |
+| 60 | 60_2026-11-27_cesado_liquidacion_1_0.sql | CesadoProceso: Liquidacion 1/0 y limpia comentarios del Excel |
+| 61 | 61_2026-11-27_empleados_boss_map.sql | Empleados.BossIDMap (jefe interno que reemplaza a BossID de Buk) |
+| 62 | 62_2026-11-27_mpav_planificacion_adaptativa.sql | MPAV: bloques, periodo, configuración y auditoría de planificación adaptativa |
+| 63 | 63_2026-11-27_planificacion_borrado_logico.sql | Planificacion_Vacaciones: borrado lógico con actor y motivo |
+| 64 | 64_2026-11-27_mpav_h4_rowversion_indice_tdrift.sql | MPAV H4: rowversion, snapshot T con hash e índice filtrado de bloques vivos |
 
 > Estado de ejecucion: verificar contra el entorno destino. Los scripts 3A/3B/3C de esta rama son los pendientes habituales.
 >
-> Scripts destructivos (revisar antes de ejecutar sobre datos): 18, 19, 24, 40 y 44. Los scripts 08, 12, 15, 21, 22, 39, 47, 49 y 50 son backfills/ajustes de datos, no solo esquema.
+> Scripts destructivos (revisar antes de ejecutar sobre datos): 18, 19, 24, 40, 44 y 55. Los scripts 08, 12, 15, 21, 22, 39, 47, 49 y 50 son backfills/ajustes de datos, no solo esquema.

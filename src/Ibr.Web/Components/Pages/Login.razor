@@ -2,15 +2,14 @@
 @layout EmptyLayout
 @attribute [AllowAnonymous]
 @inject NavigationManager Navigation
+@inject IJSRuntime JS
+@inject TimeProvider Clock
 @using Microsoft.AspNetCore.WebUtilities
 
 <PageTitle>Iniciar sesión</PageTitle>
 
 <main class="login-shell login-split-shell">
-    <aside class="login-brand-panel">
-        <div class="login-brand-panel-glow login-brand-panel-glow-top"></div>
-        <div class="login-brand-panel-glow login-brand-panel-glow-bottom"></div>
-
+    <aside class="login-brand-panel" aria-label="iBr Latam">
         <div class="login-brand-panel-logo">
             <img src="/img/brand/ibr-logo.png" alt="iBr Latam" />
             <p>Gestión empresarial inteligente</p>
@@ -18,15 +17,24 @@
 
         <div class="login-brand-panel-copy">
             <h2>Todo tu negocio,<br />en un solo lugar.</h2>
-            <p>Administra usuarios, roles y operaciones con una experiencia clara y segura.</p>
-            <ul>
-                <li><span>01</span> Operaciones centralizadas</li>
-                <li><span>02</span> Información siempre disponible</li>
-                <li><span>03</span> Control para cada equipo</li>
+            <p>Administra usuarios, roles y operaciones con una experiencia clara, segura y trazable.</p>
+            <ul class="login-pillars">
+                <li>
+                    <span class="login-pillar__num">01</span>
+                    <div><strong>Operaciones centralizadas</strong><small>Un hub único para todos tus portales.</small></div>
+                </li>
+                <li>
+                    <span class="login-pillar__num">02</span>
+                    <div><strong>Información siempre disponible</strong><small>Datos corporativos con acceso por rol.</small></div>
+                </li>
+                <li>
+                    <span class="login-pillar__num">03</span>
+                    <div><strong>Control para cada equipo</strong><small>Trazabilidad y auditoría de cada acción.</small></div>
+                </li>
             </ul>
         </div>
 
-        <p class="login-brand-panel-footer">© 2026 iBr Latam · Uso exclusivo autorizado</p>
+        <p class="login-brand-panel-footer">© @Clock.GetUtcNow().Year iBr Latam · Uso exclusivo autorizado</p>
     </aside>
 
     <section class="login-form-panel">
@@ -38,24 +46,39 @@
             <div class="login-heading">
                 <p class="login-kicker">PORTAL CORPORATIVO</p>
                 <h1>Bienvenido</h1>
-                <p>Inicia sesión con tu cuenta corporativa de Microsoft</p>
+                <p>Inicia sesión con tu cuenta corporativa de Microsoft.</p>
             </div>
 
             @if (_error is not null)
             {
-                <RadzenAlert AlertStyle="AlertStyle.Danger">@_error</RadzenAlert>
+                <div class="login-alert" role="alert">
+                    <RadzenIcon Icon="error" aria-hidden="true" />
+                    <span>@_error</span>
+                </div>
             }
 
             <div class="login-form">
-                <a class="login-microsoft-btn" href="@MicrosoftUrl">
-                    <svg width="20" height="20" viewBox="0 0 21 21" aria-hidden="true" focusable="false">
-                        <rect x="1" y="1" width="9" height="9" fill="#F25022" />
-                        <rect x="11" y="1" width="9" height="9" fill="#7FBA00" />
-                        <rect x="1" y="11" width="9" height="9" fill="#00A4EF" />
-                        <rect x="11" y="11" width="9" height="9" fill="#FFB900" />
-                    </svg>
-                    <span>Iniciar sesión con Microsoft</span>
-                </a>
+                <button type="button"
+                        class="login-microsoft-btn"
+                        disabled="@_redirecting"
+                        aria-busy="@(_redirecting ? "true" : "false")"
+                        @onclick="SignInAsync">
+                    @if (_redirecting)
+                    {
+                        <span class="login-spinner" aria-hidden="true"></span>
+                        <span>Conectando con Microsoft…</span>
+                    }
+                    else
+                    {
+                        <svg width="20" height="20" viewBox="0 0 21 21" aria-hidden="true" focusable="false">
+                            <rect x="1" y="1" width="9" height="9" fill="#F25022" />
+                            <rect x="11" y="1" width="9" height="9" fill="#7FBA00" />
+                            <rect x="1" y="11" width="9" height="9" fill="#00A4EF" />
+                            <rect x="11" y="11" width="9" height="9" fill="#FFB900" />
+                        </svg>
+                        <span>Iniciar sesión con Microsoft</span>
+                    }
+                </button>
 
                 <p class="login-microsoft-hint">
                     Usaremos tu cuenta de Microsoft Entra ID con la seguridad y el MFA de la organización.
@@ -63,7 +86,13 @@
                 </p>
             </div>
 
-            <p class="login-footer">¿No puedes acceder? Contacta al administrador.</p>
+            <div class="login-security">
+                <p>
+                    <RadzenIcon Icon="verified_user" aria-hidden="true" />
+                    <span>Conexión protegida con Entra ID y autenticación multifactor.</span>
+                </p>
+                <a href="mailto:soporte@ibr.com.pe" class="login-support">Contacta al administrador</a>
+            </div>
         </div>
     </section>
 </main>
@@ -72,6 +101,8 @@
     [CascadingParameter] private Task<AuthenticationState>? AuthState { get; set; }
 
     private string? _error;
+    private bool _redirecting;
+    private bool _alreadyAuthenticated;
     private string _returnUrl = "/dashboard";
 
     protected override async Task OnInitializedAsync()
@@ -88,23 +119,52 @@
             ? value.ToString()
             : query.TryGetValue("ReturnUrl", out var cookieValue) ? cookieValue.ToString() : null;
 
-        if (!string.IsNullOrWhiteSpace(returnUrl)
-            && returnUrl.StartsWith('/')
-            && !returnUrl.StartsWith("//"))
-        {
-            _returnUrl = returnUrl;
-        }
+        // Solo rutas internas: evita open redirects vía ?returnUrl=//otro-sitio.
+        _returnUrl = ReturnUrlSanitizer.Local(returnUrl);
 
-        if (AuthState is not null && (await AuthState).User.Identity?.IsAuthenticated == true)
-        {
-            Navigation.NavigateTo(_returnUrl, replace: true);
-        }
+        // No se navega durante la inicialización: se marca y se hace tras el primer render.
+        _alreadyAuthenticated = AuthState is not null && (await AuthState).User.Identity?.IsAuthenticated == true;
+    }
+
+    protected override void OnAfterRender(bool firstRender)
+    {
+        if (!firstRender || !_alreadyAuthenticated) return;
+        Navigation.NavigateTo(_returnUrl, replace: true);
     }
 
     private string MicrosoftUrl => $"/api/auth/microsoft?returnUrl={Uri.EscapeDataString(_returnUrl)}";
 
+    private async Task SignInAsync()
+    {
+        if (_redirecting) return;
+
+        // Deshabilitar antes de navegar evita dobles redirecciones si el usuario insiste.
+        _redirecting = true;
+        StateHasChanged();
+        await Task.Delay(50);
+
+        // Es una salida de Blazor hacia el reto OIDC: la hace el navegador.
+        // NavigationManager.NavigateTo(forceLoad) cierra el circuito y cancela la tarea;
+        // window.location.assign deja que el navegador complete la redirección.
+        try
+        {
+            var url = Navigation.ToAbsoluteUri(MicrosoftUrl).AbsoluteUri;
+            await JS.InvokeVoidAsync("window.location.assign", url);
+        }
+        catch (Exception exception) when (exception is JSDisconnectedException or TaskCanceledException or InvalidOperationException)
+        {
+            // El circuito ya se está cerrando: el navegador ya tomó la URL.
+        }
+    }
+
     private static string ErrorMessage(string code) => code switch
     {
+        "auth_failed" or "auth_error" =>
+            "No pudimos validar tu identidad con Microsoft. Inténtalo de nuevo o contacta al administrador.",
+        "session_expired" =>
+            "Tu sesión expiró por seguridad. Vuelve a iniciar sesión para continuar.",
+        "no_portals" =>
+            "Tu cuenta está activa, pero no tiene portales asignados. Contacta al administrador para solicitar acceso.",
         "not_registered" =>
             "Tu cuenta de Microsoft no está registrada en el portal o está desactivada. Contacta al administrador.",
         "cancelled" => "Cancelaste el inicio de sesión con Microsoft.",

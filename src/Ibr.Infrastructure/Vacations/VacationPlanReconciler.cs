@@ -61,7 +61,7 @@ internal static class VacationPlanReconciler
         var employees = await db.Employees
             .AsNoTracking()
             .Where(employee => ids.Contains(employee.EmployeeId))
-            .Select(employee => new { employee.EmployeeId, employee.BossId, employee.Email })
+            .Select(employee => new { employee.EmployeeId, BossId = employee.BossIdMap ?? employee.BossId, employee.Email })
             .ToDictionaryAsync(employee => employee.EmployeeId, cancellationToken);
 
         var requests = await db.VacationRequests
@@ -106,10 +106,16 @@ internal static class VacationPlanReconciler
 
         // 1) Auto-limpieza: el plan cuya solicitud exacta ya no existe en Buk se borra.
         //    Solo se conserva si hay otra solicitud vigente con las mismas fechas (pudo re-emitirse).
+        //    Tampoco se borra un plan anterior si quedan planes posteriores: la secuencia 7/8 (y el
+        //    desglose FIFO) quedaría rota y el primero debe seguir existiendo para poder re-registrar.
         foreach (var plan in plans.ToList())
         {
             var key = Key(plan.EmployeeId, plan.FechaInicioPropuesta, plan.FechaFinPropuesta);
             if (!deletedKeys.Contains(key) || activeKeys.Contains(key)) continue;
+            // La secuencia 7/8 solo se protege para planes manuales (Pendiente). Un plan que
+            // Buk confirmó y cuya solicitud desapareció debe eliminarse aunque existan planes
+            // posteriores: la realidad de Buk manda.
+            if (plan.Estado == VacationPlanStatus.Pendiente && HasLaterPlan(plan, plans)) continue;
 
             db.VacationPlans.Remove(plan);
             plans.Remove(plan);
@@ -272,6 +278,14 @@ internal static class VacationPlanReconciler
     private static bool HasDesgloseConsistente(VacationPlan plan) =>
         plan.DesgloseBolsas is not null
         && VacationBagFifo.Parse(plan.DesgloseBolsas).Sum(item => item.Dias) == plan.DiasPropuestos;
+
+    /// <summary>
+    /// La planificación es una cadena ordenada por el orden de creación (Id), no por las fechas de
+    /// goce. Un plan anterior no puede desaparecer mientras exista otro creado después.
+    /// </summary>
+    private static bool HasLaterPlan(VacationPlan plan, IReadOnlyCollection<VacationPlan> plans) =>
+        plans.Any(candidate => candidate.EmployeeId == plan.EmployeeId
+                               && candidate.Id > plan.Id);
 
     private static decimal CalendarDays(DateOnly start, DateOnly end) =>
         end < start ? 0 : end.DayNumber - start.DayNumber + 1;

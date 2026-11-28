@@ -1,0 +1,111 @@
+@inject DialogService DialogService
+@using Ibr.Application.Vacations
+
+<div class="acc-risk">
+    <p class="acc-risk__intro">
+        Si el excedente sobre el tope de acumulación no se cubre en <strong>@MonthLabel</strong>,
+        el saldo sigue por encima del tope y el excedente se arrastra a los meses siguientes.
+        Los chips muestran cuánto excedente se proyecta en cada mes.
+    </p>
+
+    @if (!RelevantRows.Any())
+    {
+        <div class="ibr-empty">
+            <RadzenIcon Icon="verified" />
+            <strong>Sin excedentes proyectados</strong>
+            <span>Ningún colaborador supera el tope de acumulación en este mes.</span>
+        </div>
+    }
+    else
+    {
+        <div class="acc-risk__list">
+            @foreach (var row in RelevantRows)
+            {
+                var current = CellFor(row);
+                var next = NextCell(row);
+
+                <div class="acc-risk__card">
+                    <div class="acc-risk__head">
+                        <strong>@row.FullName</strong>
+                        <span>Tope @VacationUi.Days(row.TargetBalance) d · devengo @VacationUi.Days(row.MonthlyAccrualDays) d/mes</span>
+                    </div>
+
+                    <div class="acc-risk__timeline">
+                        @foreach (var cell in row.Months)
+                        {
+                            <span class="acc-risk__chip @(cell.NeedsAccrual ? "is-need" : null) @(IsSelected(cell) ? "is-current" : null)"
+                                  title="@($"{MonthLabelOf(cell)}: saldo proyectado {VacationUi.Days(cell.ProjectedBalance)} d · ganados {VacationUi.Days(cell.EarnedDays)} d · tomados {VacationUi.Days(cell.TakenDays)} d")">
+                                <span class="acc-risk__chip-label">@ShortMonth(cell)</span>
+                                <span class="acc-risk__chip-value">@(cell.NeedsAccrual ? $"+{VacationUi.Days(cell.AccrualNeedDays)} d" : "0 d")</span>
+                            </span>
+                        }
+                    </div>
+
+                    <p class="acc-risk__note">
+                        @if (current is { NeedsAccrual: true })
+                        {
+                            <span>
+                                Excedente en @MonthLabel: <strong>@VacationUi.Days(current.AccrualNeedDays) d</strong>.
+                                @if (next is not null)
+                                {
+                                    <span>
+                                        Si no se cubre, en @MonthLabelOf(next) el saldo proyectado es
+                                        <strong>@VacationUi.Days(next.ProjectedBalance) d</strong>
+                                        (@(next.NeedsAccrual ? $"{VacationUi.Days(next.AccrualNeedDays)} d de excedente" : "sin excedente")).
+                                    </span>
+                                }
+                            </span>
+                        }
+                        else
+                        {
+                            <span>Sin excedente en @MonthLabel; el riesgo aparece en meses posteriores.</span>
+                        }
+                    </p>
+                </div>
+            }
+        </div>
+    }
+
+    <div class="ibr-dialog__actions">
+        <RadzenButton Text="Entendido" Icon="check" ButtonStyle="ButtonStyle.Primary"
+                      Click="@(() => DialogService.Close(true))" />
+    </div>
+</div>
+
+@code {
+    private static readonly string[] MonthNames =
+    [
+        "Ene", "Feb", "Mar", "Abr", "May", "Jun",
+        "Jul", "Ago", "Sep", "Oct", "Nov", "Dic"
+    ];
+
+    [Parameter] public int Year { get; set; }
+    [Parameter] public int Month { get; set; }
+    [Parameter] public string MonthLabel { get; set; } = string.Empty;
+    [Parameter] public IReadOnlyList<VacationMatrizAccrualRowDto> Rows { get; set; } = [];
+    [Parameter] public IReadOnlyList<VacationMatrizMonthDto> Months { get; set; } = [];
+
+    private IEnumerable<VacationMatrizAccrualRowDto> RelevantRows => Rows
+        .Where(row => row.Months.Any(cell => cell.AccrualNeedDays > 0)
+                      || row.ProjectedFinalBalance > row.TargetBalance)
+        .OrderByDescending(row => CellFor(row)?.AccrualNeedDays ?? 0)
+        .ThenBy(row => row.FullName, StringComparer.CurrentCultureIgnoreCase);
+
+    private VacationMatrizAccrualCellDto? CellFor(VacationMatrizAccrualRowDto row) =>
+        row.Months.FirstOrDefault(cell => cell.Year == Year && cell.Month == Month);
+
+    private VacationMatrizAccrualCellDto? NextCell(VacationMatrizAccrualRowDto row)
+    {
+        var index = row.Months.ToList().FindIndex(cell => cell.Year == Year && cell.Month == Month);
+        return index >= 0 && index + 1 < row.Months.Count ? row.Months[index + 1] : null;
+    }
+
+    private bool IsSelected(VacationMatrizAccrualCellDto cell) => cell.Year == Year && cell.Month == Month;
+
+    private static string ShortMonth(VacationMatrizAccrualCellDto cell) =>
+        MonthNames[Math.Clamp(cell.Month - 1, 0, 11)];
+
+    private string MonthLabelOf(VacationMatrizAccrualCellDto cell) =>
+        Months.FirstOrDefault(month => month.Year == cell.Year && month.Month == cell.Month)?.Label
+        ?? $"{ShortMonth(cell)} {cell.Year}";
+}

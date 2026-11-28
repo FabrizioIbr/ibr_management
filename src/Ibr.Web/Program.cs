@@ -73,6 +73,7 @@ builder.Services.AddScoped<DialogService>();
 builder.Services.AddScoped<NotificationService>();
 builder.Services.AddScoped<TooltipService>();
 builder.Services.AddScoped<ContextMenuService>();
+builder.Services.AddScoped<Ibr.Web.Components.Portals.ControlVacaciones.PlanningCenterPresenter>();
 
 // Cliente HTTP del asistente de importación de Remuneraciones (reenvía la cookie de sesión).
 builder.Services.AddTransient<CookieForwardingHandler>();

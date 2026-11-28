@@ -185,11 +185,11 @@ else
     {
         var confirmed = await DialogService.Confirm(
             $"Se eliminará «{record[CatalogSchema.TitleKey]}». Sus endpoints y su historial quedarían huérfanos.",
-            $"Eliminar {schema!.Singular}",
-            new ConfirmOptions { OkButtonText = "Eliminar", CancelButtonText = "Cancelar", CssClass = "ibr-dialog" });
+            $"¿Eliminar {record[CatalogSchema.TitleKey]}?",
+            new ConfirmOptions { OkButtonText = "Eliminar", CancelButtonText = "Cancelar", CssClass = "ibr-dialog ibr-dialog--danger" });
         if (confirmed != true) return;
 
-        var result = await MaestrosService.DeleteAsync(Slug, record[schema.KeyField]!);
+        var result = await MaestrosService.DeleteAsync(Slug, record[schema!.KeyField]!);
         if (result.Succeeded)
         {
             NotificationService.Notify(NotificationSeverity.Success, "Conexión eliminada");

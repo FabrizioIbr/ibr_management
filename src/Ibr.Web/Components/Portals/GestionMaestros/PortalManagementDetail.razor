@@ -1,0 +1,280 @@
+@page "/configuracion/portales/{PortalId:int}"
+@layout PortalLayout
+@attribute [Authorize]
+@using Ibr.Application.Portals
+@using Ibr.Application.Maestros
+@inject IMaestrosService MaestrosService
+@inject DialogService DialogService
+@inject NotificationService NotificationService
+@inject NavigationManager Navigation
+@inject IJSRuntime JS
+
+<PageTitle>Secciones del portal</PageTitle>
+
+@if (portal is null)
+{
+    <nav class="ibr-breadcrumb" aria-label="Ruta">
+        <button type="button" class="pd-back" @onclick="GoBack"><RadzenIcon Icon="arrow_back" />Volver a Portales</button>
+    </nav>
+    <div class="ibr-card ibr-empty">
+        <RadzenIcon Icon="error_outline" />
+        <strong>Portal no encontrado</strong>
+        <span>El portal solicitado no existe o fue eliminado.</span>
+    </div>
+}
+else
+{
+    <nav class="ibr-breadcrumb" aria-label="Ruta">
+        <button type="button" class="pd-back" @onclick="GoBack"><RadzenIcon Icon="arrow_back" />Volver a Portales</button>
+        <RadzenIcon Icon="chevron_right" /><span>@TitleOf(portal)</span>
+    </nav>
+
+    <div class="pd-identity">
+        <span class="pd-dot" style="background:@ColorOf(portal)"></span>
+        <div class="pd-identity__text">
+            <div class="pd-identity__title">
+                <h1>@TitleOf(portal)</h1>
+                <span class="pm-status @(IsActive(portal) ? "pm-status--on" : "pm-status--off")"><span class="pm-dot"></span>@(IsActive(portal) ? "Disponible" : "Inactivo")</span>
+            </div>
+            <span class="pd-identity__meta">Acceso: @AccessLabel(portal) · @sections.Count sección(es)</span>
+        </div>
+        <div class="pd-identity__actions">
+            <RadzenButton Text="Editar portal" Icon="edit" ButtonStyle="ButtonStyle.Base" Variant="Variant.Outlined" Click="OpenEditPortalAsync" />
+            <RadzenButton Text="Nueva sección" Icon="add" ButtonStyle="ButtonStyle.Primary" Click="() => OpenSectionFormAsync(null)" />
+        </div>
+    </div>
+
+    <div class="ibr-card ibr-card--flush pd-card">
+        <div class="pd-toolbar">
+            <div class="pm-search">
+                <RadzenIcon Icon="search" />
+                <input type="text" value="@search" placeholder="Buscar sección o ruta…" aria-label="Buscar sección" @oninput="OnSearchInput" />
+            </div>
+            <select class="pm-select" value="@groupFilter" aria-label="Filtrar por grupo menú" @onchange="OnGroupChanged">
+                <option value="all">Todos los grupos</option>
+                @foreach (var group in Groups)
+                {
+                    <option value="@group">@group</option>
+                }
+            </select>
+            <select class="pm-select" value="@availabilityFilter" aria-label="Filtrar por disponibilidad" @onchange="OnAvailabilityChanged">
+                <option value="all">Toda disponibilidad</option>
+                <option value="active">Visibles</option>
+                <option value="inactive">Ocultas</option>
+            </select>
+            @if (HasFilters)
+            {
+                <span class="pm-filter-count">Filtros activos: @ActiveFilterCount</span>
+                <button type="button" class="pm-clear" @onclick="ClearFilters">Limpiar filtros</button>
+            }
+        </div>
+
+        <div class="pd-scroll">
+            <table class="pd-table">
+                <thead>
+                    <tr>
+                        <th class="pd-sticky">Sección</th>
+                        <th>Grupo menú</th>
+                        <th>Ruta</th>
+                        <th>Disponibilidad</th>
+                        <th>Orden</th>
+                        <th>Visible</th>
+                        <th class="pd-col-actions">Acciones</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @if (!FilteredSections.Any())
+                    {
+                        <tr><td colspan="7" class="pm-empty">Sin secciones que coincidan con el filtro.</td></tr>
+                    }
+                    @foreach (var row in FilteredSections)
+                    {
+                        var route = Str(row, "Route");
+                        <tr>
+                            <td class="pd-sticky">
+                                <div class="pd-section">
+                                    <strong>@Str(row, CatalogSchema.TitleKey)</strong>
+                                    @if (!string.IsNullOrWhiteSpace(Str(row, "Description")))
+                                    {
+                                        <span>@Str(row, "Description")</span>
+                                    }
+                                </div>
+                            </td>
+                            <td>@Str(row, "SectionGroup")</td>
+                            <td>
+                                <span class="pd-route">
+                                    <code>@route</code>
+                                    <button type="button" class="pd-copy" title="Copiar ruta" @onclick="() => CopyRouteAsync(route)"><RadzenIcon Icon="content_copy" /></button>
+                                </span>
+                            </td>
+                            <td>@Str(row, "Status")</td>
+                            <td><span class="pd-order">@Str(row, "DisplayOrder")</span></td>
+                            <td>
+                                <span class="pm-status @(IsActive(row) ? "pm-status--on" : "pm-status--off")"><span class="pm-dot"></span>@(IsActive(row) ? "Visible" : "Oculta")</span>
+                            </td>
+                            <td class="pd-col-actions">
+                                <div class="pm-actions">
+                                    <button type="button" class="pm-action" title="Editar sección" @onclick="() => OpenSectionFormAsync(row)"><RadzenIcon Icon="edit" /></button>
+                                    <button type="button" class="pm-action pm-action--danger" title="Eliminar" @onclick="() => DeleteSectionAsync(row)"><RadzenIcon Icon="delete" /></button>
+                                </div>
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    </div>
+}
+
+@code {
+    [Parameter] public int PortalId { get; set; }
+
+    private CatalogSchema? portalSchema;
+    private CatalogSchema? sectionsSchema;
+    private CatalogRow? portal;
+    private IReadOnlyList<CatalogRow> allSections = [];
+    private IReadOnlyDictionary<string, IReadOnlyList<LookupOption>> portalLookups = new Dictionary<string, IReadOnlyList<LookupOption>>();
+    private IReadOnlyDictionary<string, IReadOnlyList<LookupOption>> sectionLookups = new Dictionary<string, IReadOnlyList<LookupOption>>();
+    private string search = string.Empty;
+    private string groupFilter = "all";
+    private string availabilityFilter = "all";
+
+    private bool HasFilters => !string.IsNullOrWhiteSpace(search) || groupFilter != "all" || availabilityFilter != "all";
+    private int ActiveFilterCount => (string.IsNullOrWhiteSpace(search) ? 0 : 1) + (groupFilter == "all" ? 0 : 1) + (availabilityFilter == "all" ? 0 : 1);
+
+    private IReadOnlyList<CatalogRow> sections => allSections
+        .Where(row => Str(row, "PortalId") == PortalId.ToString())
+        .OrderBy(row => int.TryParse(Str(row, "DisplayOrder"), out var order) ? order : int.MaxValue)
+        .ToList();
+
+    private IEnumerable<string> Groups => sections
+        .Select(row => Str(row, "SectionGroup"))
+        .Where(group => !string.IsNullOrWhiteSpace(group))
+        .Distinct()
+        .OrderBy(group => group, StringComparer.CurrentCultureIgnoreCase);
+
+    private IEnumerable<CatalogRow> FilteredSections => sections
+        .Where(row => groupFilter == "all" || Str(row, "SectionGroup") == groupFilter)
+        .Where(row => availabilityFilter == "all"
+                      || (availabilityFilter == "active" && IsActive(row))
+                      || (availabilityFilter == "inactive" && !IsActive(row)))
+        .Where(row => string.IsNullOrWhiteSpace(search)
+                      || $"{Str(row, CatalogSchema.TitleKey)} {Str(row, "Route")}".Contains(search.Trim(), StringComparison.OrdinalIgnoreCase));
+
+    protected override async Task OnInitializedAsync()
+    {
+        portalSchema = MaestrosService.FindCatalog("portales");
+        sectionsSchema = MaestrosService.FindCatalog("secciones");
+        if (portalSchema is null || sectionsSchema is null) return;
+
+        var portals = await MaestrosService.GetRecordsAsync("portales");
+        portal = portals.FirstOrDefault(row => Str(row, portalSchema.KeyField) == PortalId.ToString());
+        allSections = await MaestrosService.GetRecordsAsync("secciones");
+        portalLookups = await MaestrosService.GetLookupsAsync("portales");
+        sectionLookups = await MaestrosService.GetLookupsAsync("secciones");
+    }
+
+    private void OnSearchInput(ChangeEventArgs args) => search = args.Value?.ToString() ?? string.Empty;
+    private void OnGroupChanged(ChangeEventArgs args) => groupFilter = args.Value?.ToString() ?? "all";
+    private void OnAvailabilityChanged(ChangeEventArgs args) => availabilityFilter = args.Value?.ToString() ?? "all";
+
+    private void ClearFilters()
+    {
+        search = string.Empty;
+        groupFilter = "all";
+        availabilityFilter = "all";
+    }
+
+    private void GoBack() => Navigation.NavigateTo("/configuracion/portales");
+
+    private string TitleOf(CatalogRow row) => CatalogUiText.Display(Str(row, CatalogSchema.TitleKey)) ?? "—";
+    private string ColorOf(CatalogRow row) => Str(row, "ColorHex") is { Length: > 0 } color ? color : "#0014FF";
+    private bool IsActive(CatalogRow row) => bool.TryParse(Str(row, "IsActive"), out var active) && active;
+
+    private string AccessLabel(CatalogRow row)
+    {
+        var role = Str(row, "RoleId");
+        if (string.IsNullOrWhiteSpace(role) || role == "0") return "Todos";
+        if (portalLookups.TryGetValue("RoleId", out var options)
+            && options.FirstOrDefault(option => option.Value?.ToString() == role) is { } match)
+        {
+            return match.Text;
+        }
+        return role;
+    }
+
+    private static string Str(CatalogRow row, string key) => row.TryGetValue(key, out var value) ? value?.ToString() ?? string.Empty : string.Empty;
+
+    private async Task OpenEditPortalAsync()
+    {
+        if (portalSchema is null || portal is null) return;
+
+        var saved = await SchemaForm.OpenAsync(DialogService, portalSchema, portal, portalLookups,
+            values => MaestrosService.SaveAsync(portalSchema.Slug, values));
+        if (saved)
+        {
+            NotificationService.Notify(NotificationSeverity.Success, "Cambios guardados");
+            await ReloadAsync();
+        }
+    }
+
+    private async Task OpenSectionFormAsync(CatalogRow? record)
+    {
+        if (sectionsSchema is null) return;
+
+        var prefill = record is null
+            ? new Dictionary<string, object?> { ["PortalId"] = PortalId }
+            : null;
+
+        var saved = await SchemaForm.OpenAsync(DialogService, sectionsSchema, record, sectionLookups,
+            values => MaestrosService.SaveAsync(sectionsSchema.Slug, values), prefill);
+        if (saved)
+        {
+            NotificationService.Notify(NotificationSeverity.Success, record is null ? sectionsSchema.CreatedText : "Cambios guardados");
+            await ReloadAsync();
+        }
+    }
+
+    private async Task DeleteSectionAsync(CatalogRow record)
+    {
+        if (sectionsSchema is null) return;
+
+        var confirmed = await DialogService.Confirm(
+            $"Se eliminará «{Str(record, CatalogSchema.TitleKey)}». Esta acción no se puede deshacer.",
+            $"Eliminar {sectionsSchema.Singular}",
+            new ConfirmOptions { OkButtonText = "Eliminar", CancelButtonText = "Cancelar", CssClass = "ibr-dialog" });
+        if (confirmed != true) return;
+
+        var result = await MaestrosService.DeleteAsync(sectionsSchema.Slug, record[sectionsSchema.KeyField]!);
+        if (result.Succeeded)
+        {
+            NotificationService.Notify(NotificationSeverity.Success, "Sección eliminada");
+            await ReloadAsync();
+        }
+        else
+        {
+            NotificationService.Notify(NotificationSeverity.Error, "No se pudo eliminar", result.Error ?? string.Empty);
+        }
+    }
+
+    private async Task CopyRouteAsync(string route)
+    {
+        if (string.IsNullOrWhiteSpace(route)) return;
+        try
+        {
+            await JS.InvokeVoidAsync("navigator.clipboard.writeText", route);
+            NotificationService.Notify(NotificationSeverity.Success, "Ruta copiada");
+        }
+        catch (JSException)
+        {
+            NotificationService.Notify(NotificationSeverity.Warning, "No se pudo copiar la ruta");
+        }
+    }
+
+    private async Task ReloadAsync()
+    {
+        allSections = await MaestrosService.GetRecordsAsync("secciones");
+        var portals = await MaestrosService.GetRecordsAsync("portales");
+        portal = portals.FirstOrDefault(row => Str(row, portalSchema!.KeyField) == PortalId.ToString());
+    }
+}

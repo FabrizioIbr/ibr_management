@@ -59,6 +59,11 @@ public class VacationMovement
 /// <summary>Valores de <c>Vacaciones_Movimientos.TipoMovimiento</c>.</summary>
 public static class VacationMovementType
 {
+    public const string Ganadas = "Ganadas";
+    public const string Tomadas = "Tomadas";
+    public const string Compensadas = "Compensadas";
+    public const string Vencidas = "Vencidas";
+
     public const string Devengo = "Devengo";
     public const string Goce = "Goce";
     public const string Compensacion = "Compensacion";
@@ -74,10 +79,12 @@ public static class VacationMovementBag
 {
     public const string Legales = "Legales";
     public const string LegalesVencidas = "Legales_Vencidas";
+    public const string LegalesVencidasAcumuladas = "Legales_Vencidas_Acumuladas";
     public const string Acumuladas = "Acumuladas";
     public const string Truncas = "Truncas";
 
-    /// <summary>No es un tipo de movimiento: clasifica días consumidos por adelantado.</summary>
+    /// <summary>No es un tipo de movimiento: clasifica d��as consumidos por adelantado.</summary>
+    public const string Adelantadas = "Adelantadas";
     public const string Adelantada = "Adelantada";
 }
 

@@ -44,15 +44,17 @@ internal sealed class IndicatorSnapshotService(
         var employees = await db.Employees
             .AsNoTracking()
             .Where(employee => employee.CompanyId == CompanyId && employee.Status == "activo")
-            .Select(employee => new { employee.EmployeeId, employee.AreaId, employee.CargoId, employee.BossId })
+            .Select(employee => new { employee.EmployeeId, employee.AreaId, employee.CargoId, BossId = employee.BossIdMap ?? employee.BossId })
             .ToListAsync(cancellationToken);
 
         var employeeIds = employees.Select(employee => employee.EmployeeId).ToArray();
         if (employeeIds.Length == 0) return new SnapshotResult(anio, mes, 0, 0, 0, cerrado);
 
-        // RESET 4 CAPAS: Vacaciones_Periodos eliminada; el snapshot se calcula sin desglose de
-        // periodos (saldo = 0 hasta recablear el embudo sobre C1/C3/C4). Evita consultar tablas muertas.
-        var periods = new List<VacationPeriod>();
+        // El saldo vigente sale de Vacaciones_LedgerFinal: es la única fuente completa después del corte.
+        var ledger = await db.LedgerFinales
+            .AsNoTracking()
+            .Where(row => employeeIds.Contains(row.EmployeeId) && row.IsCurrent)
+            .ToListAsync(cancellationToken);
 
         var definitions = await db.VacationDefinitions
             .AsNoTracking()
@@ -79,7 +81,9 @@ internal sealed class IndicatorSnapshotService(
             .Where(snapshot => snapshot.Anio == (short)anio && snapshot.Mes == (byte)mes)
             .ToDictionaryAsync(snapshot => snapshot.EmployeeId, cancellationToken);
 
-        var periodsByEmployee = periods.GroupBy(period => period.EmployeeId).ToDictionary(group => group.Key, group => group.ToList());
+        var ledgerByEmployee = ledger
+            .GroupBy(row => row.EmployeeId)
+            .ToDictionary(group => group.Key, group => (IReadOnlyList<VacationLedgerFinal>)group.ToList());
         var plansByEmployee = plans.GroupBy(plan => plan.EmployeeId).ToDictionary(group => group.Key, group => group.ToList());
         var requestsByEmployee = requests.GroupBy(request => request.EmployeeId).ToDictionary(group => group.Key, group => group.ToList());
 
@@ -114,26 +118,26 @@ internal sealed class IndicatorSnapshotService(
                 db.IndicatorSnapshots.Add(snapshot);
             }
 
-            var entry = IndicatorFunnelCalculator.Compute(BuildInput(
+            var employeeLedger = ledgerByEmployee.GetValueOrDefault(employee.EmployeeId, []);
+            var rawEntry = IndicatorFunnelCalculator.Compute(BuildInput(
                 reportMonth,
                 today,
-                periodsByEmployee.GetValueOrDefault(employee.EmployeeId, []),
+                employeeLedger,
                 employeePlans,
                 employeeRequests,
                 definitions,
                 settings.Current.AlertDays,
                 cutoff,
                 masterEmployeeIds.Contains(employee.EmployeeId)));
+            var entry = ApplyOpeningNeed(rawEntry, reportMonth, today);
+            var saldoDevengo = Math.Max(0m, employeeLedger.Sum(row => row.PendingBalance));
 
-            // Sin riesgo y sin movimiento no aporta información: no se guarda una fila vacía por mes.
-            if (snapshot.SnapshotId == 0 && SinDatos(entry))
-            {
-                db.IndicatorSnapshots.Remove(snapshot);
-                omitidos++;
-                continue;
-            }
-
-            AplicarEntrada(snapshot, employee.AreaId, employee.CargoId, employee.BossId, entry, cerrado, capturedAt, mode);
+            // La ventana de 4 meses debe existir aunque el colaborador no tenga movimiento:
+            // el jefe necesita ver los meses completos y distinguir el cero real de un mes ausente.
+            AplicarEntrada(snapshot, employee.AreaId, employee.CargoId, employee.BossId, entry, cerrado, capturedAt, mode,
+                saldoRiesgo: rawEntry.Necesario,
+                necesidadDevengo: Math.Max(0m, saldoDevengo - 30m),
+                saldoDevengo: saldoDevengo);
 
             capturados++;
             pendientes++;
@@ -173,12 +177,14 @@ internal sealed class IndicatorSnapshotService(
             .AsNoTracking()
             .Where(candidate => candidate.EmployeeId == employeeId
                 && candidate.CompanyId == CompanyId && candidate.Status == "activo")
-            .Select(candidate => new { candidate.EmployeeId, candidate.AreaId, candidate.CargoId, candidate.BossId })
+            .Select(candidate => new { candidate.EmployeeId, candidate.AreaId, candidate.CargoId, BossId = candidate.BossIdMap ?? candidate.BossId })
             .FirstOrDefaultAsync(cancellationToken);
         if (employee is null) return false;
 
-        // RESET 4 CAPAS: Vacaciones_Periodos eliminada; sin desglose de periodos en el recálculo.
-        var periods = new List<VacationPeriod>();
+        var ledger = await db.LedgerFinales
+            .AsNoTracking()
+            .Where(row => row.EmployeeId == employeeId && row.IsCurrent)
+            .ToListAsync(cancellationToken);
 
         var definitions = await db.VacationDefinitions
             .AsNoTracking()
@@ -213,27 +219,46 @@ internal sealed class IndicatorSnapshotService(
             db.IndicatorSnapshots.Add(snapshot);
         }
 
-        var entry = IndicatorFunnelCalculator.Compute(BuildInput(
+        var rawEntry = IndicatorFunnelCalculator.Compute(BuildInput(
             reportMonth,
             today,
-            periods,
+            ledger,
             plans,
             requests,
             definitions,
             settings.Current.AlertDays,
             cutoff,
             hasMasterLedger));
+        var entry = ApplyOpeningNeed(rawEntry, reportMonth, today);
+        var saldoDevengo = Math.Max(0m, ledger.Sum(row => row.PendingBalance));
 
         // Misma regla que el barrido: no se inventan filas vacías.
-        if (isNew && SinDatos(entry))
+        if (isNew && SinDatos(entry) && saldoDevengo <= 30m)
         {
             db.IndicatorSnapshots.Remove(snapshot);
             return false;
         }
 
-        AplicarEntrada(snapshot, employee.AreaId, employee.CargoId, employee.BossId, entry, cerrado, clock.UtcStamp(), SnapshotMode.Recalculo);
+        AplicarEntrada(snapshot, employee.AreaId, employee.CargoId, employee.BossId, entry, cerrado, clock.UtcStamp(), SnapshotMode.Recalculo,
+            saldoRiesgo: rawEntry.Necesario,
+            necesidadDevengo: Math.Max(0m, saldoDevengo - 30m),
+            saldoDevengo: saldoDevengo);
         await db.SaveChangesAsync(cancellationToken);
         return true;
+    }
+
+    /// <summary>
+    /// Para el mes en curso, la necesidad es el saldo que había al inicio del mes:
+    /// lo que queda hoy + lo ya ejecutado/registrado durante el mes. Los meses futuros
+    /// muestran el saldo vigente sin sumarles actividad que todavía no ha ocurrido.
+    /// </summary>
+    private static FunnelEntry ApplyOpeningNeed(FunnelEntry entry, YearMonth reportMonth, DateOnly today)
+    {
+        if (reportMonth != YearMonth.Of(today)) return entry;
+        return entry with
+        {
+            Necesario = entry.Necesario + entry.RegistradoTotal + entry.RegistradoSinPlan
+        };
     }
 
     /// <summary>Foto sin información: ni riesgo, ni saldo disponible, ni movimiento gestionado.</summary>
@@ -249,13 +274,19 @@ internal sealed class IndicatorSnapshotService(
         FunnelEntry entry,
         bool cerrado,
         DateTime capturedAt,
-        SnapshotMode mode)
+        SnapshotMode mode,
+        decimal saldoRiesgo,
+        decimal necesidadDevengo,
+        decimal saldoDevengo)
     {
         // Foto organizacional: el área o el jefe cambian con el tiempo y el histórico debe seguir filtrándose.
         snapshot.AreaId = areaId;
         snapshot.CargoId = cargoId;
         snapshot.BossEmployeeId = bossEmployeeId;
         snapshot.DiasNecesarios = entry.Necesario;
+        snapshot.DiasNecesariosDevengo = necesidadDevengo;
+        snapshot.DiasSaldoRiesgo = saldoRiesgo;
+        snapshot.DiasSaldoDevengo = saldoDevengo;
         snapshot.DiasPlanificados = entry.Planificado;
         snapshot.DiasRegistrados = entry.Registrado;
         snapshot.DiasEjecutados = entry.Ejecutado;
@@ -323,8 +354,11 @@ internal sealed class IndicatorSnapshotService(
         var options = new List<IndicatorMonthOption>();
         for (var month = PrimerMes; month <= rangeEnd; month = month.AddMonths(1))
         {
-            var cerrado = monthRows.Any(row => row.Anio == month.Year && row.Mes == month.Month && row.Cerrado);
-            options.Add(new IndicatorMonthOption(month.Year, month.Month, MonthLabel(month.Year, month.Month), cerrado));
+            var monthRowsForOption = monthRows.Where(row => row.Anio == month.Year && row.Mes == month.Month).ToList();
+            var cerrado = monthRowsForOption.Any(row => row.Cerrado);
+            options.Add(new IndicatorMonthOption(
+                month.Year, month.Month, MonthLabel(month.Year, month.Month), cerrado,
+                HasData: monthRowsForOption.Count > 0));
         }
 
         options = [.. options
@@ -341,6 +375,9 @@ internal sealed class IndicatorSnapshotService(
                 Area = snapshot.Employee.Area != null ? snapshot.Employee.Area.Name : null,
                 Cargo = snapshot.Employee.Cargo != null ? snapshot.Employee.Cargo.Name : null,
                 snapshot.DiasNecesarios,
+                snapshot.DiasNecesariosDevengo,
+                snapshot.DiasSaldoRiesgo,
+                snapshot.DiasSaldoDevengo,
                 snapshot.DiasPlanificados,
                 snapshot.DiasRegistrados,
                 snapshot.DiasEjecutados,
@@ -373,7 +410,10 @@ internal sealed class IndicatorSnapshotService(
                 row.DiasCortadosPorVencimiento,
                 row.DiasRegistradosSinPlan,
                 row.EsGoceNormal,
-                row.DiasSinVencimiento))
+                row.DiasSinVencimiento,
+                row.DiasNecesariosDevengo,
+                row.DiasSaldoRiesgo,
+                row.DiasSaldoDevengo))
             .OrderByDescending(row => row.Necesario)
             .ThenBy(row => row.FullName, StringComparer.CurrentCultureIgnoreCase)
             .ToList();
@@ -395,7 +435,10 @@ internal sealed class IndicatorSnapshotService(
             riskRows.Sum(row => row.RegistradoSinPlan),
             riskRows.Count,
             // Días disponibles del equipo: saldo sin vencimiento de todos, con o sin riesgo.
-            rows.Sum(row => row.SinVencimiento));
+            rows.Sum(row => row.SinVencimiento),
+            rows.Sum(row => row.NecesidadDevengo),
+            rows.Sum(row => row.SaldoRiesgo),
+            rows.Sum(row => row.SaldoDevengo));
 
         var goce = new GoceNormalSummaryDto(
             goceRows.Sum(row => row.PlanificadoTotal),
@@ -497,6 +540,9 @@ internal sealed class IndicatorSnapshotService(
                 snapshot.Anio,
                 snapshot.Mes,
                 snapshot.DiasNecesarios,
+                snapshot.DiasNecesariosDevengo,
+                snapshot.DiasSaldoRiesgo,
+                snapshot.DiasSaldoDevengo,
                 snapshot.DiasPlanificados,
                 snapshot.DiasRegistrados,
                 snapshot.DiasPlanificadosTotal,
@@ -521,7 +567,10 @@ internal sealed class IndicatorSnapshotService(
                     monthRows.Sum(row => row.DiasRegistrados),
                     monthRows.Sum(row => row.DiasPlanificadosTotal),
                     monthRows.Sum(row => row.DiasRegistradosTotal),
-                    monthRows.Sum(row => row.DiasEjecutadosTotal));
+                    monthRows.Sum(row => row.DiasEjecutadosTotal),
+                    monthRows.Sum(row => row.DiasNecesariosDevengo),
+                    monthRows.Sum(row => row.DiasSaldoRiesgo),
+                    monthRows.Sum(row => row.DiasSaldoDevengo));
             })
             .ToList();
 
@@ -544,8 +593,11 @@ internal sealed class IndicatorSnapshotService(
                             cell.DiasRegistrados,
                             cell.DiasPlanificadosTotal,
                             cell.DiasRegistradosTotal,
-                            cell.DiasEjecutadosTotal)
-                        : new IndicatorProjectionCellDto(month.Year, month.Month, 0, 0, 0, 0, 0, 0))
+                            cell.DiasEjecutadosTotal,
+                            cell.DiasNecesariosDevengo,
+                            cell.DiasSaldoRiesgo,
+                            cell.DiasSaldoDevengo)
+                        : new IndicatorProjectionCellDto(month.Year, month.Month, 0, 0, 0, 0, 0, 0, 0, 0, 0))
                     .ToList();
 
                 return new IndicatorProjectionRowDto(first.EmployeeId, first.FullName, first.Email, first.Area, cells);
@@ -563,39 +615,23 @@ internal sealed class IndicatorSnapshotService(
 
     public async Task<IReadOnlyList<SnapshotResult>> CapturePendingAsync(CancellationToken cancellationToken = default)
     {
-        await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
         var today = clock.PeruToday();
         var currentMonth = YearMonth.Of(today);
-        var results = new List<SnapshotResult>
+        var results = new List<SnapshotResult>(4);
+
+        // Cierra el mes anterior si el cron no alcanzó a hacerlo el último día.
+        var previousMonth = currentMonth.AddMonths(-1);
+        if (previousMonth >= PrimerMes)
         {
-            await CaptureAsync(currentMonth.Year, currentMonth.Month, SnapshotMode.Diario, cancellationToken)
-        };
+            results.Add(await CaptureAsync(previousMonth.Year, previousMonth.Month, SnapshotMode.Cierre, cancellationToken));
+        }
 
-        // Meses anteriores sin foto cerrada: si el cron no corrió el último día, se reconstruyen
-        // con el histórico que ya está en la base (idempotente: un cerrado no se reescribe).
-        var closed = await db.IndicatorSnapshots
-            .AsNoTracking()
-            .Where(snapshot => snapshot.Cerrado)
-            .Select(snapshot => new { snapshot.Anio, snapshot.Mes })
-            .Distinct()
-            .ToListAsync(cancellationToken);
-
-        // RESET 4 CAPAS: sin Vacaciones_Periodos no hay serie histórica que reconstruir por backfill;
-        // el barrido del mes en curso (arriba) sigue funcionando.
-        DateOnly? firstPeriod = null;
-
-        if (firstPeriod is { } start)
+        // Ventana móvil que consume la matriz: mes actual + los tres siguientes.
+        for (var offset = 0; offset < 4; offset++)
         {
-            // Relleno acotado a un año: evita recorrer una década de periodos en la primera corrida.
-            var backfillFrom = currentMonth.AddMonths(-12);
-
-            for (var month = YearMonth.Of(start); month < currentMonth; month = month.AddMonths(1))
-            {
-                if (month < PrimerMes) continue;
-                if (month < backfillFrom) continue;
-                if (closed.Any(row => row.Anio == month.Year && row.Mes == month.Month)) continue;
-                results.Add(await CaptureAsync(month.Year, month.Month, SnapshotMode.Cierre, cancellationToken));
-            }
+            var month = currentMonth.AddMonths(offset);
+            if (month < PrimerMes) continue;
+            results.Add(await CaptureAsync(month.Year, month.Month, SnapshotMode.Diario, cancellationToken));
         }
 
         return results;
@@ -604,7 +640,7 @@ internal sealed class IndicatorSnapshotService(
     private static FunnelInput BuildInput(
         YearMonth reportMonth,
         DateOnly today,
-        IReadOnlyList<VacationPeriod> periods,
+        IReadOnlyList<VacationLedgerFinal> ledger,
         IReadOnlyList<VacationPlan> plans,
         IReadOnlyList<VacationRequest> requests,
         IReadOnlyDictionary<int, VacationDefinition> definitions,
@@ -612,48 +648,16 @@ internal sealed class IndicatorSnapshotService(
         DateOnly? cutoff = null,
         bool hasMasterLedger = false)
     {
-        var reportStart = reportMonth.FirstDay;
-
-        // Solo la Caja A (legales) entra al embudo. La Caja B (Def-16 / legales vencidas) ya no
-        // es saldo planificable y sus solicitudes no deben consumir la cadena normal.
+        // Las solicitudes de Caja B no consumen la cadena normal del embudo.
         var normalRequests = requests
             .Where(request => !VacationFifoEngine.IsVencidaRequest(request, definitions))
             .ToList();
 
-        // El saldo del período se mide con el FIFO al INICIO del mes: se descuenta lo gozado antes
-        // (solicitudes aprobadas que ya terminaron). Los ajustes negativos se informan aparte y no
-        // se inventan días en los periodos reales.
-        var priorRequests = normalRequests
-            .Where(request => request.Status == "approved" && request.EndDate < reportStart)
-            .ToList();
-
-        var fifo = VacationFifoEngine.Compute(periods, priorRequests, definitions, reportStart, cutoff, hasMasterLedger);
-        var slices = fifo.Periods
-            .Where(row => !row.EsVencida && !row.EsAjuste && row.Remaining > 0)
-            .Where(row => VacationFifoEngine.EffectiveExpiration(row.Period) is null
-                          || VacationFifoEngine.EffectiveExpiration(row.Period) >= reportStart)
-            .Select(row => new FifoSlice(row.Remaining, VacationFifoEngine.EffectiveExpiration(row.Period)))
-            .ToList();
-
-        // El "Ejecutado" del indicador sale de la misma trazabilidad que la auditoría:
-        // no se vuelve a repartir la solicitud contra el saldo.
-        var traceFifo = VacationFifoEngine.Compute(
-            periods,
-            normalRequests.Where(request => request.Status == "approved").ToList(),
-            definitions,
-            today,
-            cutoff,
-            hasMasterLedger);
-        var allocations = traceFifo.Allocations
-            .Where(allocation => allocation.Request is { } request
-                                 && request.EndDate >= reportStart
-                                 && request.StartDate <= today)
-            .Select(allocation => new FunnelAllocation(
-                allocation.Request!.VacationId,
-                allocation.StartDate,
-                allocation.EndDate,
-                VacationFifoEngine.EffectiveExpiration(allocation.Period),
-                allocation.Days))
+        // Cada fila vigente del Ledger es un tramo de saldo con su fecha de vencimiento. Ya está
+        // descontado el consumo histórico: no se recalcula con un FIFO sobre periodos eliminados.
+        var slices = ledger
+            .Where(row => row.PendingBalance > 0m)
+            .Select(row => new FifoSlice(row.PendingBalance, row.MaxUseDate))
             .ToList();
 
         var funnelRequests = normalRequests
@@ -680,7 +684,8 @@ internal sealed class IndicatorSnapshotService(
                 plan.CreatedAt ?? plan.UpdatedAt ?? DateTime.MinValue))
             .ToList();
 
-        return new FunnelInput(reportMonth, today, slices, funnelPlans, funnelRequests, horizonDays, allocations);
+        // Sin allocations: el "Gozado" se calcula por las fechas reales de las solicitudes aprobadas.
+        return new FunnelInput(reportMonth, today, slices, funnelPlans, funnelRequests, horizonDays);
     }
 
     /// <summary>Plan del mismo colaborador que solapa con la solicitud (exacto o parcial).</summary>

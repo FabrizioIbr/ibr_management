@@ -37,7 +37,8 @@
     background: var(--ibr-bg);
 }
 
-.matrix-num {
+.matrix-num,
+.matrix-table thead th.matrix-num {
     text-align: right;
     font-variant-numeric: tabular-nums;
 }

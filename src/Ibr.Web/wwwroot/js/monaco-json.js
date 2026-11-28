@@ -23,15 +23,14 @@
 
         monacoPromise = loadScript(`${CDN}/vs/loader.js`)
             .then(() => {
-                // Worker JSON en blob para permitir importScripts cross-origin (subrayados de sintaxis).
+                // El worker remoto del CDN falla por CORS/blob en algunos navegadores. El editor
+                // no lo necesita para editar: la validación JSON se hace en .NET. Usamos un worker
+                // inerte para evitar los NetworkError de Monaco sin bloquear el formulario.
+                const workerCode = "self.onmessage = function () {};";
                 window.MonacoEnvironment = {
-                    getWorkerUrl() {
-                        const proxy = `
-                            self.MonacoEnvironment = { baseUrl: '${CDN}/vs/' };
-                            importScripts('${CDN}/vs/editor/editor.worker.js');
-                            importScripts('${CDN}/vs/language/json/json.worker.js');
-                        `;
-                        return URL.createObjectURL(new Blob([proxy], { type: "application/javascript" }));
+                    getWorker() {
+                        return new Worker(URL.createObjectURL(
+                            new Blob([workerCode], { type: "application/javascript" })));
                     }
                 };
                 window.require.config({ paths: { vs: `${CDN}/vs` } });

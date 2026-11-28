@@ -1,0 +1,23 @@
+.tr { position: relative; display: grid; gap: 10px; padding: 20px 18px 16px; border: 1px solid var(--ibr-border); border-top: 4px solid #2563eb; border-radius: 12px; background: #fff; box-shadow: 0 1px 2px rgba(16,24,40,.04); }
+.tr--warning { border-top-color: #d97706; }
+.tr--danger { border-top-color: #b91c1c; }
+.tr--info { border-top-color: #2563eb; }
+.tr.is-loading { opacity: .55; }
+.tr__progress { position: absolute; top: -4px; left: 0; right: 0; height: 3px; background: linear-gradient(90deg, transparent, #2563eb, transparent); background-size: 200% 100%; animation: tr-progress 1.1s linear infinite; }
+@keyframes tr-progress { from { background-position: 200% 0; } to { background-position: -200% 0; } }
+.tr__loading { justify-self: end; font-size: .6rem; font-weight: 700; color: var(--ibr-text-muted); }
+.tr__eyebrow { display: inline-flex; align-items: center; gap: 5px; color: var(--ibr-text-muted); font-size: .62rem; font-weight: 800; letter-spacing: .06em; text-transform: uppercase; }
+.tr__eyebrow ::deep .rz-icon { font-size: 15px; color: #2563eb; }
+.tr--warning .tr__eyebrow ::deep .rz-icon { color: #d97706; }
+.tr--danger .tr__eyebrow ::deep .rz-icon { color: #b91c1c; }
+.tr__title { margin: 0; color: var(--ibr-text); font-size: 1.08rem; line-height: 1.3; font-weight: 750; }
+.tr__detail { margin: 0; color: var(--ibr-text); font-size: .8rem; line-height: 1.5; }
+.tr__delta { border-radius: 8px; padding: 7px 9px; background: #fffbeb; color: #78350f; font-size: .7rem; font-weight: 650; }
+.tr--danger .tr__delta { background: #fef2f2; color: #991b1b; }
+.tr__alternative { margin: 0; color: var(--ibr-text-muted); font-size: .72rem; line-height: 1.45; }
+.tr__more { justify-self: start; border: 0; background: transparent; color: #1d4ed8; font: inherit; font-size: .7rem; font-weight: 700; cursor: pointer; padding: 2px 0; }
+.tr__secondary { display: grid; gap: 7px; border-top: 1px solid var(--ibr-border); padding-top: 8px; }
+.tr__secondary-item { display: grid; gap: 2px; font-size: .7rem; }
+.tr__secondary-item strong { color: var(--ibr-text); }
+.tr__secondary-item span { color: var(--ibr-text-muted); }
+.tr__secondary-item button { justify-self: start; border: 0; background: transparent; color: #1d4ed8; font: inherit; font-size: .68rem; font-weight: 700; cursor: pointer; padding: 0; }

@@ -1,0 +1,74 @@
+@using Ibr.Web.Components.Portals
+
+<div class="pb">
+    <div class="pb__head">
+        <div>
+            <h3>Bolsas de saldo</h3>
+            <p>Orden de consumo CARRY: Vencidas → Acumuladas → Legales → Truncas.</p>
+        </div>
+        <div class="pb__chips">
+            <span>Total <strong>@VacationUi.Days(Total)</strong> d</span>
+            <span>Consumido <strong>@VacationUi.Days(Consumed)</strong> d</span>
+            <span>Disponible <strong>@VacationUi.Days(Available)</strong> d</span>
+        </div>
+    </div>
+
+    <div class="pb__rows">
+        @foreach (var bag in Bags.OrderBy(item => item.Order))
+        {
+            <div class="pb__row @(bag.Lost > 0 ? "is-loss" : null)">
+                <div class="pb__row-head">
+                    <span class="pb__order">@bag.Order</span>
+                    <strong>@bag.Label</strong>
+                    <span class="pb__total">@VacationUi.Days(bag.Total) d</span>
+                    @if (bag.Expires is { } expires)
+                    {
+                        <span class="pb__expires">vence @VacationUi.Date(expires)</span>
+                    }
+                </div>
+                <div class="pb__bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="@bag.Percent" aria-label="@($"{bag.Label}: {VacationUi.Days(bag.Consumed)} de {VacationUi.Days(bag.Total)} días consumidos")">
+                    <span class="pb__bar-fill pb__bar-fill--@bag.Kind" style="width:@(bag.Percent)%"></span>
+                    @if (bag.Lost > 0 && bag.Total > 0)
+                    {
+                        <span class="pb__bar-loss" style="width:@((int)Math.Round(Math.Min(100m, bag.Lost / bag.Total * 100m)))%"></span>
+                    }
+                </div>
+                <div class="pb__row-foot">
+                    <span>Consumido <strong>@VacationUi.Days(bag.Consumed)</strong> · Disponible <strong>@VacationUi.Days(bag.Available)</strong></span>
+                    @if (bag.Lost > 0)
+                    {
+                        <span class="pb__loss"><RadzenIcon Icon="hourglass" /> Se pierde si no se usa: @VacationUi.Days(bag.Lost) d</span>
+                    }
+                </div>
+                <p class="pb__why">@bag.Explanation</p>
+            </div>
+        }
+    </div>
+
+    <div class="pb__adelanto @(AdelantoDias > 0 ? "is-active" : null)">
+        <div class="pb__adelanto-head">
+            <span class="pb__order">5</span>
+            <strong>Adelanto (truncas)</strong>
+            <span class="pb__total">@VacationUi.Days(AdelantoDias) d</span>
+        </div>
+        <p>Estos días se generan después de la fecha del bloque.</p>
+    </div>
+
+    <div class="pb__explain">
+        <RadzenIcon Icon="info" />
+        <p>
+            El motor consume primero Vencidas, luego Acumuladas, luego Legales y al final Truncas.
+            Un bloque usa una bolsa solo si su goce termina antes del vencimiento de esa bolsa.
+            Si el bloque termina después del vencimiento, no cubre ese riesgo y puede activar adelanto.
+        </p>
+    </div>
+</div>
+
+@code {
+    [Parameter, EditorRequired] public IReadOnlyList<BolsaPlanVm> Bags { get; set; } = [];
+    [Parameter] public decimal AdelantoDias { get; set; }
+
+    private decimal Total => Bags.Sum(bag => bag.Total);
+    private decimal Consumed => Bags.Sum(bag => bag.Consumed);
+    private decimal Available => Bags.Sum(bag => bag.Available);
+}

@@ -34,26 +34,41 @@
     }
     else
     {
-        <div class="ibr-detail__head">
-            <div class="ibr-detail__title-row">
+        <div class="ibr-detail__profile">
+            <div class="ibr-detail__identity">
                 <Avatar Name="@resumen.Nombre" />
                 <h2 class="ibr-detail__name">@resumen.Nombre</h2>
             </div>
-            <div class="ibr-detail__meta">
-                <span><RadzenIcon Icon="mail" />@resumen.Email</span>
-                @if (!string.IsNullOrWhiteSpace(resumen.Cargo))
-                {
-                    <span><RadzenIcon Icon="work" />@resumen.Cargo</span>
-                }
-                @if (!string.IsNullOrWhiteSpace(resumen.Area))
-                {
-                    <span><RadzenIcon Icon="account_tree" />@resumen.Area</span>
-                }
-                @if (resumen.FechaIngreso is { } ingreso)
-                {
-                    <span><RadzenIcon Icon="event" />Ingresó el @Format(ingreso)</span>
-                }
-            </div>
+            <dl class="ibr-detail__facts">
+                <div class="ibr-detail__fact">
+                    <RadzenIcon Icon="mail" />
+                    <div class="ibr-detail__fact-text">
+                        <dt>Correo</dt>
+                        <dd title="@resumen.Email">@resumen.Email</dd>
+                    </div>
+                </div>
+                <div class="ibr-detail__fact">
+                    <RadzenIcon Icon="work" />
+                    <div class="ibr-detail__fact-text">
+                        <dt>Cargo</dt>
+                        <dd>@(string.IsNullOrWhiteSpace(resumen.Cargo) ? "—" : resumen.Cargo)</dd>
+                    </div>
+                </div>
+                <div class="ibr-detail__fact">
+                    <RadzenIcon Icon="account_tree" />
+                    <div class="ibr-detail__fact-text">
+                        <dt>Área</dt>
+                        <dd>@(string.IsNullOrWhiteSpace(resumen.Area) ? "—" : resumen.Area)</dd>
+                    </div>
+                </div>
+                <div class="ibr-detail__fact">
+                    <RadzenIcon Icon="event" />
+                    <div class="ibr-detail__fact-text">
+                        <dt>Ingreso</dt>
+                        <dd>@(resumen.FechaIngreso is { } ingreso ? Format(ingreso) : "—")</dd>
+                    </div>
+                </div>
+            </dl>
         </div>
 
         <RadzenTabs @bind-SelectedIndex="tabIndex">
@@ -73,7 +88,7 @@
                         <div class="ibr-bucket ibr-bucket--por-vencer">
                             <span class="ibr-bucket__label">Días por Vencer</span>
                             <strong class="ibr-bucket__value">@Days(resumen.DiasProximosAVencer)</strong>
-                            <span class="ibr-bucket__hint">Vencen dentro de la ventana de riesgo.</span>
+                            <span class="ibr-bucket__hint">Vencen en los próximos 6 meses (prioridad de uso).</span>
                         </div>
                         <div class="ibr-bucket ibr-bucket--disponible">
                             <span class="ibr-bucket__label">Días Disponibles</span>
@@ -84,8 +99,7 @@
                     <div class="ibr-fifo-note">
                         <RadzenIcon Icon="info" />
                         <span>
-                            El motor FIFO consumirá primero los Vencidos, luego los Acumulados,
-                            posteriormente los Por Vencer y finalmente los Disponibles.
+                            Al tomar vacaciones, se descontarán automáticamente los días más antiguos primero.
                         </span>
                     </div>
                     <div class="ibr-detail__plan">
@@ -135,7 +149,7 @@
                         </div>
                     }
                 </RadzenTabsItem>
-                <RadzenTabsItem Text="Auditoría (FIFO)">
+                <RadzenTabsItem Text="Auditoría FIFO">
                     @if (resumen.LedgerRows.Count == 0)
                     {
                         <div class="ibr-empty">

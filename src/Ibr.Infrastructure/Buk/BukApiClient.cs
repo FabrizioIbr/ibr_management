@@ -22,6 +22,12 @@ internal interface IBukApiClient
 
     Task<IReadOnlyList<BukEmployee>> GetEmployeesAsync(int connectionId, CancellationToken cancellationToken);
 
+    /// <summary>Historial de Buk: todos los vínculos, incluidos los cesados (ruta configurable).</summary>
+    Task<IReadOnlyList<BukEmployee>> GetEmployeesHistoryAsync(int connectionId, string path, CancellationToken cancellationToken);
+
+    /// <summary>Busca por número de documento (GET employees?document_number=...).</summary>
+    Task<IReadOnlyList<BukEmployee>> GetEmployeesByDocumentAsync(int connectionId, string documentNumber, CancellationToken cancellationToken);
+
     Task<BukEmployee?> GetEmployeeAsync(int connectionId, int employeeId, CancellationToken cancellationToken);
 
     Task<IReadOnlyList<BukEarnedVacation>> GetEarnedVacationsAsync(int connectionId, int employeeId, CancellationToken cancellationToken);
@@ -59,6 +65,9 @@ internal sealed class BukApiClient(IIntegrationClientFactory clients, IOptions<B
     public Task<IReadOnlyList<BukEmployee>> GetEmployeesAsync(int connectionId, CancellationToken cancellationToken) =>
         GetAllAsync<BukEmployee>(connectionId, "employees/active", cancellationToken);
 
+    public Task<IReadOnlyList<BukEmployee>> GetEmployeesHistoryAsync(int connectionId, string path, CancellationToken cancellationToken) =>
+        GetAllAsync<BukEmployee>(connectionId, path, cancellationToken);
+
     public async Task<BukEmployee?> GetEmployeeAsync(int connectionId, int employeeId, CancellationToken cancellationToken)
     {
         var client = await GetClientAsync(connectionId, cancellationToken);
@@ -70,6 +79,17 @@ internal sealed class BukApiClient(IIntegrationClientFactory clients, IOptions<B
 
         var payload = await response.Content.ReadFromJsonAsync<BukEmployeeResponse>(JsonOptions, cancellationToken);
         return payload?.Data;
+    }
+
+    public async Task<IReadOnlyList<BukEmployee>> GetEmployeesByDocumentAsync(
+        int connectionId,
+        string documentNumber,
+        CancellationToken cancellationToken)
+    {
+        var client = await GetClientAsync(connectionId, cancellationToken);
+        var path = $"employees?document_number={Uri.EscapeDataString(documentNumber)}";
+        var page = await GetPageAsync<BukEmployee>(client, path, 1, MaxPageSize, cancellationToken);
+        return page.Data ?? [];
     }
 
     public Task<IReadOnlyList<BukEarnedVacation>> GetEarnedVacationsAsync(int connectionId, int employeeId, CancellationToken cancellationToken) =>

@@ -8,7 +8,8 @@ public sealed record IntegrationJobContext(
     string Code,
     string Path,
     int PageSize,
-    string? SettingsJson);
+    string? SettingsJson,
+    IReadOnlyCollection<string>? DocumentNumbers = null);
 
 /// <summary>
 /// Conteos de una ejecución, tal como se guardan en <c>IntegrationRuns</c>. <paramref name="Notes"/>

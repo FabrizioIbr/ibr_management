@@ -61,7 +61,8 @@ public sealed class VacationLedgerConsolidatorService(
                     Period = group.Key.Period,
                     PeriodStartDate = first.PeriodStartDate,
                     PeriodEndDate = first.PeriodEndDate,
-                    MaxUseDate = first.MaxUseDate,
+                    MaxUseDate = first.MaxUseDate
+                        ?? VacationLedgerDates.DefaultMaxUseDate(first.PeriodEndDate, first.PeriodStartDate, group.Key.Tipo),
                     BagType = group.Key.Tipo,
                     EarnedDays = group.Sum(r => r.EarnedDays),
                     TakenDays = group.Sum(r => r.TakenDays),
@@ -728,7 +729,8 @@ public sealed class VacationLedgerConsolidatorService(
                     Period = group.Key.Period,
                     PeriodStartDate = first.PeriodStartDate,
                     PeriodEndDate = first.PeriodEndDate,
-                    MaxUseDate = first.MaxUseDate,
+                    MaxUseDate = first.MaxUseDate
+                        ?? VacationLedgerDates.DefaultMaxUseDate(first.PeriodEndDate, first.PeriodStartDate, group.Key.Tipo),
                     BagType = group.Key.Tipo,
                     EarnedDays = group.Sum(r => r.EarnedDays),
                     TakenDays = group.Sum(r => r.TakenDays),
@@ -798,7 +800,7 @@ public sealed class VacationLedgerConsolidatorService(
             var legal = c4.FirstOrDefault(r => r.EmployeeId == employeeId
                                                && r.BagType == VacationLedgerCategory.Legales
                                                && r.Period == periodo);
-            var fechaBase = legal?.MaxUseDate ?? legal?.PeriodEndDate ?? venc.PeriodEndDate;
+            var fechaBase = legal?.MaxUseDate ?? legal?.PeriodEndDate ?? VacationLedgerDates.PeriodEnd(venc);
             venc.AccumulatedDays = dias;
             if (fechaBase is { } baseFecha)
             {

@@ -1,44 +1,70 @@
 @* Formulario popup estándar. Se abre con SchemaForm.OpenAsync(...); nunca directamente. *@
 @using Ibr.Application.Maestros
 @inject DialogService DialogService
+@inject ILogger<SchemaFormDialog> Logger
 
 <RadzenTemplateForm TItem="CatalogRow" Data="@Values" Submit="@SubmitAsync" class="ibr-form">
-    @if (error is not null)
-    {
-        <RadzenAlert AlertStyle="AlertStyle.Danger" Variant="Variant.Flat" Shade="Shade.Lighter" AllowClose="false" class="ibr-form__alert">@error</RadzenAlert>
-    }
+    <div class="ibr-form__body">
+        @if (error is not null)
+        {
+            <RadzenAlert AlertStyle="AlertStyle.Danger" Variant="Variant.Flat" Shade="Shade.Lighter" AllowClose="false" class="ibr-form__alert">@error</RadzenAlert>
+        }
 
-    @if (!IsNew)
-    {
-        var title = Values.TryGetValue(CatalogSchema.TitleKey, out var rawTitle) ? rawTitle?.ToString() : null;
-        <div class="ibr-form__record">
-            <Avatar Name="@title" />
-            <div class="ibr-form__record-text">
-                <strong title="@title">@(title ?? Schema.Singular)</strong>
-                <span>@Schema.Label</span>
-            </div>
-            @if (Schema.StatusField is { } status)
-            {
-                <StatusBadge Status="@(IsOn(status) ? "Activo" : "Inactivo")" />
-            }
-        </div>
-    }
-
-    @foreach (var block in Sections)
-    {
-        <section class="ibr-form__section">
-            @if (block.Label is not null)
-            {
-                <h3 class="ibr-form__section-title">@block.Label</h3>
-            }
-            <div class="ibr-form__grid">
-                @foreach (var field in block.Fields)
+        @if (!IsNew)
+        {
+            var title = Values.TryGetValue(CatalogSchema.TitleKey, out var rawTitle) ? rawTitle?.ToString() : null;
+            <div class="ibr-form__record">
+                <Avatar Name="@title" />
+                <div class="ibr-form__record-text">
+                    <strong title="@title">@(title ?? Schema.Singular)</strong>
+                    <span>@Schema.Label</span>
+                </div>
+                @if (Schema.StatusField is { } status)
                 {
-                    @RenderField(field)
+                    <StatusBadge Status="@(IsOn(status) ? "Activo" : "Inactivo")" />
                 }
             </div>
-        </section>
-    }
+        }
+
+        @if (UseTabs)
+        {
+            <RadzenTabs @bind-SelectedIndex="tabIndex" class="ibr-form__tabs">
+                <Tabs>
+                    @foreach (var block in Sections)
+                    {
+                        <RadzenTabsItem Text="@(block.Label ?? Schema.Label)">
+                            <div class="ibr-form__tab-panel">
+                                <div class="ibr-form__grid">
+                                    @foreach (var field in block.Fields)
+                                    {
+                                        @RenderField(field)
+                                    }
+                                </div>
+                            </div>
+                        </RadzenTabsItem>
+                    }
+                </Tabs>
+            </RadzenTabs>
+        }
+        else
+        {
+            @foreach (var block in Sections)
+            {
+                <section class="ibr-form__section">
+                    @if (block.Label is not null)
+                    {
+                        <h3 class="ibr-form__section-title">@block.Label</h3>
+                    }
+                    <div class="ibr-form__grid">
+                        @foreach (var field in block.Fields)
+                        {
+                            @RenderField(field)
+                        }
+                    </div>
+                </section>
+            }
+        }
+    </div>
 
     <div class="ibr-form__footer">
         <RadzenButton Text="Cancelar" ButtonStyle="ButtonStyle.Base" Variant="Variant.Outlined" Click="@(() => DialogService.Close(false))" Disabled="@saving" />
@@ -56,21 +82,40 @@
 
     private bool saving;
     private string? error;
+    private int tabIndex;
+    private readonly Dictionary<string, string> multiSearch = new(StringComparer.OrdinalIgnoreCase);
 
     private async Task SubmitAsync()
     {
         saving = true;
         error = null;
-        var result = await Save(Values);
-        saving = false;
 
-        if (result.Succeeded)
+        try
         {
-            DialogService.Close(true);
-        }
-        else
-        {
+            var result = await Save(Values);
+            if (result.Succeeded)
+            {
+                DialogService.Close(true);
+                return;
+            }
+
             error = result.Error;
+        }
+        catch (ImpersonationWriteDeniedException)
+        {
+            // Regla del sistema: la suplantación es solo lectura absoluta.
+            error = "Estás en modo suplantación (solo lectura). Sal de la suplantación para guardar cambios.";
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            // Un error de guardado no debe tumbar el circuito de Blazor: se muestra en el diálogo
+            // y queda en el log del servidor para diagnosticar la causa real.
+            Logger.LogError(exception, "No se pudo guardar el formulario del catálogo {Schema}.", Schema.Slug);
+            error = "No se pudo guardar. Revisa los datos e inténtalo nuevamente.";
+        }
+        finally
+        {
+            saving = false;
         }
     }
 
@@ -90,6 +135,9 @@
                 .ToList();
         }
     }
+
+    /// <summary>Solo los formularios marcados con <see cref="CatalogSchema.TabbedForm"/> y con 2+ secciones usan pestañas.</summary>
+    private bool UseTabs => Schema.TabbedForm && Sections.Count > 1;
 
     private bool IsOn(string name) => Values.TryGetValue(name, out var value) && value is true;
 
@@ -150,6 +198,7 @@
                                              TextProperty="Text" ValueProperty="Value"
                                              AllowClear="@(!field.Required)" Placeholder="Selecciona…"
                                              Value="@ChoiceValue(field)" ValueChanged="@((string value) => Values[field.Name] = value)" />,
+        FieldKind.MultiLookup when Options(field).Count > ChecklistThreshold => RenderMultiLookup(field),
         FieldKind.MultiLookup => @<RadzenDropDown TValue="IEnumerable<object>" Name="@field.Name" id="@field.Name" Style="width:100%"
                                                   Data="@Options(field)" TextProperty="@nameof(LookupOption.Text)" ValueProperty="@nameof(LookupOption.Value)"
                                                   Multiple="true" Chips="true" AllowFiltering="true" FilterCaseSensitivity="FilterCaseSensitivity.CaseInsensitive" AllowClear="true"
@@ -161,6 +210,69 @@
                              autocomplete="@(field.Kind == FieldKind.Email ? "email" : "off")"
                              Value="@(Get(field) as string)" ValueChanged="@((string value) => Values[field.Name] = value)" />
     };
+
+    private const int ChecklistThreshold = 12;
+
+    /// <summary>Con muchas opciones una lista con buscador es más usable que un desplegable de chips.</summary>
+    private RenderFragment RenderMultiLookup(FieldSchema field)
+    {
+        var selected = SelectedIds(field).ToHashSet();
+        var search = multiSearch.GetValueOrDefault(field.Name, string.Empty);
+        var filtered = Options(field)
+            .Where(option => search.Length == 0 || option.Text.Contains(search, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+
+        return @<div class="ibr-multilookup">
+            <div class="ibr-multilookup__toolbar">
+                <RadzenTextBox Placeholder="Buscar…" class="ibr-multilookup__search"
+                               Value="@search" ValueChanged="@((string value) => OnSearch(field, value))" />
+                <span class="ibr-multilookup__count">@selected.Count seleccionados</span>
+                <RadzenButton ButtonType="ButtonType.Button" ButtonStyle="ButtonStyle.Base" Variant="Variant.Text" Size="ButtonSize.Small"
+                              Text="Todos" Click="@(() => SelectAll(field))" />
+                <RadzenButton ButtonType="ButtonType.Button" ButtonStyle="ButtonStyle.Base" Variant="Variant.Text" Size="ButtonSize.Small"
+                              Text="Limpiar" Disabled="@(selected.Count == 0)" Click="@(() => ClearAll(field))" />
+            </div>
+            <div class="ibr-multilookup__list" role="listbox" aria-multiselectable="true">
+                @foreach (var option in filtered)
+                {
+                    var isChecked = selected.Contains(option.Value);
+                    <div class="ibr-multilookup__item @(isChecked ? "is-selected" : null)" @onclick="@(() => Toggle(field, option.Value, !isChecked))">
+                        <span @onclick:stopPropagation="true">
+                            <RadzenCheckBox TValue="bool" Value="@isChecked" ValueChanged="@((bool value) => Toggle(field, option.Value, value))" />
+                        </span>
+                        <span class="ibr-multilookup__text">@option.Text</span>
+                    </div>
+                }
+                @if (filtered.Count == 0)
+                {
+                    <div class="ibr-multilookup__empty">Sin coincidencias.</div>
+                }
+            </div>
+        </div>;
+    }
+
+    private IEnumerable<object> SelectedIds(FieldSchema field) => Get(field) as IEnumerable<object> ?? [];
+
+    private void Toggle(FieldSchema field, object value, bool selected)
+    {
+        var current = SelectedIds(field).ToList();
+        if (selected)
+        {
+            if (!current.Contains(value)) current.Add(value);
+        }
+        else
+        {
+            current.Remove(value);
+        }
+
+        Values[field.Name] = current;
+    }
+
+    private void SelectAll(FieldSchema field) => Values[field.Name] = Options(field).Select(option => option.Value).ToList();
+
+    private void ClearAll(FieldSchema field) => Values[field.Name] = new List<object>();
+
+    private void OnSearch(FieldSchema field, string? value) => multiSearch[field.Name] = value ?? string.Empty;
 
     private object? Get(FieldSchema field) => Values.TryGetValue(field.Name, out var value) ? value : null;
 
@@ -179,13 +291,19 @@
 
     private static long? ToLong(int? value) => value;
 
-    private static bool IsWide(FieldSchema field) => field.Kind is FieldKind.LongText or FieldKind.MultiLookup or FieldKind.Cron or FieldKind.Json;
+    private static readonly HashSet<string> WideFieldNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Descripcion", "Descripción", "Observaciones", "IconoSvg"
+    };
+
+    private static bool IsWide(FieldSchema field) =>
+        field.Kind is FieldKind.LongText or FieldKind.MultiLookup or FieldKind.Cron or FieldKind.Json
+        || WideFieldNames.Contains(field.Name);
 
     private string? Hint(FieldSchema field) => field.Kind switch
     {
         FieldKind.Password when !IsNew => "Solo completa este campo si quieres cambiar la contraseña.",
         FieldKind.Lookup when field.ReferenceSlug is not null && Options(field).Count > 0 => $"{Options(field).Count} opciones · escribe para filtrar.",
-        FieldKind.Text or FieldKind.Email or FieldKind.LongText when field.MaxLength is { } max => $"Máximo {max} caracteres.",
         _ => null
     };
 }

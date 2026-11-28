@@ -23,6 +23,12 @@ public class VacationPlanConfiguration : IEntityTypeConfiguration<VacationPlan>
         builder.Property(plan => plan.UpdatedAt).HasDefaultValueSql("(getdate())");
         builder.Property(plan => plan.CreatedByEmail).HasMaxLength(150).IsUnicode(false);
         builder.Property(plan => plan.CreatedByEmployeeId).HasColumnName("CreatedByEmployeeID");
+        builder.Property(plan => plan.DeletedAt).HasColumnType("datetime2");
+        builder.Property(plan => plan.DeletedByEmployeeId).HasColumnName("DeletedByEmployeeID");
+        builder.Property(plan => plan.DeleteReason).HasMaxLength(300);
+
+        // Borrado lógico: todo el motor y la UI dejan de ver el plan sin perder trazabilidad.
+        builder.HasQueryFilter(plan => plan.DeletedAt == null);
 
         builder.HasOne(plan => plan.Employee)
             .WithMany()

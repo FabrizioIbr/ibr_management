@@ -8,7 +8,8 @@ public sealed record EmpleadoWorkbenchDto(
     int EmployeeId,
     string? NumeroDocumento,
     string NombreCompleto,
-    int Discrepancias)
+    int Discrepancias,
+    string? Estado = null)
 {
     /// <summary>Texto del buscador y del desplegable de coincidencias.</summary>
     public string Etiqueta => string.IsNullOrWhiteSpace(NumeroDocumento)
@@ -16,6 +17,9 @@ public sealed record EmpleadoWorkbenchDto(
         : $"{NombreCompleto} · DNI {NumeroDocumento}";
 
     public bool TieneDiscrepancias => Discrepancias > 0;
+
+    /// <summary>Los selectores de vacaciones ocultan a los cesados; null = instancia sin estado.</summary>
+    public bool EsActivo => Estado is null || string.Equals(Estado, "activo", StringComparison.OrdinalIgnoreCase);
 }
 
 /// <summary>Una fila del <c>Vacaciones_LedgerFinal</c> (una bolsa de un periodo).</summary>
@@ -39,6 +43,30 @@ public sealed record LedgerRowDto(
     bool TieneConvenioLocal = false,
     /// <summary>Hay una compra local vigente para este empleado y periodo: Compensadas es de solo lectura.</summary>
     bool TieneCompraLocal = false);
+
+/// <summary>
+/// Fila del Ledger final con los datos del colaborador. Es la fuente del listado global de
+/// «Saldos por empleado»: se lee directamente de <c>Vacaciones_LedgerFinal</c> sin pasar por
+/// la selección de un colaborador.
+/// </summary>
+public sealed record LedgerEmpleadoRowDto(
+    int LedgerId,
+    int EmployeeId,
+    string? NumeroDocumento,
+    string NombreCompleto,
+    string Periodo,
+    string Bolsa,
+    DateOnly? InicioPeriodo,
+    DateOnly? FinPeriodo,
+    DateOnly? MaximoGoce,
+    decimal Ganadas,
+    decimal Tomadas,
+    decimal Compensadas,
+    decimal Adelantadas,
+    decimal Vencidas,
+    decimal Truncas,
+    decimal Acumuladas,
+    decimal Saldo);
 
 /// <summary>Solicitud de vacaciones del colaborador, para el panel derecho de la pestaña 1.</summary>
 public sealed record SolicitudWorkbenchDto(

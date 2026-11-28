@@ -11,7 +11,7 @@ public sealed record PortalSectionGroup(string Title, IReadOnlyList<PortalSectio
 /// <summary>Ayudas de presentación para los portales que vienen de la BD (tablas Portals / PortalSections).</summary>
 public static partial class PortalUi
 {
-    public const string DefaultColor = "#1525F0";
+    public const string DefaultColor = "#0014FF";
     public const string DefaultGroup = "Secciones";
 
     /// <summary>ColorHex validado (#RGB o #RRGGBB); cualquier otro valor usa el azul de la marca.</summary>

@@ -13,22 +13,20 @@
 <div class="portal-shell @(navOpen ? "portal-shell--nav-open" : null) @(collapsed ? "portal-shell--nav-collapsed" : null)">
     <aside id="portal-sidebar" class="portal-sidebar" @ref="sidebar">
         <div class="portal-sidebar__brand">
-            <a href="/dashboard" aria-label="iBr Latam — ir al selector de portales"><img src="/img/brand/ibr-logo.png" alt="iBr Latam" /></a>
+            <a href="/dashboard" aria-label="iBr Latam — ir al selector de portales">
+                <img class="portal-sidebar__logo" src="/img/brand/ibr-logo.png" alt="iBr Latam" />
+                <img class="portal-sidebar__mark" src="/img/brand/favicon.png" alt="iBr Latam" />
+            </a>
             <button type="button" class="portal-sidebar__collapse" @onclick="ToggleCollapseAsync" title="@(collapsed ? "Expandir menú" : "Colapsar menú")" aria-label="@(collapsed ? "Expandir menú" : "Colapsar menú")" aria-expanded="@(collapsed ? "false" : "true")"><RadzenIcon Icon="@(collapsed ? "chevron_right" : "chevron_left")" /></button>
             <button type="button" class="portal-sidebar__close" @onclick="() => CloseNav(restoreFocus: true)" aria-label="Cerrar menú"><RadzenIcon Icon="close" /></button>
         </div>
 
-        <a class="portal-sidebar__back" href="/dashboard" title="Todos los portales"><RadzenIcon Icon="arrow_back" /><span>Todos los portales</span></a>
-
         @if (portal is not null)
         {
-            <div class="portal-sidebar__portal" style="@PortalUi.AccentStyle(portal.ColorHex)" title="@portal.Name">
-                <span class="portal-sidebar__portal-icon"><IconView Icon="@portal.Icon" /></span>
-                <span class="portal-sidebar__portal-name">@portal.Name</span>
-            </div>
+            <PortalSwitcher Current="portal" Portals="SwitchablePortals" />
 
             <nav class="portal-nav" aria-label="@portal.Name">
-                <NavLink class="portal-nav__link" href="@portal.Href" Match="NavLinkMatch.All" title="Inicio" @onclick="() => CloseNav(restoreFocus: false)"><RadzenIcon Icon="home" /><span class="portal-nav__label">Inicio</span></NavLink>
+                <NavLink class="portal-nav__link" href="@portal.Href" Match="NavLinkMatch.All" data-tip="@($"Inicio · {portal.Name}")" @onclick="() => CloseNav(restoreFocus: false)"><RadzenIcon Icon="home" /><span class="portal-nav__label">Inicio</span></NavLink>
 
                 @if (portal.Sections.Count > SearchThreshold)
                 {
@@ -45,11 +43,11 @@
                     {
                         @if (section.Available)
                         {
-                            <NavLink class="portal-nav__link portal-nav__link--sub" href="@section.Route" title="@section.Title" @onclick="() => CloseNav(restoreFocus: false)"><IconView Icon="@SectionIcon(section)" /><span class="portal-nav__label">@section.Title</span></NavLink>
+                            <NavLink class="portal-nav__link portal-nav__link--sub" href="@section.Route" data-tip="@($"{section.Title} · {group.Title}")" @onclick="() => CloseNav(restoreFocus: false)"><IconView Icon="@SectionIcon(section)" /><span class="portal-nav__label">@section.Title</span></NavLink>
                         }
                         else
                         {
-                            <span class="portal-nav__link portal-nav__link--sub portal-nav__link--soon" title="@($"{section.Title} — próximamente")"><IconView Icon="@SectionIcon(section)" /><span class="portal-nav__label">@section.Title</span><em>Pronto</em></span>
+                            <span class="portal-nav__link portal-nav__link--sub portal-nav__link--soon" data-tip="@($"{section.Title} · {group.Title} — próximamente")"><IconView Icon="@SectionIcon(section)" /><span class="portal-nav__label">@section.Title</span><em>Pronto</em></span>
                         }
                     }
                 }
@@ -400,6 +398,10 @@
             : "No se pudo consultar la base de datos. Vuelve a intentarlo.",
         _ => "Esta página no está registrada como sección de ningún portal activo (Gestión Maestros → Secciones)."
     };
+
+    /// <summary>Portales a los que el usuario puede saltar directamente desde el selector de contexto.</summary>
+    private IReadOnlyList<PortalDto> SwitchablePortals =>
+        portals?.Where(candidate => candidate.HasAccess).ToList() ?? [];
 
     private IEnumerable<PortalSectionGroup> FilteredGroups => portal is null ? [] : portal.Groups()
         .Select(group => group with { Items = group.Items.Where(section => TextSearch.Matches(search, section.Title, section.Description, group.Title)).ToList() })

@@ -1,0 +1,82 @@
+@using System.Globalization
+@using Ibr.Application.Remuneraciones
+
+<div class="solicitudes-dialog">
+    <div class="solicitudes-dialog__head">
+        <div class="solicitudes-dialog__identity">
+            <strong class="solicitudes-dialog__name">@(Empleado?.NombreCompleto ?? "Colaborador")</strong>
+            <span class="solicitudes-dialog__meta">DNI @(Empleado?.NumeroDocumento ?? "—")</span>
+        </div>
+        <span class="ibr-badge ibr-badge--info">
+            @Solicitudes.Count solicitud@(Solicitudes.Count == 1 ? string.Empty : "es")
+        </span>
+    </div>
+
+    <RadzenDataGrid TItem="SolicitudWorkbenchDto" Data="@Solicitudes" AllowPaging="true" AllowSorting="true"
+                    PageSize="10" PagerHorizontalAlign="HorizontalAlign.Right"
+                    ShowPagingSummary="true" PagingSummaryFormat="Página {0} de {1}"
+                    Density="Density.Compact">
+        <EmptyTemplate>
+            <div class="ibr-empty">
+                <RadzenIcon Icon="event_available" />
+                <strong>Sin solicitudes</strong>
+                <span>El colaborador no tiene solicitudes de vacaciones registradas.</span>
+            </div>
+        </EmptyTemplate>
+        <Columns>
+            <RadzenDataGridColumn TItem="SolicitudWorkbenchDto" Title="Desde" Width="110px">
+                <Template Context="row">@Fecha(row.StartDate)</Template>
+            </RadzenDataGridColumn>
+            <RadzenDataGridColumn TItem="SolicitudWorkbenchDto" Title="Hasta" Width="110px">
+                <Template Context="row">@Fecha(row.EndDate)</Template>
+            </RadzenDataGridColumn>
+            <RadzenDataGridColumn TItem="SolicitudWorkbenchDto" Title="Estado" Width="130px">
+                <Template Context="row">
+                    <span class="ibr-badge ibr-badge--@EstadoTone(row.Status)">@EstadoLabel(row.Status)</span>
+                </Template>
+            </RadzenDataGridColumn>
+            <RadzenDataGridColumn TItem="SolicitudWorkbenchDto" Title="Días hábiles" Width="110px" TextAlign="TextAlign.Right">
+                <Template Context="row">@Dias(row.WorkingDays)</Template>
+            </RadzenDataGridColumn>
+            <RadzenDataGridColumn TItem="SolicitudWorkbenchDto" Title="Días calendario" Width="120px" TextAlign="TextAlign.Right">
+                <Template Context="row">@Dias(row.CalendarDays)</Template>
+            </RadzenDataGridColumn>
+            <RadzenDataGridColumn TItem="SolicitudWorkbenchDto" Title="Registrada" Width="110px">
+                <Template Context="row">@FechaHora(row.RequestedAt)</Template>
+            </RadzenDataGridColumn>
+        </Columns>
+    </RadzenDataGrid>
+</div>
+
+@code {
+    private static readonly CultureInfo Peru = CultureInfo.GetCultureInfo("es-PE");
+
+    [Parameter] public EmpleadoWorkbenchDto? Empleado { get; set; }
+    [Parameter] public IReadOnlyList<SolicitudWorkbenchDto> Solicitudes { get; set; } = [];
+
+    private static string Dias(decimal value) => value.ToString("0.##", Peru);
+
+    private static string Fecha(DateOnly value) => value.ToString("dd/MM/yyyy", Peru);
+
+    private static string FechaHora(DateTime? value) => value is { } date
+        ? date.ToLocalTime().ToString("dd/MM/yyyy", Peru)
+        : "—";
+
+    private static string EstadoTone(string status) => status.Trim().ToLowerInvariant() switch
+    {
+        "approved" or "pre_approved" or "aprobado" or "preaprobado" => "success",
+        "rejected" or "rechazado" or "cancelled" or "cancelado" or "anulado" => "danger",
+        _ => "neutral"
+    };
+
+    private static string EstadoLabel(string status) => status.Trim().ToLowerInvariant() switch
+    {
+        "approved" => "Aprobada",
+        "pre_approved" => "Preaprobada",
+        "requested" or "pending" => "Pendiente",
+        "submitted" => "Submitted",
+        "rejected" => "Rechazada",
+        "cancelled" or "canceled" => "Anulada",
+        _ => status
+    };
+}

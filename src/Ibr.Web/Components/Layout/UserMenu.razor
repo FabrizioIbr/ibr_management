@@ -1,3 +1,6 @@
+@* Perfil del usuario autenticado: un único trigger compacto + popover de cuenta.
+   Lo usan HubLayout (header, Placement="down") y PortalLayout (footer del sidebar, Placement="up"). *@
+@using System.Security.Claims
 @using Ibr.Application.Auth
 @inject IJSRuntime JS
 @inject NavigationManager Navigation
@@ -5,29 +8,115 @@
 
 <AuthorizeView>
     <Authorized>
-        <div class="user-menu">
-            <Avatar Name="@context.User.Identity?.Name" />
-            <div class="user-menu__info">
-                <span class="user-menu__name">@context.User.Identity?.Name</span>
-                @if (context.User.CanImpersonate() && !context.User.IsImpersonating())
+        @{
+            var user = context.User;
+            var name = user.Identity?.Name ?? "Usuario";
+            var role = RoleOf(user);
+            var email = EmailOf(user);
+            var impersonating = user.IsImpersonating();
+        }
+
+        <div class="profile @(Placement == "down" ? "profile--down" : "profile--up") @(impersonating ? "profile--impersonating" : null)">
+            <button type="button"
+                    class="profile__trigger"
+                    @onclick="Toggle"
+                    @onkeydown="OnTriggerKeyDown"
+                    aria-haspopup="menu"
+                    aria-expanded="@(_open ? "true" : "false")"
+                    title="Cuenta de @name">
+                <Avatar Name="@name" />
+                <span class="profile__identity">
+                    <span class="profile__name-row">
+                        <span class="profile__name">@name</span>
+                        <RadzenIcon Icon="@(_open ? "expand_less" : "expand_more")" class="profile__chevron" aria-hidden="true" />
+                    </span>
+                    <span class="profile__role">@role</span>
+                </span>
+                @if (impersonating)
                 {
-                    <button class="user-menu__action" @onclick="OpenImpersonationAsync">
-                        <RadzenIcon Icon="person_search" aria-hidden="true" />
-                        Ver como otro usuario
-                    </button>
+                    <span class="profile__flag" title="Modo vista: sesión de solo lectura">Vista</span>
                 }
-                <button class="user-menu__logout" @onclick="LogoutAsync">
-                    <RadzenIcon Icon="logout" aria-hidden="true" />
-                    Cerrar sesión
-                </button>
-            </div>
+            </button>
+
+            @if (_open)
+            {
+                <div class="profile__backdrop" @onclick="Close" aria-hidden="true"></div>
+                <div class="profile__menu" role="menu" aria-label="Cuenta de @name">
+                    <div class="profile__head">
+                        <Avatar Name="@name" />
+                        <div class="profile__head-text">
+                            <strong>@name</strong>
+                            <span>@role</span>
+                            @if (!string.IsNullOrWhiteSpace(email))
+                            {
+                                <span class="profile__email">@email</span>
+                            }
+                        </div>
+                    </div>
+
+                    @if (impersonating)
+                    {
+                        <div class="profile__notice" role="status">
+                            <RadzenIcon Icon="visibility" aria-hidden="true" />
+                            <span>Estás viendo como <strong>@user.GetImpersonatedName()</strong>.</span>
+                        </div>
+                    }
+                    else if (user.CanImpersonate())
+                    {
+                        <button type="button" class="profile__item" role="menuitem" @onclick="OpenImpersonationAsync">
+                            <RadzenIcon Icon="person_search" aria-hidden="true" />
+                            <span>Ver como otro usuario…</span>
+                        </button>
+                    }
+
+                    <div class="profile__separator" role="separator"></div>
+
+                    <button type="button" class="profile__item profile__item--danger" role="menuitem" @onclick="LogoutAsync">
+                        <RadzenIcon Icon="logout" aria-hidden="true" />
+                        <span>Cerrar sesión</span>
+                    </button>
+                </div>
+            }
         </div>
     </Authorized>
 </AuthorizeView>
 
 @code {
+    /// <summary>"down" abre el popover bajo el trigger (header); "up" lo abre sobre el trigger (footer del sidebar).</summary>
+    [Parameter] public string Placement { get; set; } = "up";
+
+    private bool _open;
+
+    private void Toggle() => _open = !_open;
+
+    private void Close() => _open = false;
+
+    private void OnTriggerKeyDown(KeyboardEventArgs args)
+    {
+        if (args.Key is "ArrowUp" or "ArrowDown")
+        {
+            _open = true;
+        }
+        else if (args.Key is "Escape" && _open)
+        {
+            _open = false;
+        }
+    }
+
+    private static string RoleOf(ClaimsPrincipal user)
+    {
+        var role = user.FindFirst(ClaimTypes.Role)?.Value;
+        return string.IsNullOrWhiteSpace(role)
+            ? "Usuario"
+            : role.Replace('_', ' ').Replace('.', ' ').Trim();
+    }
+
+    private static string? EmailOf(ClaimsPrincipal user) =>
+        user.FindFirst(ClaimTypes.Email)?.Value ?? user.FindFirst("email")?.Value;
+
     private async Task OpenImpersonationAsync()
     {
+        _open = false;
         var result = await DialogService.OpenAsync<ImpersonationPicker>(
             "Ver como otro usuario",
             new Dictionary<string, object?>(),
@@ -45,6 +134,7 @@
 
     private async Task LogoutAsync()
     {
+        _open = false;
         await JS.InvokeVoidAsync("ibrAuth.logout");
         Navigation.NavigateTo("/login", forceLoad: true);
     }

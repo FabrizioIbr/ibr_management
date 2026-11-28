@@ -4,7 +4,13 @@ namespace Ibr.Application.Vacations.Indicators;
 public sealed record IndicatorQuery(int Anio, int Mes);
 
 /// <summary>Opción del selector de mes, armada con los snapshots que existen.</summary>
-public sealed record IndicatorMonthOption(int Anio, int Mes, string Label, bool Cerrado)
+public sealed record IndicatorMonthOption(
+    int Anio,
+    int Mes,
+    string Label,
+    bool Cerrado,
+    /// <summary>Hay al menos una fila de snapshot para ese mes.</summary>
+    bool HasData = true)
 {
     public string Key => $"{Anio:D4}-{Mes:D2}";
 }
@@ -29,7 +35,13 @@ public sealed record IndicatorEmployeeRowDto(
     decimal CortadoPorVencimiento,
     decimal RegistradoSinPlan,
     bool EsGoceNormal,
-    decimal SinVencimiento = 0)
+    decimal SinVencimiento = 0,
+    /// <summary>Necesidad de excedente sobre el tope (vista Devengo).</summary>
+    decimal NecesidadDevengo = 0,
+    /// <summary>Saldo pendiente de riesgo al momento del cálculo.</summary>
+    decimal SaldoRiesgo = 0,
+    /// <summary>Saldo total devengado al momento del cálculo.</summary>
+    decimal SaldoDevengo = 0)
 {
     /// <summary>Riesgo remanente del mes: vence y todavía no tiene plan.</summary>
     public decimal Remanente => Math.Max(0, Necesario - Planificado);
@@ -89,7 +101,10 @@ public sealed record IndicatorTotalsDto(
     decimal CortadoPorVencimiento,
     decimal RegistradoSinPlan,
     int Colaboradores,
-    decimal SinVencimiento = 0)
+    decimal SinVencimiento = 0,
+    decimal NecesidadDevengo = 0,
+    decimal SaldoRiesgo = 0,
+    decimal SaldoDevengo = 0)
 {
     /// <summary>Días que vencen en el mes: base del embudo de riesgo.</summary>
     public decimal TotalRiesgo => Necesario;
@@ -160,7 +175,10 @@ public sealed record IndicatorProjectionCellDto(
     decimal RegistradoRiesgo,
     decimal PlanificadoTotal,
     decimal RegistradoTotal,
-    decimal EjecutadoTotal)
+    decimal EjecutadoTotal,
+    decimal NecesidadDevengo = 0,
+    decimal SaldoRiesgo = 0,
+    decimal SaldoDevengo = 0)
 {
     /// <summary>Días que vencen y todavía no tienen plan; nunca negativo.</summary>
     public decimal Pendiente => Math.Max(0, Necesario - PlanificadoRiesgo);
@@ -176,7 +194,10 @@ public sealed record IndicatorProjectionMonthDto(
     decimal RegistradoRiesgo,
     decimal PlanificadoTotal,
     decimal RegistradoTotal,
-    decimal EjecutadoTotal)
+    decimal EjecutadoTotal,
+    decimal NecesidadDevengo = 0,
+    decimal SaldoRiesgo = 0,
+    decimal SaldoDevengo = 0)
 {
     public string Key => $"{Anio:D4}-{Mes:D2}";
 
@@ -199,6 +220,9 @@ public sealed record IndicatorProjectionRowDto(
     public decimal TotalPlanificadoRiesgo => Cells.Sum(cell => cell.PlanificadoRiesgo);
     public decimal TotalRegistradoRiesgo => Cells.Sum(cell => cell.RegistradoRiesgo);
     public decimal TotalPendiente => Cells.Sum(cell => cell.Pendiente);
+    public decimal TotalNecesidadDevengo => Cells.Sum(cell => cell.NecesidadDevengo);
+    public decimal TotalSaldoRiesgo => Cells.Sum(cell => cell.SaldoRiesgo);
+    public decimal TotalSaldoDevengo => Cells.Sum(cell => cell.SaldoDevengo);
 }
 
 /// <summary>Segmento del gráfico de composición del período.</summary>
@@ -221,6 +245,9 @@ public sealed record IndicatorProjectionDto(
     public decimal TotalPlanificadoRiesgo => Months.Sum(month => month.PlanificadoRiesgo);
     public decimal TotalRegistradoRiesgo => Months.Sum(month => month.RegistradoRiesgo);
     public decimal TotalPendiente => Months.Sum(month => month.Pendiente);
+    public decimal TotalNecesidadDevengo => Months.Sum(month => month.NecesidadDevengo);
+    public decimal TotalSaldoRiesgo => Months.Sum(month => month.SaldoRiesgo);
+    public decimal TotalSaldoDevengo => Months.Sum(month => month.SaldoDevengo);
 
     // KPIs del ciclo completo, siempre sobre la actividad del período (no sobre el riesgo).
     public decimal PorcentajeEjecucion => Share(TotalRegistrado, TotalPlanificado);

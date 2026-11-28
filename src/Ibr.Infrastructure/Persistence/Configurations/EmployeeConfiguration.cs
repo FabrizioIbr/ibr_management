@@ -27,6 +27,8 @@ public class EmployeeConfiguration : IEntityTypeConfiguration<Employee>
         builder.Property(employee => employee.AreaId).HasColumnName("AreaID");
         builder.Property(employee => employee.CargoId).HasColumnName("CargoID");
         builder.Property(employee => employee.BossId).HasColumnName("BossID");
+        builder.Property(employee => employee.BossIdMap).HasColumnName("BossIDMap");
+        builder.Property(employee => employee.Departamento).HasColumnName("Departamento").HasMaxLength(500);
         builder.Property(employee => employee.LastSyncAt).HasDefaultValueSql("(getdate())");
         builder.Property(employee => employee.FechaCese).HasColumnType("date");
         builder.Property(employee => employee.MotivoCese).HasMaxLength(100).IsUnicode(false);
@@ -59,6 +61,15 @@ public class EmployeeConfiguration : IEntityTypeConfiguration<Employee>
             .HasForeignKey(employee => employee.BossId)
             .HasConstraintName("FK_Empleados_Boss")
             .OnDelete(DeleteBehavior.ClientSetNull);
+
+        builder.HasOne(employee => employee.BossMap)
+            .WithMany()
+            .HasForeignKey(employee => employee.BossIdMap)
+            .HasConstraintName("FK_Empleados_BossMap")
+            .OnDelete(DeleteBehavior.ClientSetNull);
+
+        builder.HasIndex(employee => employee.BossIdMap)
+            .HasDatabaseName("IX_Empleados_BossIDMap");
 
         builder.HasOne(employee => employee.Company)
             .WithMany()

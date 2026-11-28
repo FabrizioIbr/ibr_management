@@ -17,10 +17,22 @@
     @if (!ReadOnly)
     {
         <div class="cart__form">
-            <RadzenDropDown TValue="string" Data="@ChangeKinds" @bind-Value="kind" style="width:145px" />
-            <RadzenDropDown TValue="string" Data="@BagOptions" @bind-Value="bag" style="width:165px" />
-            <RadzenTextBox @bind-Value="period" Placeholder="Periodo" MaxLength="20" style="width:125px" />
-            <RadzenNumeric TValue="decimal" @bind-Value="days" Min="0.01m" style="width:105px" />
+            <div class="label-row">
+                <span class="compact-label">Tipo</span>
+                <RadzenDropDown TValue="string" Data="@ChangeKinds" @bind-Value="kind" style="width:145px" />
+            </div>
+            <div class="label-row">
+                <span class="compact-label">Bolsa</span>
+                <RadzenDropDown TValue="string" Data="@BagOptions" @bind-Value="bag" style="width:165px" />
+            </div>
+            <div class="label-row">
+                <span class="compact-label">Periodo</span>
+                <RadzenTextBox @bind-Value="period" Placeholder="YYYY-YYYY" MaxLength="20" style="width:125px" />
+            </div>
+            <div class="label-row">
+                <span class="compact-label">Días</span>
+                <RadzenNumeric TValue="decimal" @bind-Value="days" Min="0.01m" style="width:105px" />
+            </div>
             <RadzenButton Text="Aceptar" Icon="check" ButtonStyle="ButtonStyle.Base" Click="AcceptAsync" />
         </div>
     }

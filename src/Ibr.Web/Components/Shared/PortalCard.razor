@@ -6,7 +6,7 @@
          @onclick="Go" @onkeydown="OnKeyDown">
     <div class="portal-card__top">
         <span class="portal-card__icon"><IconView Icon="@Icon" /></span>
-        <span class="portal-card__badge">@Badge</span>
+        <span class="portal-card__badge @(string.IsNullOrEmpty(Tone) ? null : $"portal-card__badge--{Tone}")">@Badge</span>
     </div>
 
     <h3 class="portal-card__title">@Title</h3>
@@ -35,6 +35,8 @@
     [Parameter] public string? Icon { get; set; }
     [Parameter] public string? Href { get; set; }
     [Parameter] public string Badge { get; set; } = "Disponible";
+    /// <summary>Semántica del badge: "success", "warning", "danger" o "neutral" (vacío = neutral).</summary>
+    [Parameter] public string? Tone { get; set; }
     [Parameter] public string ActionText { get; set; } = "Ingresar";
     [Parameter] public IReadOnlyList<string>? Meta { get; set; }
     /// <summary>Color de acento en hex (#RRGGBB). Inválido o vacío = azul de la marca.</summary>

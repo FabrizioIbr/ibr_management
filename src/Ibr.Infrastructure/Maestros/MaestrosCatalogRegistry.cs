@@ -78,8 +78,10 @@ internal static class MaestrosCatalogRegistry
             .Field(nameof(Employee.CompanyId), "Empresa", grid: false, section: "Información general")
             .Field(nameof(Employee.HireDate), "Ingreso", FieldKind.Date, section: "Información general")
             .Field(nameof(Employee.AreaId), "Área", section: "Ubicación organizacional")
+            .Field(nameof(Employee.Departamento), "Departamento", grid: false, section: "Ubicación organizacional")
             .Field(nameof(Employee.CargoId), "Cargo", section: "Ubicación organizacional")
-            .Field(nameof(Employee.BossId), "Jefe", section: "Ubicación organizacional")
+            .Field(nameof(Employee.BossId), "Jefe (Buk)", form: false, section: "Ubicación organizacional")
+            .Field(nameof(Employee.BossIdMap), "Jefe interno", section: "Ubicación organizacional")
             .Field(nameof(Employee.Status), "Estado", grid: false, section: "Ubicación organizacional", options: ["activo", "inactivo"], def: "activo")
             .Field(nameof(Employee.TipoContrato), "Tipo de contrato", grid: false, section: "Datos contractuales")
             .Field(nameof(Employee.RegimenLaboral), "Régimen laboral", grid: false, section: "Datos contractuales")
@@ -161,16 +163,18 @@ internal static class MaestrosCatalogRegistry
             SoftDeleteField = nameof(Portal.DeletedAt),
             RowLinkText = "Gestionar secciones",
             RowLinkIcon = "dashboard_customize",
-            RowLinkHref = "/admin/secciones?portal_id={key}"
+            RowLinkHref = "/admin/secciones?portal_id={key}",
+            // El formulario tiene tres bloques: datos, acceso por rol y la lista de usuarios asignados.
+            TabbedForm = true
         }
-            .Field(nameof(Portal.Name), "Nombre", grid: false)
-            .Field(nameof(Portal.Description), "Descripción")
-            .Field(nameof(Portal.Status), "Estado", options: PortalStatus.PortalOptions)
-            .Field(nameof(Portal.ColorHex), "Color (hex, ej. #1525F0)")
-            .Field(nameof(Portal.Icon), "Icono (nombre Material o código SVG)", grid: false)
-            .Field(nameof(Portal.RoleId), "Rol con acceso")
-            .Many(nameof(Portal.Users), "Usuarios con acceso", grid: false)
-            .Field(nameof(Portal.IsActive), "Activo"),
+            .Field(nameof(Portal.Name), "Nombre", grid: false, section: "Datos del portal")
+            .Field(nameof(Portal.Description), "Descripción", section: "Datos del portal")
+            .Field(nameof(Portal.Status), "Estado", options: PortalStatus.PortalOptions, section: "Datos del portal")
+            .Field(nameof(Portal.ColorHex), "Color", section: "Datos del portal")
+            .Field(nameof(Portal.Icon), "Icono", grid: false, section: "Datos del portal")
+            .Field(nameof(Portal.RoleId), "Rol con acceso", section: "Acceso")
+            .Many(nameof(Portal.Users), "Usuarios con acceso", grid: false, section: "Usuarios con acceso")
+            .Field(nameof(Portal.IsActive), "Activo", section: "Datos del portal"),
 
         new CatalogDefinition<PortalSection>
         {
@@ -182,10 +186,10 @@ internal static class MaestrosCatalogRegistry
             .Field(nameof(PortalSection.Title), "Título", grid: false)
             .Field(nameof(PortalSection.PortalId), "Portal", grid: false)
             .Field(nameof(PortalSection.SectionGroup), "Grupo menú")
-            .Field(nameof(PortalSection.Route), "Ruta (ej. /portal-x/mi-pagina)")
+            .Field(nameof(PortalSection.Route), "Ruta")
             .Field(nameof(PortalSection.Status), "Disponibilidad", options: PortalStatus.SectionOptions)
             .Field(nameof(PortalSection.DisplayOrder), "Orden")
-            .Field(nameof(PortalSection.Icon), "Icono (nombre Material o código SVG)", FieldKind.Text, grid: false)
+            .Field(nameof(PortalSection.Icon), "Icono", FieldKind.Text, grid: false)
             .Field(nameof(PortalSection.Description), "Descripción", grid: false)
             .Field(nameof(PortalSection.IsActive), "Visible"),
 
@@ -232,20 +236,6 @@ internal static class MaestrosCatalogRegistry
             .Field(nameof(IntegrationEndpoint.IsEnabled), "Habilitado", section: "Estado")
             .Field(nameof(IntegrationEndpoint.CreatedAt), "Creado", FieldKind.DateTime, grid: false, form: false, section: "Auditoría")
             .Field(nameof(IntegrationEndpoint.UpdatedAt), "Actualizado", FieldKind.DateTime, grid: false, form: false, section: "Auditoría"),
-
-        new CatalogDefinition<VacationDefinition>
-        {
-            Slug = "definiciones-vacaciones", Label = "Definiciones de vacaciones", Singular = "definición", Feminine = true, Icon = "event_repeat", Group = "Integraciones",
-            Description = "Catálogo de definiciones de vacaciones de Buk (sincronizado): explica qué tipo de días es cada periodo.",
-            Display = definition => definition.Name,
-            CanDelete = false
-        }
-            .Field(nameof(VacationDefinition.DefinitionId), "Id en Buk", grid: false)
-            .Field(nameof(VacationDefinition.Code), "Código", grid: false)
-            .Field(nameof(VacationDefinition.Name), "Nombre", grid: false)
-            .Field(nameof(VacationDefinition.VacationTypeCode), "Código de tipo")
-            .Field(nameof(VacationDefinition.VacationTypeName), "Tipo de vacaciones")
-            .Field(nameof(VacationDefinition.LastSyncAt), "Última sincronización", FieldKind.DateTime, grid: false, form: false),
     ];
 
     private static readonly Dictionary<Type, CatalogDefinition> ByEntity = All.ToDictionary(catalog => catalog.EntityType);

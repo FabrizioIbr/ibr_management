@@ -1,0 +1,12 @@
+@* Tooltip ligero para acciones compactas (Ver, Editar, Eliminar). Usa data-tooltip + CSS; no depende del title nativo. *@
+<span class="ibr-tooltip @(AlignEnd ? "ibr-tooltip--end" : null)"
+      data-tooltip="@Text">
+    @ChildContent
+</span>
+
+@code {
+    [Parameter, EditorRequired] public string Text { get; set; } = string.Empty;
+    /// <summary>Alinea el tooltip al borde derecho (últimas columnas de una tabla).</summary>
+    [Parameter] public bool AlignEnd { get; set; }
+    [Parameter] public RenderFragment? ChildContent { get; set; }
+}

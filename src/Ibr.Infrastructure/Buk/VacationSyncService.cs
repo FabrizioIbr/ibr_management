@@ -102,6 +102,19 @@ internal sealed class VacationSyncService(
                     }
                 }
 
+                // El aniversario se procesa después de refrescar las truncas de ApiBuk: así el
+                // cierre convierte el valor más reciente y no uno desactualizado.
+                try
+                {
+                    await VacationPeriodRollover.ApplyAsync(
+                        worker, employeeId, clock.PeruToday(), clock.UtcStamp(), token);
+                }
+                catch (Exception exception) when (exception is not OperationCanceledException)
+                {
+                    logger.LogError(exception, "EmployeeID {EmployeeId}: error cerrando el periodo por aniversario.", employeeId);
+                    ok = false;
+                }
+
                 try
                 {
                     await worker.SaveChangesAsync(token);
@@ -203,6 +216,9 @@ internal sealed class VacationSyncService(
         // C4: truncas y compensaciones vigentes de la API al periodo actual + Saldo recalculado.
         var ledgerUpdated = await ActualizarC4DesdeApiAsync(
             db, employeeId, earned, saveChanges: false, syncCompensations: true, cutoff: null, cancellationToken) ? 1 : 0;
+
+        await VacationPeriodRollover.ApplyAsync(
+            db, employeeId, clock.PeruToday(), clock.UtcStamp(), cancellationToken);
 
         var available = availableTask.Result;
         if (available?.Vacations is { Count: > 0 } stocks)
@@ -390,6 +406,29 @@ internal sealed class VacationSyncService(
             }
         }
 
+        // Si el periodo ya se cerró por aniversario, sus truncas ya son ganadas. ApiBuk puede
+        // seguir reportando la trunca antigua; no se debe volver a escribir.
+        if (inicioTrunca is { } inicioCerrado)
+        {
+            var finCerrado = inicioCerrado.AddYears(1).AddDays(-1);
+            var etiquetaCerrada = $"{inicioCerrado.Year}-{finCerrado.Year}";
+            var periodoCerrado = await db.VacationMovements
+                .AsNoTracking()
+                .AnyAsync(movement => movement.EmployeeId == employeeId
+                                      && movement.Period == etiquetaCerrada
+                                      && movement.Type == VacationMovementType.Devengo
+                                      && movement.ReferenceType == VacationMovementReference.Cierre
+                                      && movement.Reason == "Cierre por aniversario"
+                                      && movement.State == VacationMovementState.Vigente,
+                    cancellationToken);
+            if (periodoCerrado)
+            {
+                hayProporcionales = false;
+                truncas = 0m;
+                inicioTrunca = null;
+            }
+        }
+
         if (!hayProporcionales && !hayCompensaciones) return false;
 
         var legales = await db.LedgerFinales
@@ -397,6 +436,40 @@ internal sealed class VacationSyncService(
                 && row.BagType == VacationLedgerCategory.Legales
                 && row.IsCurrent)
             .ToListAsync(cancellationToken);
+
+        // El aniversario puede estrenar un periodo que C4 todavía no tiene. Se crea la fila
+        // estructural para que las primeras truncas de ApiBuk tengan dónde escribirse.
+        if (inicioTrunca is { } inicioNuevo)
+        {
+            var finNuevo = inicioNuevo.AddYears(1).AddDays(-1);
+            var etiqueta = $"{inicioNuevo.Year}-{finNuevo.Year}";
+            var nueva = legales.FirstOrDefault(row =>
+                row.Period == etiqueta || row.PeriodStartDate == inicioNuevo);
+            if (nueva is null)
+            {
+                nueva = new VacationLedgerFinal
+                {
+                    EmployeeId = employeeId,
+                    Period = etiqueta,
+                    PeriodStartDate = inicioNuevo,
+                    PeriodEndDate = finNuevo,
+                    MaxUseDate = finNuevo.AddYears(1),
+                    BagType = VacationLedgerCategory.Legales,
+                    IsCurrent = true,
+                    CalculatedAt = clock.UtcStamp(),
+                };
+                db.LedgerFinales.Add(nueva);
+                legales.Add(nueva);
+            }
+            else
+            {
+                nueva.PeriodStartDate ??= inicioNuevo;
+                nueva.PeriodEndDate ??= finNuevo;
+            }
+
+            VacationLedgerDates.EnsureMaxUseDate(nueva);
+        }
+
         if (legales.Count == 0)
         {
             logger.LogWarning(
@@ -439,18 +512,6 @@ internal sealed class VacationSyncService(
             changed = true;
         }
 
-        if (hayProporcionales)
-        {
-            await UpsertTruncasMovementAsync(
-                db,
-                employeeId,
-                destino.Period,
-                truncas,
-                inicioTrunca ?? today,
-                clock.UtcStamp(),
-                cancellationToken);
-        }
-
         if (!changed) return false;
 
         VacationLedgerBalance.Recalculate(destino);
@@ -464,91 +525,6 @@ internal sealed class VacationSyncService(
             "C4 del colaborador {EmployeeId} ({Periodo}): Truncas {Truncas}, Compensadas {Compensadas}, Saldo recalculado {Saldo}.",
             employeeId, destino.Period, destino.TruncatedDays, destino.CompensatedDays, destino.PendingBalance);
         return true;
-    }
-
-    /// <summary>
-    /// Refleja las truncas de ApiBuk en <c>Vacaciones_Movimientos</c> para que el FIFO las vea.
-    /// Es idempotente: actualiza el asiento vigente de la API, retira los de periodos anteriores y
-    /// no crea un duplicado si el colaborador ya tiene un movimiento manual de truncas del periodo.
-    /// </summary>
-    private async Task UpsertTruncasMovementAsync(
-        IbrDbContext db,
-        int employeeId,
-        string period,
-        decimal truncas,
-        DateOnly date,
-        DateTime now,
-        CancellationToken cancellationToken)
-    {
-        var existing = await db.VacationMovements
-            .Where(movement => movement.EmployeeId == employeeId
-                               && movement.Bag == VacationMovementBag.Truncas
-                               && movement.Days > 0m
-                               && movement.State == VacationMovementState.Vigente)
-            .ToListAsync(cancellationToken);
-
-        var apiRows = existing.Where(IsApiTruncas).ToList();
-        var manualSamePeriod = existing
-            .Where(movement => !IsApiTruncas(movement) && movement.Period == period)
-            .ToList();
-
-        foreach (var stale in apiRows.Where(movement => movement.Period != period))
-        {
-            AnnulTruncasMovement(stale, now);
-        }
-
-        var current = apiRows.FirstOrDefault(movement => movement.Period == period);
-
-        if (manualSamePeriod.Count > 0)
-        {
-            if (current is not null) AnnulTruncasMovement(current, now);
-            logger.LogWarning(
-                "EmployeeID {EmployeeId} ({Periodo}): ya existe un movimiento manual de truncas; " +
-                "no se crea el asiento de ApiBuk para evitar duplicar dias.",
-                employeeId, period);
-            return;
-        }
-
-        if (truncas <= 0m)
-        {
-            if (current is not null) AnnulTruncasMovement(current, now);
-            return;
-        }
-
-        if (current is null)
-        {
-            db.VacationMovements.Add(new VacationMovement
-            {
-                EmployeeId = employeeId,
-                Type = VacationMovementType.Truncas,
-                Bag = VacationMovementBag.Truncas,
-                Period = period,
-                Date = date,
-                Days = truncas,
-                ReferenceType = VacationMovementReference.Cierre,
-                ReferenceId = null,
-                Reason = TruncasApiReason,
-                State = VacationMovementState.Vigente,
-                CreatedBy = TruncasApiActor,
-                CreatedAt = now,
-            });
-            return;
-        }
-
-        current.Days = truncas;
-        current.Date = date;
-    }
-
-    private static bool IsApiTruncas(VacationMovement movement) =>
-        string.Equals(movement.ReferenceType, VacationMovementReference.Cierre, StringComparison.OrdinalIgnoreCase)
-        && string.Equals(movement.Reason, TruncasApiReason, StringComparison.Ordinal);
-
-    private static void AnnulTruncasMovement(VacationMovement movement, DateTime now)
-    {
-        movement.State = VacationMovementState.Anulado;
-        movement.VoidedBy = TruncasApiActor;
-        movement.VoidedAt = now;
-        movement.VoidReason = "Truncas API actualizadas";
     }
 
     public async Task<int> SyncDefinitionsAsync(int connectionId, CancellationToken cancellationToken = default)
@@ -592,7 +568,8 @@ internal sealed class VacationSyncService(
 
     /// <summary>
     /// Cron: trae solo las solicitudes nuevas/pendientes de Buk (<c>submitted</c>, <c>pre_approved</c>)
-    /// posteriores al corte. No borra ni audita el histórico: esa responsabilidad queda fuera del cron.
+    /// posteriores al corte. Si una pendiente con plan desaparece de Buk, se marca para auditoría y
+    /// se devuelve su empleado para que la conciliación elimine el plan. No toca el histórico cerrado.
     /// </summary>
     private async Task<RequestUpsertResult> UpsertPendingRequestsAsync(
         IbrDbContext db,
@@ -608,8 +585,9 @@ internal sealed class VacationSyncService(
                 || (ParseDate(request.StartDate) is { } start && start >= corte))
             .ToList();
 
+        if (source.Count == 0) return new RequestUpsertResult(0, 0, []);
+
         var scopeIds = filtered.Select(request => request.EmployeeId).Distinct().ToArray();
-        if (scopeIds.Length == 0) return new RequestUpsertResult(0, 0, []);
 
         var existing = (await db.VacationRequests
                 .Where(request => scopeIds.Contains(request.EmployeeId))
@@ -656,6 +634,56 @@ internal sealed class VacationSyncService(
         }
 
         if (pendientes > 0) await db.SaveChangesAsync(cancellationToken);
+
+        // Auto-limpieza del plan: si una solicitud pendiente que ya tenía plan desapareció de Buk,
+        // se marca para auditoría y se concilia el empleado para que el plan se elimine. No se toca
+        // el histórico cerrado ni solicitudes sin plan.
+        var presentIds = source
+            .Where(request => localEmployeeIds.Contains(request.EmployeeId))
+            .Select(request => request.Id)
+            .ToHashSet();
+
+        var localPending = await db.VacationRequests
+            .Where(request => localEmployeeIds.Contains(request.EmployeeId)
+                              && request.VacationId > 0
+                              && request.RequiereAuditoria != true
+                              && (request.Status == "submitted" || request.Status == "pre_approved"))
+            .ToListAsync(cancellationToken);
+
+        if (localPending.Count > 0)
+        {
+            var plannedKeys = (await db.VacationPlans
+                    .Where(plan => localEmployeeIds.Contains(plan.EmployeeId))
+                    .Select(plan => new
+                    {
+                        plan.EmployeeId,
+                        plan.FechaInicioPropuesta,
+                        plan.FechaFinPropuesta
+                    })
+                    .ToListAsync(cancellationToken))
+                .Select(plan => (plan.EmployeeId, plan.FechaInicioPropuesta, plan.FechaFinPropuesta))
+                .ToHashSet();
+
+            var detectedAt = clock.UtcStamp();
+            var missing = 0;
+            foreach (var request in localPending)
+            {
+                if (presentIds.Contains(request.VacationId)) continue;
+                if (!plannedKeys.Contains((request.EmployeeId, request.StartDate, request.EndDate))) continue;
+
+                request.RequiereAuditoria = true;
+                request.FechaDeteccionAnulacion = detectedAt;
+                employeeIds.Add(request.EmployeeId);
+                missing++;
+            }
+
+            if (missing > 0)
+            {
+                await db.SaveChangesAsync(cancellationToken);
+            }
+
+            return new RequestUpsertResult(changed, missing, employeeIds);
+        }
 
         return new RequestUpsertResult(changed, 0, employeeIds);
     }
@@ -765,3 +793,4 @@ internal sealed class VacationSyncService(
 
     private readonly record struct RequestUpsertResult(int Changed, int Missing, IReadOnlyCollection<int> EmployeeIds);
 }
+

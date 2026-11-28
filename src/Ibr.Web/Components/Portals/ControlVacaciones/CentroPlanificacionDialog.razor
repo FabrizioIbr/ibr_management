@@ -1,0 +1,322 @@
+﻿@using System.Globalization
+@using Ibr.Application.Time
+@using Ibr.Application.Vacations
+@using Ibr.Web.Components.Portals
+@inject PlanningCenterPresenter Presenter
+@inject IVacationTeamService TeamService
+@inject DialogService DialogService
+@inject NotificationService NotificationService
+@inject TimeProvider Clock
+
+<PageTitle>Centro de planificación · @EmployeeName</PageTitle>
+
+<div class="cp">
+    @if (loading)
+    {
+        <div class="cp__skeleton">
+            <div class="cp__sk-head"></div>
+            <div class="cp__sk-grid">
+                <div class="cp__sk-main"></div>
+                <div class="cp__sk-side"></div>
+            </div>
+        </div>
+    }
+    else if (error is not null)
+    {
+        <div class="cp__error">
+            <RadzenIcon Icon="error" />
+            <div><strong>No se pudo cargar el Centro de Planificación</strong><span>@error</span></div>
+            <RadzenButton Text="Reintentar" Icon="refresh" ButtonStyle="ButtonStyle.Base" Variant="Variant.Outlined" Click="LoadAsync" />
+        </div>
+    }
+    else if (model is not null)
+    {
+        @if (!string.IsNullOrWhiteSpace(model.DataWarning))
+        {
+            <div class="cp__data-warning"><RadzenIcon Icon="warning" /> @model.DataWarning</div>
+        }
+
+        <header class="cp__header">
+            <div class="cp__identity">
+                <Avatar Name="@model.EmployeeName" />
+                <div>
+                    <div class="cp__name-row">
+                        <h1>@model.EmployeeName</h1>
+                        <span class="cp__policy" title="CARRY: también se consumen legales vencidas; el motor las usa primero.">Política: @model.Policy</span>
+                        <span class="cp__mode">@model.Mode</span>
+                    </div>
+                    <p>Jefe: <strong>@model.BossName</strong> · @model.PeriodLabel</p>
+                </div>
+            </div>
+            <div class="cp__kpis">
+                <div class="cp__kpi"><span>Saldo total</span><strong>@VacationUi.Days(model.SaldoTotal) d</strong><small>Devengado</small></div>
+                <div class="cp__kpi"><span>Por planificar</span><strong>@VacationUi.Days(model.PorPlanificar) d</strong><small>Faltante MPAV</small></div>
+                <div class="cp__kpi cp__kpi--risk"><span>En riesgo</span><strong>@VacationUi.Days(model.EnRiesgo) d</strong><small>Riesgo sin cubrir</small></div>
+                <div class="cp__kpi"><span>Próxima crítica</span><strong>@VacationUi.Date(model.CriticalDate)</strong><small>Vencimiento legal</small></div>
+            </div>
+        </header>
+
+        <div class="cp__mobile-tabs" role="tablist" aria-label="Secciones del Centro">
+            <button type="button" role="tab" aria-selected="@(mobileTab == 0)" class="@(mobileTab == 0 ? "is-active" : null)" @onclick="() => mobileTab = 0">Plan</button>
+            <button type="button" role="tab" aria-selected="@(mobileTab == 1)" class="@(mobileTab == 1 ? "is-active" : null)" @onclick="() => mobileTab = 1">Impacto</button>
+            <button type="button" role="tab" aria-selected="@(mobileTab == 2)" class="@(mobileTab == 2 ? "is-active" : null)" @onclick="() => mobileTab = 2">Bolsas</button>
+        </div>
+
+        <div class="cp__grid">
+            <main class="cp__main @(mobileTab != 0 ? "cp__hide-mobile" : null)">
+                <div class="cp__scenarios" role="tablist" aria-label="Escenarios">
+                    @foreach (var scenario in model.Scenarios)
+                    {
+                        <button type="button" role="tab" aria-selected="@(SelectedScenario?.Id == scenario.Id)"
+                                class="cp__scenario @(SelectedScenario?.Id == scenario.Id ? "is-active" : null)"
+                                @onclick="() => SelectScenario(scenario)">
+                            @scenario.Label
+                        </button>
+                    }
+                </div>
+
+                @if (SelectedScenario is { } current)
+                {
+                    <section class="cp__card">
+                        <LineaTiempoPlan Months="@model.Months" Blocks="@model.Blocks" Today="@Today"
+                                         CriticalDate="@model.CriticalDate" SelectedBlockId="@SelectedBlockId"
+                                         OnMesClick="OnMesClick" OnBloqueClick="OnBloqueClick"
+                                         OnHolguraAlternada="OnHolguraAlternada" />
+                    </section>
+
+                    <section class="cp__card">
+                        <EditorBloques Blocks="@model.Blocks" CanEdit="@model.CanEdit" IsBusy="@saving"
+                                       OnGuardar="SaveBlockAsync" OnEliminar="DeleteBlockAsync" OnReordenar="ReorderAsync" />
+                    </section>
+
+                    <section class="cp__card">
+                        <PanelBolsas Bags="@model.Bags" AdelantoDias="@model.AdelantoDias" />
+                    </section>
+
+                    @if (model.Warnings.Count > 0)
+                    {
+                        <section class="cp__warnings">
+                            @foreach (var warning in model.Warnings)
+                            {
+                                <div class="cp__warning cp__warning--@warning.Level.ToLowerInvariant()">
+                                    <RadzenIcon Icon="@(warning.Level == "Bloquear" ? "block" : "warning")" />
+                                    <span>@warning.Text</span>
+                                </div>
+                            }
+                        </section>
+                    }
+                }
+            </main>
+
+            <aside class="cp__side @(mobileTab != 1 ? "cp__hide-mobile" : null)" aria-label="Recomendación e impacto">
+                @if (SelectedScenario is { } selected)
+                {
+                    <TarjetaRecomendacion Recommendation="@selected.Recommendation" IsLoading="@saving" OnAccion="OnRecommendationAction" />
+                    <TarjetaImpacto Scenario="@selected" />
+                    <ComparadorEscenarios Scenarios="@model.Scenarios" SelectedId="@SelectedScenario?.Id" OnSeleccionar="SelectScenario" />
+                }
+            </aside>
+
+            <aside class="cp__bags-mobile @(mobileTab != 2 ? "cp__hide-mobile" : null)">
+                <PanelBolsas Bags="@model.Bags" AdelantoDias="@model.AdelantoDias" />
+            </aside>
+        </div>
+
+        <footer class="cp__bar">
+            <div class="cp__bar-status"><span class="cp__dot"></span> Borrador sin guardar · cambios locales, no descuenta saldo</div>
+            <div class="cp__bar-actions">
+                <button type="button" class="cp__link" @onclick="OpenManualAsync">Manual del Planificador</button>
+                <RadzenButton Text="Cerrar" ButtonStyle="ButtonStyle.Base" Variant="Variant.Outlined" Click="@(() => DialogService.Close(false))" />
+                <RadzenButton Text="Guardar plan" ButtonStyle="ButtonStyle.Primary" Click="ApplySelectedScenarioAsync" Disabled="@saving" />
+                <RadzenButton Text="Guardar y enviar instrucción" ButtonStyle="ButtonStyle.Base" Variant="Variant.Outlined" Click="SaveAndSendAsync" Disabled="@saving" />
+            </div>
+        </footer>
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired] public int EmployeeId { get; set; }
+    [Parameter, EditorRequired] public int BossEmployeeId { get; set; }
+    [Parameter] public string EmployeeName { get; set; } = string.Empty;
+    [Parameter] public bool Unrestricted { get; set; }
+
+    private CentroPlanificacionVm? model;
+    private bool loading = true;
+    private bool saving;
+    private string? error;
+    private int mobileTab;
+    private string? selectedScenarioId;
+    private int? SelectedBlockId;
+    private EscenarioVm? SelectedScenario => model?.Scenarios.FirstOrDefault(scenario => scenario.Id == selectedScenarioId)
+        ?? model?.Scenarios.FirstOrDefault(scenario => scenario.IsCurrent)
+        ?? model?.Scenarios.FirstOrDefault();
+    private DateOnly Today => Clock.PeruToday();
+
+    protected override Task OnInitializedAsync() => LoadAsync();
+
+    private async Task LoadAsync()
+    {
+        loading = true;
+        error = null;
+        try
+        {
+            model = await Presenter.LoadAsync(BossEmployeeId, EmployeeId, Unrestricted);
+            if (model is null) error = "El colaborador no tiene contexto de planificación.";
+            selectedScenarioId ??= model?.Scenarios.FirstOrDefault(scenario => scenario.IsCurrent)?.Id;
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            error = "No se pudo cargar el Centro de Planificación. Puedes reintentar.";
+        }
+        finally
+        {
+            loading = false;
+        }
+    }
+
+    private void SelectScenario(EscenarioVm scenario)
+    {
+        selectedScenarioId = scenario.Id;
+        SelectedBlockId = null;
+    }
+
+    private Task OnMesClick(MesPlanVm month) => Task.CompletedTask;
+
+    private Task OnBloqueClick(BloquePlanVm block)
+    {
+        SelectedBlockId = block.Id;
+        return Task.CompletedTask;
+    }
+
+    private Task OnHolguraAlternada(HolguraToggleArgs args)
+    {
+        if (model is null) return Task.CompletedTask;
+        model = model with
+        {
+            Months = model.Months
+                .Select(month => month.Year == args.Year && month.Month == args.Month
+                    ? month with { Protegido = args.Protegido }
+                    : month)
+                .ToList()
+        };
+        NotificationService.Notify(NotificationSeverity.Info, "Holgura actualizada", args.Protegido ? "Mes protegido. Ajusta los bloques para respetar la holgura." : "Protección quitada.");
+        return Task.CompletedTask;
+    }
+
+    private async Task OnRecommendationAction(string action)
+    {
+        if (SelectedScenario is not { } scenario) return;
+
+        if (scenario.Recommendation.RequiresJustification || action.Contains("justificar", StringComparison.OrdinalIgnoreCase))
+        {
+            var result = await DialogService.OpenAsync<DialogoJustificacion>(
+                "Justificar decisión",
+                new Dictionary<string, object?>
+                {
+                    [nameof(DialogoJustificacion.Recomendacion)] = scenario.Recommendation.Title,
+                    [nameof(DialogoJustificacion.Escenario)] = scenario.Label,
+                    [nameof(DialogoJustificacion.Impacto)] = string.Join(" · ", scenario.ImpactRows.Select(row => $"{row.Label} {row.Before} †’ {row.After}"))
+                },
+                new DialogOptions { Width = "min(520px, 94vw)", ShowClose = true, CssClass = "ibr-dialog" });
+
+            if (result is not JustificacionResult) return;
+        }
+
+        await ApplySelectedScenarioAsync();
+    }
+
+    private async Task SaveAndSendAsync()
+    {
+        await ApplySelectedScenarioAsync();
+        NotificationService.Notify(NotificationSeverity.Info, "Instrucción registrada", "Pídele al colaborador subir la solicitud a Buk.");
+    }
+
+    private async Task ApplySelectedScenarioAsync()
+    {
+        if (SelectedScenario is not { } scenario || saving) return;
+        saving = true;
+        try
+        {
+            var days = (int)Math.Ceiling(Math.Max(1m, scenario.Mandatory));
+            var start = scenario.StartDate > Today ? scenario.StartDate : Today;
+            var end = start.AddDays(days - 1);
+            var result = await TeamService.PlanificarAsync(BossEmployeeId, EmployeeId, start, end, Unrestricted,
+                "Planificado desde el Centro MPAV");
+            if (result.Succeeded)
+            {
+                NotificationService.Notify(NotificationSeverity.Success, "Plan guardado",
+                    "Plan guardado. Queda como borrador local hasta que el colaborador lo envíe a Buk.");
+                await LoadAsync();
+            }
+            else
+            {
+                NotificationService.Notify(NotificationSeverity.Error, "No se pudo guardar", result.Error ?? "Puedes reintentar.");
+            }
+        }
+        finally
+        {
+            saving = false;
+        }
+    }
+
+    private async Task SaveBlockAsync(BloqueEditArgs args)
+    {
+        saving = true;
+        try
+        {
+            VacationPlanResult result = args.PlanId is { } planId
+                ? await TeamService.ActualizarPlanAsync(BossEmployeeId, planId, args.StartDate, args.EndDate, Unrestricted, null)
+                : await TeamService.PlanificarAsync(BossEmployeeId, EmployeeId, args.StartDate, args.EndDate, Unrestricted, "Planificado desde el editor MPAV");
+            if (result.Succeeded)
+            {
+                NotificationService.Notify(NotificationSeverity.Success, "Plan guardado", "Plan guardado. Queda como borrador local.");
+                await LoadAsync();
+            }
+            else
+            {
+                NotificationService.Notify(NotificationSeverity.Error, "No se pudo guardar", result.Error ?? "Puedes reintentar.");
+            }
+        }
+        finally
+        {
+            saving = false;
+        }
+    }
+
+    private async Task DeleteBlockAsync(BloquePlanVm block)
+    {
+        if (block.PlanId is not { } planId) return;
+        var confirmed = await DialogService.Confirm(
+            $"¿Eliminar el bloque del {VacationUi.Date(block.StartDate)} al {VacationUi.Date(block.EndDate)}?",
+            "Eliminar bloque",
+            new ConfirmOptions { OkButtonText = "Eliminar", CancelButtonText = "Cancelar", CssClass = "ibr-dialog" });
+        if (confirmed is not true) return;
+
+        var result = await TeamService.EliminarPlanAsync(BossEmployeeId, planId, Unrestricted, "Eliminado desde el Centro MPAV");
+        if (result.Succeeded)
+        {
+            NotificationService.Notify(NotificationSeverity.Success, "Bloque eliminado", "El consumo FIFO se recalculó.");
+            await LoadAsync();
+        }
+        else
+        {
+            NotificationService.Notify(NotificationSeverity.Error, "No se pudo eliminar", result.Error ?? "Puedes reintentar.");
+        }
+    }
+
+    private Task ReorderAsync(IReadOnlyList<int> ids)
+    {
+        NotificationService.Notify(NotificationSeverity.Info, "Orden actualizado", "El orden se recalcula por fecha; ajusta las fechas para cambiarlo.");
+        return Task.CompletedTask;
+    }
+
+    private Task OpenManualAsync() =>
+        DialogService.OpenAsync<PlannerManualDialog>(
+            "Manual del Planificador",
+            new Dictionary<string, object?>(),
+            new DialogOptions { Width = "min(760px, 96vw)", Resizable = true, Draggable = true, ShowClose = true, CssClass = "ibr-dialog" });
+}
+
+
+
+

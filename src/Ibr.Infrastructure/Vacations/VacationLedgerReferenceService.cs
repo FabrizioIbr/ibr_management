@@ -19,8 +19,10 @@ public sealed class VacationLedgerReferenceService(
 
         var employee = await db.Employees
             .AsNoTracking()
-            .FirstOrDefaultAsync(item => item.EmployeeId == employeeId, cancellationToken)
-            ?? throw new InvalidOperationException($"El empleado {employeeId} no existe.");
+            .FirstOrDefaultAsync(item => item.EmployeeId == employeeId
+                                         && item.CompanyId == 2
+                                         && item.Status == "activo", cancellationToken)
+            ?? throw new InvalidOperationException($"El empleado {employeeId} no existe o no está activo.");
 
         var rows = await db.LedgerFinales
             .AsNoTracking()

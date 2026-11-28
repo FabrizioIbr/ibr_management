@@ -1,0 +1,240 @@
+@page "/configuracion/portales"
+@layout PortalLayout
+@attribute [Authorize]
+@using Ibr.Application.Portals
+@using Ibr.Application.Maestros
+@inject IMaestrosService MaestrosService
+@inject DialogService DialogService
+@inject NotificationService NotificationService
+@inject NavigationManager Navigation
+
+<PageTitle>Portales</PageTitle>
+
+<nav class="ibr-breadcrumb" aria-label="Ruta">
+    <span>Gestión Maestros</span><RadzenIcon Icon="chevron_right" /><span>Configuración</span><RadzenIcon Icon="chevron_right" /><span>Portales</span>
+</nav>
+
+<PageHeader Title="Portales" Subtitle="Catálogo raíz de portales y punto de entrada a sus secciones de navegación.">
+    <Actions>
+        <RadzenButton Text="Nuevo portal" Icon="add" ButtonStyle="ButtonStyle.Primary" Click="OpenNewPortalAsync" />
+    </Actions>
+</PageHeader>
+
+@if (schema is null)
+{
+    <div class="ibr-card ibr-empty">
+        <RadzenIcon Icon="error_outline" />
+        <strong>Catálogo no disponible</strong>
+        <span>No se encontró la definición de portales.</span>
+    </div>
+}
+else
+{
+    <div class="pm-kpis">
+        <div class="pm-kpi">
+            <span class="pm-kpi__icon"><RadzenIcon Icon="dashboard" /></span>
+            <div><span class="pm-kpi__label">Total portales</span><strong class="pm-kpi__value">@portals.Count</strong></div>
+        </div>
+        <div class="pm-kpi">
+            <span class="pm-kpi__icon pm-kpi__icon--success"><RadzenIcon Icon="check_circle" /></span>
+            <div><span class="pm-kpi__label">Portales activos</span><strong class="pm-kpi__value">@ActiveCount</strong></div>
+        </div>
+        <div class="pm-kpi">
+            <span class="pm-kpi__icon pm-kpi__icon--info"><RadzenIcon Icon="view_list" /></span>
+            <div><span class="pm-kpi__label">Total secciones</span><strong class="pm-kpi__value">@sections.Count</strong></div>
+        </div>
+    </div>
+
+    <div class="ibr-card ibr-card--flush pm-card">
+        <div class="pm-toolbar">
+            <div class="pm-search">
+                <RadzenIcon Icon="search" />
+                <input type="text" value="@search" placeholder="Buscar portal por nombre o descripción…"
+                       aria-label="Buscar portal" @oninput="OnSearchInput" />
+            </div>
+            <select class="pm-select" value="@statusFilter" aria-label="Filtrar por estado" @onchange="OnStatusChanged">
+                <option value="all">Todos los estados</option>
+                <option value="active">Disponibles</option>
+                <option value="inactive">Inactivos</option>
+            </select>
+            @if (HasFilters)
+            {
+                <span class="pm-filter-count">Filtros activos: @ActiveFilterCount</span>
+                <button type="button" class="pm-clear" @onclick="ClearFilters">Limpiar filtros</button>
+            }
+        </div>
+
+        <div class="pm-scroll">
+            <table class="pm-table">
+                <thead>
+                    <tr>
+                        <th class="pm-col-portal pm-sticky">Portal</th>
+                        <th>Identidad</th>
+                        <th>Secciones</th>
+                        <th>Acceso</th>
+                        <th>Estado</th>
+                        <th class="pm-col-actions">Acciones</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @if (!FilteredPortals.Any())
+                    {
+                        <tr><td colspan="6" class="pm-empty">Sin portales que coincidan con el filtro.</td></tr>
+                    }
+                    @foreach (var row in FilteredPortals)
+                    {
+                        var id = PortalId(row);
+                        var color = ColorOf(row);
+                        var active = IsActive(row);
+                        <tr>
+                            <td class="pm-col-portal pm-sticky">
+                                <div class="pm-portal">
+                                    <span class="pm-avatar" style="background:@Tint(color);color:@color">@Initials(TitleOf(row))</span>
+                                    <div class="pm-portal__text">
+                                        <button type="button" class="pm-name" @onclick="() => GoDetail(id)">@TitleOf(row)</button>
+                                        @if (!string.IsNullOrWhiteSpace(DescOf(row)))
+                                        {
+                                            <span class="pm-desc">@DescOf(row)</span>
+                                        }
+                                    </div>
+                                </div>
+                            </td>
+                            <td>
+                                <span class="pm-color"><span class="pm-swatch" style="background:@color"></span><code>@color</code></span>
+                            </td>
+                            <td>
+                                <button type="button" class="pm-pill" @onclick="() => GoDetail(id)">
+                                    @SectionsFor(id) secciones <RadzenIcon Icon="arrow_forward" />
+                                </button>
+                            </td>
+                            <td><span class="pm-access">@AccessLabel(row)</span></td>
+                            <td>
+                                <span class="pm-status @(active ? "pm-status--on" : "pm-status--off")">
+                                    <span class="pm-dot"></span>@(active ? "Disponible" : "Inactivo")
+                                </span>
+                            </td>
+                            <td class="pm-col-actions">
+                                <div class="pm-actions">
+                                    <button type="button" class="pm-action" title="Ver secciones" @onclick="() => GoDetail(id)"><RadzenIcon Icon="view_list" /></button>
+                                    <button type="button" class="pm-action" title="Editar portal" @onclick="() => OpenEditAsync(row)"><RadzenIcon Icon="edit" /></button>
+                                    <button type="button" class="pm-action pm-action--danger" title="Eliminar" @onclick="() => DeleteAsync(row)"><RadzenIcon Icon="delete" /></button>
+                                </div>
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    </div>
+}
+
+@code {
+    private CatalogSchema? schema;
+    private CatalogSchema? sectionsSchema;
+    private IReadOnlyList<CatalogRow> portals = [];
+    private IReadOnlyList<CatalogRow> sections = [];
+    private IReadOnlyDictionary<string, IReadOnlyList<LookupOption>> lookups = new Dictionary<string, IReadOnlyList<LookupOption>>();
+    private string search = string.Empty;
+    private string statusFilter = "all";
+
+    private bool HasFilters => !string.IsNullOrWhiteSpace(search) || statusFilter != "all";
+    private int ActiveFilterCount => (string.IsNullOrWhiteSpace(search) ? 0 : 1) + (statusFilter == "all" ? 0 : 1);
+    private int ActiveCount => portals.Count(IsActive);
+
+    private IEnumerable<CatalogRow> FilteredPortals => portals
+        .Where(row => statusFilter == "all" || (statusFilter == "active" && IsActive(row)) || (statusFilter == "inactive" && !IsActive(row)))
+        .Where(row => string.IsNullOrWhiteSpace(search)
+                      || $"{TitleOf(row)} {DescOf(row)}".Contains(search.Trim(), StringComparison.OrdinalIgnoreCase))
+        .OrderBy(TitleOf, StringComparer.CurrentCultureIgnoreCase);
+
+    protected override async Task OnInitializedAsync()
+    {
+        schema = MaestrosService.FindCatalog("portales");
+        sectionsSchema = MaestrosService.FindCatalog("secciones");
+        if (schema is null) return;
+
+        portals = await MaestrosService.GetRecordsAsync("portales");
+        sections = await MaestrosService.GetRecordsAsync("secciones");
+        lookups = await MaestrosService.GetLookupsAsync("portales");
+    }
+
+    private void OnSearchInput(ChangeEventArgs args) => search = args.Value?.ToString() ?? string.Empty;
+
+    private void OnStatusChanged(ChangeEventArgs args) => statusFilter = args.Value?.ToString() ?? "all";
+
+    private void ClearFilters()
+    {
+        search = string.Empty;
+        statusFilter = "all";
+    }
+
+    private string TitleOf(CatalogRow row) => CatalogUiText.Display(Str(row, CatalogSchema.TitleKey)) ?? "—";
+    private string? DescOf(CatalogRow row) => Str(row, "Description");
+    private string ColorOf(CatalogRow row) => Str(row, "ColorHex") is { Length: > 0 } color ? color : "#0014FF";
+    private int PortalId(CatalogRow row) => int.TryParse(Str(row, schema!.KeyField), out var id) ? id : 0;
+    private bool IsActive(CatalogRow row) => bool.TryParse(Str(row, "IsActive"), out var active) && active;
+    private int SectionsFor(int portalId) => sections.Count(section => Str(section, "PortalId") == portalId.ToString());
+
+    private string AccessLabel(CatalogRow row)
+    {
+        var role = Str(row, "RoleId");
+        if (string.IsNullOrWhiteSpace(role) || role == "0") return "Todos";
+        if (lookups.TryGetValue("RoleId", out var options)
+            && options.FirstOrDefault(option => option.Value?.ToString() == role) is { } match)
+        {
+            return match.Text;
+        }
+        return role;
+    }
+
+    private static string Str(CatalogRow row, string key) => row.TryGetValue(key, out var value) ? value?.ToString() ?? string.Empty : string.Empty;
+    private static string Tint(string hex) => $"{hex}24";
+
+    private static string Initials(string name)
+    {
+        var parts = name.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        return parts.Length >= 2 ? string.Concat(parts[0][0], parts[1][0]).ToUpperInvariant() : name[..Math.Min(2, name.Length)].ToUpperInvariant();
+    }
+
+    private void GoDetail(int portalId) => Navigation.NavigateTo($"/configuracion/portales/{portalId}");
+
+    private async Task OpenNewPortalAsync() => await OpenFormAsync(null);
+
+    private async Task OpenEditAsync(CatalogRow record) => await OpenFormAsync(record);
+
+    private async Task OpenFormAsync(CatalogRow? record)
+    {
+        if (schema is null) return;
+
+        var saved = await SchemaForm.OpenAsync(DialogService, schema, record, lookups,
+            values => MaestrosService.SaveAsync(schema.Slug, values));
+
+        if (saved)
+        {
+            NotificationService.Notify(NotificationSeverity.Success, record is null ? schema.CreatedText : "Cambios guardados");
+            portals = await MaestrosService.GetRecordsAsync("portales");
+        }
+    }
+
+    private async Task DeleteAsync(CatalogRow record)
+    {
+        if (schema is null) return;
+
+        var confirmed = await DialogService.Confirm(
+            $"Se eliminará «{TitleOf(record)}». Esta acción no se puede deshacer.",
+            $"Eliminar {schema.Singular}",
+            new ConfirmOptions { OkButtonText = "Eliminar", CancelButtonText = "Cancelar", CssClass = "ibr-dialog" });
+        if (confirmed != true) return;
+
+        var result = await MaestrosService.DeleteAsync(schema.Slug, record[schema.KeyField]!);
+        if (result.Succeeded)
+        {
+            NotificationService.Notify(NotificationSeverity.Success, "Portal eliminado");
+            portals = await MaestrosService.GetRecordsAsync("portales");
+        }
+        else
+        {
+            NotificationService.Notify(NotificationSeverity.Error, "No se pudo eliminar", result.Error ?? string.Empty);
+        }
+    }
+}

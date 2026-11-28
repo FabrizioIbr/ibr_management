@@ -1,0 +1,150 @@
+.ss-root {
+    position: relative;
+    width: 100%;
+    min-width: 0;
+}
+
+.ss-trigger {
+    width: 100%;
+    height: 40px;
+    padding: 0 12px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    background: #ffffff;
+    border: 1px solid #cbd5e1;
+    border-radius: 10px;
+    color: #0f172a;
+    font-size: 14px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: border-color 150ms ease, box-shadow 150ms ease;
+}
+
+.ss-trigger:hover {
+    border-color: #94a3b8;
+}
+
+.ss-trigger:focus,
+.ss-trigger:focus-visible,
+.ss-trigger--open {
+    outline: none;
+    border-color: #0014ff;
+    box-shadow: 0 0 0 3px rgba(0, 20, 255, 0.14);
+}
+
+.ss-trigger__text {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    text-align: left;
+}
+
+.ss-trigger__chevron {
+    color: #334155;
+    font-size: 12px;
+    flex-shrink: 0;
+}
+
+.ss-popover {
+    position: absolute;
+    top: calc(100% + 6px);
+    left: 0;
+    right: 0;
+    z-index: 40;
+    background: #ffffff;
+    border: 1px solid #e2e8f0;
+    border-radius: 12px;
+    box-shadow: 0 10px 25px -5px rgba(15, 23, 42, 0.12), 0 4px 10px -2px rgba(15, 23, 42, 0.06);
+    padding: 8px;
+}
+
+.ss-search-wrap {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    height: 34px;
+    padding: 0 10px;
+    margin-bottom: 6px;
+    background: #f8fafc;
+    border: 1px solid #e2e8f0;
+    border-radius: 8px;
+}
+
+.ss-search-wrap:focus-within {
+    background: #ffffff;
+    border-color: #0014ff;
+    box-shadow: 0 0 0 2px rgba(0, 20, 255, 0.12);
+}
+
+.ss-search-icon {
+    color: #64748b;
+    font-size: 13px;
+    line-height: 1;
+}
+
+.ss-search-input,
+.ss-search-input:focus {
+    flex: 1;
+    min-width: 0;
+    border: 0 !important;
+    outline: 0 !important;
+    box-shadow: none !important;
+    background: transparent !important;
+    color: #0f172a;
+    font-size: 13px;
+}
+
+.ss-clear-btn {
+    border: 0;
+    background: transparent;
+    color: #64748b;
+    font-size: 15px;
+    line-height: 1;
+    cursor: pointer;
+    padding: 0 2px;
+}
+
+.ss-clear-btn:hover {
+    color: #0f172a;
+}
+
+.ss-options {
+    max-height: 220px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.ss-option {
+    width: 100%;
+    padding: 8px 10px;
+    border: 0;
+    border-radius: 8px;
+    background: transparent;
+    color: #0f172a;
+    font-size: 13.5px;
+    font-weight: 500;
+    text-align: left;
+    cursor: pointer;
+    transition: background-color 120ms ease, color 120ms ease;
+}
+
+.ss-option:hover {
+    background: #f1f5f9;
+}
+
+.ss-option--selected {
+    background: #eff6ff;
+    color: #0014ff;
+    font-weight: 600;
+}
+
+.ss-empty {
+    padding: 12px 10px;
+    font-size: 12.5px;
+    color: #64748b;
+    text-align: center;
+}

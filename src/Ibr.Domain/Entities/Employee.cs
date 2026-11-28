@@ -24,7 +24,18 @@ public class Employee
 
     public int? AreaId { get; set; }
     public int? CargoId { get; set; }
+
+    /// <summary>Jefe que reporta Buk (<c>CurrentJob.Boss</c>). Solo lo escribe el sync.</summary>
     public int? BossId { get; set; }
+
+    /// <summary>
+    /// Jefe interno definido por el negocio. Cuando tiene valor reemplaza a <see cref="BossId"/> en
+    /// toda la jerarquía operativa (vacaciones, alertas e indicadores). Buk nunca lo escribe.
+    /// </summary>
+    public int? BossIdMap { get; set; }
+
+    /// <summary>Departamento de Buk (<c>custom_attributes.DPTO</c>). Texto libre, no FK.</summary>
+    public string? Departamento { get; set; }
     public DateTime? LastSyncAt { get; set; }
     public DateOnly? FechaCese { get; set; }
     public string? MotivoCese { get; set; }
@@ -42,6 +53,7 @@ public class Employee
     public decimal? SaldoLegalesVencidasBuk { get; set; }
 
     public Employee? Boss { get; set; }
+    public Employee? BossMap { get; set; }
     public Company? Company { get; set; }
     public Area? Area { get; set; }
     public Cargo? Cargo { get; set; }

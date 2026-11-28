@@ -19,6 +19,9 @@ public class IndicatorSnapshotConfiguration : IEntityTypeConfiguration<Indicator
         builder.Property(snapshot => snapshot.BossEmployeeId).HasColumnName("BossEmployeeID");
 
         builder.Property(snapshot => snapshot.DiasNecesarios).HasColumnType("decimal(10,2)");
+        builder.Property(snapshot => snapshot.DiasNecesariosDevengo).HasColumnType("decimal(10,2)");
+        builder.Property(snapshot => snapshot.DiasSaldoRiesgo).HasColumnType("decimal(10,2)");
+        builder.Property(snapshot => snapshot.DiasSaldoDevengo).HasColumnType("decimal(10,2)");
         builder.Property(snapshot => snapshot.DiasPlanificados).HasColumnType("decimal(10,2)");
         builder.Property(snapshot => snapshot.DiasRegistrados).HasColumnType("decimal(10,2)");
         builder.Property(snapshot => snapshot.DiasEjecutados).HasColumnType("decimal(10,2)");

@@ -1,0 +1,73 @@
+@* Manual del Planificador: guía de usuario del motor MPAV. Se abre desde VacationBalances. *@
+@inject DialogService DialogService
+
+<div class="ibr-manual">
+    <p class="ibr-manual__lead">
+        El Planificador te ayuda a organizar vacaciones para no perder días por vencimiento.
+        <strong>No descuenta tu saldo en Buk:</strong> solo reduce los días en riesgo y ordena el periodo.
+    </p>
+
+    <h3 class="ibr-manual__title">1. Qué hace el motor</h3>
+    <ol class="ibr-manual__list">
+        <li>Primero cubre los días que están por vencer o que generan exceso.</li>
+        <li>Luego te deja una franja para elegir cómo tomar el resto.</li>
+        <li>Si el vencimiento está cerca, la franja de elección se reduce.</li>
+        <li>Si tienes holgura, la franja es más amplia.</li>
+    </ol>
+
+    <h3 class="ibr-manual__title">2. Qué significa cada estado</h3>
+    <table class="ibr-manual__table">
+        <thead><tr><th>Estado</th><th>Qué significa</th></tr></thead>
+        <tbody>
+            <tr><td>Libre</td><td>Puedes planificarlo.</td></tr>
+            <tr><td>Planificado</td><td>Ya está en el plan interno.</td></tr>
+            <tr><td>Pendiente en Buk</td><td>Ya se solicitó; falta aprobación.</td></tr>
+            <tr><td>Confirmado</td><td>Buk lo aprobó.</td></tr>
+            <tr><td>Gozado</td><td>Ya se tomó.</td></tr>
+            <tr><td>Bloqueado</td><td>Fuera del periodo o después del máximo de goce.</td></tr>
+            <tr><td>En riesgo</td><td>Vence pronto; el motor lo prioriza.</td></tr>
+        </tbody>
+    </table>
+
+    <h3 class="ibr-manual__title">3. Días obligatorios y días de elección</h3>
+    <p>
+        El motor reserva primero lo necesario para cubrir el riesgo. Lo que sobra es tu
+        <strong>franja de elección</strong>. Por defecto puede llegar a <strong>5 días</strong>,
+        y solo si hay holgura suficiente. Si estás a 3 meses o menos, puede ser 0 y el motor
+        te obligará a cubrir el riesgo para que no pierdas días.
+    </p>
+
+    <h3 class="ibr-manual__title">4. Plazos</h3>
+    <ul class="ibr-manual__list">
+        <li>El aprobador recibe un correo el día 1 de cada mes.</li>
+        <li>Si hay colaboradores en Crítico o Alto, hay 10 días para planificar.</li>
+        <li>Luego 5 días para que el colaborador suba la solicitud a Buk.</li>
+        <li>Si solo hay holgura, el plazo es de 25 días.</li>
+        <li>Si no se planifica, se informa al jefe y al gerente.</li>
+    </ul>
+
+    <h3 class="ibr-manual__title">5. Adelantos</h3>
+    <p>
+        Si intentas planificar fuera del periodo o después del máximo de goce, el sistema lo
+        marca como <strong>adelanto</strong>. No lo decide el colaborador solo: requiere
+        conversación y aprobación del jefe. Si excede el máximo permitido, lo revisa Remuneraciones.
+    </p>
+
+    <h3 class="ibr-manual__title">6. Qué no hace el Planificador</h3>
+    <ul class="ibr-manual__list">
+        <li>No aprueba solicitudes.</li>
+        <li>No reemplaza a Buk.</li>
+        <li>No cambia tu saldo oficial.</li>
+        <li>No modifica reglas sin auditoría.</li>
+    </ul>
+
+    <div class="ibr-manual__note">
+        <RadzenIcon Icon="info" />
+        <span>Regla simple: el motor cubre lo urgente y te deja elegir con lo que sobra. Nunca promete libertad si hay riesgo de perder días.</span>
+    </div>
+
+    <div class="ibr-manual__footer">
+        <RadzenButton Text="Cerrar" ButtonStyle="ButtonStyle.Base" Variant="Variant.Outlined"
+                      Click="@(() => DialogService.Close(true))" />
+    </div>
+</div>

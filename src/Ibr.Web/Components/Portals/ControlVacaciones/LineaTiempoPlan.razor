@@ -1,0 +1,247 @@
+@using System.Globalization
+@using Ibr.Web.Components.Portals.ControlVacaciones
+@inject IJSRuntime JS
+
+<div class="lt" role="region" aria-label="Línea de tiempo de planificación">
+    <div class="lt__toolbar">
+        <div class="lt__legend" aria-label="Leyenda de estados">
+            @foreach (var lane in Lanes)
+            {
+                <span class="lt__legend-item"><span class="lt__dot lt__dot--@lane"></span>@LaneLabel(lane)</span>
+            }
+            <span class="lt__legend-item"><span class="lt__dot lt__dot--proposed"></span>Propuesto</span>
+        </div>
+        <div class="lt__toolbar-actions">
+            <button type="button" class="lt__tool" @onclick="ScrollToTodayAsync" title="Ir a hoy">Hoy</button>
+            <button type="button" class="lt__tool" @onclick="() => ScrollMonths(-1)" title="Mes anterior" aria-label="Mes anterior">‹</button>
+            <button type="button" class="lt__tool" @onclick="() => ScrollMonths(1)" title="Mes siguiente" aria-label="Mes siguiente">›</button>
+        </div>
+    </div>
+
+    <div class="lt__layout">
+        <div class="lt__labels" aria-hidden="true">
+            <div class="lt__label-head"></div>
+            @foreach (var lane in Lanes)
+            {
+                <div class="lt__label"><span class="lt__dot lt__dot--@lane"></span>@LaneLabel(lane)</div>
+            }
+        </div>
+
+        <div class="lt__viewport" @ref="viewport">
+            <div class="lt__canvas" style="@CanvasStyle">
+                <div class="lt__months" style="@MonthsStyle" role="row">
+                    @foreach (var month in Months)
+                    {
+                        <div class="lt__month @(month.IsCurrent ? "is-current" : null) @(month.Protegido ? "is-protected" : null)"
+                             role="columnheader" aria-label="@MonthAria(month)"
+                             @onclick="() => OnMesClick.InvokeAsync(month)">
+                            <div class="lt__month-top">
+                                <span class="lt__month-label">@month.Label</span>
+                                @if (month.IsCurrent)
+                                {
+                                    <span class="lt__current">Actual</span>
+                                }
+                            </div>
+                            <div class="lt__month-meta">
+                                @if (month.RiskDays > 0)
+                                {
+                                    <span class="lt__risk-pill">@VacationUi.Days(month.RiskDays) d riesgo</span>
+                                }
+                                else
+                                {
+                                    <span class="lt__risk-pill is-clear">Sin riesgo</span>
+                                }
+                                <span class="lt__holgura @(month.Libre ? "is-free" : "is-blocked")">
+                                    @(month.Libre ? "✓ Libre" : "✗ Sin holgura")
+                                </span>
+                            </div>
+                            <button type="button" class="lt__lock @(month.Protegido ? "is-locked" : null)"
+                                    aria-pressed="@month.Protegido" aria-label="@LockAria(month)"
+                                    title="@(month.Protegido ? "Quitar protección del mes" : "Proteger este mes para holgura")"
+                                    @onclick:stopPropagation="true"
+                                    @onclick="() => ToggleHolgura(month)">
+                                <RadzenIcon Icon="@(month.Protegido ? "lock" : "lock_open")" />
+                            </button>
+                        </div>
+                    }
+                </div>
+
+                <div class="lt__lanes">
+                    @foreach (var lane in Lanes)
+                    {
+                        <div class="lt__lane" role="row" aria-label="@LaneLabel(lane)">
+                            @foreach (var block in LaneBlocks(lane))
+                            {
+                                <button type="button"
+                                        class="lt__block lt__block--@lane @(SelectedBlockId == block.Id ? "is-selected" : null) @(block.IsAdelanto ? "is-adelanto" : null)"
+                                        style="@BlockStyle(block)" title="@BlockTitle(block)"
+                                        aria-selected="@(SelectedBlockId == block.Id)"
+                                        aria-label="@BlockAria(block)"
+                                        @onclick="() => OnBloqueClick.InvokeAsync(block)">
+                                    <RadzenIcon Icon="@LaneIcon(lane)" />
+                                    <span class="lt__block-label">@block.Label</span>
+                                    <span class="lt__block-days">@VacationUi.Days(block.Days) d</span>
+                                </button>
+                            }
+                        </div>
+                    }
+                </div>
+
+                @if (TodayX is { } todayX)
+                {
+                    <div class="lt__today-line" style="left:@(todayX.ToString("F1", CultureInfo.InvariantCulture))px" aria-hidden="true">
+                        <span>Hoy</span>
+                    </div>
+                }
+                @if (CriticalX is { } criticalX)
+                {
+                    <div class="lt__critical-line" style="left:@(criticalX.ToString("F1", CultureInfo.InvariantCulture))px" aria-hidden="true">
+                        <span>Crítico @VacationUi.Date(CriticalDate)</span>
+                    </div>
+                }
+            </div>
+        </div>
+    </div>
+
+    <div class="lt__mobile" role="list" aria-label="Línea de tiempo por mes">
+        @foreach (var month in Months)
+        {
+            <section class="lt__mobile-month @(month.IsCurrent ? "is-current" : null)" role="listitem">
+                <header>
+                    <strong>@month.Label</strong>
+                    <span class="lt__risk-pill">@(month.RiskDays > 0 ? $"{VacationUi.Days(month.RiskDays)} d riesgo" : "Sin riesgo")</span>
+                    <span class="lt__holgura @(month.Libre ? "is-free" : "is-blocked")">@(month.Libre ? "✓ Libre" : "✗ Sin holgura")</span>
+                    <button type="button" class="lt__lock @(month.Protegido ? "is-locked" : null)"
+                            aria-pressed="@month.Protegido" aria-label="@LockAria(month)"
+                            @onclick="() => ToggleHolgura(month)">
+                        <RadzenIcon Icon="@(month.Protegido ? "lock" : "lock_open")" />
+                    </button>
+                </header>
+                @foreach (var block in MonthBlocks(month))
+                {
+                    <button type="button" class="lt__mobile-block lt__block--@block.Kind @(block.IsAdelanto ? "is-adelanto" : null)"
+                            title="@BlockTitle(block)" @onclick="() => OnBloqueClick.InvokeAsync(block)">
+                        <span>@block.Label</span>
+                        <small>@VacationUi.Date(block.StartDate) – @VacationUi.Date(block.EndDate) · @VacationUi.Days(block.Days) d</small>
+                    </button>
+                }
+            </section>
+        }
+    </div>
+</div>
+
+@code {
+    private const double MonthWidth = 104d;
+    private static readonly IReadOnlyList<string> Lanes = ["plan", "buk", "confirmado", "gozado"];
+
+    [Parameter, EditorRequired] public IReadOnlyList<MesPlanVm> Months { get; set; } = [];
+    [Parameter, EditorRequired] public IReadOnlyList<BloquePlanVm> Blocks { get; set; } = [];
+    [Parameter] public DateOnly Today { get; set; } = DateOnly.FromDateTime(DateTime.Today);
+    [Parameter] public DateOnly? CriticalDate { get; set; }
+    [Parameter] public int? SelectedBlockId { get; set; }
+    [Parameter] public EventCallback<MesPlanVm> OnMesClick { get; set; }
+    [Parameter] public EventCallback<BloquePlanVm> OnBloqueClick { get; set; }
+    [Parameter] public EventCallback<HolguraToggleArgs> OnHolguraAlternada { get; set; }
+
+    private ElementReference viewport;
+
+    private string CanvasStyle => $"width:{Months.Count * MonthWidth}px;";
+    private string MonthsStyle => $"grid-template-columns:repeat({Months.Count}, {MonthWidth}px);";
+
+    private IEnumerable<BloquePlanVm> LaneBlocks(string lane) =>
+        Blocks.Where(block => block.Kind == lane).OrderBy(block => block.StartDate);
+
+    private IEnumerable<BloquePlanVm> MonthBlocks(MesPlanVm month)
+    {
+        var start = new DateOnly(month.Year, month.Month, 1);
+        var end = start.AddMonths(1).AddDays(-1);
+        return Blocks.Where(block => block.StartDate <= end && block.EndDate >= start).OrderBy(block => block.StartDate);
+    }
+
+    private string BlockStyle(BloquePlanVm block)
+    {
+        var left = Math.Max(0d, X(block.StartDate));
+        var right = Math.Min(Months.Count * MonthWidth, X(block.EndDate.AddDays(1)));
+        var width = Math.Max(26d, right - left);
+        return $"left:{left.ToString("F1", CultureInfo.InvariantCulture)}px;width:{width.ToString("F1", CultureInfo.InvariantCulture)}px;";
+    }
+
+    private double? TodayX => XOrNull(Today);
+    private double? CriticalX => CriticalDate is { } date ? XOrNull(date) : null;
+
+    private double? XOrNull(DateOnly date)
+    {
+        var index = Months.ToList().FindIndex(month => month.Year == date.Year && month.Month == date.Month);
+        return index < 0 ? null : index * MonthWidth + ((date.Day - 1) / (double)DateTime.DaysInMonth(date.Year, date.Month)) * MonthWidth;
+    }
+
+    private double X(DateOnly date)
+    {
+        var index = Months.ToList().FindIndex(month => month.Year == date.Year && month.Month == date.Month);
+        if (index < 0) return date < FirstMonth ? 0d : Months.Count * MonthWidth;
+        return index * MonthWidth + ((date.Day - 1) / (double)DateTime.DaysInMonth(date.Year, date.Month)) * MonthWidth;
+    }
+
+    private DateOnly FirstMonth => Months.Count == 0 ? Today : new DateOnly(Months[0].Year, Months[0].Month, 1);
+
+    private string MonthAria(MesPlanVm month) =>
+        $"{month.Label}. {(month.RiskDays > 0 ? $"{VacationUi.Days(month.RiskDays)} días en riesgo" : "Sin riesgo")}. {(month.Libre ? "Con holgura" : "Sin holgura")}.";
+
+    private string LockAria(MesPlanVm month) =>
+        month.Protegido ? $"Quitar protección de {month.Label}" : $"Proteger {month.Label} para holgura";
+
+    private static string LaneLabel(string lane) => lane switch
+    {
+        "buk" => "Buk",
+        "confirmado" => "Confirmado",
+        "gozado" => "Gozado",
+        _ => "Plan"
+    };
+
+    private static string LaneIcon(string lane) => lane switch
+    {
+        "buk" => "send",
+        "confirmado" => "verified",
+        "gozado" => "beach_access",
+        _ => "edit_calendar"
+    };
+
+    private static string BlockTitle(BloquePlanVm block) =>
+        $"{block.Label}: {VacationUi.Date(block.StartDate)} – {VacationUi.Date(block.EndDate)} · {VacationUi.Days(block.Days)} d" +
+        (block.Bags.Count > 0 ? $" · {string.Join(" · ", block.Bags)}" : string.Empty);
+
+    private string BlockAria(BloquePlanVm block) =>
+        $"{block.Label}, {VacationUi.Date(block.StartDate)} a {VacationUi.Date(block.EndDate)}, {VacationUi.Days(block.Days)} días" +
+        (block.Bags.Count > 0 ? $". Bolsas: {string.Join(", ", block.Bags)}" : string.Empty);
+
+    private void ToggleHolgura(MesPlanVm month) =>
+        OnHolguraAlternada.InvokeAsync(new HolguraToggleArgs(month.Year, month.Month, !month.Protegido));
+
+    private async Task ScrollToTodayAsync()
+    {
+        if (TodayX is not { } x) return;
+        try
+        {
+            await viewport.FocusAsync();
+            await JS.InvokeVoidAsync("ibrTimeline.scrollTo", viewport, Math.Max(0, x - 120));
+        }
+        catch (Exception exception) when (exception is JSDisconnectedException or InvalidOperationException)
+        {
+            // El circuito se cerró.
+        }
+    }
+
+    private async Task ScrollMonths(int direction)
+    {
+        try
+        {
+            await JS.InvokeVoidAsync("ibrTimeline.scrollBy", viewport, direction * MonthWidth * 3);
+        }
+        catch (Exception exception) when (exception is JSDisconnectedException or InvalidOperationException)
+        {
+            // El circuito se cerró.
+        }
+    }
+}
+
+

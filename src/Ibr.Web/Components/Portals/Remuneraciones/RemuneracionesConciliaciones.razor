@@ -1,0 +1,34 @@
+@page "/remuneraciones/conciliaciones"
+@layout PortalLayout
+@attribute [Authorize]
+
+<PageTitle>Conciliaciones</PageTitle>
+
+<PageHeader Eyebrow="Remuneraciones IBR" Title="Conciliaciones"
+            Subtitle="Conciliación de solicitudes contra saldos y versiones adoptadas.">
+    <Actions>
+        <RadzenButton Text="Actualizar" Icon="refresh" ButtonStyle="ButtonStyle.Base"
+                      Variant="Variant.Outlined" Click="Refresh" />
+    </Actions>
+</PageHeader>
+
+<EmpleadoWorkbenchSelector @bind-Value="selection" RefreshToken="refreshTick"
+                           ShowPeriodo="false" ShowConciliacionLink="false" />
+
+<VacacionesConciliacionPanel Empleado="selection?.Empleado" RefreshToken="refreshTick"
+                             OnDatosActualizados="Refresh" OnAuditoriaEliminada="Refresh" />
+
+<section class="ibr-directory-group" style="margin-top:1.5rem">
+    <div class="ibr-panel-head">
+        <h2 class="ibr-section-title">Auditoría global</h2>
+        <span class="ibr-meta">Todas las filas de conciliación, solo lectura</span>
+    </div>
+    <VacacionesAuditoriaGlobalPanel RefreshToken="refreshTick" />
+</section>
+
+@code {
+    private EmpleadoSeleccionDto? selection;
+    private int refreshTick;
+
+    private void Refresh() => refreshTick++;
+}

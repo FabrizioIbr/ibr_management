@@ -1,12 +1,20 @@
-﻿@using System.Globalization
+@using System.Globalization
 @using Ibr.Application.Maestros
 @inject DialogService DialogService
 @inject IMaestrosService MaestrosService
 
-<div class="ibr-card ibr-card--flush ibr-detail">
-    <div class="ibr-detail__header">
-        <div class="ibr-detail__heading">
+<div class="ibr-card ibr-card--flush ibr-detail ibr-modal-shell">
+    <div class="ibr-detail__identity ibr-modal-header">
+        <Avatar Name="@Title" />
+        <div class="ibr-detail__identity-text">
             <h2 class="ibr-detail__title" title="@Title">@Title</h2>
+            <span class="ibr-detail__identity-meta">@CurrentSchema.Label</span>
+        </div>
+        <div class="ibr-detail__identity-badges">
+            @if (RecordStatus is { } status)
+            {
+                <StatusBadge Status="@status" />
+            }
             @if (GroupBadge is { } badge)
             {
                 <span class="ibr-badge ibr-badge--info" title="@badge">@badge</span>
@@ -19,7 +27,7 @@
         }
     </div>
 
-    <div class="ibr-detail__body">
+    <div class="ibr-detail__body ibr-modal-body">
         @if (SectionFields.Any())
         {
             <RadzenTabs>
@@ -32,27 +40,33 @@
                                 {
                                     <p class="ibr-detail__group">@header</p>
                                 }
-                                <dl class="ibr-detail-list">
+                                <dl class="ibr-detail-grid">
                                     @foreach (var field in section.Fields)
                                     {
-                                        <dt>@field.Label</dt>
-                                        <dd class="@(IsEmpty(field) ? "is-empty" : null)">
-                                            @if (IsNavigable(field))
-                                            {
-                                                <button type="button" class="ibr-detail-link" @onclick="() => OpenReferenceAsync(field)"
-                                                        title="@($"Ver el detalle de este valor de {field.Label.ToLowerInvariant()}")">
+                                        <div class="ibr-detail-item">
+                                            <dt>@field.Label</dt>
+                                            <dd class="@(IsEmpty(field) ? "is-empty" : null)">
+                                                @if (IsEmpty(field))
+                                                {
+                                                    <span class="ibr-detail__na">�</span>
+                                                }
+                                                else if (IsNavigable(field))
+                                                {
+                                                    <button type="button" class="ibr-detail-link" @onclick="() => OpenReferenceAsync(field)"
+                                                            title="@($"Ver el detalle de este valor de {field.Label.ToLowerInvariant()}")">
+                                                        @ValueText(field)
+                                                    </button>
+                                                }
+                                                else if (StatusLabel(field) is { } fieldStatus)
+                                                {
+                                                    <StatusBadge Status="@fieldStatus" />
+                                                }
+                                                else
+                                                {
                                                     @ValueText(field)
-                                                </button>
-                                            }
-                                            else if (StatusLabel(field) is { } status)
-                                            {
-                                                <StatusBadge Status="@status" />
-                                            }
-                                            else
-                                            {
-                                                @ValueText(field)
-                                            }
-                                        </dd>
+                                                }
+                                            </dd>
+                                        </div>
                                     }
                                 </dl>
                             }
@@ -99,27 +113,33 @@
                     {
                         <p class="ibr-detail__group">@header</p>
                     }
-                    <dl class="ibr-detail-list">
+                    <dl class="ibr-detail-grid">
                         @foreach (var field in section.Fields)
                         {
-                            <dt>@field.Label</dt>
-                            <dd class="@(IsEmpty(field) ? "is-empty" : null)">
-                                @if (IsNavigable(field))
-                                {
-                                    <button type="button" class="ibr-detail-link" @onclick="() => OpenReferenceAsync(field)"
-                                            title="@($"Ver el detalle de este valor de {field.Label.ToLowerInvariant()}")">
+                            <div class="ibr-detail-item">
+                                <dt>@field.Label</dt>
+                                <dd class="@(IsEmpty(field) ? "is-empty" : null)">
+                                    @if (IsEmpty(field))
+                                    {
+                                        <span class="ibr-detail__na">�</span>
+                                    }
+                                    else if (IsNavigable(field))
+                                    {
+                                        <button type="button" class="ibr-detail-link" @onclick="() => OpenReferenceAsync(field)"
+                                                title="@($"Ver el detalle de este valor de {field.Label.ToLowerInvariant()}")">
+                                            @ValueText(field)
+                                        </button>
+                                    }
+                                    else if (StatusLabel(field) is { } fieldStatus)
+                                    {
+                                        <StatusBadge Status="@fieldStatus" />
+                                    }
+                                    else
+                                    {
                                         @ValueText(field)
-                                    </button>
-                                }
-                                else if (StatusLabel(field) is { } status)
-                                {
-                                    <StatusBadge Status="@status" />
-                                }
-                                else
-                                {
-                                    @ValueText(field)
-                                }
-                            </dd>
+                                    }
+                                </dd>
+                            </div>
                         }
                     </dl>
                 }
@@ -127,7 +147,7 @@
         }
     </div>
 
-    <div class="ibr-dialog-footer">
+    <div class="ibr-dialog-footer ibr-modal-footer">
         <RadzenButton Text="Cerrar" ButtonStyle="ButtonStyle.Base" Variant="Variant.Outlined" Click="@(() => DialogService.Close())" />
         @if (CanEdit)
         {
@@ -157,9 +177,33 @@
         }
     }
 
-    private string Title => CatalogUiText.Display(Current[CatalogSchema.TitleKey] as string) ?? "—";
+    private string Title => CatalogUiText.Display(Current[CatalogSchema.TitleKey] as string) ?? "�";
 
     private bool CanEdit => OnEdit.HasDelegate && CurrentSchema.Slug == Schema.Slug;
+
+    /// <summary>Estado global del registro para la tarjeta de identidad del detalle.</summary>
+    private string? RecordStatus
+    {
+        get
+        {
+            if (CurrentSchema.StatusField is { } statusField)
+            {
+                return Current.TryGetValue(statusField, out var flag) && flag is true ? "Activo" : "Inactivo";
+            }
+
+            foreach (var column in CurrentSchema.Fields)
+            {
+                if (column.Kind is not (FieldKind.Text or FieldKind.Choice or FieldKind.Lookup)) continue;
+                if (Current.TryGetValue(column.DisplayKey, out var value) &&
+                    CatalogUiText.TryStatusLabel(value?.ToString(), out var label))
+                {
+                    return label;
+                }
+            }
+
+            return null;
+        }
+    }
 
     private string? GroupBadge
     {
@@ -304,7 +348,7 @@
         await edit.InvokeAsync(row);
     }
 
-    // ---------- Descripción con viñetas reales ----------
+    // ---------- Descripci�n con vi�etas reales ----------
 
     private RenderFragment RenderRichText(FieldSchema field) => builder =>
     {
@@ -349,16 +393,16 @@
     private static List<(bool IsItem, string Text)> BulletSegments(string text)
     {
         var lines = text
-            .Replace("•", "\n•", StringComparison.Ordinal)
+            .Replace("�", "\n�", StringComparison.Ordinal)
             .Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 
         var segments = new List<(bool, string)>(lines.Length);
         foreach (var line in lines)
         {
             if (line.Length == 0) continue;
-            var item = line.StartsWith("•") || line.StartsWith("- ") || line.StartsWith("* ");
+            var item = line.StartsWith("�") || line.StartsWith("- ") || line.StartsWith("* ");
             var content = item
-                ? line[0] == '•' ? line[1..].Trim(' ', '-', '–', '—') : line[2..].Trim()
+                ? line[0] == '�' ? line[1..].Trim(' ', '-', '�', '�') : line[2..].Trim()
                 : line;
             if (content.Length > 0) segments.Add((item, content));
         }

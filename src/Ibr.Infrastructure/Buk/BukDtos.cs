@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Text.Json.Serialization;
 
 namespace Ibr.Infrastructure.Buk;
@@ -162,6 +163,10 @@ internal sealed class BukEmployee
 
     [JsonPropertyName("current_job")]
     public BukEmployeeJob? CurrentJob { get; set; }
+
+    /// <summary>Atributos personalizados de Buk (se lee, entre otros, <c>DPTO</c>). Forma flexible.</summary>
+    [JsonPropertyName("custom_attributes")]
+    public JsonElement? CustomAttributes { get; set; }
 }
 
 internal sealed class BukEmployeeResponse
@@ -283,6 +288,9 @@ internal sealed class BukEmployeeJob
 
     [JsonPropertyName("days")]
     public List<string>? Days { get; set; }
+
+    [JsonPropertyName("custom_attributes")]
+    public JsonElement? CustomAttributes { get; set; }
 }
 
 internal sealed class BukEmployeeRole

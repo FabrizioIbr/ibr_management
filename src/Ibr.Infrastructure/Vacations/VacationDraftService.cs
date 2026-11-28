@@ -26,8 +26,10 @@ public sealed class VacationDraftService(
 
         var employee = await db.Employees
             .AsNoTracking()
-            .FirstOrDefaultAsync(item => item.EmployeeId == employeeId, cancellationToken)
-            ?? throw new InvalidOperationException($"El empleado {employeeId} no existe.");
+            .FirstOrDefaultAsync(item => item.EmployeeId == employeeId
+                                         && item.CompanyId == 2
+                                         && item.Status == "activo", cancellationToken)
+            ?? throw new InvalidOperationException($"El empleado {employeeId} no existe o no está activo.");
 
         var matrix = await matrixService.GetMatrixAsync(employeeId, cancellationToken);
         var proposal = await proposalService.ProposeAsync(employeeId, cancellationToken);
@@ -40,7 +42,7 @@ public sealed class VacationDraftService(
             .ThenBy(draft => draft.Bag)
             .ToListAsync(cancellationToken);
 
-        var requests = proposal.Solicitudes
+        var allRequests = proposal.Solicitudes
             .Select(item => new VacationDraftRequestDto(
                 item.VacationId,
                 item.StartDate,
@@ -56,15 +58,20 @@ public sealed class VacationDraftService(
                     .ToList()))
             .ToList();
 
+        var draftRequestIds = drafts.Select(draft => draft.VacationId).ToHashSet();
+        var pendingRequests = allRequests
+            .Where(request => !draftRequestIds.Contains(request.VacationId))
+            .ToList();
+
         var cells = BuildCells(matrix, drafts);
-        var warnings = BuildWarnings(proposal, requests, drafts, cells);
+        var warnings = BuildWarnings(proposal, allRequests, drafts, cells);
 
         return new VacationDraftBoardDto(
             employeeId,
             employee.FullName,
             employee.DocumentNumber,
             clock.PeruToday(),
-            requests,
+            pendingRequests,
             drafts.Select(ToDto).ToList(),
             cells,
             warnings);
@@ -82,9 +89,11 @@ public sealed class VacationDraftService(
 
         var employeeExists = await db.Employees
             .AsNoTracking()
-            .AnyAsync(employee => employee.EmployeeId == input.EmployeeId, cancellationToken);
+            .AnyAsync(employee => employee.EmployeeId == input.EmployeeId
+                                  && employee.CompanyId == 2
+                                  && employee.Status == "activo", cancellationToken);
         if (!employeeExists)
-            throw new InvalidOperationException($"El empleado {input.EmployeeId} no existe.");
+            throw new InvalidOperationException($"El empleado {input.EmployeeId} no existe o no está activo.");
 
         var requestDays = await db.VacationRequests
             .AsNoTracking()
@@ -201,7 +210,9 @@ public sealed class VacationDraftService(
                         ? row.Adelantadas
                         : row.Tomadas;
                 var enBorrador = draftTotals.GetValueOrDefault(key);
-                var diferencia = declarado - enBorrador;
+                var comparable = declarado > 0m && enBorrador > 0m;
+                var diferencia = comparable ? declarado - enBorrador : 0m;
+                var cuadra = !comparable || diferencia == 0m;
                 return new VacationDraftCellDto(
                     key.Period,
                     key.Bag,
@@ -209,7 +220,7 @@ public sealed class VacationDraftService(
                     declarado,
                     enBorrador,
                     diferencia,
-                    diferencia == 0m,
+                    cuadra,
                     row?.Excede ?? false,
                     row?.MotivoExceso);
             })

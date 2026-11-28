@@ -1,9 +1,26 @@
-.hub-shell { min-height: 100vh; background: var(--ibr-bg); }
-.hub-topbar { position: sticky; top: 0; z-index: 10; display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: .85rem max(1rem, calc((100% - 1200px) / 2 + 2.5rem)); background: rgba(255, 255, 255, .85); border-bottom: 1px solid var(--ibr-border); backdrop-filter: blur(10px); }
+.hub-shell { min-height: 100vh; min-height: 100dvh; display: flex; flex-direction: column; background: var(--ibr-bg); }
+
+/* Header limpio de 60px: marca a la izquierda, cuenta a la derecha. */
+.hub-topbar {
+    position: sticky;
+    top: 0;
+    z-index: 10;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    min-height: var(--ibr-topbar-h);
+    padding: 0 clamp(1rem, 2.2vw, 2rem);
+    background: rgba(255, 255, 255, .92);
+    border-bottom: 1px solid var(--ibr-border);
+    backdrop-filter: blur(10px);
+}
+.hub-topbar__brand { display: inline-flex; align-items: center; }
 .hub-topbar__brand img { width: 104px; height: auto; display: block; }
-.hub-content { max-width: 1200px; margin: 0 auto; padding: 2.5rem 2.5rem 4rem; }
+
+/* Contenido fluido: ocupa todo el ancho con padding lateral, sin espacio muerto. */
+.hub-content { flex: 1 1 auto; width: 100%; padding: 2rem clamp(1rem, 2.2vw, 2.5rem) 4rem; }
 
 @media (max-width: 760px) {
     .hub-content { padding: 1.5rem 1rem 3rem; }
-    .hub-topbar ::deep .user-menu__name { display: none; }
 }

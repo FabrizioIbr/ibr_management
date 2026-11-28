@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Ibr.Application.Buk;
 using Ibr.Application.Time;
 using Ibr.Domain.Entities;
@@ -22,7 +23,30 @@ internal sealed class BukSyncService(
     /// <summary>Filas por transacción para no retener bloqueos de tabla durante toda la sincronización.</summary>
     private const int SaveBatchSize = 100;
 
-    public async Task<BukSyncResult> SyncAsync(int connectionId, CancellationToken cancellationToken = default)
+    public Task<BukSyncResult> SyncAsync(int connectionId, CancellationToken cancellationToken = default) =>
+        SyncCoreAsync(connectionId, includeHistory: false, cancellationToken);
+
+    public Task<BukSyncResult> SyncHistoryAsync(
+        int connectionId,
+        CancellationToken cancellationToken = default,
+        string? path = null) =>
+        SyncCoreAsync(connectionId, includeHistory: true, cancellationToken, path);
+
+    public Task<BukSyncResult> SyncHistoryByDocumentsAsync(
+        int connectionId,
+        IReadOnlyCollection<string> documentNumbers,
+        CancellationToken cancellationToken = default) =>
+        SyncCoreAsync(connectionId, includeHistory: true, cancellationToken,
+            historyPath: null, documentNumbers: documentNumbers);
+
+    private const string DefaultHistoryPath = "employees";
+
+    private async Task<BukSyncResult> SyncCoreAsync(
+        int connectionId,
+        bool includeHistory,
+        CancellationToken cancellationToken,
+        string? historyPath = null,
+        IReadOnlyCollection<string>? documentNumbers = null)
     {
         var logId = await StartLogAsync(connectionId, cancellationToken);
 
@@ -30,7 +54,25 @@ internal sealed class BukSyncService(
         {
             var areas = await bukApiClient.GetAreasAsync(connectionId, cancellationToken);
             var cargos = await bukApiClient.GetCargosAsync(connectionId, cancellationToken);
-            var employees = await bukApiClient.GetEmployeesAsync(connectionId, cancellationToken);
+            IReadOnlyList<BukEmployee> employees;
+            IReadOnlyList<string> documentsNotFound = [];
+            if (includeHistory && documentNumbers is { Count: > 0 })
+            {
+                var selected = await GetHistoryByDocumentsAsync(connectionId, documentNumbers, cancellationToken);
+                employees = selected.Employees;
+                documentsNotFound = selected.NotFound;
+            }
+            else if (includeHistory)
+            {
+                employees = await bukApiClient.GetEmployeesHistoryAsync(
+                    connectionId,
+                    string.IsNullOrWhiteSpace(historyPath) ? DefaultHistoryPath : historyPath.Trim(),
+                    cancellationToken);
+            }
+            else
+            {
+                employees = await bukApiClient.GetEmployeesAsync(connectionId, cancellationToken);
+            }
 
             await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
 
@@ -41,6 +83,15 @@ internal sealed class BukSyncService(
             var now = clock.UtcStamp();
             await UpsertAreasAsync(db, areas, now, options.Value.ExcludedAreaMarker, cancellationToken);
             var cargoAreas = await UpsertCargosAsync(db, cargos, now, cancellationToken);
+
+            // En modo historial se necesita saber quiénes estaban activos ANTES del upsert para
+            // aplicar el cese (y retirar acceso) solo la primera vez, de forma idempotente.
+            HashSet<int> activeBeforeIds = includeHistory
+                ? (await db.Employees
+                    .Where(employee => employee.CompanyId == options.Value.CompanyId && employee.Status == "activo")
+                    .Select(employee => employee.EmployeeId)
+                    .ToListAsync(cancellationToken)).ToHashSet()
+                : [];
 
             var upsert = await UpsertEmployeesAsync(db, employees, options.Value.CompanyId, now, cancellationToken);
 
@@ -53,14 +104,29 @@ internal sealed class BukSyncService(
                 db, employees, options.Value.CompanyId, upsert.ExistingIds, incomingIds,
                 clock.PeruToday(), now, cancellationToken);
 
-            var missing = await ApplyMissingAsync(
-                db, incomingIds, options.Value.CompanyId,
-                options.Value.MissingSyncsBeforeInactive, options.Value.MaxMissingRatio,
-                clock.PeruToday(), now, cancellationToken);
+            MissingOutcome missing;
+            if (includeHistory)
+            {
+                // El historial es la fuente completa (activos + cesados): no se calculan "faltantes".
+                // Los que vienen inactivos/cesados se procesan como cese confirmado.
+                var payload = await ApplyPayloadCessationsAsync(
+                    db, employees, options.Value.CompanyId, activeBeforeIds,
+                    clock.PeruToday(), now, cancellationToken);
+                missing = new MissingOutcome(0, payload.Deactivated, payload.Deactivated, false, payload.Alerts);
+            }
+            else
+            {
+                missing = await ApplyMissingAsync(
+                    db, connectionId, incomingIds, options.Value.CompanyId,
+                    options.Value.MissingSyncsBeforeInactive, options.Value.MaxMissingRatio,
+                    clock.PeruToday(), now, cancellationToken);
+            }
 
             var newUsers = await CreateUsersAsync(db, employees, options.Value.CompanyId, now, cancellationToken);
 
-            await BackfillEmployeeDetailsAsync(db, connectionId, now, cancellationToken);
+            await BackfillEmployeeDetailsAsync(db, connectionId, now,
+                documentNumbers is { Count: > 0 } ? employees.Select(employee => employee.Id).ToHashSet() : null,
+                cancellationToken);
 
             var alerts = upsert.Alerts.Concat(reconciled.Alerts).Concat(missing.Alerts).ToList();
             var status = missing.Skipped ? SyncBukStatus.Aborted : SyncBukStatus.Completed;
@@ -78,7 +144,9 @@ internal sealed class BukSyncService(
                 PersonLinksReconciled: reconciled.Count,
                 HireDateAnomalies: upsert.HireDateAnomalies,
                 MissingDeactivationSkipped: missing.Skipped,
-                BossUnresolved: upsert.BossUnresolved);
+                BossUnresolved: upsert.BossUnresolved,
+                ConfirmedCessations: missing.Confirmed,
+                RequestedDocumentsNotFound: documentsNotFound.Count == 0 ? null : documentsNotFound);
 
             await FinishLogAsync(
                 logId, status, employees.Count, upsert.Created, upsert.Updated, newUsers,
@@ -166,13 +234,47 @@ internal sealed class BukSyncService(
         await db.SaveChangesAsync(timeout.Token);
     }
 
+    private async Task<(IReadOnlyList<BukEmployee> Employees, IReadOnlyList<string> NotFound)> GetHistoryByDocumentsAsync(
+        int connectionId,
+        IReadOnlyCollection<string> documentNumbers,
+        CancellationToken cancellationToken)
+    {
+        var found = new List<BukEmployee>();
+        var seen = new HashSet<int>();
+        var notFound = new List<string>();
+
+        foreach (var document in documentNumbers)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var matches = await bukApiClient.GetEmployeesByDocumentAsync(connectionId, document, cancellationToken);
+            if (matches.Count == 0)
+            {
+                notFound.Add(document);
+                continue;
+            }
+
+            foreach (var match in matches.Where(match => seen.Add(match.Id)))
+            {
+                found.Add(match);
+            }
+
+            if (options.Value.EmployeeDetailDelayMilliseconds > 0)
+            {
+                await Task.Delay(options.Value.EmployeeDetailDelayMilliseconds, cancellationToken);
+            }
+        }
+
+        return (found, notFound);
+    }
+
     private async Task BackfillEmployeeDetailsAsync(
         IbrDbContext db,
         int connectionId,
         DateTime now,
+        IReadOnlySet<int>? employeeIds,
         CancellationToken cancellationToken)
     {
-        var pending = await db.Employees
+        var pendingQuery = db.Employees
             .Where(employee => employee.FechaCese == null
                 || employee.MotivoCese == null
                 || employee.TipoContrato == null
@@ -182,7 +284,15 @@ internal sealed class BukSyncService(
                 || employee.DiasLaboralesDetalle == null
                 || employee.DiasVacacionesAnuales == null
                 || employee.VacacionesProgresivasDesde == null
-                || employee.DocumentNumber == null)
+                || employee.DocumentNumber == null
+                || employee.Departamento == null);
+
+        if (employeeIds is { Count: > 0 })
+        {
+            pendingQuery = pendingQuery.Where(employee => employeeIds.Contains(employee.EmployeeId));
+        }
+
+        var pending = await pendingQuery
             .OrderBy(employee => employee.EmployeeId)
             .ToListAsync(cancellationToken);
 
@@ -280,6 +390,14 @@ internal sealed class BukSyncService(
         SetIfChanged(employee, nameof(Employee.DiasLaboralesDetalle), values["DiasLaboralesDetalle"], fields);
         SetIfChanged(employee, nameof(Employee.DiasVacacionesAnuales), values["DiasVacacionesAnuales"], fields);
         SetIfChanged(employee, nameof(Employee.VacacionesProgresivasDesde), values["VacacionesProgresivasDesde"], fields);
+
+        // Departamento viene de custom_attributes.DPTO. Solo se escribe si el detalle lo trae,
+        // para no borrar con null un valor que ya estaba correcto.
+        if (ReadDepartment(source) is { } department && Truncate(department, 500) is { } departmentValue)
+        {
+            SetIfChanged(employee, nameof(Employee.Departamento), departmentValue, fields);
+        }
+
         return fields;
     }
 
@@ -384,22 +502,27 @@ internal sealed class BukSyncService(
             var hireDate = ParseDate(source.ActiveSince);
             var wasInactive = employee.Status is not null && (employee.Status.Equals("inactivo", StringComparison.OrdinalIgnoreCase) || employee.Status.Equals("inactive", StringComparison.OrdinalIgnoreCase));
             var incomingActive = source.Status is not null && (source.Status.Equals("activo", StringComparison.OrdinalIgnoreCase) || source.Status.Equals("active", StringComparison.OrdinalIgnoreCase));
+            var wasCeased = employee.FechaCese is not null;
 
             if (!existing.ContainsKey(source.Id))
             {
                 employee.HireDate = hireDate;
             }
-            else if (wasInactive && incomingActive && hireDate is not null && employee.HireDate != hireDate)
+            else if (wasInactive && incomingActive && hireDate is not null && (employee.HireDate != hireDate || wasCeased))
             {
+                // Reingreso: se archiva el periodo anterior (con la fecha de cese real si se conoce)
+                // y se limpia la marca de cese para que el vínculo quede activo de nuevo.
                 db.EmployeePeriods.Add(new EmployeePeriod
                 {
                     EmployeeId = employee.EmployeeId,
                     PreviousHireDate = employee.HireDate,
-                    TerminationDate = DateOnly.FromDateTime(clock.GetUtcNow().UtcDateTime)
+                    TerminationDate = employee.FechaCese ?? DateOnly.FromDateTime(clock.GetUtcNow().UtcDateTime)
                 });
 
                 var previousHireDate = employee.HireDate;
                 employee.HireDate = hireDate;
+                employee.FechaCese = null;
+                employee.MotivoCese = null;
                 alerts.Add(
                     $"EmployeeID {source.Id}: Reingreso detectado. HireDate actualizado de " +
                     $"{previousHireDate:yyyy-MM-dd} a {hireDate:yyyy-MM-dd}. Periodo anterior guardado.");
@@ -407,6 +530,11 @@ internal sealed class BukSyncService(
             else if (employee.HireDate is null || hireDate is null || employee.HireDate == hireDate)
             {
                 employee.HireDate = hireDate;
+                if (wasInactive && incomingActive)
+                {
+                    employee.FechaCese = null;
+                    employee.MotivoCese = null;
+                }
             }
             else
             {
@@ -419,6 +547,10 @@ internal sealed class BukSyncService(
             employee.Status = Truncate(source.Status, 50);
             employee.AreaId = job.MainAreaId ?? job.AreaId;
             employee.CargoId = job.Role?.Id;
+            if (ReadDepartment(source) is { } department)
+            {
+                employee.Departamento = Truncate(department, 500);
+            }
 
             var bossId = job.Boss?.Id;
             if (bossId is { } pendingBossId && !knownBossIds.Contains(pendingBossId))
@@ -619,12 +751,14 @@ internal sealed class BukSyncService(
     }
 
     /// <summary>
-    /// Bajas tolerantes a fallos. Un vínculo ausente de <c>employees/active</c> acumula una
-    /// <see cref="Employee.MissingSyncs"/> por corrida; solo se inactiva al llegar al umbral. Si la
-    /// proporción de ausentes supera el circuit breaker, no se marca ninguna baja.
+    /// Bajas. Un vínculo ausente de <c>employees/active</c> se verifica con <c>GET employees/{id}</c>:
+    /// si Buk confirma el cese (inactivo o con fecha de cese) se aplica en esta misma corrida;
+    /// si no lo confirma, se conserva el umbral de <see cref="Employee.MissingSyncs"/> y el circuit
+    /// breaker. El cese confirmado no espera el umbral.
     /// </summary>
     private async Task<MissingOutcome> ApplyMissingAsync(
         IbrDbContext db,
+        int connectionId,
         IReadOnlySet<int> incomingIds,
         int companyId,
         int threshold,
@@ -637,7 +771,7 @@ internal sealed class BukSyncService(
         {
             logger.LogWarning(
                 "Buk devolvió 0 empleados activos; se omite el marcado de bajas para no desactivar la nómina local por un fallo de la API.");
-            return new MissingOutcome(0, 0, false, ["Buk devolvió 0 empleados activos; no se marcaron bajas."]);
+            return new MissingOutcome(0, 0, 0, false, ["Buk devolvió 0 empleados activos; no se marcaron bajas."]);
         }
 
         var locals = await db.Employees
@@ -649,49 +783,330 @@ internal sealed class BukSyncService(
 
         if (missing.Count == 0)
         {
-            return new MissingOutcome(0, 0, false, []);
-        }
-
-        var ratio = locals.Count == 0 ? 0d : (double)missing.Count / locals.Count;
-        if (ratio > maxMissingRatio)
-        {
-            var alert =
-                $"Circuit breaker: {missing.Count} de {locals.Count} activos ({ratio:P0}) faltan en " +
-                $"employees/active (tope {maxMissingRatio:P0}); no se marcaron bajas en esta corrida.";
-            logger.LogError(alert);
-            return new MissingOutcome(0, 0, true, [alert]);
+            return new MissingOutcome(0, 0, 0, false, []);
         }
 
         var alerts = new List<string>();
-        var pending = 0;
-        var deactivated = 0;
+        var confirmed = new List<(int EmployeeId, DateOnly? Date, string? Reason)>();
+        var unconfirmed = new List<Employee>();
 
+        // Verificación individual: la lista de activos puede venir incompleta, pero el detalle de
+        // cada vínculo es la fuente de verdad para confirmar un cese en la primera corrida.
         foreach (var employee in missing)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (options.Value.EmployeeDetailDelayMilliseconds > 0)
+            {
+                await Task.Delay(options.Value.EmployeeDetailDelayMilliseconds, cancellationToken);
+            }
+
+            try
+            {
+                var detail = await bukApiClient.GetEmployeeAsync(connectionId, employee.EmployeeId, cancellationToken);
+                if (detail is not null && IsCeased(detail, today))
+                {
+                    confirmed.Add((employee.EmployeeId, ParseDate(detail.ActiveUntil), Truncate(detail.TerminationReason, 100)));
+                }
+                else
+                {
+                    unconfirmed.Add(employee);
+                }
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                logger.LogWarning(
+                    exception,
+                    "EmployeeID {EmployeeId}: no se pudo verificar el cese en Buk; se mantiene el umbral de ausencias.",
+                    employee.EmployeeId);
+                unconfirmed.Add(employee);
+            }
+        }
+
+        // El circuit breaker solo frena las bajas NO confirmadas; un cese verificado uno a uno es seguro.
+        var ratio = locals.Count == 0 ? 0d : (double)missing.Count / locals.Count;
+        var breaker = unconfirmed.Count > 0 && ratio > maxMissingRatio;
+
+        var alertsFromCessations = new List<string>();
+        var confirmedApplied = 0;
+        foreach (var cessation in confirmed)
+        {
+            try
+            {
+                if (await ApplyCeseAsync(
+                        cessation.EmployeeId, cessation.Date, cessation.Reason, today, now,
+                        confirmedByBuk: true, alertsFromCessations, cancellationToken))
+                {
+                    confirmedApplied++;
+                }
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                logger.LogError(exception, "EmployeeID {EmployeeId}: no se pudo aplicar el cese confirmado.", cessation.EmployeeId);
+                alertsFromCessations.Add(
+                    $"EmployeeID {cessation.EmployeeId}: cese confirmado por Buk pero no se pudo aplicar; se reintentará en la próxima corrida.");
+            }
+        }
+
+        alerts.AddRange(alertsFromCessations);
+
+        if (breaker)
+        {
+            var alert =
+                $"Circuit breaker: {missing.Count} de {locals.Count} activos ({ratio:P0}) faltan en " +
+                $"employees/active (tope {maxMissingRatio:P0}); no se marcaron bajas no confirmadas en esta corrida.";
+            logger.LogError(alert);
+            alerts.Add(alert);
+            db.ChangeTracker.Clear();
+            return new MissingOutcome(0, confirmedApplied, confirmedApplied, true, alerts);
+        }
+
+        var pending = 0;
+        var toDeactivateByThreshold = new List<Employee>();
+        foreach (var employee in unconfirmed)
         {
             employee.MissingSyncs++;
             employee.LastSyncAt = now;
 
             if (employee.MissingSyncs >= Math.Max(1, threshold))
             {
-                employee.Status = "inactivo";
-                employee.FechaCese ??= today;
-                deactivated++;
-                alerts.Add(
-                    $"EmployeeID {employee.EmployeeId}: inactivado tras {employee.MissingSyncs} corridas " +
-                    "ausente de employees/active.");
+                toDeactivateByThreshold.Add(employee);
             }
             else
             {
                 pending++;
                 alerts.Add(
                     $"EmployeeID {employee.EmployeeId}: ausente {employee.MissingSyncs}/{Math.Max(1, threshold)} " +
-                    "corridas; sigue activo.");
+                    "corridas sin confirmación de Buk; sigue activo.");
             }
         }
 
-        await db.SaveChangesAsync(cancellationToken);
-        return new MissingOutcome(pending, deactivated, false, alerts);
+        if (unconfirmed.Count > 0)
+        {
+            await db.SaveChangesAsync(cancellationToken);
+        }
+
+        var deactivated = confirmedApplied;
+        foreach (var employee in toDeactivateByThreshold)
+        {
+            try
+            {
+                if (await ApplyCeseAsync(
+                        employee.EmployeeId, confirmedDate: null, reason: null, today, now,
+                        confirmedByBuk: false, alerts, cancellationToken))
+                {
+                    deactivated++;
+                }
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                logger.LogError(
+                    exception,
+                    "EmployeeID {EmployeeId}: no se pudo inactivar tras {Missing} ausencias.",
+                    employee.EmployeeId, employee.MissingSyncs);
+                alerts.Add($"EmployeeID {employee.EmployeeId}: no se pudo inactivar tras {employee.MissingSyncs} ausencias.");
+            }
+        }
+
+        db.ChangeTracker.Clear();
+        return new MissingOutcome(pending, deactivated, confirmedApplied, false, alerts);
     }
+
+    /// <summary>
+    /// Aplica un cese (confirmado por Buk o por umbral) en UNA transacción: inactiva al empleado
+    /// (nunca lo borra), elimina sus asignaciones de portal y elimina o inactiva su <c>AppUser</c>
+    /// según tenga referencias, cancela notificaciones pendientes y deja alertas para revisión manual.
+    /// Idempotente: repetir no crea ni modifica nada distinto.
+    /// </summary>
+    private async Task<bool> ApplyCeseAsync(
+        int employeeId,
+        DateOnly? confirmedDate,
+        string? reason,
+        DateOnly today,
+        DateTime now,
+        bool confirmedByBuk,
+        ICollection<string> alerts,
+        CancellationToken cancellationToken)
+    {
+        await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+
+        var employee = await db.Employees
+            .FirstOrDefaultAsync(item => item.EmployeeId == employeeId, cancellationToken);
+        if (employee is null)
+        {
+            await transaction.RollbackAsync(cancellationToken);
+            return false;
+        }
+
+        var wasInactive = string.Equals(employee.Status, "inactivo", StringComparison.OrdinalIgnoreCase);
+        var previousDate = employee.FechaCese;
+        var previousReason = employee.MotivoCese;
+
+        var cessationDate = confirmedDate ?? employee.FechaCese ?? today;
+        employee.Status = "inactivo";
+        employee.FechaCese = cessationDate;
+        if (!string.IsNullOrWhiteSpace(reason))
+        {
+            employee.MotivoCese = Truncate(reason, 100);
+        }
+        employee.LastSyncAt = now;
+
+        var accounts = await db.AppUsers
+            .Include(user => user.Roles)
+            .Where(user => user.EmployeeId == employeeId)
+            .ToListAsync(cancellationToken);
+
+        var accountActions = new List<string>();
+        var removedPortals = 0;
+        var accountChanged = false;
+
+        foreach (var account in accounts)
+        {
+            var portalLinks = await db.Set<Dictionary<string, object>>("UserPortal")
+                .Where(link => EF.Property<int>(link, "UserId") == account.UserId)
+                .ToListAsync(cancellationToken);
+            removedPortals += portalLinks.Count;
+            if (portalLinks.Count > 0)
+            {
+                db.RemoveRange(portalLinks);
+                accountChanged = true;
+            }
+
+            var hasAuditTrail = await db.ImpersonationLogs
+                .AnyAsync(log => log.ResolvedAppUserId == account.UserId, cancellationToken);
+
+            if (account.Roles.Count > 0 || hasAuditTrail)
+            {
+                if (account.IsActive != false)
+                {
+                    account.IsActive = false;
+                    accountChanged = true;
+                }
+                account.UpdatedAt = now;
+                var why = account.Roles.Count > 0 ? $"{account.Roles.Count} rol(es)" : "historial de suplantación";
+                accountActions.Add($"UserID {account.UserId} inactivado ({why})");
+            }
+            else
+            {
+                db.AppUsers.Remove(account);
+                accountChanged = true;
+                accountActions.Add($"UserID {account.UserId} eliminado");
+            }
+        }
+
+        // Alerta del aprobador/gerente que cesó: se cancelan los correos aún no enviados.
+        var notifications = await db.VacationAlertNotifications
+            .Where(notification =>
+                (notification.Estado == VacationAlertNotificationState.Pendiente
+                    || notification.Estado == VacationAlertNotificationState.Error)
+                && (notification.Alert.AprobadorEmployeeId == employeeId
+                    || notification.Alert.GerenteEmployeeId == employeeId
+                    || notification.Alert.AprobadorOriginalEmployeeId == employeeId))
+            .ToListAsync(cancellationToken);
+        foreach (var notification in notifications)
+        {
+            notification.Estado = VacationAlertNotificationState.Cancelada;
+        }
+
+        var subordinates = await db.Employees
+            .CountAsync(candidate => (candidate.BossIdMap ?? candidate.BossId) == employeeId
+                && candidate.EmployeeId != employeeId
+                && candidate.Status == "activo", cancellationToken);
+
+        // "Asignadas a él": solicitudes pendientes de sus subordinados (el jefe es quien aprueba).
+        var pendingRequests = await db.VacationRequests
+            .CountAsync(request => (request.Employee.BossIdMap ?? request.Employee.BossId) == employeeId
+                && (request.Status == "submitted" || request.Status == "pre_approved"), cancellationToken);
+
+        var changed = !wasInactive
+            || previousDate != cessationDate
+            || (!string.IsNullOrWhiteSpace(reason)
+                && !string.Equals(previousReason, Truncate(reason, 100), StringComparison.Ordinal))
+            || removedPortals > 0
+            || accountChanged
+            || notifications.Count > 0;
+
+        await db.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+
+        if (!changed)
+        {
+            return false;
+        }
+
+        var kind = confirmedByBuk ? "cese confirmado por Buk" : "baja por umbral de ausencias";
+        var motivo = string.IsNullOrWhiteSpace(employee.MotivoCese) ? "sin motivo" : employee.MotivoCese;
+        var appUser = accountActions.Count == 0 ? "sin AppUser" : string.Join("; ", accountActions);
+        alerts.Add(
+            $"EmployeeID {employeeId}: {kind} {cessationDate:yyyy-MM-dd} ({motivo}). " +
+            $"AppUser: {appUser}. Portales eliminados: {removedPortals}. Notificaciones canceladas: {notifications.Count}.");
+
+        if (subordinates > 0)
+        {
+            alerts.Add(
+                $"EmployeeID {employeeId}: {subordinates} subordinado(s) activo(s) quedaron con jefe cesado; " +
+                "revisar reasignación manual.");
+        }
+
+        if (pendingRequests > 0)
+        {
+            alerts.Add(
+                $"EmployeeID {employeeId}: {pendingRequests} solicitud(es) pendiente(s) asociada(s) al jefe cesado; " +
+                "revisar asignación manual.");
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// En modo historial: los vínculos que Buk reporta cesados se procesan como cese confirmado.
+    /// Solo se consideran los que estaban activos antes del upsert (idempotente en corridas siguientes).
+    /// </summary>
+    private async Task<PayloadCessationOutcome> ApplyPayloadCessationsAsync(
+        IbrDbContext db,
+        IReadOnlyList<BukEmployee> employees,
+        int companyId,
+        IReadOnlySet<int> activeBeforeIds,
+        DateOnly today,
+        DateTime now,
+        CancellationToken cancellationToken)
+    {
+        var alerts = new List<string>();
+        var deactivated = 0;
+
+        foreach (var source in employees)
+        {
+            if (source.CurrentJob?.CompanyId != companyId) continue;
+            if (!IsCeased(source, today)) continue;
+            if (!activeBeforeIds.Contains(source.Id)) continue;
+
+            cancellationToken.ThrowIfCancellationRequested();
+            try
+            {
+                var applied = await ApplyCeseAsync(
+                    source.Id, ParseDate(source.ActiveUntil), Truncate(source.TerminationReason, 100),
+                    today, now, confirmedByBuk: true, alerts, cancellationToken);
+                if (applied) deactivated++;
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                logger.LogError(exception, "EmployeeID {EmployeeId}: no se pudo aplicar el cese del historial.", source.Id);
+                alerts.Add($"EmployeeID {source.Id}: cese en historial pero no se pudo aplicar; reintentar.");
+            }
+        }
+
+        return new PayloadCessationOutcome(deactivated, alerts);
+    }
+
+    /// <summary>
+    /// Buk reporta inactivo/pendiente (finiquitado) o con fecha de cese ya efectiva (no futura).
+    /// </summary>
+    private static bool IsCeased(BukEmployee detail, DateOnly today) =>
+        string.Equals(detail.Status, "inactive", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(detail.Status, "inactivo", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(detail.Status, "pending", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(detail.Status, "pendiente", StringComparison.OrdinalIgnoreCase)
+        || ParseDate(detail.ActiveUntil) is { } activeUntil && activeUntil <= today;
 
     private static string Normalize(string? value) =>
         (value ?? string.Empty).Trim().ToUpperInvariant();
@@ -714,7 +1129,9 @@ internal sealed class BukSyncService(
 
     private sealed record ReconciliationOutcome(int Count, IReadOnlyList<string> Alerts);
 
-    private sealed record MissingOutcome(int Pending, int Deactivated, bool Skipped, IReadOnlyList<string> Alerts);
+    private sealed record MissingOutcome(int Pending, int Deactivated, int Confirmed, bool Skipped, IReadOnlyList<string> Alerts);
+
+    private sealed record PayloadCessationOutcome(int Deactivated, IReadOnlyList<string> Alerts);
 
 
     private async Task<int> CreateUsersAsync(
@@ -724,8 +1141,9 @@ internal sealed class BukSyncService(
         DateTime now,
         CancellationToken cancellationToken)
     {
+        // Solo empleados activos: un cesado (o con fecha de cese) nunca recibe ni reactiva cuenta.
         var candidates = employees
-            .Where(employee => employee.CurrentJob?.CompanyId == companyId)
+            .Where(employee => employee.CurrentJob?.CompanyId == companyId && IsActiveBukEmployee(employee))
             .Select(employee => new
             {
                 employee.Id,
@@ -737,17 +1155,48 @@ internal sealed class BukSyncService(
 
         var emails = candidates.Select(candidate => candidate.Email!).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         var existingUsers = await db.AppUsers
-            .Where(user => emails.Contains(user.EmailCorporativo!))
-            .Select(user => user.EmailCorporativo)
+            .Where(user => user.EmailCorporativo != null && emails.Contains(user.EmailCorporativo))
             .ToListAsync(cancellationToken);
-        var knownEmails = existingUsers
-            .Where(email => !string.IsNullOrWhiteSpace(email))
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var byEmail = existingUsers
+            .Where(user => !string.IsNullOrWhiteSpace(user.EmailCorporativo))
+            .GroupBy(user => user.EmailCorporativo!, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(group => group.Key, group => group.First(), StringComparer.OrdinalIgnoreCase);
         var created = 0;
+        var handled = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         foreach (var candidate in candidates)
         {
-            if (!knownEmails.Add(candidate.Email!)) continue;
+            if (!handled.Add(candidate.Email!)) continue;
+
+            // Reingreso: la cuenta espejo pudo quedar inactiva por un cese anterior. Se reactiva
+            // apuntando al vínculo activo (los candidatos ya excluyen a los cesados).
+            if (byEmail.TryGetValue(candidate.Email!, out var existing))
+            {
+                // Solo se reactiva la cuenta del MISMO vínculo. Si apunta a otro EmployeeID, la
+                // reconciliación por documento ya decidió no moverla (revisión manual): no se toca.
+                var sameLink = existing.EmployeeId is null || existing.EmployeeId == candidate.Id;
+                if (sameLink && existing.IsActive != true)
+                {
+                    existing.EmployeeId = candidate.Id;
+                    existing.IsActive = true;
+                    existing.UpdatedAt = now;
+
+                    try
+                    {
+                        await db.SaveChangesAsync(cancellationToken);
+                    }
+                    catch (DbUpdateException exception)
+                    {
+                        db.Entry(existing).State = EntityState.Detached;
+                        logger.LogWarning(
+                            exception,
+                            "Cuenta no reactivada para EmployeeID {EmployeeId}: el correo {Email} no pudo guardarse.",
+                            candidate.Id, MaskEmail(candidate.Email!));
+                    }
+                }
+
+                continue;
+            }
 
             var user = new AppUser
             {
@@ -766,6 +1215,7 @@ internal sealed class BukSyncService(
             {
                 await db.SaveChangesAsync(cancellationToken);
                 created++;
+                byEmail[candidate.Email!] = user;
             }
             catch (DbUpdateException exception)
             {
@@ -780,6 +1230,12 @@ internal sealed class BukSyncService(
 
         return created;
     }
+
+    /// <summary>Empleado que Buk reporta activo y sin fecha de cese efectiva.</summary>
+    private static bool IsActiveBukEmployee(BukEmployee employee) =>
+        (string.Equals(employee.Status, "active", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(employee.Status, "activo", StringComparison.OrdinalIgnoreCase))
+        && ParseDate(employee.ActiveUntil) is null;
 
     /// <summary>Deja el correo legible en el log sin exponer el buzón completo.</summary>
     private static string MaskEmail(string email)
@@ -917,6 +1373,67 @@ internal sealed class BukSyncService(
         await db.SaveChangesAsync(cancellationToken);
         return added;
     }
+
+    /// <summary>Departamento desde <c>custom_attributes</c> (campo "DPTO").</summary>
+    private static string? ReadDepartment(BukEmployee employee) =>
+        ReadCustomAttribute(employee.CustomAttributes, "DPTO")
+        ?? ReadCustomAttribute(employee.CurrentJob?.CustomAttributes, "DPTO")
+        ?? ReadCustomAttribute(employee.CustomAttributes, "Departamento")
+        ?? ReadCustomAttribute(employee.CurrentJob?.CustomAttributes, "Departamento");
+
+    /// <summary>
+    /// Lee un atributo personalizado sin acoplarse a la forma exacta de Buk: soporta objeto
+    /// (<c>{"DPTO":"..."}</c>) y arreglo de objetos (<c>[{"name":"DPTO","value":"..."}]</c>,
+    /// aceptando <c>name</c>/<c>key</c>/<c>code</c>/<c>attribute</c> como clave).
+    /// </summary>
+    private static string? ReadCustomAttribute(JsonElement? attributes, string name)
+    {
+        if (attributes is not { } element) return null;
+
+        switch (element.ValueKind)
+        {
+            case JsonValueKind.Object:
+                foreach (var property in element.EnumerateObject())
+                {
+                    if (string.Equals(property.Name.Trim(), name, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return ReadAttributeValue(property.Value);
+                    }
+                }
+                break;
+
+            case JsonValueKind.Array:
+                foreach (var item in element.EnumerateArray())
+                {
+                    if (item.ValueKind != JsonValueKind.Object) continue;
+
+                    var key = ReadString(item, "name")
+                        ?? ReadString(item, "key")
+                        ?? ReadString(item, "code")
+                        ?? ReadString(item, "attribute");
+
+                    if (!string.Equals(key?.Trim(), name, StringComparison.OrdinalIgnoreCase)) continue;
+
+                    return item.TryGetProperty("value", out var value) ? ReadAttributeValue(value) : null;
+                }
+                break;
+        }
+
+        return null;
+    }
+
+    private static string? ReadAttributeValue(JsonElement value) => value.ValueKind switch
+    {
+        JsonValueKind.String => value.GetString(),
+        JsonValueKind.Number => value.ToString(),
+        JsonValueKind.Object when value.TryGetProperty("value", out var inner) => ReadAttributeValue(inner),
+        _ => null
+    };
+
+    private static string? ReadString(JsonElement element, string property) =>
+        element.TryGetProperty(property, out var value) && value.ValueKind == JsonValueKind.String
+            ? value.GetString()
+            : null;
 
     private static string? Truncate(string? value, int maxLength)
     {

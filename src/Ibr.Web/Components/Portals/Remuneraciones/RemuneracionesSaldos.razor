@@ -323,6 +323,7 @@ else
     private List<DraftLineEdit> draftLines = [];
     private string actorEmail = string.Empty;
     private bool savingDraft;
+    private bool confirming;
     private string? draftMessage;
     private int? newLineVacationId;
     private string newLineBag = "Legales";
@@ -373,6 +374,11 @@ else
 
     private IEnumerable<int?> SolicitudIds =>
         board?.Solicitudes.Select(request => (int?)request.VacationId) ?? [];
+
+    private IReadOnlyList<VacationDraftRequestDto> PendingRequests =>
+        (board?.Solicitudes ?? [])
+        .Where(request => draftLines.All(line => line.VacationId != request.VacationId))
+        .ToList();
 
     private string Term => searchTerm?.Trim() ?? string.Empty;
 
@@ -582,7 +588,7 @@ else
             {
                 <div class="step-card__body">
                     <h4 class="step-subtitle">Solicitudes sin asignar y sugerencia FIFO</h4>
-                    @if (board.Solicitudes.Count == 0)
+                    @if (PendingRequests.Count == 0)
                     {
                         <p class="step-empty">Sin solicitudes aprobadas pendientes de asignar.</p>
                     }
@@ -592,7 +598,7 @@ else
                             <table class="draft-table">
                                 <thead><tr><th>#</th><th>Fechas</th><th class="num">Días</th><th>Sugerencia FIFO</th><th>Acción</th></tr></thead>
                                 <tbody>
-                                    @foreach (var request in board.Solicitudes)
+                                    @foreach (var request in PendingRequests)
                                     {
                                         <tr>
                                             <td>@request.VacationId</td>
@@ -807,13 +813,12 @@ else
             <div class="confirm-block">
                 <div>
                     <strong>Confirmar y cerrar</strong>
-                    <span class="step-card__sub">El paso 4 de confirmación aún no está habilitado: no se escriben movimientos ni asignaciones.</span>
+                    <span class="step-card__sub">Convierte el borrador en un Goce por solicitud con sus asignaciones reales; después limpia el borrador.</span>
                 </div>
                 <div class="confirm-actions">
-                    <span class="ibr-badge ibr-badge--neutral">Cierre deshabilitado en esta versión</span>
-                    <RadzenButton Text="Confirmar y cerrar" Icon="lock" ButtonStyle="ButtonStyle.Base"
-                                  Variant="Variant.Outlined" Disabled="true"
-                                  title="Paso 4 pendiente de implementación" />
+                    <RadzenButton Text="Confirmar y cerrar" Icon="check" ButtonStyle="ButtonStyle.Primary"
+                                  Click="ConfirmarBorradorAsync" IsBusy="confirming"
+                                  Disabled="@(readOnly || confirming || board is null || board.Borrador.Count == 0)" />
                 </div>
             </div>
         }
@@ -839,7 +844,7 @@ else
         {
             var result = await Workbench.SearchEmployeesAsync(term, timeout.Token);
             if (version != searchVersion) return;
-            matches = result;
+            matches = result.Where(employee => employee.EsActivo).ToList();
         }
         catch (OperationCanceledException)
         {
@@ -1227,7 +1232,7 @@ else
 
         draftMessage = request.Sugerencias.Count == 0
             ? "La solicitud no tiene sugerencia FIFO; márcala manualmente."
-            : $"{request.Sugerencias.Count} línea(s) agregada(s) al borrador.";
+            : $"{request.Sugerencias.Count} línea(s) agregada(s) al borrador. Revisa el Paso 4 y confirma para crear el Goce.";
     }
 
     private void AgregarLinea()
@@ -1302,6 +1307,48 @@ else
         finally
         {
             savingDraft = false;
+        }
+    }
+
+    private async Task ConfirmarBorradorAsync()
+    {
+        if (selectedEmployee is null) return;
+        if (string.IsNullOrWhiteSpace(actorEmail))
+        {
+            draftMessage = "No se pudo identificar el correo del usuario para la auditoría.";
+            return;
+        }
+
+        if (board is null || board.Borrador.Count == 0)
+        {
+            draftMessage = "No hay líneas en el borrador para confirmar.";
+            return;
+        }
+
+        confirming = true;
+        draftMessage = null;
+        previewMessage = null;
+        using var timeout = UiTimeout.Create();
+
+        try
+        {
+            var created = await Movements.ConfirmarBorradorAsync(
+                selectedEmployee.EmployeeId, actorEmail, timeout.Token);
+            previewMessage = $"Borrador confirmado: {created.Count} solicitud(es) convertidas en Goce y asignación.";
+            await LoadAsync();
+            await LoadQueueAsync();
+        }
+        catch (InvalidOperationException exception)
+        {
+            previewMessage = exception.Message;
+        }
+        catch (Exception)
+        {
+            previewMessage = "No se pudo confirmar el borrador. Vuelve a intentarlo.";
+        }
+        finally
+        {
+            confirming = false;
         }
     }
 

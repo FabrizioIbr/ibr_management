@@ -1,60 +1,108 @@
+@* Banner global del modo vista (suplantación de solo lectura). Deja explícita la dualidad
+   "sesión real / usuario visualizado", el tiempo restante y las acciones de renovar o salir.
+   Lo usan HubLayout y PortalLayout. *@
 @using Ibr.Application.Auth
 @implements IAsyncDisposable
 @inject IJSRuntime JS
 @inject NavigationManager Navigation
 @inject TimeProvider Clock
 
-<AuthorizeView>
-    <Authorized>
-        @if (_visible && context.User.IsImpersonating())
+@if (_visible && _impersonating)
+{
+    <div class="ibr-impersonation-bar" role="status" aria-live="polite">
+        <span class="ibr-impersonation-bar__icon" aria-hidden="true">
+            <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path stroke="none" d="M0 0h24v24H0z" fill="none" /><path d="M10 12a2 2 0 1 0 4 0a2 2 0 0 0 -4 0" /><path d="M21 12c-2.4 4 -5.4 6 -9 6c-3.6 0 -6.6 -2 -9 -6c2.4 -4 5.4 -6 9 -6c3.6 0 6.6 2 9 6" /></svg>
+        </span>
+
+        <span class="ibr-impersonation-bar__identities">
+            <span class="ibr-impersonation-bar__viewing">
+                Viendo como <strong>@_impersonatedName</strong>
+            </span>
+            <span class="ibr-impersonation-bar__real" title="Cuenta autenticada con la que iniciaste sesión">
+                Sesión real: <strong>@_realName</strong>
+            </span>
+        </span>
+
+        @if (_expiresAt is not null)
         {
-            <div class="ibr-impersonation-bar" role="status" aria-live="polite">
-                <span class="ibr-impersonation-bar__icon" aria-hidden="true">
-                    <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path stroke="none" d="M0 0h24v24H0z" fill="none" /><path d="M3 12a9 9 0 1 0 18 0a9 9 0 0 0 -18 0" /><path d="M12 8v4" /><path d="M12 16h.01" /></svg>
-                </span>
-                <span class="ibr-impersonation-bar__text">
-                    Estás viendo el sistema como <strong>@context.User.GetImpersonatedName()</strong>.
-                    @{
-                        var expiresAt = context.User.GetImpersonationExpiresAt();
-                        var remaining = expiresAt is { } expires
-                            ? Math.Max(0, (int)Math.Ceiling((expires - Clock.GetUtcNow().UtcDateTime).TotalMinutes))
-                            : (int?)null;
-                    }
-                    @if (remaining is { } minutes)
-                    {
-                        <span>La suplantación expira en ~@minutes min.</span>
-                    }
-                </span>
-                @if (context.User.GetImpersonationRenewals() < 2)
-                {
-                    <button type="button"
-                            class="ibr-impersonation-bar__action"
-                            disabled="@_busy"
-                            @onclick="RenewAsync">
-                        <RadzenIcon Icon="schedule" aria-hidden="true" />
-                        Renovar
-                    </button>
-                }
-                <button type="button"
-                        class="ibr-impersonation-bar__action"
-                        disabled="@_busy"
-                        @onclick="StopAsync">
-                    <RadzenIcon Icon="logout" aria-hidden="true" />
-                    Volver a mi cuenta
-                </button>
-            </div>
+            <span class="ibr-impersonation-bar__time" title="Tiempo restante de la suplantación">
+                <RadzenIcon Icon="timer" aria-hidden="true" />
+                <span>@RemainingLabel</span>
+            </span>
         }
-    </Authorized>
-</AuthorizeView>
+
+        <span class="ibr-impersonation-bar__spacer"></span>
+
+        @if (_renewals < 2)
+        {
+            <button type="button" class="ibr-impersonation-bar__action" disabled="@_busy" @onclick="RenewAsync">
+                <RadzenIcon Icon="schedule" aria-hidden="true" />
+                Renovar
+            </button>
+        }
+
+        <button type="button" class="ibr-impersonation-bar__action ibr-impersonation-bar__action--solid" disabled="@_busy" @onclick="StopAsync">
+            <RadzenIcon Icon="logout" aria-hidden="true" />
+            Salir de vista
+        </button>
+    </div>
+}
 
 @code {
+    [CascadingParameter] private Task<AuthenticationState> AuthState { get; set; } = null!;
+
     private bool _busy;
     private bool _visible = true;
+    private bool _impersonating;
+    private string _realName = "—";
+    private string _impersonatedName = "—";
+    private DateTime? _expiresAt;
+    private int _renewals;
     private readonly CancellationTokenSource _pollCancellation = new();
 
-    protected override void OnInitialized()
+    protected override async Task OnInitializedAsync()
     {
+        var user = (await AuthState).User;
+        _impersonating = user.IsImpersonating();
+        _realName = user.Identity?.Name ?? "—";
+        _impersonatedName = user.GetImpersonatedName() ?? "—";
+        _expiresAt = user.GetImpersonationExpiresAt();
+        _renewals = user.GetImpersonationRenewals();
+
+        if (!_impersonating) return;
+
         _ = PollStatusAsync(_pollCancellation.Token);
+        _ = TickAsync(_pollCancellation.Token);
+    }
+
+    private string RemainingLabel
+    {
+        get
+        {
+            if (_expiresAt is not { } expires) return "Sin límite";
+            var left = expires - Clock.GetUtcNow().UtcDateTime;
+            if (left <= TimeSpan.Zero) return "Expirada";
+            return left.TotalHours >= 1
+                ? $"{(int)left.TotalHours} h {left.Minutes:00} min"
+                : $"{left.Minutes:00}:{left.Seconds:00}";
+        }
+    }
+
+    /// <summary>Re-render local cada segundo para el contador; no consulta el servidor.</summary>
+    private async Task TickAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            while (!cancellationToken.IsCancellationRequested && _visible)
+            {
+                await Task.Delay(TimeSpan.FromSeconds(1), cancellationToken);
+                if (_visible) await InvokeAsync(StateHasChanged);
+            }
+        }
+        catch (Exception exception) when (exception is TaskCanceledException or JSDisconnectedException)
+        {
+            // El circuito se cerró: no hay contador que actualizar.
+        }
     }
 
     /// <summary>
@@ -97,11 +145,7 @@
 
     private async Task RenewAsync()
     {
-        if (_busy)
-        {
-            return;
-        }
-
+        if (_busy) return;
         _busy = true;
 
         try
@@ -115,27 +159,14 @@
             _busy = false;
             StateHasChanged();
         }
-        catch (JSDisconnectedException)
-        {
-            _busy = false;
-        }
-        catch (InvalidOperationException)
-        {
-            _busy = false;
-        }
-        catch (JSException)
-        {
-            _busy = false;
-        }
+        catch (JSDisconnectedException) { _busy = false; }
+        catch (InvalidOperationException) { _busy = false; }
+        catch (JSException) { _busy = false; }
     }
 
     private async Task StopAsync()
     {
-        if (_busy)
-        {
-            return;
-        }
-
+        if (_busy) return;
         _busy = true;
 
         try
@@ -143,17 +174,8 @@
             await JS.InvokeVoidAsync("ibrAuth.stopImpersonation");
             Navigation.NavigateTo("/dashboard", forceLoad: true);
         }
-        catch (JSDisconnectedException)
-        {
-            _busy = false;
-        }
-        catch (InvalidOperationException)
-        {
-            _busy = false;
-        }
-        catch (JSException)
-        {
-            _busy = false;
-        }
+        catch (JSDisconnectedException) { _busy = false; }
+        catch (InvalidOperationException) { _busy = false; }
+        catch (JSException) { _busy = false; }
     }
 }

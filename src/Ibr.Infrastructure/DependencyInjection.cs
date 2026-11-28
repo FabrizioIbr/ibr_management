@@ -3,12 +3,16 @@ using Ibr.Application.Buk;
 using Ibr.Application.Integrations;
 using Ibr.Infrastructure.Integrations;
 using Ibr.Application.Maestros;
+using Ibr.Application.Mail;
 using Ibr.Application.MasterData;
 using Ibr.Application.Portals;
 using Ibr.Application.Remuneraciones;
 using Ibr.Application.Users;
 using Ibr.Application.Vacations;
+using Ibr.Application.Vacations.Alerts;
 using Ibr.Application.Vacations.Indicators;
+using Ibr.Application.Vacations.Mpav;
+using Ibr.Application.Vacations.Planning;
 using Ibr.Domain.Entities;
 using Ibr.Infrastructure.Auth;
 using Ibr.Infrastructure.Buk;
@@ -17,9 +21,13 @@ using Ibr.Infrastructure.Portals;
 using Ibr.Infrastructure.Remuneraciones;
 using Ibr.Infrastructure.Users;
 using Ibr.Infrastructure.Vacations;
+using Ibr.Infrastructure.Vacations.Alerts;
 using Ibr.Infrastructure.Vacations.Indicators;
+using Ibr.Infrastructure.Vacations.Mpav;
 using Ibr.Infrastructure.Maestros;
+using Ibr.Infrastructure.Mail;
 using Ibr.Infrastructure.MasterData;
+using Ibr.Infrastructure.Zoho;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
@@ -145,6 +153,12 @@ public static class DependencyInjection
         services.AddOptions<HttpClientFactoryOptions>(IntegrationClientFactory.ClientName)
             .Configure<ISensitiveHeaders>((options, headers) => options.ShouldRedactHeaderValue = headers.IsSensitive);
 
+        // ---- Correo (Microsoft Graph, client credentials) ----
+        services.AddMailInfrastructure(configuration);
+
+        // ---- Zoho CRM (OAuth refresh token, solo lectura por ahora) ----
+        services.AddZohoInfrastructure(configuration);
+
         services.AddScoped<IConnectionSecretResolver, ConnectionSecretResolver>();
         services.AddScoped<IIntegrationConnectionHooks, IntegrationConnectionHooks>();
         services.AddScoped<IIntegrationClientFactory, IntegrationClientFactory>();
@@ -159,8 +173,9 @@ public static class DependencyInjection
         services.AddScoped<IBukApiClient, BukApiClient>();
         services.AddScoped<IBukSyncService, BukSyncService>();
         services.AddScoped<ICompanySyncService, CompanySyncService>();
-        services.AddScoped<IIntegrationJob, BukEmployeesJob>();
-        services.AddScoped<IIntegrationJob, BukVacationsJob>();
+    services.AddScoped<IIntegrationJob, BukEmployeesJob>();
+    services.AddScoped<IIntegrationJob, BukEmployeesHistoryJob>();
+    services.AddScoped<IIntegrationJob, BukVacationsJob>();
         services.AddScoped<IIntegrationJob, BukCompaniesJob>();
         services.AddScoped<IIntegrationJob, BukVacationDefinitionsJob>();
         services.AddScoped<IIntegrationJob, BukVacationEmployeeJob>();
@@ -193,6 +208,8 @@ public static class DependencyInjection
         // Snapshot mensual del embudo: lo dispara el cron (barrido diario) y el endpoint interno.
         services.AddScoped<IIndicatorSnapshotService, IndicatorSnapshotService>();
         services.AddScoped<IIntegrationJob, IndicatorsSnapshotJob>();
+        services.AddScoped<IVacationAlertGenerationService, VacationAlertGenerationService>();
+        services.AddScoped<IVacationAlertQueryService, VacationAlertQueryService>();
         services.AddSingleton<IVacationSettingsService>(new VacationSettingsService(contentRootPath));
 
         // Flag global de regularización: por defecto activo. Se apaga con "Vacations:EnableRegularizacion" = 0/false
@@ -214,6 +231,17 @@ public static class DependencyInjection
                 provider.GetRequiredService<Microsoft.Extensions.Logging.ILogger<VacationTeamService>>(),
                 regularizacionActiva);
         });
+
+        // Motor MPAV: planificación adaptativa con bloques, secuencia y auditoría.
+        // H5: adaptador C4 -> motor y fachada con disponibilidad/postergación.
+        services.AddScoped<IVacationPlanningDataSource, VacationPlanningDataSource>();
+        services.AddScoped<IVacationPlanningFacade, MpavVacationPlanningFacade>();
+
+        services.AddScoped<IMpavService>(provider =>
+            new MpavService(
+                provider.GetRequiredService<IDbContextFactory<IbrDbContext>>(),
+                provider.GetRequiredService<TimeProvider>(),
+                provider.GetService<IImpersonationWriteGuard>()));
         return services;
     }
 }

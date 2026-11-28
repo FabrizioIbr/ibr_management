@@ -97,7 +97,9 @@ public sealed record CatalogSchema(
     /// el buscador ignora el resto de columnas (ej. en Empleados solo se busca por el nombre
     /// del empleado, no por correo, área, cargo ni jefe).
     /// </summary>
-    string? SearchField = null)
+    string? SearchField = null,
+    /// <summary>Pinta cada <see cref="FieldSchema.Section"/> como una pestaña dentro del formulario popup.</summary>
+    bool TabbedForm = false)
 {
     /// <summary>Clave del texto principal (nombre legible) de cada registro.</summary>
     public const string TitleKey = "__title";

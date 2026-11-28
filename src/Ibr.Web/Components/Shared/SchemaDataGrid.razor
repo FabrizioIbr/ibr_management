@@ -1,66 +1,92 @@
-@* Grid estándar del portal: tarjeta + buscador + filtros flotantes (multi-selección y rangos) + agrupación acordeón + paginación. *@
+@* Grid estándar del portal: tarjeta + buscador + filtros (franja inline o drawer) + agrupación acordeón + paginación. *@
 @using Ibr.Application.Maestros
 
-<section class="ibr-card ibr-card--flush">
-    <div class="ibr-card__toolbar">
-        <div class="ibr-search">
-            <RadzenIcon Icon="search" />
-            <RadzenTextBox @bind-Value="search" Immediate="true" Placeholder="@($"Buscar en {Schema.Label.ToLowerInvariant()}…")" aria-label="Buscar registros" />
+<section class="ibr-card ibr-card--flush ibr-datagrid">
+    <div class="ibr-dg__toolbar">
+        <div class="ibr-dg__search">
+            <SearchBox Value="@search" ValueChanged="OnSearchChanged"
+                       Placeholder="@($"Buscar en {Schema.Label.ToLowerInvariant()}…")"
+                       AriaLabel="Buscar registros" />
         </div>
-        <div class="ibr-toolbar-right">
-            @if (FilterFields.Count > 0)
-            {
-                <RadzenButton Icon="filter_alt" Text="@FiltersText" ButtonStyle="ButtonStyle.Base"
-                              Variant="@(ActiveFilterCount > 0 ? Variant.Filled : Variant.Outlined)" Size="ButtonSize.Small"
-                              title="Filtrar por columna" Click="ToggleFilters" />
-            }
-            <span class="ibr-card__toolbar-meta">@FilteredCount de @Records.Count registros</span>
 
-            @if (showFilters && FilterFields.Count > 0)
+        <div class="ibr-dg__tools">
+            @if (AdvancedFilters)
             {
-                <div class="ibr-filters" role="group" aria-label="Filtros">
-                    @foreach (var field in FilterFields)
+                <button type="button" class="ibr-dg__filter-btn @(ActiveFilterCount > 0 ? "is-active" : null)"
+                        @onclick="ToggleFilters" aria-expanded="@showFilters" title="Filtrar registros">
+                    <RadzenIcon Icon="filter_alt" />
+                    <span>Filtros</span>
+                    @if (ActiveFilterCount > 0)
                     {
-                        @if (field.Kind is FieldKind.Date or FieldKind.DateTime)
-                        {
-                            <div class="ibr-filter">
-                                <span class="ibr-filter__label">@field.Label</span>
-                                <div class="ibr-filter__dates">
-                                    <RadzenDatePicker TValue="DateTime?" DateFormat="dd/MM/yyyy" Placeholder="Desde"
-                                                      Value="@DateValue(field.Name, isFrom: true)"
-                                                      Change="@((DateTime? value) => SetDate(field.Name, isFrom: true, value))" />
-                                    <RadzenDatePicker TValue="DateTime?" DateFormat="dd/MM/yyyy" Placeholder="Hasta"
-                                                      Value="@DateValue(field.Name, isFrom: false)"
-                                                      Change="@((DateTime? value) => SetDate(field.Name, isFrom: false, value))" />
-                                </div>
-                            </div>
-                        }
-                        else
-                        {
-                            <div class="ibr-filter">
-                                <span class="ibr-filter__label">@field.Label</span>
-                                <RadzenDropDown TValue="IEnumerable<string>" Data="@OptionsFor(field)"
-                                                Multiple="true" Chips="true" AllowClear="true"
-                                                AllowFiltering="true" FilterCaseSensitivity="FilterCaseSensitivity.CaseInsensitive"
-                                                Placeholder="Todos" SelectAllText="Seleccionar todos" SelectedItemsText="seleccionados"
-                                                PopupStyle="max-height:320px;overflow-x:hidden"
-                                                Value="@SelectedValues(field.Name)"
-                                                ValueChanged="@((IEnumerable<string> values) => SetSelected(field.Name, values))" />
-                            </div>
-                        }
+                        <span class="ibr-dg__filter-badge">@ActiveFilterCount</span>
                     }
-                    <div class="ibr-filter ibr-filter--actions">
-                        <RadzenButton Text="Limpiar filtros" Icon="filter_alt_off" ButtonStyle="ButtonStyle.Base" Variant="Variant.Text"
-                                      Size="ButtonSize.Small" Click="ClearFilters" Disabled="@(ActiveFilterCount == 0)" />
-                    </div>
-                </div>
+                </button>
             }
+            <span class="ibr-dg__count">
+                Mostrando <strong>@FilteredCount</strong> de @Records.Count registros
+            </span>
         </div>
     </div>
 
+    @if (FilterFields.Count > 0)
+    {
+        @if (AdvancedFilters)
+        {
+            @if (showFilters)
+            {
+                <div class="ibr-dg__backdrop" @onclick="CloseFilters"></div>
+                <div class="ibr-dg__drawer" role="group" aria-label="Filtros">
+                    <div class="ibr-dg__drawer-head">
+                        <span>Filtros</span>
+                        <button type="button" class="ibr-dg__drawer-close" @onclick="CloseFilters" aria-label="Cerrar filtros">
+                            <RadzenIcon Icon="close" />
+                        </button>
+                    </div>
+                    <div class="ibr-dg__filter-grid">
+                        @FilterControls
+                    </div>
+                    <div class="ibr-dg__drawer-actions">
+                        <RadzenButton Text="Limpiar filtros" Icon="filter_alt_off" ButtonStyle="ButtonStyle.Base"
+                                      Variant="Variant.Text" Size="ButtonSize.Small" Click="ClearFilters"
+                                      Disabled="@(ActiveFilterCount == 0)" />
+                    </div>
+                </div>
+            }
+        }
+        else
+        {
+            <div class="ibr-dg__filters" role="group" aria-label="Filtros">
+                <div class="ibr-dg__filter-grid">
+                    @FilterControls
+                </div>
+                @if (ActiveFilterCount > 0)
+                {
+                    <RadzenButton Text="Limpiar filtros" Icon="filter_alt_off" ButtonStyle="ButtonStyle.Base"
+                                  Variant="Variant.Text" Size="ButtonSize.Small" Click="ClearFilters" />
+                }
+            </div>
+        }
+    }
+
     @if (Loading)
     {
-        <div class="ibr-loading"><RadzenProgressBarCircular ShowValue="false" Mode="ProgressBarMode.Indeterminate" Size="ProgressBarCircularSize.Medium" /></div>
+        <div class="ibr-dg__skeleton" aria-busy="true" aria-label="Cargando registros">
+            <div class="ibr-dg__skeleton-row ibr-dg__skeleton-row--head">
+                @for (var head = 0; head < 4; head++)
+                {
+                    <span class="ibr-skeleton ibr-dg__skeleton-cell"></span>
+                }
+            </div>
+            @for (var row = 0; row < 5; row++)
+            {
+                <div class="ibr-dg__skeleton-row">
+                    @for (var cell = 0; cell < 4; cell++)
+                    {
+                        <span class="ibr-skeleton ibr-dg__skeleton-cell"></span>
+                    }
+                </div>
+            }
+        </div>
     }
     else if (Schema.GroupField is not null)
     {
@@ -76,7 +102,8 @@
                     @if (IsExpanded(group))
                     {
                         <CatalogGrid Schema="@Schema" Rows="@group.Rows" HasQuery="@HasQuery" ShowDetailsAction="@ShowDetailsAction"
-                                     CanEdit="@CanEdit" OnEdit="@OnEdit" OnDetails="@OnDetails" OnDelete="@OnDelete" OnExecute="@OnExecute" />
+                                     CanEdit="@CanEdit" OnEdit="@OnEdit" OnDetails="@OnDetails" OnDelete="@OnDelete" OnExecute="@OnExecute"
+                                     OnClearQuery="@ClearQuery" />
                     }
                 </div>
             }
@@ -84,8 +111,13 @@
             {
                 <div class="ibr-empty">
                     <RadzenIcon Icon="inventory_2" />
-                    <strong>Sin resultados</strong>
+                    <strong>No se encontraron registros</strong>
                     <span>@(HasQuery ? "Ningún registro coincide con la búsqueda o los filtros." : "Aún no hay registros en este listado.")</span>
+                    @if (HasQuery)
+                    {
+                        <RadzenButton Text="Limpiar búsqueda" Icon="restart_alt" ButtonStyle="ButtonStyle.Primary"
+                                      Variant="Variant.Outlined" Size="ButtonSize.Small" Click="ClearQuery" />
+                    }
                 </div>
             }
         </div>
@@ -93,7 +125,8 @@
     else
     {
         <CatalogGrid Schema="@Schema" Rows="@Filtered" HasQuery="@HasQuery" ShowDetailsAction="@ShowDetailsAction"
-                     CanEdit="@CanEdit" OnEdit="@OnEdit" OnDetails="@OnDetails" OnDelete="@OnDelete" OnExecute="@OnExecute" />
+                     CanEdit="@CanEdit" OnEdit="@OnEdit" OnDetails="@OnDetails" OnDelete="@OnDelete" OnExecute="@OnExecute"
+                     OnClearQuery="@ClearQuery" />
     }
 </section>
 
@@ -139,6 +172,9 @@
     private IReadOnlyList<FieldSchema> FilterFields => filterFields ??= Schema.Fields
         .Where(IsFilterableField)
         .ToList();
+
+    /// <summary>Hasta 3 filtros se muestran inline; con más se abre un drawer.</summary>
+    private bool AdvancedFilters => FilterFields.Count > 3;
 
     private bool IsFilterableField(FieldSchema column)
     {
@@ -231,13 +267,51 @@
 
     private bool HasQuery => !string.IsNullOrWhiteSpace(search) || ActiveFilterCount > 0;
 
-    private string FiltersText => ActiveFilterCount > 0 ? $"Filtros ({ActiveFilterCount})" : "Filtros";
+    private void OnSearchChanged(string value) => search = value;
 
-    private void ToggleFilters()
+    private void ToggleFilters() => showFilters = !showFilters;
+
+    private void CloseFilters() => showFilters = false;
+
+    private void ClearQuery()
     {
-        showFilters = !showFilters;
-        if (!showFilters) ClearFilters();
+        search = string.Empty;
+        ClearFilters();
+        showFilters = false;
     }
+
+    private RenderFragment FilterControls => @<text>
+        @foreach (var filter in FilterFields)
+        {
+            @if (filter.Kind is FieldKind.Date or FieldKind.DateTime)
+            {
+                <div class="ibr-dg__filter">
+                    <span class="ibr-dg__filter-label">@filter.Label</span>
+                    <div class="ibr-dg__filter-dates">
+                        <RadzenDatePicker TValue="DateTime?" DateFormat="dd/MM/yyyy" Placeholder="Desde"
+                                          Value="@DateValue(filter.Name, isFrom: true)"
+                                          Change="@((DateTime? value) => SetDate(filter.Name, isFrom: true, value))" />
+                        <RadzenDatePicker TValue="DateTime?" DateFormat="dd/MM/yyyy" Placeholder="Hasta"
+                                          Value="@DateValue(filter.Name, isFrom: false)"
+                                          Change="@((DateTime? value) => SetDate(filter.Name, isFrom: false, value))" />
+                    </div>
+                </div>
+            }
+            else
+            {
+                <div class="ibr-dg__filter">
+                    <span class="ibr-dg__filter-label">@filter.Label</span>
+                    <RadzenDropDown TValue="IEnumerable<string>" Data="@OptionsFor(filter)"
+                                    Multiple="true" Chips="true" AllowClear="true"
+                                    AllowFiltering="true" FilterCaseSensitivity="FilterCaseSensitivity.CaseInsensitive"
+                                    Placeholder="Todos" SelectAllText="Seleccionar todos" SelectedItemsText="seleccionados"
+                                    PopupStyle="max-height:320px;overflow-x:hidden"
+                                    Value="@SelectedValues(filter.Name)"
+                                    ValueChanged="@((IEnumerable<string> values) => SetSelected(filter.Name, values))" />
+                </div>
+            }
+        }
+    </text>;
 
     // ---------- Filtrado ----------
 

@@ -21,6 +21,7 @@ internal sealed class IntegrationRunner(
         int endpointId,
         string triggerType,
         int? triggeredByUserId = null,
+        IReadOnlyCollection<string>? documentNumbers = null,
         CancellationToken cancellationToken = default)
     {
         // Un contexto por corrida, awaited de principio a fin: la bitácora (run) se crea, se
@@ -73,7 +74,7 @@ internal sealed class IntegrationRunner(
 
             var context = new IntegrationJobContext(
                 endpoint.ConnectionId, endpoint.EndpointId, endpoint.Connection.Provider,
-                endpoint.Code, endpoint.Path, endpoint.PageSize, endpoint.SettingsJson);
+                endpoint.Code, endpoint.Path, endpoint.PageSize, endpoint.SettingsJson, documentNumbers);
 
             var counts = await job.RunAsync(context, cancellationToken);
             return await CloseAsync(db, run, IntegrationRunStatus.Success, counts, error: null, cancellationToken);

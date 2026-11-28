@@ -22,8 +22,17 @@ public class IndicatorSnapshot
 
     public int? BossEmployeeId { get; set; }
 
-    /// <summary>Días que vencen dentro del mes evaluado: base del embudo de riesgo.</summary>
+    /// <summary>Necesidad de días por vencer (Riesgo).</summary>
     public decimal DiasNecesarios { get; set; }
+
+    /// <summary>Necesidad de excedente sobre el tope (Devengo).</summary>
+    public decimal DiasNecesariosDevengo { get; set; }
+
+    /// <summary>Saldo pendiente de riesgo al momento del cálculo.</summary>
+    public decimal DiasSaldoRiesgo { get; set; }
+
+    /// <summary>Saldo total devengado al momento del cálculo.</summary>
+    public decimal DiasSaldoDevengo { get; set; }
 
     /// <summary>Días con plan local que vencen en el mes (dimensión de riesgo).</summary>
     public decimal DiasPlanificados { get; set; }

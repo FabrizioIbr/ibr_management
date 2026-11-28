@@ -65,6 +65,33 @@ public static class VacationLedgerCategory
 /// <c>Adelantadas</c> NO se resta: es el mismo consumo físico que <c>Tomadas</c> (el Excel solo la
 /// separa para el cálculo de la bolsa trunca) y restarla otra vez descuadra el saldo.
 /// </summary>
+public static class VacationLedgerDates
+{
+    /// <summary>
+    /// Fecha base del periodo. En la bolsa <c>Legales_Vencidas</c> el Excel deja
+    /// <c>FinPeriodo</c> vacío y usa <c>InicioPeriodo</c> como fin del periodo original.
+    /// </summary>
+    public static DateOnly? PeriodEnd(VacationLedgerFinal row) =>
+        row.PeriodEndDate
+        ?? (row.BagType == VacationLedgerCategory.LegalesVencidas ? row.PeriodStartDate : null);
+
+    /// <summary>
+    /// Regla del negocio: el máximo goce es el fin del periodo + 1 año. Solo se usa como
+    /// respaldo cuando el origen no trae <c>MaximoGoce</c>.
+    /// </summary>
+    public static DateOnly? DefaultMaxUseDate(VacationLedgerFinal row) =>
+        PeriodEnd(row)?.AddYears(1);
+
+    public static DateOnly? DefaultMaxUseDate(DateOnly? periodEnd, DateOnly? periodStart, string bagType) =>
+        (periodEnd
+         ?? (bagType == VacationLedgerCategory.LegalesVencidas ? periodStart : null))
+        ?.AddYears(1);
+
+    /// <summary>Completa <c>MaximoGoce</c> cuando la fila no lo trae y hay fecha de periodo.</summary>
+    public static void EnsureMaxUseDate(VacationLedgerFinal row) =>
+        row.MaxUseDate ??= DefaultMaxUseDate(row);
+}
+
 public static class VacationLedgerBalance
 {
     /// <summary>Legales: (Ganadas − Tomadas − Compensadas − Vencidas) + Truncas.</summary>

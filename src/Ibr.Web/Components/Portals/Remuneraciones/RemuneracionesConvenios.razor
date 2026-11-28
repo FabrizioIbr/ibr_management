@@ -1,0 +1,26 @@
+@page "/remuneraciones/vacaciones"
+@layout PortalLayout
+@attribute [Authorize]
+
+<PageTitle>Convenios y acuerdos</PageTitle>
+
+<PageHeader Eyebrow="Remuneraciones IBR" Title="Convenios y acuerdos"
+            Subtitle="Registro, importación y conciliación de convenios de acumulación y acuerdos de compra de vacaciones.">
+    <Actions>
+        <RadzenButton Text="Actualizar" Icon="refresh" ButtonStyle="ButtonStyle.Base"
+                      Variant="Variant.Outlined" Click="Refresh" />
+    </Actions>
+</PageHeader>
+
+<EmpleadoWorkbenchSelector @bind-Value="selection" RefreshToken="refreshTick"
+                           ShowPeriodo="false" />
+
+<VacacionesConveniosPanel Empleado="selection?.Empleado" RefreshToken="refreshTick"
+                          OnDatosActualizados="Refresh" />
+
+@code {
+    private EmpleadoSeleccionDto? selection;
+    private int refreshTick;
+
+    private void Refresh() => refreshTick++;
+}

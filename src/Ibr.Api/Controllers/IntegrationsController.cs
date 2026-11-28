@@ -4,9 +4,13 @@ using Ibr.Domain.Entities;
 using Ibr.Application.Auth;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.ModelBinding;
 using Microsoft.Extensions.Hosting;
 
 namespace Ibr.Api.Controllers;
+
+/// <summary>Filtros opcionales de una corrida manual. Hoy los usa employees-history.</summary>
+public sealed record IntegrationRunRequest(IReadOnlyList<string>? DocumentNumbers);
 
 [ApiController]
 [Authorize(Policy = Ibr.Application.Auth.PortalPolicies.IntegrationsAdmin)]
@@ -33,11 +37,19 @@ public sealed class IntegrationsController(
 
     /// <summary>Ejecuta un endpoint a mano. Respeta <c>AllowManualRun</c> y deja la corrida en IntegrationRuns.</summary>
     [HttpPost("endpoints/{id:int}/run")]
-    public async Task<ActionResult<IntegrationRunSummary>> Run(int id, CancellationToken cancellationToken)
+    public async Task<ActionResult<IntegrationRunSummary>> Run(
+        int id,
+        [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] IntegrationRunRequest? request,
+        CancellationToken cancellationToken)
     {
         try
         {
-            return Ok(await runner.RunAsync(id, IntegrationTrigger.Manual, CurrentUserId, cancellationToken));
+            return Ok(await runner.RunAsync(
+                id,
+                IntegrationTrigger.Manual,
+                CurrentUserId,
+                request?.DocumentNumbers,
+                cancellationToken));
         }
         catch (InvalidOperationException exception)
         {

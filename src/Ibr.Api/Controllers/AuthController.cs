@@ -18,7 +18,9 @@ public sealed class AuthController : ControllerBase
     [HttpGet("microsoft")]
     public IActionResult Microsoft([FromQuery] string? returnUrl)
     {
-        var redirect = Url.IsLocalUrl(returnUrl) ? returnUrl! : "/dashboard";
+        // Doble gate: sanitizer propio (doble codificación) + Url.IsLocalUrl del framework.
+        var candidate = ReturnUrlSanitizer.Local(returnUrl);
+        var redirect = Url.IsLocalUrl(candidate) ? candidate : ReturnUrlSanitizer.Default;
 
         return Challenge(
             new AuthenticationProperties { RedirectUri = redirect },

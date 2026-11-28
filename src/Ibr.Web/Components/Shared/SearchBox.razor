@@ -1,0 +1,40 @@
+@* Buscador compuesto (icono + input + limpiar). Un solo anillo de foco en el contenedor.
+   Lo usan Dashboard, PortalHome y PortalSwitcher. *@
+
+<div class="ibr-searchbox @(Compact ? "ibr-searchbox--compact" : null)" role="search">
+    <RadzenIcon Icon="search" aria-hidden="true" />
+    <input class="ibr-searchbox__input"
+           type="search"
+           value="@Value"
+           placeholder="@Placeholder"
+           aria-label="@AriaLabel"
+           autocomplete="off"
+           data-search-shortcut="@(Shortcut ? "true" : null)"
+           @oninput="OnInput" />
+    @if (!string.IsNullOrEmpty(Value))
+    {
+        <button type="button" class="ibr-searchbox__clear" @onclick="Clear" aria-label="Limpiar búsqueda">
+            <RadzenIcon Icon="close" aria-hidden="true" />
+        </button>
+    }
+    @if (Shortcut)
+    {
+        <kbd class="ibr-searchbox__kbd" aria-hidden="true">Ctrl K</kbd>
+    }
+</div>
+
+@code {
+    [Parameter] public string Value { get; set; } = string.Empty;
+    [Parameter] public EventCallback<string> ValueChanged { get; set; }
+    [Parameter] public string Placeholder { get; set; } = "Buscar…";
+    [Parameter] public string AriaLabel { get; set; } = "Buscar";
+    /// <summary>Versión compacta para menús y paneles laterales.</summary>
+    [Parameter] public bool Compact { get; set; }
+    /// <summary>Muestra la pista Ctrl K y expone el input al atajo global.</summary>
+    [Parameter] public bool Shortcut { get; set; }
+
+    private Task OnInput(ChangeEventArgs args) =>
+        ValueChanged.InvokeAsync(args.Value?.ToString() ?? string.Empty);
+
+    private Task Clear() => ValueChanged.InvokeAsync(string.Empty);
+}

@@ -32,7 +32,9 @@ public sealed class VacationQueueService(
 
         var employeesQuery = db.Employees
             .AsNoTracking()
-            .Where(employee => candidateIds.Contains(employee.EmployeeId));
+            .Where(employee => candidateIds.Contains(employee.EmployeeId)
+                               && employee.CompanyId == 2
+                               && employee.Status == "activo");
 
         if (!string.IsNullOrWhiteSpace(search))
         {
@@ -66,6 +68,7 @@ public sealed class VacationQueueService(
                 request.EmployeeId,
                 request.VacationId,
                 request.Status,
+                request.EstadoMapeo,
                 request.RequiereAuditoria,
             })
             .ToListAsync(cancellationToken);
@@ -138,6 +141,8 @@ public sealed class VacationQueueService(
             var ownRequests = requests.Where(request => request.EmployeeId == employee.EmployeeId).ToList();
             var pending = ownRequests.Count(request =>
                 request.Status == "approved"
+                && request.EstadoMapeo != VacationRequestMapeoEstado.Corte
+                && request.EstadoMapeo != VacationRequestMapeoEstado.MapeadaTemp
                 && request.RequiereAuditoria != true
                 && !goceSet.Contains(request.VacationId));
 
@@ -146,7 +151,8 @@ public sealed class VacationQueueService(
             var ownLedger = ledgerByEmployee.GetValueOrDefault(employee.EmployeeId, []);
 
             var projection = VacationLedgerProjector.Build(ownMovements, ownAllocations);
-            var calculated = VacationLedgerProjector.SumSaldo(projection);
+            var calculated = VacationLedgerProjector.SumSaldo(projection)
+                             + ownLedger.Where(row => row.BagType == VacationLedgerCategory.Legales).Sum(row => row.TruncatedDays);
             var history = ownLedger.Sum(row => row.PendingBalance);
             var isMapped = projection.Count > 0
                            && pending == 0
@@ -179,6 +185,16 @@ public sealed class VacationQueueService(
         int employeeId,
         CancellationToken cancellationToken = default)
     {
+        await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
+        var active = await db.Employees
+            .AsNoTracking()
+            .AnyAsync(employee => employee.EmployeeId == employeeId
+                                  && employee.CompanyId == 2
+                                  && employee.Status == "activo",
+                cancellationToken);
+
+        if (!active) return [];
+
         var proposal = await proposalService.ProposeAsync(employeeId, cancellationToken);
 
         return proposal.Solicitudes
@@ -216,3 +232,5 @@ public sealed class VacationQueueService(
         return "Sugerencia: " + string.Join(" + ", parts);
     }
 }
+
+

@@ -407,7 +407,7 @@ public sealed class RemuneracionesService(
                    && row.BagType == VacationLedgerCategory.Legales,
             cancellationToken);
 
-        var baseDate = legales?.MaxUseDate ?? legales?.PeriodEndDate ?? vencidas.PeriodEndDate;
+        var baseDate = legales?.MaxUseDate ?? legales?.PeriodEndDate ?? VacationLedgerDates.PeriodEnd(vencidas);
         vencidas.AccumulatedDays = total;
         vencidas.MaxUseDate = total > 0m && baseDate is { } date
             ? date.AddYears(1)

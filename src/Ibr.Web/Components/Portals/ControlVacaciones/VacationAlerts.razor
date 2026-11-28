@@ -1,0 +1,380 @@
+@page "/control-vacaciones/alertas"
+@layout PortalLayout
+@attribute [Authorize]
+@using System.Globalization
+@using Ibr.Application.Time
+@using Ibr.Application.Vacations.Alerts
+@using Ibr.Application.Vacations.Indicators
+@using Ibr.Domain.Entities
+@inject IVacationAlertQueryService Alerts
+@inject TimeProvider Clock
+@inject DialogService DialogService
+
+<PageTitle>Alertas de vacaciones</PageTitle>
+
+<nav class="ibr-breadcrumb" aria-label="Ruta">
+    <a href="/dashboard">Portales</a><RadzenIcon Icon="chevron_right" /><span>Control de vacaciones</span><RadzenIcon Icon="chevron_right" /><span>Alertas</span>
+</nav>
+
+<PageHeader Eyebrow="Control de vacaciones" Title="Alertas de vacaciones"
+            Subtitle="Seguimiento de las alertas de riesgo y devengo enviadas a cada aprobador.">
+    <Actions>
+        <RadzenButton Text="Actualizar" Icon="refresh" ButtonStyle="ButtonStyle.Base"
+                      Variant="Variant.Outlined" Click="@(() => LoadAsync(data?.Periodo))" Disabled="@loading" />
+    </Actions>
+</PageHeader>
+
+@if (error is not null)
+{
+    <RadzenAlert AlertStyle="AlertStyle.Warning" AllowClose="false" Style="margin-bottom:1rem">
+        <span>@error</span>
+        <RadzenButton Text="Reintentar" Icon="refresh" ButtonStyle="ButtonStyle.Base"
+                      Variant="Variant.Text" Click="@(() => LoadAsync(data?.Periodo))" Disabled="@loading" />
+    </RadzenAlert>
+}
+
+@if (loading)
+{
+    <div class="ibr-stats">
+        <div class="ibr-skeleton"></div>
+        <div class="ibr-skeleton"></div>
+        <div class="ibr-skeleton"></div>
+        <div class="ibr-skeleton"></div>
+    </div>
+    <div class="ibr-skeleton" style="min-height:320px;margin-top:1.25rem"></div>
+}
+else if (!TieneAcceso)
+{
+    <div class="ibr-card ibr-empty">
+        <RadzenIcon Icon="link_off" />
+        <strong>Tu usuario no está vinculado a un empleado</strong>
+        <span>Pide a un administrador vincular tu cuenta de <code>Usuarios</code> con tu ficha de <code>Empleados</code>.</span>
+    </div>
+}
+else if (data is null || data.Periodo is null)
+{
+    <div class="ibr-card ibr-empty">
+        <RadzenIcon Icon="notifications_none" />
+        <strong>Aún no hay alertas registradas</strong>
+        <span>Cuando se ejecute el proceso mensual de alertas, aparecerán aquí agrupadas por aprobador y período.</span>
+    </div>
+}
+else
+{
+    <div class="alerts-toolbar">
+        <div class="alerts-toolbar__tabs" role="tablist" aria-label="Tipo de alerta">
+            <button type="button" role="tab" aria-selected="@(tabIndex == 0)"
+                    class="alerts-tab @(tabIndex == 0 ? "alerts-tab--active" : null)"
+                    @onclick="() => tabIndex = 0">
+                <RadzenIcon Icon="local_fire_department" />
+                Riesgo
+                <span class="alerts-tab__count">@RiesgoCount</span>
+            </button>
+            <button type="button" role="tab" aria-selected="@(tabIndex == 1)"
+                    class="alerts-tab @(tabIndex == 1 ? "alerts-tab--active" : null)"
+                    @onclick="() => tabIndex = 1">
+                <RadzenIcon Icon="hourglass_top" />
+                Devengo
+                <span class="alerts-tab__count">@DevengoCount</span>
+            </button>
+        </div>
+
+        <div class="alerts-toolbar__period">
+            <PeriodPicker Months="@PeriodOptions" Value="@selectedKey" ValueChanged="@OnPeriodChanged"
+                          Disabled="@loading" CurrentKey="@CurrentPeriodKey" />
+        </div>
+    </div>
+
+    <div class="ibr-stats">
+        <StatCard Label="Alertas activas" Value="@Activas.ToString()" Icon="notifications_active" />
+        <StatCard Label="Escaladas" Value="@Escaladas.ToString()" Icon="escalator_warning"
+                  Tone="@(Escaladas > 0 ? "danger" : "success")" />
+        <StatCard Label="Completadas" Value="@Completadas.ToString()" Icon="task_alt"
+                  Tone="@(Completadas > 0 ? "success" : "neutral")" />
+        <StatCard Label="Por vencer" Value="@PorVencer.ToString()" Icon="schedule"
+                  Tone="@(PorVencer > 0 ? "warning" : "success")" />
+    </div>
+
+    <div class="ibr-card ibr-card--flush alerts-card">
+        <div class="alerts-card__head">
+            <div>
+                <h2 class="ibr-section-title">@(tabIndex == 0 ? "Alertas de riesgo" : "Alertas de devengo")</h2>
+                <p class="alerts-card__hint">
+                    @(tabIndex == 0
+                        ? "Colaboradores con días por vencer o críticos que requieren planificación."
+                        : "Colaboradores sin riesgo, pero con excedente de devengo por revisar.")
+                </p>
+            </div>
+            <span class="alerts-card__count">@VisibleAlerts.Count @(VisibleAlerts.Count == 1 ? "alerta" : "alertas")</span>
+        </div>
+
+        @if (VisibleAlerts.Count == 0)
+        {
+            <div class="ibr-empty">
+                <RadzenIcon Icon="verified" />
+                <strong>Sin alertas de @(tabIndex == 0 ? "riesgo" : "devengo") en este período</strong>
+                <span>@(tabIndex == 0 ? "Puedes revisar las alertas de devengo." : "Puedes revisar las alertas de riesgo.")</span>
+            </div>
+        }
+        else
+        {
+            <RadzenDataGrid TItem="VacationAlertListItemDto" Data="@VisibleAlerts"
+                            AllowSorting="true" AllowPaging="true" PageSize="10"
+                            PagerHorizontalAlign="HorizontalAlign.Right" ShowPagingSummary="true"
+                            PagingSummaryFormat="Página {0} de {1}" RowRender="HighlightOverdue">
+                <Columns>
+                    <RadzenDataGridColumn TItem="VacationAlertListItemDto" Title="Aprobador" MinWidth="240px">
+                        <Template Context="alert">
+                            <div class="alerts-person">
+                                <Avatar Name="@alert.AprobadorNombre" />
+                                <div class="alerts-person__text">
+                                    <strong>@alert.AprobadorNombre</strong>
+                                    <span>@(alert.AprobadorEmail ?? "Sin correo")</span>
+                                </div>
+                            </div>
+                        </Template>
+                    </RadzenDataGridColumn>
+                    <RadzenDataGridColumn TItem="VacationAlertListItemDto" Title="Estado" Width="140px">
+                        <Template Context="alert">
+                            <span class="alerts-badge alerts-badge--@Tone(alert.Estado)">@Label(alert.Estado)</span>
+                        </Template>
+                    </RadzenDataGridColumn>
+                    <RadzenDataGridColumn TItem="VacationAlertListItemDto" Title="Avance" MinWidth="230px">
+                        <Template Context="alert">
+                            <div class="alerts-progress">
+                                <div class="alerts-progress__line">
+                                    <span>Planificado</span>
+                                    <strong>@Days(alert.DiasPlanificados) / @Days(alert.DiasRiesgoTotal)</strong>
+                                </div>
+                                <div class="alerts-progress__bar">
+                                    <span style="width:@Progress(alert.DiasPlanificados, alert.DiasRiesgoTotal)%"></span>
+                                </div>
+                                <div class="alerts-progress__line alerts-progress__line--muted">
+                                    <span>Ejecutado</span>
+                                    <strong>@Days(alert.DiasEjecutados) / @Days(alert.DiasRiesgoTotal)</strong>
+                                </div>
+                                <div class="alerts-progress__bar alerts-progress__bar--executed">
+                                    <span style="width:@Progress(alert.DiasEjecutados, alert.DiasRiesgoTotal)%"></span>
+                                </div>
+                            </div>
+                        </Template>
+                    </RadzenDataGridColumn>
+                    <RadzenDataGridColumn TItem="VacationAlertListItemDto" Title="Devengo" Width="110px" TextAlign="TextAlign.Right">
+                        <Template Context="alert">
+                            <span class="alerts-number">@Days(alert.DiasDevengoTotal)</span>
+                        </Template>
+                    </RadzenDataGridColumn>
+                    <RadzenDataGridColumn TItem="VacationAlertListItemDto" Title="Colaboradores" Width="125px" TextAlign="TextAlign.Right">
+                        <Template Context="alert">
+                            <span class="alerts-number">@alert.TotalColaboradores</span>
+                        </Template>
+                    </RadzenDataGridColumn>
+                    <RadzenDataGridColumn TItem="VacationAlertListItemDto" Title="Vence plan" Width="140px">
+                        <Template Context="alert">
+                            <span class="@(IsOverdue(alert) ? "alerts-date alerts-date--overdue" : "alerts-date")">
+                                @Date(alert.FechaVencePlan)
+                            </span>
+                        </Template>
+                    </RadzenDataGridColumn>
+                    <RadzenDataGridColumn TItem="VacationAlertListItemDto" Title="Última notificación" Width="160px">
+                        <Template Context="alert">
+                            <span class="alerts-date">@DateTime(alert.UltimaNotificacionEl)</span>
+                        </Template>
+                    </RadzenDataGridColumn>
+                    <RadzenDataGridColumn TItem="VacationAlertListItemDto" Width="64px" TextAlign="TextAlign.Center"
+                                          Sortable="false" Filterable="false">
+                        <Template Context="alert">
+                            <RadzenButton Icon="visibility" ButtonStyle="ButtonStyle.Base" Variant="Variant.Text"
+                                          Size="ButtonSize.Small" title="@($"Ver alerta de {alert.AprobadorNombre}")"
+                                          Click="@(() => OpenDetailAsync(alert))" />
+                        </Template>
+                    </RadzenDataGridColumn>
+                </Columns>
+            </RadzenDataGrid>
+        }
+    </div>
+}
+
+@code {
+    private static readonly CultureInfo Culture = CultureInfo.GetCultureInfo("es-PE");
+
+    [CascadingParameter] private Task<AuthenticationState> AuthState { get; set; } = null!;
+
+    private VacationAlertsPageDto? data;
+    private int bossEmployeeId;
+    private bool esAdmin;
+    private bool loading = true;
+    private string? error;
+    private string? selectedKey;
+    private int tabIndex;
+
+    private bool TieneAcceso => esAdmin || bossEmployeeId > 0;
+
+    private string CurrentPeriodKey => Clock.PeruToday().ToString("yyyy-MM", CultureInfo.InvariantCulture);
+
+    private IReadOnlyList<IndicatorMonthOption> PeriodOptions => data?.Periodos
+        .Select(period => new IndicatorMonthOption(
+            period.Anio,
+            period.Mes,
+            $"{MonthName(period.Mes)} {period.Anio}",
+            Cerrado: false,
+            HasData: true))
+        .ToList() ?? [];
+
+    private IReadOnlyList<VacationAlertListItemDto> AllAlerts => data?.Alertas ?? [];
+
+    private IReadOnlyList<VacationAlertListItemDto> VisibleAlerts => AllAlerts
+        .Where(alert => tabIndex == 0
+            ? alert.Tipo == VacationAlertType.Riesgo
+            : alert.Tipo == VacationAlertType.Devengo)
+        .ToList();
+
+    private int RiesgoCount => AllAlerts.Count(alert => alert.Tipo == VacationAlertType.Riesgo);
+    private int DevengoCount => AllAlerts.Count(alert => alert.Tipo == VacationAlertType.Devengo);
+
+    private int Activas => VisibleAlerts.Count(alert => alert.Estado is
+        VacationAlertState.Abierta or VacationAlertState.EnPlazo or VacationAlertState.Recordatorio
+        or VacationAlertState.Prorroga or VacationAlertState.Escalada);
+
+    private int Escaladas => VisibleAlerts.Count(alert => alert.Estado == VacationAlertState.Escalada);
+
+    private int Completadas => VisibleAlerts.Count(alert => alert.Estado == VacationAlertState.Completada);
+
+    private int PorVencer => VisibleAlerts.Count(alert =>
+        alert.Estado != VacationAlertState.Completada
+        && alert.FechaVencePlan is { } due
+        && due <= Clock.PeruToday().AddDays(7));
+
+    protected override async Task OnInitializedAsync()
+    {
+        var user = (await AuthState).User;
+        bossEmployeeId = user.GetCurrentEmployeeId() ?? 0;
+        esAdmin = user.IsVacationAdmin();
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync(DateOnly? period = null)
+    {
+        loading = true;
+        error = null;
+        try
+        {
+            data = await Alerts.GetPageAsync(new VacationAlertsQuery(period), bossEmployeeId, esAdmin);
+            selectedKey = data.Periodo is { } selected
+                ? selected.ToString("yyyy-MM", CultureInfo.InvariantCulture)
+                : null;
+
+            if (!AllAlerts.Any(alert =>
+                    (tabIndex == 0 && alert.Tipo == VacationAlertType.Riesgo)
+                    || (tabIndex == 1 && alert.Tipo == VacationAlertType.Devengo)))
+            {
+                tabIndex = AllAlerts.Any(alert => alert.Tipo == VacationAlertType.Riesgo) ? 0 : 1;
+            }
+        }
+        catch (Exception)
+        {
+            error = "No se pudieron cargar las alertas. Vuelve a intentarlo en unos segundos.";
+        }
+        finally
+        {
+            loading = false;
+        }
+    }
+
+    private async Task OnPeriodChanged(string key)
+    {
+        if (!TryParsePeriod(key, out var period)) return;
+        selectedKey = key;
+        await LoadAsync(period);
+    }
+
+    private async Task OpenDetailAsync(VacationAlertListItemDto alert)
+    {
+        await DialogService.OpenAsync<VacationAlertDetailDialog>(
+            $"Alerta de {alert.AprobadorNombre}",
+            new Dictionary<string, object?>
+            {
+                [nameof(VacationAlertDetailDialog.AlertId)] = alert.AlertId,
+                [nameof(VacationAlertDetailDialog.CurrentEmployeeId)] = bossEmployeeId,
+                [nameof(VacationAlertDetailDialog.Unrestricted)] = esAdmin
+            },
+            new DialogOptions
+            {
+                Width = "min(1040px, 96vw)",
+                Resizable = true,
+                Draggable = true,
+                ShowClose = true,
+                CssClass = "ibr-dialog"
+            });
+    }
+
+    private static bool TryParsePeriod(string? key, out DateOnly period)
+    {
+        period = default;
+        if (string.IsNullOrWhiteSpace(key)) return false;
+        var parts = key.Split('-');
+        return parts.Length == 2
+               && int.TryParse(parts[0], out var year)
+               && int.TryParse(parts[1], out var month)
+               && month is >= 1 and <= 12
+               && (period = new DateOnly(year, month, 1)) != default;
+    }
+
+    private void HighlightOverdue(RowRenderEventArgs<VacationAlertListItemDto> args)
+    {
+        if (args.Data is { } alert
+            && alert.Estado != VacationAlertState.Completada
+            && alert.FechaVencePlan is { } due
+            && due < Clock.PeruToday())
+        {
+            args.Attributes["class"] = "alerts-row--overdue";
+        }
+    }
+
+    private bool IsOverdue(VacationAlertListItemDto alert) =>
+        alert.Estado != VacationAlertState.Completada
+        && alert.FechaVencePlan is { } due
+        && due < Clock.PeruToday();
+
+    private static string Label(string state) => state switch
+    {
+        VacationAlertState.Abierta => "Abierta",
+        VacationAlertState.EnPlazo => "En plazo",
+        VacationAlertState.Recordatorio => "Recordatorio",
+        VacationAlertState.Prorroga => "Prórroga",
+        VacationAlertState.Escalada => "Escalada",
+        VacationAlertState.Completada => "Completada",
+        VacationAlertState.SinRespuesta => "Sin respuesta",
+        VacationAlertState.Reasignada => "Reasignada",
+        _ => state
+    };
+
+    private static string Tone(string state) => state switch
+    {
+        VacationAlertState.Completada => "success",
+        VacationAlertState.Escalada or VacationAlertState.SinRespuesta => "danger",
+        VacationAlertState.Prorroga or VacationAlertState.Recordatorio => "warning",
+        VacationAlertState.Reasignada => "neutral",
+        _ => "info"
+    };
+
+    private static string Days(decimal value) =>
+        value.ToString("0.##", CultureInfo.GetCultureInfo("es-PE"));
+
+    private static int Progress(decimal part, decimal total) =>
+        total <= 0 ? 0 : Math.Clamp((int)Math.Round(part / total * 100), 0, 100);
+
+    private static string Date(DateOnly? value) =>
+        value?.ToString("dd/MM/yyyy", Culture) ?? "—";
+
+    private static string DateTime(System.DateTime? value) =>
+        value?.ToString("dd/MM/yyyy HH:mm", Culture) ?? "Sin envíos";
+
+    private static string MonthName(int month)
+    {
+        var name = Culture.DateTimeFormat.GetMonthName(month);
+        return string.IsNullOrWhiteSpace(name)
+            ? month.ToString(CultureInfo.InvariantCulture)
+            : char.ToUpper(name[0], Culture) + name[1..];
+    }
+}

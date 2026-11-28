@@ -1,0 +1,129 @@
+@* Context switcher del portal activo. Permite volver al Hub o cambiar entre los portales
+   autorizados sin salir del App Shell. Lo usa PortalLayout. *@
+@using Ibr.Application.Portals
+@inject NavigationManager Navigation
+
+@if (Current is not null)
+{
+    <div class="switcher @(_open ? "is-open" : null)" style="@PortalUi.AccentStyle(Current.ColorHex)">
+        <button type="button"
+                class="switcher__trigger"
+                @onclick="Toggle"
+                @onkeydown="OnKeyDown"
+                aria-haspopup="menu"
+                aria-expanded="@(_open ? "true" : "false")"
+                data-search-trigger="true"
+                title="Cambiar de portal">
+            <span class="switcher__icon"><IconView Icon="@Current.Icon" /></span>
+            <span class="switcher__text">
+                <span class="switcher__eyebrow">Portal activo</span>
+                <span class="switcher__name">@Current.Name</span>
+            </span>
+            <RadzenIcon Icon="unfold_more" class="switcher__chevron" aria-hidden="true" />
+        </button>
+
+        @if (_open)
+        {
+            <div class="switcher__backdrop" @onclick="Close" aria-hidden="true"></div>
+            <div class="switcher__menu" role="menu" aria-label="Cambiar de portal">
+                @if (Portals.Count > 8)
+                {
+                    <div class="switcher__search">
+                        <SearchBox @bind-Value="search" Compact="true" Shortcut="true"
+                                   Placeholder="Buscar portal…" AriaLabel="Buscar portal" />
+                    </div>
+                }
+
+                <button type="button" class="switcher__item" role="menuitem" @onclick="GoHub">
+                    <span class="switcher__item-icon switcher__item-icon--hub"><RadzenIcon Icon="apps" aria-hidden="true" /></span>
+                    <span class="switcher__item-text"><strong>Todos los portales</strong><small>Centro de control</small></span>
+                </button>
+
+                @if (Portals.Count > 0)
+                {
+                    <div class="switcher__sep" role="separator"></div>
+
+                    @foreach (var portal in FilteredPortals)
+                    {
+                        var isCurrent = Current is not null && portal.Id == Current.Id;
+                        <button type="button"
+                                class="switcher__item @(isCurrent ? "is-current" : null)"
+                                role="menuitem"
+                                style="@PortalUi.AccentStyle(portal.ColorHex)"
+                                disabled="@(!portal.Available && !isCurrent)"
+                                @onclick="() => Go(portal)">
+                            <span class="switcher__item-icon"><IconView Icon="@portal.Icon" /></span>
+                            <span class="switcher__item-text">
+                                <strong>@portal.Name</strong>
+                                <small>@portal.Status</small>
+                            </span>
+                            @if (isCurrent)
+                            {
+                                <RadzenIcon Icon="check" class="switcher__check" aria-hidden="true" />
+                            }
+                        </button>
+                    }
+
+                    @if (FilteredPortals.Count == 0)
+                    {
+                        <p class="switcher__empty">Sin portales que coincidan.</p>
+                    }
+                }
+            </div>
+        }
+    </div>
+}
+
+@code {
+    [Parameter, EditorRequired] public PortalDto? Current { get; set; }
+    [Parameter] public IReadOnlyList<PortalDto> Portals { get; set; } = [];
+
+    private bool _open;
+    private string search = string.Empty;
+
+    /// <summary>Portales del selector filtrados por nombre, descripción, estado o grupos de sus secciones.</summary>
+    private IReadOnlyList<PortalDto> FilteredPortals
+    {
+        get
+        {
+            if (string.IsNullOrWhiteSpace(search)) return Portals;
+            return Portals
+                .Where(portal =>
+                    TextSearch.Matches(search, portal.Name, portal.Description, portal.Status)
+                    || portal.Sections.Any(section => TextSearch.Matches(search, section.Title, section.Description, section.Group)))
+                .ToList();
+        }
+    }
+
+    private void Toggle()
+    {
+        if (!_open) search = string.Empty;
+        _open = !_open;
+    }
+
+    private void Close()
+    {
+        _open = false;
+        search = string.Empty;
+    }
+
+    private void OnKeyDown(KeyboardEventArgs args)
+    {
+        if (args.Key is "Escape" && _open) _open = false;
+        else if (args.Key is "ArrowDown") _open = true;
+    }
+
+    private void GoHub()
+    {
+        _open = false;
+        search = string.Empty;
+        Navigation.NavigateTo("/dashboard");
+    }
+
+    private void Go(PortalDto portal)
+    {
+        _open = false;
+        search = string.Empty;
+        if (portal.Available) Navigation.NavigateTo(portal.Href);
+    }
+}

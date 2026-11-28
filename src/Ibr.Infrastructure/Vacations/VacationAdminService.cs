@@ -15,6 +15,7 @@ public sealed class VacationAdminService(IDbContextFactory<IbrDbContext> dbConte
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
         var counts = await db.VacationRequests
             .AsNoTracking()
+            .Where(request => request.Employee.CompanyId == 2 && request.Employee.Status == "activo")
             .GroupBy(request => request.Status)
             .Select(group => new { Status = group.Key, Total = group.Count() })
             .ToListAsync(cancellationToken);
@@ -34,7 +35,7 @@ public sealed class VacationAdminService(IDbContextFactory<IbrDbContext> dbConte
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
         var query = db.VacationRequests
             .AsNoTracking()
-            .Where(request => request.Employee.CompanyId == 2);
+            .Where(request => request.Employee.CompanyId == 2 && request.Employee.Status == "activo");
 
         if (!string.IsNullOrWhiteSpace(filter.Employee))
         {
@@ -86,7 +87,7 @@ public sealed class VacationAdminService(IDbContextFactory<IbrDbContext> dbConte
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
         var query = db.Employees
             .AsNoTracking()
-            .Where(employee => employee.CompanyId == 2);
+            .Where(employee => employee.CompanyId == 2 && employee.Status == "activo");
 
         if (!string.IsNullOrWhiteSpace(term))
         {
@@ -108,7 +109,9 @@ public sealed class VacationAdminService(IDbContextFactory<IbrDbContext> dbConte
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
         var employee = await db.Employees
             .AsNoTracking()
-            .Where(candidate => candidate.EmployeeId == employeeId && candidate.CompanyId == 2)
+            .Where(candidate => candidate.EmployeeId == employeeId
+                                && candidate.CompanyId == 2
+                                && candidate.Status == "activo")
             .Select(candidate => new
             {
                 candidate.EmployeeId,

@@ -10,9 +10,14 @@
 
 <div class="ibr-plan" @ref="root">
     <p class="ibr-plan__hint">
-        Registra las fechas propuestas de vacaciones de <strong>@EmployeeName</strong>.
-        El plan quedará <strong>Pendiente</strong> y pasará a <strong>Confirmado</strong> cuando en Buk se registre
-        una solicitud con estas mismas fechas.
+        @if (IsEditing)
+        {
+            <span>Edita las fechas propuestas de <strong>@EmployeeName</strong>. El plan seguirá <strong>Pendiente</strong> hasta que Buk registre una solicitud con estas fechas.</span>
+        }
+        else
+        {
+            <span>Registra las fechas propuestas de vacaciones de <strong>@EmployeeName</strong>. El plan quedará <strong>Pendiente</strong> y pasará a <strong>Confirmado</strong> cuando en Buk se registre una solicitud con estas mismas fechas.</span>
+        }
     </p>
 
     <div class="ibr-plan__fields">
@@ -49,7 +54,9 @@
     {
         var allocations = Allocations.Where(allocation => allocation.Days > 0).ToList();
         <div class="ibr-plan__breakdown @BreakdownTone" aria-live="polite">
-            <div class="ibr-plan__breakdown-title">Según el saldo actual, se descontará de:</div>
+            <div class="ibr-plan__breakdown-title">
+                @(UsesAdelanto ? "Este plan incluye un adelanto del periodo en curso:" : "Según el saldo actual, se descontará de:")
+            </div>
             @foreach (var allocation in allocations)
             {
                 <div class="ibr-plan__breakdown-row @(allocation.IsRisk ? "is-risk" : null)">
@@ -64,6 +71,14 @@
                 </div>
             }
         </div>
+
+        @if (UsesAdelanto)
+        {
+            <div class="ibr-plan__warn">
+                <RadzenIcon Icon="info" />
+                <span>Se registrarán @FormatDays(AdelantoDays) @DayWord(AdelantoDays) como Adelanto porque ya no quedan días normales ni prioritarios disponibles.</span>
+            </div>
+        }
     }
 
     @if (context is null && contextError is not null)
@@ -124,8 +139,14 @@
     }
 
     <div class="ibr-plan__footer">
+        @if (IsEditing)
+        {
+            <RadzenButton Text="Eliminar plan" Icon="delete" ButtonStyle="ButtonStyle.Danger" Variant="Variant.Text"
+                          Click="DeleteAsync" Disabled="@saving" />
+        }
+        <span class="ibr-plan__footer-spacer"></span>
         <RadzenButton Text="Cancelar" ButtonStyle="ButtonStyle.Base" Variant="Variant.Outlined" Click="@(() => DialogService.Close(false))" Disabled="@saving" />
-        <RadzenButton Text="Guardar plan" Icon="event_available" ButtonStyle="ButtonStyle.Primary" Click="SaveAsync"
+        <RadzenButton Text="@(IsEditing ? "Guardar cambios" : UsesAdelanto ? "Guardar adelanto" : "Guardar plan")" Icon="event_available" ButtonStyle="ButtonStyle.Primary" Click="SaveAsync"
                       IsBusy="@saving" BusyText="Guardando…" Disabled="@(!CanSave)" />
     </div>
 </div>
@@ -141,8 +162,19 @@
     /// <summary>Fecha de inicio sugerida (p. ej. el mes de la matriz donde se hizo clic).</summary>
     [Parameter] public DateOnly? InitialStart { get; set; }
 
+    /// <summary>Si tiene valor, el diálogo edita un plan existente en lugar de crear uno.</summary>
+    [Parameter] public int? PlanId { get; set; }
+
+    /// <summary>Fecha de fin del plan existente (solo edición).</summary>
+    [Parameter] public DateOnly? InitialEnd { get; set; }
+
+    /// <summary>Observaciones del plan existente (solo edición).</summary>
+    [Parameter] public string? InitialNotes { get; set; }
+
     /// <summary>Respaldo cuando el contexto no se pudo cargar.</summary>
     [Parameter] public DateOnly? LimitExpiration { get; set; }
+
+    private bool IsEditing => PlanId is not null;
 
     private DateOnly today;
     private DateOnly? start;
@@ -199,6 +231,12 @@
 
     private bool UsesRiskBucket => Allocations.Any(allocation => allocation.IsRisk && allocation.Days > 0m);
 
+    private decimal AdelantoDays => Allocations
+        .Where(allocation => allocation.Kind == "truncas")
+        .Sum(allocation => allocation.Days);
+
+    private bool UsesAdelanto => AdelantoDays > 0m;
+
     private bool ExceedsLimit => end is { } to && CriticalDate is { } limit && to > limit;
 
     private bool ExceedsBalance => context is { } current && DayCount > 0 && DayCount > current.TotalBalance;
@@ -222,6 +260,11 @@
     {
         today = Clock.PeruToday();
         if (InitialStart is { } initial && initial >= today) start = initial;
+        if (IsEditing)
+        {
+            if (InitialEnd is { } existingEnd && existingEnd >= (start ?? today)) end = existingEnd;
+            notes = InitialNotes;
+        }
 
         try
         {
@@ -280,7 +323,9 @@
         try
         {
             var email = AuthState is null ? null : (await AuthState).User.FindFirstValue(ClaimTypes.Email);
-            var result = await TeamService.PlanificarAsync(BossEmployeeId, EmployeeId, from, to, Unrestricted, notes, email);
+            var result = IsEditing
+                ? await TeamService.ActualizarPlanAsync(BossEmployeeId, PlanId!.Value, from, to, Unrestricted, notes)
+                : await TeamService.PlanificarAsync(BossEmployeeId, EmployeeId, from, to, Unrestricted, notes, email);
             if (result.Succeeded)
             {
                 DialogService.Close(true);
@@ -288,6 +333,37 @@
             else
             {
                 error = result.Error ?? "No se pudo guardar el plan.";
+            }
+        }
+        finally
+        {
+            saving = false;
+        }
+    }
+
+    private async Task DeleteAsync()
+    {
+        if (PlanId is not { } planId) return;
+
+        var confirmed = await DialogService.Confirm(
+            $"¿Eliminar el plan de {EmployeeName} del {start:dd/MM/yyyy} al {end:dd/MM/yyyy}?",
+            "Eliminar plan",
+            new ConfirmOptions { OkButtonText = "Eliminar", CancelButtonText = "Cancelar", CssClass = "ibr-dialog" });
+        if (confirmed is not true) return;
+
+        saving = true;
+        error = null;
+        try
+        {
+            var result = await TeamService.EliminarPlanAsync(BossEmployeeId, planId, Unrestricted,
+                motivo: "Cancelado desde el diálogo del plan");
+            if (result.Succeeded)
+            {
+                DialogService.Close(true);
+            }
+            else
+            {
+                error = result.Error ?? "No se pudo eliminar el plan.";
             }
         }
         finally

@@ -1,0 +1,121 @@
+@typeparam TValue
+
+<div class="ss-root">
+    <button type="button"
+            id="@Id"
+            class="ss-trigger @(IsOpen ? "ss-trigger--open" : null)"
+            aria-expanded="@IsOpen"
+            aria-label="@AriaLabel"
+            @onclick="ToggleDropdown">
+        <span class="ss-trigger__text">@SelectedLabel</span>
+        <span class="ss-trigger__chevron" aria-hidden="true">▾</span>
+    </button>
+
+    @if (IsOpen)
+    {
+        <div class="ss-popover" role="listbox">
+            <div class="ss-search-wrap">
+                <span class="ss-search-icon" aria-hidden="true">⌕</span>
+                <input type="text"
+                       class="ss-search-input"
+                       placeholder="@SearchPlaceholder"
+                       value="@_filterText"
+                       autocomplete="off"
+                       autofocus
+                       @oninput="OnFilterInput" />
+                @if (!string.IsNullOrEmpty(_filterText))
+                {
+                    <button type="button"
+                            class="ss-clear-btn"
+                            aria-label="Limpiar filtro"
+                            @onclick="ClearFilter">
+                        ×
+                    </button>
+                }
+            </div>
+
+            <div class="ss-options">
+                @if (FilteredOptions.Count == 0)
+                {
+                    <div class="ss-empty">Sin coincidencias para «@_filterText».</div>
+                }
+                else
+                {
+                    @foreach (var item in FilteredOptions)
+                    {
+                        var isSelected = EqualityComparer<TValue>.Default.Equals(item.Value, Value);
+                        <button type="button"
+                                role="option"
+                                aria-selected="@isSelected"
+                                class="ss-option @(isSelected ? "ss-option--selected" : null)"
+                                @onclick="() => SelectItem(item.Value)">
+                            <span>@item.Label</span>
+                        </button>
+                    }
+                }
+            </div>
+        </div>
+    }
+</div>
+
+@code {
+    public sealed record SelectOption(TValue Value, string Label);
+
+    private string _filterText = string.Empty;
+
+    [Parameter] public string? Id { get; set; }
+    [Parameter] public string? AriaLabel { get; set; }
+    [Parameter] public string SearchPlaceholder { get; set; } = "Buscar...";
+    [Parameter] public TValue? Value { get; set; }
+    [Parameter] public EventCallback<TValue?> ValueChanged { get; set; }
+    [Parameter] public IReadOnlyList<SelectOption> Options { get; set; } = [];
+
+    private bool IsOpen { get; set; }
+
+    private string SelectedLabel =>
+        Options.FirstOrDefault(o => EqualityComparer<TValue>.Default.Equals(o.Value, Value))?.Label
+        ?? Options.FirstOrDefault()?.Label
+        ?? string.Empty;
+
+    private IReadOnlyList<SelectOption> FilteredOptions
+    {
+        get
+        {
+            if (string.IsNullOrWhiteSpace(_filterText)) return Options;
+
+            var matches = Options
+                .Where(o => o.Label.Contains(_filterText.Trim(), StringComparison.OrdinalIgnoreCase))
+                .ToList();
+
+            // La opción por defecto (primera) se mantiene siempre arriba.
+            var first = Options.FirstOrDefault();
+            if (first is not null && !matches.Contains(first)) matches.Insert(0, first);
+
+            return matches;
+        }
+    }
+
+    private void ToggleDropdown()
+    {
+        IsOpen = !IsOpen;
+        if (!IsOpen) _filterText = string.Empty;
+    }
+
+    private void OnFilterInput(ChangeEventArgs e)
+    {
+        _filterText = e.Value?.ToString() ?? string.Empty;
+    }
+
+    private void ClearFilter()
+    {
+        _filterText = string.Empty;
+    }
+
+    private async Task SelectItem(TValue val)
+    {
+        Value = val;
+        IsOpen = false;
+        _filterText = string.Empty;
+        await ValueChanged.InvokeAsync(val);
+    }
+}

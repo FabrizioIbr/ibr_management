@@ -34,30 +34,40 @@
 
 @if (!noAccess)
 {
-    <div class="ibr-card" style="margin-bottom:1.25rem">
-        <div class="ibr-filterbar">
-            <div class="ibr-field">
-                <label class="ibr-field__label">Área</label>
-                <RadzenDropDown @bind-Value="areaId" @bind-Value:after="LoadAsync" Data="@AreaOptions" Disabled="@loading"
-                                TextProperty="Name" ValueProperty="Id" style="width:100%" />
+    <VacationFiltersBar ShowSearch="false" ShowPriority="false" ShowSortOrder="false" ShowRiskOnly="false"
+                        CssClass="dash-filters"
+                        ResultSummary="@(dashboard is null ? null : $"{dashboard.TeamSize} colaboradores en el equipo")">
+        <CustomFilters>
+            <div class="filter-item">
+                <label class="filter-label" for="dash-area">Área</label>
+                <SearchableSelect TValue="int" Id="dash-area" AriaLabel="Filtrar por área"
+                                  SearchPlaceholder="Buscar área..."
+                                  Options="@AreaSelectOptions"
+                                  Value="@areaId" ValueChanged="@OnAreaChanged" />
             </div>
-            <div class="ibr-field">
-                <label class="ibr-field__label">Cargo</label>
-                <RadzenDropDown @bind-Value="cargoId" @bind-Value:after="LoadAsync" Data="@CargoOptions" Disabled="@loading"
-                                TextProperty="Name" ValueProperty="Id" style="width:100%" />
+            <div class="filter-item">
+                <label class="filter-label" for="dash-cargo">Cargo</label>
+                <SearchableSelect TValue="int" Id="dash-cargo" AriaLabel="Filtrar por cargo"
+                                  SearchPlaceholder="Buscar cargo..."
+                                  Options="@CargoSelectOptions"
+                                  Value="@cargoId" ValueChanged="@OnCargoChanged" />
             </div>
-            <div class="ibr-field">
-                <label class="ibr-field__label">Grupo / responsable</label>
-                <RadzenDropDown @bind-Value="groupId" @bind-Value:after="LoadAsync" Data="@GroupOptions" Disabled="@loading"
-                                TextProperty="Name" ValueProperty="Id" style="width:100%" />
+            <div class="filter-item">
+                <label class="filter-label" for="dash-grupo">Grupo / responsable</label>
+                <SearchableSelect TValue="int" Id="dash-grupo" AriaLabel="Filtrar por grupo o responsable"
+                                  SearchPlaceholder="Buscar responsable..."
+                                  Options="@GroupSelectOptions"
+                                  Value="@groupId" ValueChanged="@OnGroupChanged" />
             </div>
-            <div class="ibr-filterbar__actions">
+            <div class="filter-item filter-item--actions">
+                <span class="filter-label" aria-hidden="true">&nbsp;</span>
                 <RadzenButton Text="Limpiar filtros" Icon="filter_alt_off" ButtonStyle="ButtonStyle.Base"
                               Variant="Variant.Outlined" Click="@ClearFiltersAsync"
                               Disabled="@(loading || !HasFilters)" />
             </div>
-        </div>
-    </div>
+        </CustomFilters>
+    </VacationFiltersBar>
+    <div style="height:1.25rem"></div>
 }
 
 @if (noAccess)
@@ -132,8 +142,13 @@ else if (dashboard is not null)
             </div>
             @if (dashboard.MembersAtRisk > 0)
             {
-                <RadzenButton Text="Guía de Clasificación" Icon="help_outline" ButtonStyle="ButtonStyle.Base"
-                              Variant="Variant.Outlined" Click="OpenClassificationGuide" />
+                <div class="ibr-callout__actions">
+                    <RadzenButton Text="Ver en matriz" Icon="arrow_forward" IconPosition="IconPosition.Right"
+                                  ButtonStyle="ButtonStyle.Primary" Variant="Variant.Flat" Size="ButtonSize.Small"
+                                  Click="GoToPlanning" />
+                    <RadzenButton Text="Guía de Clasificación" Icon="help_outline" ButtonStyle="ButtonStyle.Base"
+                                  Variant="Variant.Outlined" Size="ButtonSize.Small" Click="OpenClassificationGuide" />
+                </div>
             }
         </div>
 
@@ -190,8 +205,8 @@ else if (dashboard is not null)
                     <div class="ibr-donut" style="@PriorityDonutStyle()" role="img" aria-label="@PriorityAriaLabel()">
                         <div class="ibr-donut__hole">
                             <div>
-                                <div class="ibr-donut__value">@NormalPriorityPercent%</div>
-                                <div class="ibr-donut__label">normal</div>
+                                <div class="ibr-donut__value">@PriorityTipPercent%</div>
+                                <div class="ibr-donut__label">@PriorityTipLabel</div>
                             </div>
                         </div>
                     </div>
@@ -201,11 +216,15 @@ else if (dashboard is not null)
                             var count = dashboard.PriorityCounts.GetValueOrDefault(priority);
                             var percent = PercentOf(count, PriorityTotal);
                             <li class="ibr-risk__item @(count == 0 ? "is-empty" : null) @(priorityTip == priority ? "is-active" : null)"
-                                tabindex="0"
+                                tabindex="0" role="button"
+                                aria-pressed="@(priorityTip == priority)"
+                                style="@(priorityTip == priority ? $"border-left:3px solid {color};" : null)"
+                                title="Clic para fijar el detalle de esta prioridad"
                                 @onmouseenter="() => HoverPriority(priority)"
                                 @onmouseleave="() => HoverPriority(null)"
                                 @onfocus="() => HoverPriority(priority)"
-                                @onblur="() => HoverPriority(null)">
+                                @onblur="() => HoverPriority(null)"
+                                @onclick="() => TogglePriority(priority)">
                                 <div class="ibr-risk__head">
                                     <span class="ibr-legend__dot" style="background:@color"></span>
                                     <span class="ibr-risk__label">@VacationUi.Priority(priority).Label</span>
@@ -237,14 +256,22 @@ else if (dashboard is not null)
                                 @foreach (var member in PriorityMembers(priorityTip).Take(6))
                                 {
                                     <li>
-                                        <span>@member.FullName</span>
-                                        <span>@VacationUi.Days(member.DaysPending) días@(member.NextExpiration is { } vence ? $" · vence {VacationUi.Date(vence)}" : "")</span>
+                                        <span class="ibr-chart-detail__name">@member.FullName</span>
+                                        <span class="ibr-chart-detail__meta">
+                                            <strong>@VacationUi.Days(member.DaysPending) días</strong>
+                                            @if (member.NextExpiration is { } vence)
+                                            {
+                                                <span> · vence @VacationUi.Date(vence)</span>
+                                            }
+                                        </span>
                                     </li>
                                 }
                             </ul>
                             @if (PriorityMembers(priorityTip).Count > 6)
                             {
-                                <span class="ibr-chart-detail__hint">y @(PriorityMembers(priorityTip).Count - 6) más</span>
+                                <button type="button" class="ibr-chart-detail__more" @onclick="GoToPlanning">
+                                    Ver los @PriorityMembers(priorityTip).Count colaboradores
+                                </button>
                             }
                         }
                     </div>
@@ -257,8 +284,8 @@ else if (dashboard is not null)
                     <div class="ibr-donut" style="@DaysDonutStyle()" role="img" aria-label="@DaysAriaLabel()">
                         <div class="ibr-donut__hole">
                             <div>
-                                <div class="ibr-donut__value">@NormalDaysPercent%</div>
-                                <div class="ibr-donut__label">vigentes</div>
+                                <div class="ibr-donut__value">@DaysTipPercent%</div>
+                                <div class="ibr-donut__label">@DaysTipLabel</div>
                             </div>
                         </div>
                     </div>
@@ -268,11 +295,15 @@ else if (dashboard is not null)
                             var days = dashboard.DaysRiskCounts.GetValueOrDefault(level);
                             var percent = PercentOf(days, DaysTotal);
                             <li class="ibr-risk__item @(days == 0 ? "is-empty" : null) @(daysTip == level ? "is-active" : null)"
-                                tabindex="0"
+                                tabindex="0" role="button"
+                                aria-pressed="@(daysTip == level)"
+                                style="@(daysTip == level ? $"border-left:3px solid {color};" : null)"
+                                title="Clic para fijar el detalle de este nivel"
                                 @onmouseenter="() => HoverDays(level)"
                                 @onmouseleave="() => HoverDays(null)"
                                 @onfocus="() => HoverDays(level)"
-                                @onblur="() => HoverDays(null)">
+                                @onblur="() => HoverDays(null)"
+                                @onclick="() => ToggleDays(level)">
                                 <div class="ibr-risk__head">
                                     <span class="ibr-legend__dot" style="background:@color"></span>
                                     <span class="ibr-risk__label">@DayLabel(level)</span>
@@ -304,14 +335,22 @@ else if (dashboard is not null)
                                 @foreach (var member in DaysMembers(daysTip).Take(6))
                                 {
                                     <li>
-                                        <span>@member.FullName</span>
-                                        <span>@VacationUi.Days(DaysOf(member, daysTip!)) días@(member.NextExpiration is { } vence ? $" · vence {VacationUi.Date(vence)}" : "")</span>
+                                        <span class="ibr-chart-detail__name">@member.FullName</span>
+                                        <span class="ibr-chart-detail__meta">
+                                            <strong>@VacationUi.Days(DaysOf(member, daysTip!)) días</strong>
+                                            @if (member.NextExpiration is { } vence)
+                                            {
+                                                <span> · vence @VacationUi.Date(vence)</span>
+                                            }
+                                        </span>
                                     </li>
                                 }
                             </ul>
                             @if (DaysMembers(daysTip).Count > 6)
                             {
-                                <span class="ibr-chart-detail__hint">y @(DaysMembers(daysTip).Count - 6) más</span>
+                                <button type="button" class="ibr-chart-detail__more" @onclick="GoToPlanning">
+                                    Ver los @DaysMembers(daysTip).Count colaboradores
+                                </button>
                             }
                         }
                     </div>
@@ -369,6 +408,12 @@ else if (dashboard is not null)
                                 </span>
                             </div>
                             <span class="ibr-badge ibr-badge--@VacationUi.Priority(member.Priority).BadgeClass">@VacationUi.Priority(member.Priority).Label</span>
+                            <button type="button" class="ibr-rank__action"
+                                    title="Planificar las vacaciones de @member.FullName"
+                                    aria-label="Planificar las vacaciones de @member.FullName"
+                                    @onclick="() => GoToPlanningFor(member.FullName)">
+                                <RadzenIcon Icon="arrow_forward" />
+                            </button>
                         </li>
                     }
                 </ol>
@@ -382,17 +427,17 @@ else if (dashboard is not null)
 
     private static readonly (string Key, string Color)[] PriorityLegend =
     [
-        ("regularizacion", VacationUi.ColorRegularizacion),
-        ("critico", VacationUi.ColorPrioridadCritica),
-        ("alto", VacationUi.ColorPrioridadAlta),
-        ("normal", VacationUi.ColorNormal)
+        ("regularizacion", "#BE185D"),
+        ("critico", "#B91C1C"),
+        ("alto", "#D97706"),
+        ("normal", "#15803D")
     ];
 
     private static readonly (string Key, string Color)[] DaysLegend =
     [
-        ("vencido", VacationUi.ColorVencido),
-        ("por_vencer", VacationUi.ColorAlerta),
-        ("normal", VacationUi.ColorNormal)
+        ("vencido", "#BE185D"),
+        ("por_vencer", "#D97706"),
+        ("normal", "#15803D")
     ];
 
     private VacationDashboardDto? dashboard;
@@ -414,6 +459,12 @@ else if (dashboard is not null)
     /// <summary>Bucket resaltado en la leyenda de días (hover o foco).</summary>
     private string? daysTip;
 
+    /// <summary>Categoría de prioridad fijada con clic (permanece hasta volver a hacer clic).</summary>
+    private string? pinnedPriority;
+
+    /// <summary>Nivel de riesgo fijado con clic (permanece hasta volver a hacer clic).</summary>
+    private string? pinnedDays;
+
     private bool HasFilters => areaId != 0 || cargoId != 0 || groupId != 0;
 
     private IReadOnlyList<VacationFilterOptionDto> AreaOptions =>
@@ -424,6 +475,36 @@ else if (dashboard is not null)
 
     private IReadOnlyList<VacationFilterOptionDto> GroupOptions =>
         [new VacationFilterOptionDto(0, "Todo mi equipo"), ..(filters?.Groups ?? [])];
+
+    private IReadOnlyList<SearchableSelect<int>.SelectOption> AreaSelectOptions =>
+        AreaOptions.Select(option => new SearchableSelect<int>.SelectOption(option.Id, option.Name)).ToList();
+
+    private IReadOnlyList<SearchableSelect<int>.SelectOption> CargoSelectOptions =>
+        CargoOptions.Select(option => new SearchableSelect<int>.SelectOption(option.Id, option.Name)).ToList();
+
+    private IReadOnlyList<SearchableSelect<int>.SelectOption> GroupSelectOptions =>
+        GroupOptions.Select(option => new SearchableSelect<int>.SelectOption(option.Id, option.Name)).ToList();
+
+    private async Task OnAreaChanged(int value)
+    {
+        if (areaId == value) return;
+        areaId = value;
+        await LoadAsync();
+    }
+
+    private async Task OnCargoChanged(int value)
+    {
+        if (cargoId == value) return;
+        cargoId = value;
+        await LoadAsync();
+    }
+
+    private async Task OnGroupChanged(int value)
+    {
+        if (groupId == value) return;
+        groupId = value;
+        await LoadAsync();
+    }
 
     protected override async Task OnInitializedAsync()
     {
@@ -518,6 +599,9 @@ else if (dashboard is not null)
 
     private void GoToPlanning() => Navigation.NavigateTo("/control-vacaciones/planificacion");
 
+    private void GoToPlanningFor(string fullName) =>
+        Navigation.NavigateTo($"/control-vacaciones/planificacion?buscar={Uri.EscapeDataString(fullName)}");
+
     private Task OpenClassificationGuide() =>
         DialogService.OpenAsync<ClassificationGuideDialog>(
             "¿Cómo se clasifican las vacaciones?",
@@ -562,6 +646,26 @@ else if (dashboard is not null)
     private int NormalDaysPercent =>
         PercentOf(dashboard?.DaysRiskCounts.GetValueOrDefault("normal") ?? 0, DaysTotal);
 
+    private int PriorityTipPercent => priorityTip is null
+        ? NormalPriorityPercent
+        : PercentOf(dashboard?.PriorityCounts.GetValueOrDefault(priorityTip) ?? 0, PriorityTotal);
+
+    private string PriorityTipLabel => priorityTip is null
+        ? "normal"
+        : VacationUi.Priority(priorityTip).Label.ToLowerInvariant();
+
+    private int DaysTipPercent => daysTip is null
+        ? NormalDaysPercent
+        : PercentOf(dashboard?.DaysRiskCounts.GetValueOrDefault(daysTip) ?? 0, DaysTotal);
+
+    private string DaysTipLabel => daysTip switch
+    {
+        null => "vigentes",
+        "vencido" => "prioritarios",
+        "por_vencer" => "por vencer",
+        _ => "vigentes"
+    };
+
     private static int PercentOf(decimal value, decimal total) =>
         total > 0 ? (int)Math.Round(value * 100m / total) : 0;
 
@@ -572,6 +676,7 @@ else if (dashboard is not null)
 
         var segments = new StringBuilder();
         decimal accumulated = 0;
+        const decimal gap = 1.4m;
         for (var index = 0; index < legend.Count; index++)
         {
             var value = values[index];
@@ -580,7 +685,18 @@ else if (dashboard is not null)
             var start = accumulated * 360m / total;
             accumulated += value;
             var end = accumulated * 360m / total;
-            segments.Append(CultureInfo.InvariantCulture, $"{legend[index].Color} {start:0.###}deg {end:0.###}deg, ");
+
+            // Separación fina entre segmentos (equivalente a ~2px) para que no se peguen.
+            if (end - start > gap * 3m)
+            {
+                var stop = end - gap;
+                segments.Append(CultureInfo.InvariantCulture, $"{legend[index].Color} {start:0.###}deg {stop:0.###}deg, ");
+                segments.Append(CultureInfo.InvariantCulture, $"#ffffff {stop:0.###}deg {end:0.###}deg, ");
+            }
+            else
+            {
+                segments.Append(CultureInfo.InvariantCulture, $"{legend[index].Color} {start:0.###}deg {end:0.###}deg, ");
+            }
         }
 
         return $"background: conic-gradient({segments.ToString().TrimEnd(' ', ',')});";
@@ -606,14 +722,34 @@ else if (dashboard is not null)
 
     private void HoverPriority(string? priority)
     {
+        if (pinnedPriority is not null) return;
         priorityTip = priority;
         if (priority is not null) daysTip = null;
     }
 
     private void HoverDays(string? level)
     {
+        if (pinnedDays is not null) return;
         daysTip = level;
         if (level is not null) priorityTip = null;
+    }
+
+    /// <summary>Fija/desfija una categoría de prioridad con clic para que el detalle no desaparezca.</summary>
+    private void TogglePriority(string priority)
+    {
+        pinnedPriority = pinnedPriority == priority ? null : priority;
+        pinnedDays = null;
+        priorityTip = pinnedPriority;
+        daysTip = null;
+    }
+
+    /// <summary>Fija/desfija un nivel de riesgo con clic para que el detalle no desaparezca.</summary>
+    private void ToggleDays(string level)
+    {
+        pinnedDays = pinnedDays == level ? null : level;
+        pinnedPriority = null;
+        daysTip = pinnedDays;
+        priorityTip = null;
     }
 
     /// <summary>Colaboradores que componen una prioridad, de más urgente a menos.</summary>

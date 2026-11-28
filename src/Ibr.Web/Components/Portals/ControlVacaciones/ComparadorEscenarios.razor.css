@@ -1,0 +1,15 @@
+.ce { border: 1px solid var(--ibr-border); border-radius: 12px; background: #fff; padding: 14px 16px; box-shadow: 0 1px 2px rgba(16,24,40,.04); }
+.ce h3 { margin: 0 0 8px; font-size: .86rem; font-weight: 750; }
+.ce__table { width: 100%; border-collapse: collapse; }
+.ce__table th, .ce__table td { padding: 7px 5px; border-bottom: 1px solid #eef1f6; font-size: .68rem; text-align: left; }
+.ce__table thead th { color: var(--ibr-text-muted); font-size: .58rem; text-transform: uppercase; letter-spacing: .04em; }
+.ce__table tbody tr { cursor: pointer; outline: none; }
+.ce__table tbody tr:hover, .ce__table tbody tr.is-selected { background: #eff6ff; }
+.ce__table tbody tr:focus-visible { outline: 2px solid #2563eb; outline-offset: -2px; }
+.ce__table tbody th { font-weight: 700; color: var(--ibr-text); }
+.ce__table td { color: var(--ibr-text); font-variant-numeric: tabular-nums; }
+.ce__state { display: inline-flex; border-radius: 999px; padding: 2px 6px; font-size: .6rem; font-weight: 750; }
+.ce__state--success { background: #dcfce7; color: #14532d; }
+.ce__state--warning { background: #fef3c7; color: #78350f; }
+.ce__state--danger { background: #fee2e2; color: #991b1b; }
+.ce__state--neutral { background: #f1f5f9; color: #475569; }

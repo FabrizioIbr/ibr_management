@@ -28,6 +28,10 @@ public class VacationRequest
 public static class VacationRequestMapeoEstado
 {
     public const string Pendiente = "Pendiente";
+    public const string Corte = "Corte";
+    public const string MapeadaTemp = "Mapeada_Temp";
     public const string Mapeada = "Mapeada";
     public const string Ignorada = "Ignorada";
 }
+
+

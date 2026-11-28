@@ -20,10 +20,21 @@ internal sealed class BukEmployeesJob(IBukSyncService sync) : IIntegrationJob
 
         // Una corrida con el circuit breaker activado terminó OK, pero no aplicó bajas: se publica
         // en IntegrationRuns (Notes → ErrorMessage) para que quede visible sin cambiar el estado.
-        var notes = result.MissingDeactivationSkipped
-            ? "Circuit breaker: no se aplicaron bajas porque más del 5 % de la nómina activa faltó en " +
-              "employees/active. Revisa SyncBukLog antes de reintentar."
-            : null;
+        // Los ceses confirmados uno a uno sí se aplican aunque el breaker frene las ausencias dudosas.
+        var notes = new List<string>();
+        if (result.MissingDeactivationSkipped)
+        {
+            notes.Add(
+                "Circuit breaker: no se aplicaron bajas no confirmadas porque más del 5 % de la nómina " +
+                "activa faltó en employees/active. Revisa SyncBukLog antes de reintentar.");
+        }
+
+        if (result.ConfirmedCessations > 0)
+        {
+            notes.Add($"Cesados confirmados por Buk: {result.ConfirmedCessations}.");
+        }
+
+        var summary = notes.Count == 0 ? null : string.Join(" ", notes);
 
         // Inserted/Updated granular queda pendiente: la bitácora SyncBukLog ya registra el detalle.
         return new IntegrationJobResult(
@@ -31,8 +42,68 @@ internal sealed class BukEmployeesJob(IBukSyncService sync) : IIntegrationJob
             Inserted: result.NewUsers,
             Updated: result.EmployeesSaved,
             Missing: result.EmployeesMissingPending + result.EmployeesDeactivated,
-            Notes: notes);
+            Notes: summary);
     }
+}
+
+/// <summary>
+/// Job del endpoint <c>employees-history</c> de Buk: importa vínculos históricos SOLO para los
+/// números de documento indicados (<c>GET employees?document_number=...</c>). Exige al menos un
+/// documento; ya no trae los 6.000 cesados completos.
+/// </summary>
+internal sealed class BukEmployeesHistoryJob(IBukSyncService sync) : IIntegrationJob
+{
+    public const string JobCode = "employees-history";
+
+    public string Provider => IntegrationProvider.Buk;
+
+    public string Code => JobCode;
+
+    public async Task<IntegrationJobResult> RunAsync(IntegrationJobContext context, CancellationToken cancellationToken)
+    {
+        var documents = NormalizeDocuments(context.DocumentNumbers);
+        if (documents.Count == 0)
+        {
+            throw new InvalidOperationException(
+                "El endpoint 'employees-history' exige al menos un número de documento. " +
+                "Ejecútalo con { \"documentNumbers\": [\"12345678\"] }.");
+        }
+
+        const int maxDocuments = 500;
+        if (documents.Count > maxDocuments)
+        {
+            throw new InvalidOperationException(
+                $"El endpoint 'employees-history' admite hasta {maxDocuments} documentos por corrida; recibió {documents.Count}.");
+        }
+
+        var result = await sync.SyncHistoryByDocumentsAsync(context.ConnectionId, documents, cancellationToken);
+
+        var notes = new List<string>();
+        if (result.ConfirmedCessations > 0)
+        {
+            notes.Add($"Cesados confirmados por Buk: {result.ConfirmedCessations}.");
+        }
+
+        if (result.RequestedDocumentsNotFound is { Count: > 0 } notFound)
+        {
+            notes.Add($"Documentos no encontrados en Buk: {string.Join(", ", notFound)}.");
+        }
+
+        return new IntegrationJobResult(
+            Fetched: result.Areas + result.Cargos + result.EmployeesRead,
+            Inserted: result.NewUsers,
+            Updated: result.EmployeesSaved,
+            Missing: result.EmployeesDeactivated,
+            Notes: notes.Count == 0 ? null : string.Join(" ", notes));
+    }
+
+    private static List<string> NormalizeDocuments(IReadOnlyCollection<string>? documentNumbers) =>
+        documentNumbers?
+            .Select(document => new string(document.Where(char.IsLetterOrDigit).ToArray()))
+            .Where(document => document.Length > 0)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList()
+        ?? [];
 }
 
 /// <summary>Job del endpoint <c>vacations</c> de Buk: periodos y solicitudes de vacaciones.</summary>

@@ -23,8 +23,10 @@ public sealed class VacationMatrixService(
 
         var employee = await db.Employees
             .AsNoTracking()
-            .FirstOrDefaultAsync(item => item.EmployeeId == employeeId, cancellationToken)
-            ?? throw new InvalidOperationException($"El empleado {employeeId} no existe.");
+            .FirstOrDefaultAsync(item => item.EmployeeId == employeeId
+                                         && item.CompanyId == 2
+                                         && item.Status == "activo", cancellationToken)
+            ?? throw new InvalidOperationException($"El empleado {employeeId} no existe o no está activo.");
 
         var employeePeriods = await db.EmployeePeriods
             .AsNoTracking()
@@ -97,7 +99,9 @@ public sealed class VacationMatrixService(
             var diferencia = cell.Tomadas - asignado;
             var consumido = cell.Tomadas + cell.Compensadas + cell.Vencidas;
             var baseDisponible = cell.Ganadas + cell.Apertura;
-            var excede = consumido > baseDisponible;
+            // La bolsa Adelantada es una clasificación del consumo actual, no un exceso:
+            // su saldo negativo se cubre con las Truncas del periodo y no debe pintarse en rojo.
+            var excede = key.Bag != VacationMovementBag.Adelantada && consumido > baseDisponible;
             var motivo = excede
                 ? $"Tomadas + Compensadas + Vencidas ({consumido:0.##}) supera Ganadas + Apertura ({baseDisponible:0.##}) por {consumido - baseDisponible:0.##}."
                 : null;

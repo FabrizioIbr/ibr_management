@@ -1,0 +1,14 @@
+.ti { border: 1px solid var(--ibr-border); border-radius: 12px; background: #fff; padding: 16px 18px; box-shadow: 0 1px 2px rgba(16,24,40,.04); }
+.ti__head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+.ti__head h3 { margin: 0; font-size: .86rem; font-weight: 750; }
+.ti__scenario { border-radius: 999px; background: #f1f5f9; color: #475569; padding: 3px 8px; font-size: .62rem; font-weight: 700; }
+.ti__table { width: 100%; border-collapse: collapse; }
+.ti__table th, .ti__table td { padding: 7px 4px; border-bottom: 1px solid #eef1f6; text-align: left; font-size: .7rem; }
+.ti__table thead th { color: var(--ibr-text-muted); font-size: .58rem; text-transform: uppercase; letter-spacing: .04em; }
+.ti__table tbody th { color: var(--ibr-text); font-weight: 650; }
+.ti__table td { color: var(--ibr-text); font-variant-numeric: tabular-nums; }
+.ti__delta { display: inline-flex; border-radius: 999px; padding: 2px 6px; font-size: .62rem; font-weight: 750; background: #f1f5f9; color: #475569; }
+.ti__delta--costo { background: #fef3c7; color: #78350f; }
+.ti__delta--beneficio { background: #dcfce7; color: #14532d; }
+.ti__delta--peligro { background: #fee2e2; color: #991b1b; }
+.ti__note { margin: 8px 0 0; color: var(--ibr-text-muted); font-size: .66rem; line-height: 1.45; }

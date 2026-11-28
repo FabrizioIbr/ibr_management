@@ -1,0 +1,167 @@
+@using System.Globalization
+@using Ibr.Application.Vacations.Indicators
+
+<div class="ibr-period-picker" aria-label="Selector de periodo">
+    @if (Selected is null)
+    {
+        <span class="ibr-period-picker__empty">Sin periodos</span>
+    }
+    else
+    {
+        <div class="ibr-period-picker__control">
+            <button type="button" class="ibr-period-picker__nav" title="Periodo anterior"
+                    aria-label="Periodo anterior" disabled="@(Disabled || !CanPrevious)"
+                    @onclick="PreviousAsync">‹</button>
+
+            <button type="button" class="ibr-period-picker__trigger" disabled="@Disabled"
+                    aria-haspopup="listbox" aria-expanded="@open" @onclick="ToggleAsync"
+                    title="Elegir periodo">
+                <RadzenIcon Icon="calendar_month" />
+                <span>@ShortLabel(Selected)</span>
+                <RadzenIcon Icon="expand_more" />
+            </button>
+
+            <button type="button" class="ibr-period-picker__nav" title="Periodo siguiente"
+                    aria-label="Periodo siguiente" disabled="@(Disabled || !CanNext)"
+                    @onclick="NextAsync">›</button>
+
+            @if (ShowToday)
+            {
+                <button type="button" class="ibr-period-picker__today" @onclick="GoTodayAsync"
+                        title="Volver al periodo actual">Actual</button>
+            }
+        </div>
+
+        @if (open)
+        {
+            <div class="ibr-period-picker__backdrop" @onclick="CloseAsync"></div>
+            <div class="ibr-period-picker__popover" role="listbox" aria-label="Periodos disponibles">
+                @foreach (var year in Years)
+                {
+                    <div class="ibr-period-picker__year">@year</div>
+                    <div class="ibr-period-picker__grid">
+                        @foreach (var option in Ordered.Where(item => item.Anio == year))
+                        {
+                            var selected = option.Key == Selected.Key;
+                            var current = option.Key == CurrentKey;
+                            var disabled = !option.HasData;
+                            <button type="button"
+                                    class="ibr-period-picker__month @(selected ? "is-selected" : null) @(current ? "is-current" : null) @(disabled ? "is-disabled" : null)"
+                                    role="option" aria-selected="@selected" disabled="@disabled"
+                                    @onclick="() => SelectAsync(option)">
+                                @MonthShort(option.Mes)
+                                @if (current)
+                                {
+                                    <span class="ibr-period-picker__dot" title="Mes actual"></span>
+                                }
+                            </button>
+                        }
+                    </div>
+                }
+            </div>
+        }
+    }
+</div>
+
+@code {
+    private static readonly CultureInfo Culture = CultureInfo.GetCultureInfo("es-PE");
+
+    [Parameter, EditorRequired] public IReadOnlyList<IndicatorMonthOption> Months { get; set; } = [];
+    [Parameter] public string? Value { get; set; }
+    [Parameter] public EventCallback<string> ValueChanged { get; set; }
+    [Parameter] public bool Disabled { get; set; }
+    /// <summary>Clave del mes vigente; recibe el punto «Actual» del popover.</summary>
+    [Parameter] public string? CurrentKey { get; set; }
+    /// <summary>Modo controlado: permite que el padre cierre este popover al abrir otro.</summary>
+    [Parameter] public bool? IsOpen { get; set; }
+    [Parameter] public EventCallback<bool> IsOpenChanged { get; set; }
+
+    private bool open;
+
+    protected override void OnParametersSet()
+    {
+        if (IsOpen.HasValue) open = IsOpen.Value;
+    }
+
+    private IReadOnlyList<IndicatorMonthOption> Ordered => [.. Months
+        .OrderBy(option => option.Anio)
+        .ThenBy(option => option.Mes)];
+
+    private IReadOnlyList<IndicatorMonthOption> Available => [.. Ordered.Where(option => option.HasData)];
+
+    private IndicatorMonthOption? Selected =>
+        Ordered.FirstOrDefault(option => option.Key == Value);
+
+    private IReadOnlyList<int> Years => [.. Ordered
+        .Where(option => option.HasData)
+        .Select(option => option.Anio)
+        .Distinct()
+        .OrderBy(year => year)];
+
+    private int SelectedIndex
+    {
+        get
+        {
+            if (Selected is null) return -1;
+            for (var index = 0; index < Available.Count; index++)
+            {
+                if (Available[index].Key == Selected.Key) return index;
+            }
+            return -1;
+        }
+    }
+
+    private bool CanPrevious => SelectedIndex > 0;
+    private bool CanNext => SelectedIndex >= 0 && SelectedIndex < Available.Count - 1;
+    private bool ShowToday => !string.IsNullOrWhiteSpace(CurrentKey)
+                              && Available.Any(option => option.Key == CurrentKey)
+                              && Selected?.Key != CurrentKey;
+
+    private Task ToggleAsync() => SetOpenAsync(!open);
+
+    private Task CloseAsync() => SetOpenAsync(false);
+
+    private async Task SetOpenAsync(bool value)
+    {
+        open = value;
+        if (IsOpenChanged.HasDelegate) await IsOpenChanged.InvokeAsync(value);
+    }
+
+    private Task PreviousAsync() => MoveAsync(-1);
+
+    private Task NextAsync() => MoveAsync(1);
+
+    private async Task MoveAsync(int delta)
+    {
+        var index = SelectedIndex;
+        var target = index + delta;
+        if (index < 0 || target < 0 || target >= Available.Count) return;
+        await EmitAsync(Available[target]);
+    }
+
+    private async Task GoTodayAsync()
+    {
+        var option = Available.FirstOrDefault(item => item.Key == CurrentKey);
+        if (option is not null) await EmitAsync(option);
+    }
+
+    private async Task SelectAsync(IndicatorMonthOption option)
+    {
+        if (!option.HasData) return;
+        await EmitAsync(option);
+    }
+
+    private async Task EmitAsync(IndicatorMonthOption option)
+    {
+        await SetOpenAsync(false);
+        if (ValueChanged.HasDelegate) await ValueChanged.InvokeAsync(option.Key);
+    }
+
+    private static string ShortLabel(IndicatorMonthOption option) => $"{MonthShort(option.Mes)} {option.Anio}";
+
+    private static string MonthShort(int month)
+    {
+        var name = Culture.DateTimeFormat.GetAbbreviatedMonthName(month).TrimEnd('.');
+        return string.IsNullOrWhiteSpace(name) ? month.ToString(CultureInfo.InvariantCulture) : $"{char.ToUpper(name[0], Culture)}{name[1..]}";
+    }
+}

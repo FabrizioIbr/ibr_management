@@ -1,33 +1,54 @@
+﻿@using System.Globalization
 @using Ibr.Application.Remuneraciones
 @inject RemuneracionesImportacionApiClient Api
 @inject NotificationService Notification
 
-<div class="ibr-card" style="margin-top:1rem">
-    <div class="ibr-card__toolbar">
+<div class="ibr-card ibr-import-card" style="margin-top:1rem">
+    <div class="ibr-card__toolbar ibr-import-card__header">
         <div class="ibr-workbench-panel__heading">
             <span class="ibr-section-title" style="margin:0">Paso 1 · Carga y Diff</span>
-            <small>Sube el Excel limpio (.xlsx). Se validan las 22 columnas y se compara contra la versión vigente.</small>
+            <small>Sube el Excel limpio (.xlsx). Se validan las @ColumnasRequeridas columnas y se compara contra la versión vigente.</small>
         </div>
-        @if (preview is not null)
-        {
-            <span class="ibr-badge ibr-badge--info">Lote @preview.LoteId</span>
-        }
+        <div class="ibr-import-card__meta">
+            <span class="ibr-import-version">
+                <RadzenIcon Icon="bookmark" />
+                Versión vigente: <strong>@VersionVigente</strong>
+            </span>
+            <a class="ibr-import-template" href="@PlantillaUrl" download>
+                <RadzenIcon Icon="download" />
+                Descargar plantilla (.xlsx)
+            </a>
+        </div>
     </div>
 
-    <div class="ibr-remu-form" style="margin-top:1rem">
-        <div class="ibr-field ibr-field--wide">
-            <label class="ibr-field__label" for="importacion-archivo">Archivo Excel <span class="ibr-field__required">*</span></label>
-            <InputFile id="importacion-archivo" OnChange="OnFileSelected" accept=".xlsx,.xlsm" />
-            <span class="ibr-field__hint">
-                @(selectedFile is null ? "Selecciona el reporte (.xlsx o .xlsm) con las 22 columnas del maestro." : selectedFile.Name)
+    @if (selectedFile is null)
+    {
+        <label for="excel-upload" class="ibr-dropzone">
+            <InputFile id="excel-upload" OnChange="OnFileSelected" accept=".xlsx"
+                       class="ibr-dropzone__input" aria-label="Seleccionar archivo Excel" />
+            <span class="ibr-dropzone__icon"><RadzenIcon Icon="upload_file" /></span>
+            <span class="ibr-dropzone__title">Arrastra tu archivo Excel aquí o haz clic para seleccionarlo</span>
+            <span class="ibr-dropzone__hint">
+                Formato soportado: .xlsx · Máx. @MaxMb MB · @ColumnasRequeridas columnas requeridas
             </span>
+        </label>
+    }
+    else
+    {
+        <InputFile id="excel-upload" OnChange="OnFileSelected" accept=".xlsx" class="ibr-file-input" />
+        <div class="ibr-file-card">
+            <span class="ibr-file-card__badge" aria-hidden="true">XLSX</span>
+            <div class="ibr-file-card__body">
+                <strong class="ibr-file-card__name" title="@selectedFile.Name">@selectedFile.Name</strong>
+                <span class="ibr-file-card__meta">@FormatSize(selectedFile.Size) · Listo para validar</span>
+            </div>
+            <div class="ibr-file-card__actions">
+                <label for="excel-upload" class="ibr-file-card__change">Cambiar</label>
+                <button type="button" class="ibr-file-card__remove" @onclick="QuitarArchivo"
+                        title="Quitar archivo" aria-label="Quitar archivo">×</button>
+            </div>
         </div>
-        <div class="ibr-remu-form__actions">
-            <RadzenButton Text="Validar y Comparar" Icon="compare_arrows" ButtonStyle="ButtonStyle.Primary"
-                          Click="ValidarAsync" IsBusy="@loading" BusyText="Comparando…"
-                          Disabled="@(selectedFile is null || loading)" />
-        </div>
-    </div>
+    }
 
     @if (error is not null)
     {
@@ -35,6 +56,17 @@
             <span>@error</span>
         </RadzenAlert>
     }
+
+    <div class="ibr-import-footer">
+        <p class="ibr-import-footer__note">
+            <RadzenIcon Icon="lock" />
+            <span>Esta acción solo analiza el archivo; no modifica el ledger publicado.</span>
+        </p>
+        <RadzenButton Text="Validar y Comparar" Icon="compare_arrows" ButtonStyle="ButtonStyle.Primary"
+                      Click="ValidarAsync" IsBusy="@loading"
+                      BusyText="@($"Validando {ColumnasRequeridas} columnas...")"
+                      Disabled="@(selectedFile is null || loading)" />
+    </div>
 
     @if (preview is not null)
     {
@@ -101,15 +133,44 @@
 
 @code {
     [Parameter] public EventCallback<(int LoteId, ImportacionPreviewDto Preview)> OnConfirmado { get; set; }
+    [Parameter] public string VersionVigente { get; set; } = "v2026.11";
+    [Parameter] public string PlantillaUrl { get; set; } = "/templates/plantilla-importacion-vacaciones.xlsx";
+    [Parameter] public int MaxMb { get; set; } = 15;
+    [Parameter] public int ColumnasRequeridas { get; set; } = 22;
 
     private IBrowserFile? selectedFile;
     private ImportacionPreviewDto? preview;
     private bool loading;
     private string? error;
 
+    private long MaxBytes => MaxMb * 1024L * 1024L;
+
     private void OnFileSelected(InputFileChangeEventArgs args)
     {
-        selectedFile = args.File;
+        preview = null;
+        error = null;
+
+        var file = args.File;
+        if (!file.Name.EndsWith(".xlsx", StringComparison.OrdinalIgnoreCase))
+        {
+            selectedFile = null;
+            error = "El archivo debe tener formato .xlsx.";
+            return;
+        }
+
+        if (file.Size > MaxBytes)
+        {
+            selectedFile = null;
+            error = $"El archivo supera el máximo de {MaxMb} MB.";
+            return;
+        }
+
+        selectedFile = file;
+    }
+
+    private void QuitarArchivo()
+    {
+        selectedFile = null;
         preview = null;
         error = null;
     }
@@ -122,7 +183,7 @@
         error = null;
         try
         {
-            await using var stream = selectedFile.OpenReadStream(maxAllowedSize: 25 * 1024 * 1024);
+            await using var stream = selectedFile.OpenReadStream(maxAllowedSize: MaxBytes);
             preview = await Api.PrevisualizarAsync(stream, selectedFile.Name);
         }
         catch (Exception exception)
@@ -141,6 +202,13 @@
         if (preview is null) return;
         await OnConfirmado.InvokeAsync((preview.LoteId, preview));
     }
+
+    private static string FormatSize(long bytes) => bytes switch
+    {
+        < 1024 => $"{bytes} B",
+        < 1024 * 1024 => $"{(bytes / 1024.0).ToString("0", CultureInfo.InvariantCulture)} KB",
+        _ => $"{(bytes / (1024.0 * 1024.0)).ToString("0.0", CultureInfo.InvariantCulture)} MB"
+    };
 
     private static string Format(decimal? value) =>
         value is null ? "—" : value.Value.ToString("0.##");

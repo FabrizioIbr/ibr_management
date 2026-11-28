@@ -34,7 +34,7 @@ public static class VacationPeriodResolver
             var end = anchor.AddYears(index).AddDays(-1);
 
             if (date >= start && date <= end)
-                return new VacationLaborPeriod(start, end, index, Label(start, end), index == 1);
+                return new VacationLaborPeriod(start, end, index, Label(start), index == 1);
 
             if (date < start) break;
         }
@@ -58,12 +58,16 @@ public static class VacationPeriodResolver
             {
                 var start = anchor.AddYears(index - 1);
                 var end = anchor.AddYears(index).AddDays(-1);
-                return new VacationLaborPeriod(start, end, index, Label(start, end), index == 1);
+                return new VacationLaborPeriod(start, end, index, Label(start), index == 1);
             })
             .ToList();
     }
 
-    private static string Label(DateOnly start, DateOnly end) => $"{start.Year}-{end.Year}";
+    /// <summary>
+    /// Etiqueta del periodo. El maestro usa siempre <c>YYYY-(YYYY+1)</c>, incluso cuando el
+    /// aniversario cae el 1 de enero y el fin real es diciembre del mismo año.
+    /// </summary>
+    private static string Label(DateOnly start) => $"{start.Year}-{start.Year + 1}";
 }
 
 /// <summary>Periodo laboral con etiqueta AAAA-AAAA e índice (1 = primer año).</summary>

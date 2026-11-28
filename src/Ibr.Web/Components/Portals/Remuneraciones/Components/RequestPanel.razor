@@ -128,7 +128,7 @@
                             var assigned = Allocations
                                 .Where(item => item.Period == cell.Period && item.Bag == cell.Bag && item.EsAcumulada == cell.EsAcumulada)
                                 .Sum(item => item.Days);
-                            var square = assigned == cell.Declarado;
+                            var square = assigned == 0m || cell.Declarado == 0m || assigned == cell.Declarado;
                             <tr>
                                 <td>@(cell.Period ?? "—")</td>
                                 <td>@cell.Bag@(cell.EsAcumulada ? " (acumulada)" : "")</td>

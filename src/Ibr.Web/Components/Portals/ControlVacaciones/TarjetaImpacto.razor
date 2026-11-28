@@ -1,0 +1,33 @@
+@using Ibr.Web.Components.Portals
+
+<div class="ti" role="region" aria-labelledby="ti-title">
+    <div class="ti__head">
+        <h3 id="ti-title">Impacto</h3>
+        <span class="ti__scenario">@Scenario.Label</span>
+    </div>
+    <table class="ti__table">
+        <caption class="sr-only">Deltas del escenario seleccionado frente a la base</caption>
+        <thead>
+            <tr><th>Campo</th><th>Antes</th><th>Después</th><th>Delta</th></tr>
+        </thead>
+        <tbody>
+            @foreach (var row in Scenario.ImpactRows)
+            {
+                <tr>
+                    <th scope="row">@row.Label</th>
+                    <td>@row.Before</td>
+                    <td>@row.After</td>
+                    <td><span class="ti__delta ti__delta--@row.Tone.ToLowerInvariant()">@row.Delta</span></td>
+                </tr>
+            }
+        </tbody>
+    </table>
+    @if (!string.IsNullOrWhiteSpace(Scenario.Motivo))
+    {
+        <p class="ti__note">@Scenario.Motivo</p>
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired] public EscenarioVm Scenario { get; set; } = null!;
+}

@@ -25,8 +25,10 @@ public sealed class VacationPreviewService(
 
         var employee = await db.Employees
             .AsNoTracking()
-            .FirstOrDefaultAsync(item => item.EmployeeId == input.EmployeeId, cancellationToken)
-            ?? throw new InvalidOperationException($"El empleado {input.EmployeeId} no existe.");
+            .FirstOrDefaultAsync(item => item.EmployeeId == input.EmployeeId
+                                         && item.CompanyId == 2
+                                         && item.Status == "activo", cancellationToken)
+            ?? throw new InvalidOperationException($"El empleado {input.EmployeeId} no existe o no está activo.");
 
         var realMovements = await db.VacationMovements
             .AsNoTracking()
@@ -259,7 +261,8 @@ public sealed class VacationPreviewService(
 
             var baseDisponible = cell.Ganadas + cell.Apertura;
             var consumido = tomadas + cell.Compensadas + cell.Vencidas;
-            var excede = consumido > baseDisponible;
+            // Adelantada es consumo del periodo actual cubierto por Truncas, no un exceso.
+            var excede = key.Bag != VacationMovementBag.Adelantada && consumido > baseDisponible;
             var saldo = cell.Saldo - tomadas;
 
             rows.Add(new VacationPreviewRowDto(

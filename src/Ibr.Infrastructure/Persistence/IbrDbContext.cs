@@ -36,8 +36,15 @@ public class IbrDbContext(DbContextOptions<IbrDbContext> options) : DbContext(op
     public DbSet<VacationAssignmentDraft> VacationAssignmentDrafts => Set<VacationAssignmentDraft>();
     public DbSet<VacationClosure> VacationClosures => Set<VacationClosure>();
     public DbSet<VacationPlan> VacationPlans => Set<VacationPlan>();
+    public DbSet<VacationAlert> VacationAlerts => Set<VacationAlert>();
+    public DbSet<VacationAlertDetail> VacationAlertDetails => Set<VacationAlertDetail>();
+    public DbSet<VacationAlertNotification> VacationAlertNotifications => Set<VacationAlertNotification>();
     public DbSet<VacationDefinition> VacationDefinitions => Set<VacationDefinition>();
     public DbSet<VacationRequest> VacationRequests => Set<VacationRequest>();
+    public DbSet<MpavPeriod> MpavPeriods => Set<MpavPeriod>();
+    public DbSet<MpavBlock> MpavBlocks => Set<MpavBlock>();
+    public DbSet<MpavConfig> MpavConfigs => Set<MpavConfig>();
+    public DbSet<MpavAudit> MpavAudits => Set<MpavAudit>();
     public DbSet<Permission> Permissions => Set<Permission>();
     public DbSet<Portal> Portals => Set<Portal>();
     public DbSet<PortalSection> PortalSections => Set<PortalSection>();

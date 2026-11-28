@@ -1,15 +1,15 @@
-@* Bloque de la matriz de planificación. Cuatro estados visuales:
-   "Plan" (azul punteado, creado por el jefe y aún no está en Buk),
-   "Ejecutado" (azul sólido, existe en Buk pero sin aprobar: submitted/pre_approved; no resta saldo en C4),
-   "Confirmado" (verde sólido, approved en Buk) y
-   "Gozado" (celeste #54FFFF, confirmado cuyo goce ya terminó). La conciliación es automática. *@
+@* Bloque de la matriz de planificación. Cuatro estados visuales con color semántico:
+   "Planificado" (violeta, planificado en la matriz y aún no está en Buk),
+   "Pendiente en Buk" (ámbar, registrado en Buk pero pendiente de aprobación: submitted/pre_approved; no resta saldo en C4),
+   "Confirmado" (azul, aprobado en Buk) y
+   "Gozado" (verde, vacaciones efectivamente disfrutadas). La conciliación es automática. *@
 @using System.Globalization
 @using Ibr.Application.Vacations
 @inject TooltipService TooltipService
 @implements IDisposable
 
-<div @ref="element" class="ibr-block ibr-block--@Block.Kind @(Block.CrossesMonth ? "ibr-block--cross-month" : null) @(CanDelete ? "is-clickable" : null)"
-     tabindex="0" role="@(CanDelete ? "button" : null)" aria-label="@AriaLabel"
+<div @ref="element" class="ibr-block ibr-block--@Block.Kind @(Block.CrossesMonth ? "ibr-block--cross-month" : null) @(CanClick ? "is-clickable" : null)"
+     tabindex="0" role="@(CanClick ? "button" : null)" aria-label="@AriaLabel"
      @onmouseenter="Show" @onmouseleave="Hide" @onfocus="Show" @onblur="Hide" @onclick="ClickAsync">
     <span class="ibr-block__kind">
         <RadzenIcon Icon="@Icon" />@Label
@@ -25,13 +25,15 @@
 
 @code {
     [Parameter, EditorRequired] public VacationMatrizBlockDto Block { get; set; } = null!;
-    /// <summary>Clic en un plan azul (para eliminarlo). Sin delegado el bloque es solo informativo.</summary>
-    [Parameter] public EventCallback<VacationMatrizBlockDto> OnDeletePlan { get; set; }
+    /// <summary>Clic en un bloque (plan = editar; Buk = ver detalle). Sin delegado el bloque es solo informativo.</summary>
+    [Parameter] public EventCallback<VacationMatrizBlockDto> OnOpenBlock { get; set; }
 
     private ElementReference element;
     private bool open;
 
-    private bool CanDelete => Block is { Kind: "plan", PlanId: not null } && OnDeletePlan.HasDelegate;
+    private bool CanClick => OnOpenBlock.HasDelegate;
+
+    private bool IsPlan => Block is { Kind: "plan", PlanId: not null };
 
     private bool IsConfirmed => Block.Kind == "consolidado";
 
@@ -47,7 +49,7 @@
     private const string LinkIcon =
         """<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path stroke="none" d="M0 0h24v24H0z" fill="none" /><path d="M2 12h2" /><path d="M20 12h2" /><path d="M4 12a2 2 0 1 0 4 0a2 2 0 1 0 -4 0" /><path d="M16 12a2 2 0 1 0 4 0a2 2 0 1 0 -4 0" /><path d="M8 12h8" /></svg>""";
 
-    private string Label => IsGozado ? "Gozado" : IsConfirmed ? "Confirmado" : IsEjecutado ? "Ejecutado" : "Plan";
+    private string Label => IsGozado ? "Gozado" : IsConfirmed ? "Confirmado" : IsEjecutado ? "Pendiente en Buk" : "Planificado";
 
     private string Icon => IsGozado ? "beach_access" : IsConfirmed ? "verified" : IsEjecutado ? "pending" : "edit_calendar";
 
@@ -57,7 +59,7 @@
         {
             var text = $"{Label}: {Short(Block.StartDate)} a {Short(Block.EndDate)}";
             if (Block.CrossesMonth) text += $". Parte del plan del {Short(FullStart)} al {Short(FullEnd)}.";
-            if (CanDelete) text += " Clic para eliminar el plan.";
+            if (CanClick) text += IsPlan ? " Clic para editar el plan." : " Clic para ver el detalle.";
             return text;
         }
     }
@@ -84,7 +86,7 @@
             }
             <dl class="ibr-tip__list">
                 <dt>Días del tramo</dt>
-                <dd>@VacationUi.Days(Block.CalendarDays) días</dd>
+                <dd>@DaysLabel(Block.CalendarDays)</dd>
                 @if (Block.VacationId is { } vacationId)
                 {
                     <dt>Estado en Buk</dt>
@@ -104,7 +106,7 @@
                 }
                 @if (Block.PlanId is not null)
                 {
-                    <dt>Plan</dt>
+                    <dt>Estado</dt>
                     <dd><span class="ibr-badge ibr-badge--@(IsConfirmed ? "success" : "info")">@Block.PlanStatus</span></dd>
                     @if (!string.IsNullOrWhiteSpace(Block.PlanCreatedBy))
                     {
@@ -129,19 +131,19 @@
             }
             else if (IsEjecutado)
             {
-                <div class="ibr-tip__hint"><RadzenIcon Icon="pending" />Ejecutado: la solicitud existe en Buk pero aún no está aprobada (solicitada o preaprobada). No resta saldo en el ledger hasta que Buk la apruebe.</div>
+                <div class="ibr-tip__hint"><RadzenIcon Icon="pending" />Pendiente en Buk: la solicitud existe pero aún no está aprobada (solicitada o preaprobada). No resta saldo en el ledger hasta que Buk la apruebe.</div>
             }
             else
             {
                 <div class="ibr-tip__hint">
                     Planificado por el jefe, pendiente en Buk. Se confirmará automáticamente cuando el colaborador registre la solicitud.
-                    @(CanDelete ? " Clic para eliminar el plan." : null)
+                    @(CanClick ? " Clic para editar el plan." : null)
                 </div>
             }
         </div>, new TooltipOptions { Position = TooltipPosition.Top, Duration = null, CssClass = "ibr-tooltip" });
     }
 
-    private string Title => IsGozado ? "Gozado" : IsConfirmed ? "Confirmado en Buk" : IsEjecutado ? "Ejecutado en Buk (sin aprobar)" : "Plan del jefe";
+    private string Title => IsGozado ? "Gozado" : IsConfirmed ? "Confirmado" : IsEjecutado ? "Pendiente en Buk" : "Planificado";
 
     private void Hide()
     {
@@ -150,11 +152,14 @@
         TooltipService.Close();
     }
 
+    private static string DaysLabel(decimal value) =>
+        $"{VacationUi.Days(value)} {(value == 1m ? "día" : "días")}";
+
     private async Task ClickAsync()
     {
-        if (!CanDelete) return;
+        if (!CanClick) return;
         Hide();
-        await OnDeletePlan.InvokeAsync(Block);
+        await OnOpenBlock.InvokeAsync(Block);
     }
 
     public void Dispose() => Hide();

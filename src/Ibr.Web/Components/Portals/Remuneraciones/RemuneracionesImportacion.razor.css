@@ -1,0 +1,84 @@
+.ibr-import-wizard ::deep .rz-steps > ul {
+    display: flex;
+    flex-wrap: wrap;
+    gap: .25rem;
+    margin: 0 0 1.25rem;
+    padding: 0;
+    list-style: none;
+}
+
+.ibr-import-wizard ::deep .rz-steps .rz-steps-item {
+    display: inline-flex;
+    align-items: center;
+    gap: .6rem;
+    color: #475569;
+}
+
+.ibr-import-wizard ::deep .rz-steps .rz-steps-item:not(:last-child)::after {
+    background-color: #E2E8F0;
+    margin-inline: 4px;
+}
+
+.ibr-import-wizard ::deep .rz-steps-number {
+    width: 2rem;
+    height: 2rem;
+    min-width: 2rem;
+    padding: 0;
+    border-radius: 999px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    box-sizing: border-box;
+    background: #FFFFFF;
+    border: 1.5px solid #CBD5E1;
+    color: #475569;
+    font-size: .875rem;
+    font-weight: 600;
+    line-height: 1;
+}
+
+.ibr-import-wizard ::deep .rz-steps-title {
+    margin: 0;
+    color: #475569;
+    font-size: .875rem;
+    font-weight: 600;
+}
+
+.ibr-import-wizard ::deep .rz-state-highlight .rz-steps-number {
+    background: #0014FF;
+    border-color: #0014FF;
+    color: #FFFFFF;
+}
+
+.ibr-import-wizard ::deep .rz-state-highlight .rz-steps-title {
+    color: #0014FF;
+}
+
+.ibr-import-wizard[data-step="1"] ::deep .rz-steps-item:nth-child(-n + 1) .rz-steps-number,
+.ibr-import-wizard[data-step="2"] ::deep .rz-steps-item:nth-child(-n + 2) .rz-steps-number,
+.ibr-import-wizard[data-step="3"] ::deep .rz-steps-item:nth-child(-n + 3) .rz-steps-number {
+    position: relative;
+    background: #ECFDF5;
+    border-color: #A7F3D0;
+    color: transparent;
+}
+
+.ibr-import-wizard[data-step="1"] ::deep .rz-steps-item:nth-child(-n + 1) .rz-steps-number::after,
+.ibr-import-wizard[data-step="2"] ::deep .rz-steps-item:nth-child(-n + 2) .rz-steps-number::after,
+.ibr-import-wizard[data-step="3"] ::deep .rz-steps-item:nth-child(-n + 3) .rz-steps-number::after {
+    content: "✓";
+    position: absolute;
+    inset: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: #047857;
+    font-size: .9rem;
+    font-weight: 700;
+}
+
+.ibr-import-wizard[data-step="1"] ::deep .rz-steps-item:nth-child(-n + 1) .rz-steps-title,
+.ibr-import-wizard[data-step="2"] ::deep .rz-steps-item:nth-child(-n + 2) .rz-steps-title,
+.ibr-import-wizard[data-step="3"] ::deep .rz-steps-item:nth-child(-n + 3) .rz-steps-title {
+    color: #047857;
+}

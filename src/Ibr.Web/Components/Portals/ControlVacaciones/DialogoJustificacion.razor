@@ -1,0 +1,61 @@
+@inject DialogService DialogService
+
+<div class="dj">
+    <p class="dj__lead">Estás aplicando un plan distinto a la recomendación. Puedes justificar la decisión para guardarlo.</p>
+    <dl class="dj__summary">
+        <div><dt>Recomendación</dt><dd>@Recomendacion</dd></div>
+        <div><dt>Escenario elegido</dt><dd>@Escenario</dd></div>
+        <div><dt>Impacto</dt><dd>@Impacto</dd></div>
+    </dl>
+
+    <label class="dj__label" for="dj-category">Categoría</label>
+    <RadzenDropDown TValue="string" Data="@Categorias" @bind-Value="categoria" style="width:100%" />
+
+    <label class="dj__label" for="dj-reason">Motivo de la decisión *</label>
+    <RadzenTextArea @bind-Value="motivo" Rows="4" MaxLength="500" Placeholder="Explica por qué el plan se aleja de la recomendación." style="width:100%"
+                    aria-describedby="dj-counter" />
+    <div id="dj-counter" class="dj__counter">Mínimo 40 caracteres · @Count/40</div>
+    @if (error is not null)
+    {
+        <div class="dj__error"><RadzenIcon Icon="error" /> @error</div>
+    }
+
+    <div class="dj__footer">
+        <RadzenButton Text="Cancelar" ButtonStyle="ButtonStyle.Base" Variant="Variant.Outlined" Click="@(() => DialogService.Close(null))" />
+        <RadzenButton Text="Guardar con justificación" ButtonStyle="ButtonStyle.Primary" Click="SaveAsync" Disabled="@(!CanSave)" />
+    </div>
+</div>
+
+@code {
+    [Parameter] public string Recomendacion { get; set; } = string.Empty;
+    [Parameter] public string Escenario { get; set; } = string.Empty;
+    [Parameter] public string Impacto { get; set; } = string.Empty;
+
+    private static readonly string[] Categorias =
+    [
+        "Acuerdo con el colaborador",
+        "Necesidad operativa",
+        "Vencimiento",
+        "Decisión de negocio",
+        "Otro"
+    ];
+
+    private string categoria = Categorias[0];
+    private string motivo = string.Empty;
+    private string? error;
+
+    private int Count => motivo.Trim().Length;
+    private bool CanSave => Count >= 40;
+
+    private async Task SaveAsync()
+    {
+        if (!CanSave)
+        {
+            error = "Escribe al menos 40 caracteres para continuar.";
+            return;
+        }
+
+        DialogService.Close(new JustificacionResult(categoria, motivo.Trim()));
+        await Task.CompletedTask;
+    }
+}

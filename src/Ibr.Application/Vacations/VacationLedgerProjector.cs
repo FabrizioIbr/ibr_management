@@ -68,13 +68,14 @@ public static class VacationLedgerProjector
         var buckets = new Dictionary<(string Period, string BagType), Cell>();
         foreach (var ((period, bag, _), cell) in cells)
         {
-            var targetBag = bag switch
+            var targetBag = NormalizeBag(bag) switch
             {
                 VacationMovementBag.Legales => VacationLedgerCategory.Legales,
                 VacationMovementBag.LegalesVencidas => VacationLedgerCategory.LegalesVencidas,
+                VacationMovementBag.LegalesVencidasAcumuladas => VacationLedgerCategory.LegalesVencidas,
                 VacationMovementBag.Acumuladas => VacationLedgerCategory.LegalesAcumuladas,
                 VacationMovementBag.Truncas => VacationLedgerCategory.Legales,
-                VacationMovementBag.Adelantada => VacationLedgerCategory.Legales,
+                VacationMovementBag.Adelantadas => VacationLedgerCategory.Legales,
                 _ => null,
             };
             if (targetBag is null) continue;
@@ -124,7 +125,7 @@ public static class VacationLedgerProjector
             row => row);
 
         var actual = ledger
-            .Where(row => row.IsCurrent)
+            .Where(row => row.IsCurrent && !IsEmpty(row) && !IsLedgerOnlyTruncas(row))
             .GroupBy(row => (row.Period, NormalizeBag(row.BagType)))
             .ToDictionary(group => group.Key, group => group.First());
 
@@ -139,9 +140,8 @@ public static class VacationLedgerProjector
                 || !Eq(row.Compensadas, ledgerRow.CompensatedDays)
                 || !Eq(row.Adelantadas, ledgerRow.AdvancedDays)
                 || !Eq(row.Vencidas, ledgerRow.ExpiredDays)
-                || !Eq(row.Truncas, ledgerRow.TruncatedDays)
                 || !Eq(row.Acumuladas, ledgerRow.AccumulatedDays)
-                || !Eq(row.Saldo, ledgerRow.PendingBalance))
+                || !Eq(row.Saldo + (row.BagType == VacationLedgerCategory.Legales ? ledgerRow.TruncatedDays : 0m), ledgerRow.PendingBalance))
             {
                 return false;
             }
@@ -153,18 +153,42 @@ public static class VacationLedgerProjector
     public static decimal SumSaldo(IEnumerable<VacationLedgerProjectionRow> rows) =>
         rows.Sum(row => row.Saldo);
 
+    /// <summary>
+    /// Fila estructural sin datos (por ejemplo, el periodo nuevo que se crea al cumplir el
+    /// aniversario antes de que ApiBuk entregue sus primeras truncas). No debe considerarse un
+    /// descuadre ni retirarse al superponer.
+    /// </summary>
+    public static bool IsEmpty(VacationLedgerFinal row) =>
+        row.EarnedDays == 0m
+        && row.TakenDays == 0m
+        && row.CompensatedDays == 0m
+        && row.AdvancedDays == 0m
+        && row.ExpiredDays == 0m
+        && row.TruncatedDays == 0m
+        && row.AccumulatedDays == 0m
+        && row.PendingBalance == 0m;
+
+    private static bool IsLedgerOnlyTruncas(VacationLedgerFinal row) =>
+        row.TruncatedDays != 0m
+        && row.EarnedDays == 0m
+        && row.TakenDays == 0m
+        && row.CompensatedDays == 0m
+        && row.AdvancedDays == 0m
+        && row.ExpiredDays == 0m
+        && row.AccumulatedDays == 0m;
+
     private static IEnumerable<(string? Bag, string? Period, decimal Days, bool EsAcumulada)> Expand(
         VacationMovement movement,
         IReadOnlyDictionary<int, List<VacationMovementAllocation>> allocations)
     {
-        if (movement.Type == VacationMovementType.Goce
+        if ((movement.Type == VacationMovementType.Goce || movement.Type == VacationMovementType.Tomadas)
             && movement.Bag is null
             && allocations.TryGetValue(movement.Id, out var split)
             && split.Count > 0)
         {
             foreach (var allocation in split)
             {
-                yield return (allocation.Bag, allocation.Period, -allocation.Days, false);
+                yield return (allocation.Bag, allocation.Period, allocation.Days, false);
             }
 
             yield break;
@@ -181,48 +205,71 @@ public static class VacationLedgerProjector
         bool esAcumulada,
         bool isOpening)
     {
-        if (type == VacationMovementType.Devengo)
-        {
-            cell.Ganadas += days;
-        }
-        else if (type == VacationMovementType.Ajuste)
-        {
-            if (isOpening) cell.Apertura += days;
-            else cell.Ganadas += days;
-        }
-        else if (type == VacationMovementType.Goce && days < 0m)
-        {
-            cell.Tomadas += -days;
-        }
-        else if (type == VacationMovementType.Compensacion && days < 0m)
-        {
-            cell.Compensadas += -days;
-        }
-        else if (type == VacationMovementType.Vencimiento && days < 0m)
-        {
-            cell.Vencidas += -days;
-        }
-        else if (type == VacationMovementType.Vencimiento && days > 0m)
-        {
-            if (esAcumulada) cell.Acumuladas += days;
-            else cell.VencidasRecibidas += days;
-        }
+        var normalizedType = NormalizeType(type);
+        var normalizedBag = NormalizeBag(bag);
+        var amount = Math.Abs(days);
 
-        if (bag == VacationMovementBag.Truncas)
+        if (normalizedType == VacationMovementType.Ganadas
+            || normalizedType == VacationMovementType.Devengo)
         {
-            cell.Truncas += days;
+            cell.Ganadas += amount;
+            cell.Saldo += amount;
         }
-        else if (bag == VacationMovementBag.Adelantada && days < 0m)
+        else if (normalizedType == VacationMovementType.Ajuste)
         {
-            cell.Adelantadas += -days;
+            if (isOpening) cell.Apertura += amount;
+            else cell.Ganadas += amount;
+            cell.Saldo += amount;
         }
-        else if (bag == VacationMovementBag.Acumuladas && days > 0m)
+        else if (normalizedType == VacationMovementType.Tomadas
+                 || normalizedType == VacationMovementType.Goce)
         {
-            cell.Acumuladas += days;
+            cell.Tomadas += amount;
+            if (normalizedBag == VacationMovementBag.Adelantadas)
+                cell.Adelantadas += amount;
+            cell.Saldo -= amount;
         }
-
-        cell.Saldo += days;
+        else if (normalizedType == VacationMovementType.Compensadas
+                 || normalizedType == VacationMovementType.Compensacion)
+        {
+            cell.Compensadas += amount;
+            cell.Saldo -= amount;
+        }
+        else if (normalizedType == VacationMovementType.Vencidas
+                 || normalizedType == VacationMovementType.Vencimiento)
+        {
+            if (normalizedBag == VacationMovementBag.Legales)
+            {
+                cell.Vencidas += amount;
+                cell.Saldo -= amount;
+            }
+            else if (esAcumulada && type == VacationMovementType.Vencimiento)
+            {
+                cell.Acumuladas += amount;
+                cell.Saldo += amount;
+            }
+            else if (normalizedBag == VacationMovementBag.Acumuladas && esAcumulada)
+            {
+                cell.Acumuladas += amount;
+                cell.Saldo += amount;
+            }
+            else
+            {
+                cell.Ganadas += amount;
+                cell.Saldo += amount;
+            }
+        }
     }
+
+    private static string NormalizeType(string type) => type switch
+    {
+        VacationMovementType.Devengo => VacationMovementType.Ganadas,
+        VacationMovementType.Goce => VacationMovementType.Tomadas,
+        VacationMovementType.Compensacion => VacationMovementType.Compensadas,
+        VacationMovementType.Vencimiento => VacationMovementType.Vencidas,
+        _ => type,
+    };
+
 
     private static void Merge(Cell target, Cell source, string bag)
     {
@@ -235,12 +282,6 @@ public static class VacationLedgerProjector
         target.Truncas += source.Truncas;
         target.Acumuladas += source.Acumuladas;
         target.Saldo += source.Saldo;
-
-        if (bag == VacationMovementBag.Adelantada)
-        {
-            target.Adelantadas += source.Adelantadas;
-            target.Tomadas += source.Adelantadas;
-        }
     }
 
     private static VacationLedgerProjectionRow Project(string period, string bagType, Cell cell)
@@ -290,7 +331,13 @@ public static class VacationLedgerProjector
             Round(legalesGanadas - cell.Tomadas - cell.Compensadas - cell.Vencidas + cell.Truncas));
     }
 
-    private static string NormalizeBag(string bag) => bag.Trim();
+    private static string NormalizeBag(string bag)
+    {
+        var trimmed = bag.Trim();
+        return trimmed == VacationMovementBag.Adelantada
+            ? VacationMovementBag.Adelantadas
+            : trimmed;
+    }
 
     private static decimal Round(decimal value) =>
         decimal.Round(value, 2, MidpointRounding.AwayFromZero);
@@ -312,3 +359,5 @@ public static class VacationLedgerProjector
         public decimal Saldo { get; set; }
     }
 }
+
+

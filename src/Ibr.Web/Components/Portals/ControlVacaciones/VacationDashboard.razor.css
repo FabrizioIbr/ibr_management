@@ -31,6 +31,18 @@
 .ibr-callout__text { display: grid; gap: .15rem; flex: 1 1 auto; min-width: 0; }
 .ibr-callout__text strong { color: var(--ibr-text); font-size: .92rem; font-weight: 750; }
 .ibr-callout__text span { color: var(--ibr-text-muted); font-size: .82rem; }
+.ibr-callout__actions { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; }
+
+/* ---------- KPIs responsive ---------- */
+@media (min-width: 1200px) {
+    .ibr-stats { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+@media (min-width: 768px) and (max-width: 1199px) {
+    .ibr-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 767px) {
+    .ibr-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 
 /* ---------- Rejilla de tarjetas ---------- */
 .ibr-dash-grid {
@@ -61,13 +73,55 @@
 /* ---------- Distribución de riesgo ---------- */
 .ibr-risk { display: grid; justify-items: center; gap: 1.5rem; padding-block: .25rem .5rem; }
 .ibr-risk__list { list-style: none; margin: 0; padding: 0; display: grid; gap: .8rem; width: 100%; }
-.ibr-risk__item { display: grid; gap: .35rem; }
+.ibr-risk__item {
+    display: grid;
+    gap: .35rem;
+    padding: .35rem .5rem;
+    border-left: 3px solid transparent;
+    border-radius: 8px;
+    transition: background-color .12s ease, border-color .12s ease;
+}
 .ibr-risk__item.is-empty { opacity: .55; }
+.ibr-risk__item.is-active { background: #EFF6FF; }
 .ibr-risk__head { display: flex; align-items: center; gap: .5rem; font-size: .84rem; }
 .ibr-risk__label { color: var(--ibr-text); font-weight: 650; }
-.ibr-risk__count { margin-left: auto; color: var(--ibr-text); font-weight: 750; }
-.ibr-risk__percent { min-width: 2.75rem; color: var(--ibr-text-subtle); font-size: .76rem; font-weight: 650; text-align: right; }
-.ibr-risk__bar { height: .4rem; }
+.ibr-risk__count { margin-left: auto; color: var(--ibr-text); font-weight: 750; font-variant-numeric: tabular-nums; }
+.ibr-risk__percent { min-width: 2.75rem; color: #64748B; font-size: .76rem; font-weight: 650; text-align: right; font-variant-numeric: tabular-nums; }
+.ibr-risk__bar { height: 6px; border-radius: 999px; background: #F1F5F9; }
+.ibr-risk__bar .ibr-progress__fill { border-radius: 999px; }
+
+/* ---------- Detalle del gráfico ---------- */
+.ibr-chart-detail__head {
+    border-bottom: 1px solid #E2E8F0;
+    padding-bottom: .5rem;
+    margin-bottom: .45rem;
+}
+.ibr-chart-detail__head span { color: #64748B; font-variant-numeric: tabular-nums; }
+.ibr-chart-detail__hint { color: #64748B; }
+.ibr-chart-detail__list li .ibr-chart-detail__name {
+    color: #0F172A;
+    font-weight: 500;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.ibr-chart-detail__meta {
+    color: #64748B;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+}
+.ibr-chart-detail__meta strong { color: #0F172A; font-weight: 600; }
+.ibr-chart-detail__more {
+    margin-top: .5rem;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: #0014FF;
+    font-size: .78rem;
+    font-weight: 600;
+    cursor: pointer;
+}
+.ibr-chart-detail__more:hover { text-decoration: underline; }
 
 /* ---------- Ranking de prioridad ---------- */
 .ibr-rank { list-style: none; margin: 0; padding: 0; display: grid; }
@@ -97,23 +151,51 @@
 .ibr-rank__item:first-child .ibr-rank__pos { background: var(--ibr-danger-soft); color: var(--ibr-danger); }
 
 .ibr-rank__who { display: grid; gap: .25rem; flex: 1 1 auto; min-width: 0; }
-.ibr-rank__name { color: var(--ibr-text); font-size: .875rem; font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ibr-rank__name { color: var(--ibr-text); font-size: .875rem; font-weight: 600; white-space: normal; overflow-wrap: anywhere; line-height: 1.25; }
 .ibr-rank__detail { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem; }
-.ibr-rank__chip { padding: .05rem .45rem; border-radius: 999px; font-size: .7rem; font-weight: 700; white-space: nowrap; }
-.ibr-rank__chip--danger { background: var(--ibr-danger-soft); color: var(--ibr-danger); }
-.ibr-rank__chip--orange { background: var(--ibr-orange-soft); color: var(--ibr-orange); }
-.ibr-rank__chip--warning { background: var(--ibr-warning-soft); color: var(--ibr-warning); }
-.ibr-rank__date { color: var(--ibr-text-subtle); font-size: .72rem; font-weight: 600; white-space: nowrap; }
+.ibr-rank__chip { padding: .05rem .45rem; border-radius: 999px; font-size: .7rem; font-weight: 700; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.ibr-rank__chip--danger { background: var(--ibr-danger-soft); color: #B91C1C; }
+.ibr-rank__chip--orange { background: var(--ibr-orange-soft); color: #B45309; }
+.ibr-rank__chip--warning { background: var(--ibr-warning-soft); color: #B45309; }
+.ibr-rank__date { color: #64748B; font-size: .72rem; font-weight: 600; white-space: nowrap; font-variant-numeric: tabular-nums; }
+
+.ibr-rank__action {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 2rem;
+    height: 2rem;
+    flex: 0 0 auto;
+    border: 1px solid var(--ibr-border);
+    border-radius: 8px;
+    background: #fff;
+    color: var(--ibr-text-muted);
+    cursor: pointer;
+    transition: color .15s ease, border-color .15s ease, background-color .15s ease;
+}
+.ibr-rank__action:hover, .ibr-rank__action:focus-visible {
+    color: #0014FF;
+    border-color: #0014FF;
+    background: var(--ibr-blue-soft);
+    outline: none;
+}
+.ibr-rank__action ::deep .rz-icon { font-size: 1.05rem; }
 
 .ibr-rank__total { display: grid; justify-items: end; line-height: 1.1; flex: 0 0 auto; }
 .ibr-rank__total strong { color: var(--ibr-danger); font-size: 1.1rem; font-weight: 750; }
 .ibr-rank__total span { color: var(--ibr-text-subtle); font-size: .7rem; font-weight: 600; }
 
-@media (max-width: 960px) {
+.ibr-stat__value, .ibr-donut__value { font-variant-numeric: tabular-nums; }
+
+@media (max-width: 767px) {
     .ibr-dash-grid { grid-template-columns: minmax(0, 1fr); }
 }
 
-@media (max-width: 600px) {
+@media (max-width: 640px) {
     .ibr-callout { flex-wrap: wrap; }
-    .ibr-rank__item .ibr-badge { display: none; }
+    .ibr-callout__actions { width: 100%; }
+    .ibr-rank__item { flex-wrap: wrap; row-gap: .5rem; }
+    .ibr-rank__who { flex: 1 1 100%; order: 3; }
+    .ibr-rank__item .ibr-badge { order: 4; }
+    .ibr-rank__action { order: 5; margin-left: auto; }
 }

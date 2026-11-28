@@ -585,7 +585,8 @@ public sealed class RemuneracionesImportacionService : IRemuneracionesImportacio
                     Period = group.Key.Period,
                     PeriodStartDate = first.PeriodStartDate,
                     PeriodEndDate = first.PeriodEndDate,
-                    MaxUseDate = first.MaxUseDate,
+                    MaxUseDate = first.MaxUseDate
+                        ?? VacationLedgerDates.DefaultMaxUseDate(first.PeriodEndDate, first.PeriodStartDate, group.Key.BagType),
                     BagType = group.Key.BagType,
                     EarnedDays = group.Sum(row => row.EarnedDays),
                     TakenDays = group.Sum(row => row.TakenDays),

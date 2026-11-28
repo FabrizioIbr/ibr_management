@@ -1,0 +1,70 @@
+@using Ibr.Web.Components.Portals
+
+<div class="tr tr--@SeverityClass @(IsLoading ? "is-loading" : null)" role="region" aria-labelledby="tr-title">
+    @if (IsLoading)
+    {
+        <div class="tr__progress" role="progressbar" aria-label="Actualizando recomendación"></div>
+        <span class="tr__loading">Actualizando…</span>
+    }
+    <div class="tr__eyebrow"><RadzenIcon Icon="@Icon" /> @Recommendation.Eyebrow</div>
+    <h2 id="tr-title" class="tr__title">@Recommendation.Title</h2>
+    <p class="tr__detail">@Recommendation.Detail</p>
+    @if (!string.IsNullOrWhiteSpace(Recommendation.DeltaText))
+    {
+        <div class="tr__delta">@Recommendation.DeltaText</div>
+    }
+    @if (!string.IsNullOrWhiteSpace(Recommendation.AlternativeText))
+    {
+        <p class="tr__alternative">@Recommendation.AlternativeText</p>
+    }
+    @if (!string.IsNullOrWhiteSpace(Recommendation.CtaText))
+    {
+        <RadzenButton Text="@Recommendation.CtaText" ButtonStyle="ButtonStyle.Primary" Click="() => AccionAsync(Recommendation.CtaText!)" Disabled="@IsLoading" />
+    }
+    else if (Recommendation.Secondary.Count > 0)
+    {
+        <RadzenButton Text="Ver opciones viables" ButtonStyle="ButtonStyle.Base" Variant="Variant.Outlined" Click="ToggleSecondary" />
+    }
+    @if (Recommendation.Secondary.Count > 0)
+    {
+        <button type="button" class="tr__more" aria-expanded="@showSecondary" @onclick="ToggleSecondary">Ver más ▾</button>
+        @if (showSecondary)
+        {
+            <div class="tr__secondary">
+                @foreach (var item in Recommendation.Secondary)
+                {
+                    <div class="tr__secondary-item">
+                        <strong>@item.Title</strong>
+                        <span>@item.Detail</span>
+                        @if (item.Action is not null)
+                        {
+                            <button type="button" @onclick="() => AccionAsync(item.Action)">@item.Action</button>
+                        }
+                    </div>
+                }
+            </div>
+        }
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired] public RecomendacionVm Recommendation { get; set; } = null!;
+    [Parameter] public bool IsLoading { get; set; }
+    [Parameter] public EventCallback<string> OnAccion { get; set; }
+
+    private bool showSecondary;
+
+    private string SeverityClass => Recommendation.Severity switch
+    {
+        "Bloquear" => "danger",
+        "Justificar" => "warning",
+        "Advertir" => "warning",
+        _ => "info"
+    };
+
+    private static string Icon => "auto_awesome";
+
+    private void ToggleSecondary() => showSecondary = !showSecondary;
+
+    private Task AccionAsync(string action) => OnAccion.InvokeAsync(action);
+}

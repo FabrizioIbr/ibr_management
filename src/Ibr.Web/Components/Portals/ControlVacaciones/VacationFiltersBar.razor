@@ -1,0 +1,155 @@
+@* Barra de filtros reutilizable para Estado actual, Matriz de empleados y Devengo. *@
+<div class="filters-panel @CssClass">
+    <div class="filters-grid @(IsCustomOnly ? "filters-grid--custom" : null)">
+        @if (ShowSearch)
+        {
+            <div class="filter-item">
+                <label class="filter-label" for="@_searchId">Buscar colaborador</label>
+                <div class="search-wrapper">
+                    <span class="search-icon" aria-hidden="true">⌕</span>
+                    <input id="@_searchId"
+                           type="text"
+                           class="search-input"
+                           value="@SearchText"
+                           placeholder="Nombre o correo..."
+                           autocomplete="off"
+                           @oninput="HandleSearchInput" />
+                    @if (!string.IsNullOrWhiteSpace(SearchText))
+                    {
+                        <button type="button"
+                                class="clear-btn"
+                                aria-label="Limpiar búsqueda"
+                                @onclick="ClearSearch">
+                            ×
+                        </button>
+                    }
+                </div>
+            </div>
+        }
+
+        @if (ShowPriority)
+        {
+            <div class="filter-item">
+                <label class="filter-label" for="@_priorityId">Prioridad / motivo</label>
+                <select id="@_priorityId"
+                        class="filter-select"
+                        value="@SelectedPriority"
+                        @onchange="HandlePriorityChange">
+                    <option value="all">Todos</option>
+                    <option value="critico">Crítico</option>
+                    <option value="alto">Alto</option>
+                    <option value="regularizacion">Regularización</option>
+                    @if (ShowExcessOption)
+                    {
+                        <option value="exceso">Exceso &gt; 30d</option>
+                    }
+                    else
+                    {
+                        <option value="normal">Normal</option>
+                    }
+                </select>
+            </div>
+        }
+
+        @if (ShowSortOrder)
+        {
+            <div class="filter-item">
+                <label class="filter-label" for="@_sortId">Ordenar por saldo</label>
+                <select id="@_sortId"
+                        class="filter-select"
+                        value="@SortOrder"
+                        @onchange="HandleSortChange">
+                    <option value="default">Predeterminado</option>
+                    <option value="pending-desc">Saldo: mayor a menor</option>
+                    <option value="pending-asc">Saldo: menor a mayor</option>
+                </select>
+            </div>
+        }
+
+        @if (ShowRiskOnly)
+        {
+            <div class="filter-item filter-item--toggle">
+                <span class="filter-label">@RiskOnlyLabel</span>
+                <label class="switch-row">
+                    <input type="checkbox"
+                           class="switch-input"
+                           checked="@RiskOnly"
+                           @onchange="HandleRiskChange" />
+                    <span class="switch-track" aria-hidden="true"></span>
+                    <span class="switch-text">@RiskOnlyText</span>
+                </label>
+            </div>
+        }
+
+        @CustomFilters
+    </div>
+
+    @if (!string.IsNullOrWhiteSpace(ResultSummary) || HasActiveFilters)
+    {
+        <div class="filters-footer">
+            <span class="filters-summary">@ResultSummary</span>
+            @if (HasActiveFilters && OnReset.HasDelegate)
+            {
+                <button type="button" class="reset-link" @onclick="OnReset">
+                    <span class="reset-link__icon" aria-hidden="true">✕</span>
+                    <span>Limpiar filtros</span>
+                </button>
+            }
+        </div>
+    }
+</div>
+
+@code {
+    private readonly string _searchId = $"flt-search-{Guid.NewGuid():N}";
+    private readonly string _priorityId = $"flt-prio-{Guid.NewGuid():N}";
+    private readonly string _sortId = $"flt-sort-{Guid.NewGuid():N}";
+
+    [Parameter] public string SearchText { get; set; } = string.Empty;
+    [Parameter] public EventCallback<string> SearchTextChanged { get; set; }
+    [Parameter] public bool ShowSearch { get; set; } = true;
+
+    [Parameter] public bool ShowPriority { get; set; } = true;
+    /// <summary>Agrega la opción "Exceso &gt; 30d" al selector de prioridad/motivo.</summary>
+    [Parameter] public bool ShowExcessOption { get; set; }
+    [Parameter] public string SelectedPriority { get; set; } = "all";
+    [Parameter] public EventCallback<string> SelectedPriorityChanged { get; set; }
+
+    [Parameter] public bool ShowSortOrder { get; set; } = true;
+    [Parameter] public string SortOrder { get; set; } = "default";
+    [Parameter] public EventCallback<string> SortOrderChanged { get; set; }
+
+    [Parameter] public bool ShowRiskOnly { get; set; }
+    [Parameter] public string RiskOnlyLabel { get; set; } = "Alertas";
+    [Parameter] public string RiskOnlyText { get; set; } = "Solo con riesgo sin cubrir";
+    [Parameter] public bool RiskOnly { get; set; }
+    [Parameter] public EventCallback<bool> RiskOnlyChanged { get; set; }
+
+    [Parameter] public string? ResultSummary { get; set; }
+    [Parameter] public string? CssClass { get; set; }
+    [Parameter] public RenderFragment? CustomFilters { get; set; }
+    [Parameter] public EventCallback OnReset { get; set; }
+
+    private bool IsCustomOnly =>
+        CustomFilters is not null && !ShowSearch && !ShowPriority && !ShowSortOrder && !ShowRiskOnly;
+
+    private bool HasActiveFilters =>
+        !string.IsNullOrWhiteSpace(SearchText)
+        || (ShowPriority && SelectedPriority != "all")
+        || (ShowSortOrder && SortOrder != "default")
+        || (ShowRiskOnly && RiskOnly);
+
+    private Task HandleSearchInput(ChangeEventArgs e)
+        => SearchTextChanged.InvokeAsync(e.Value?.ToString() ?? string.Empty);
+
+    private Task ClearSearch()
+        => SearchTextChanged.InvokeAsync(string.Empty);
+
+    private Task HandlePriorityChange(ChangeEventArgs e)
+        => SelectedPriorityChanged.InvokeAsync(e.Value?.ToString() ?? "all");
+
+    private Task HandleSortChange(ChangeEventArgs e)
+        => SortOrderChanged.InvokeAsync(e.Value?.ToString() ?? "default");
+
+    private Task HandleRiskChange(ChangeEventArgs e)
+        => RiskOnlyChanged.InvokeAsync(e.Value is bool b && b);
+}

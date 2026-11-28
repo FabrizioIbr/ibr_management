@@ -13,4 +13,6 @@ public sealed record BukSyncResult(
     int PersonLinksReconciled = 0,
     int HireDateAnomalies = 0,
     bool MissingDeactivationSkipped = false,
-    int BossUnresolved = 0);
+    int BossUnresolved = 0,
+    int ConfirmedCessations = 0,
+    IReadOnlyList<string>? RequestedDocumentsNotFound = null);

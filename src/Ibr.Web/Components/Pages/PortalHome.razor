@@ -1,5 +1,6 @@
-@* Inicio genérico de cualquier portal de la tabla Portals: /portal/{PortalId}. Las tarjetas son sus PortalSections.
-   El acceso y el portal actual los resuelve PortalLayout, que lo pasa como CascadingParameter. *@
+@* Inicio genérico de cualquier portal de la tabla Portals: resumen operativo (KPIs + accesos
+   frecuentes) y directorio de sus PortalSections. El acceso y el portal actual los resuelve
+   PortalLayout, que lo pasa como CascadingParameter. *@
 @page "/portal/{PortalId:int}"
 @layout PortalLayout
 @attribute [Authorize]
@@ -11,16 +12,17 @@
 
     <PageHeader Eyebrow="Portal" Title="@Portal.Name" Subtitle="@Portal.Description" />
 
-    @if (Portal.Sections.Count > 6)
-    {
-        <div class="ibr-card ibr-directory-search">
-            <div class="ibr-search ibr-search--lg">
-                <RadzenIcon Icon="search" />
-                <RadzenTextBox @bind-Value="search" Immediate="true" Placeholder="Buscar por nombre, grupo o descripción…" aria-label="Buscar sección" />
-            </div>
-            <span class="ibr-card__toolbar-meta">@FilteredGroups.Sum(group => group.Items.Count) de @Portal.Sections.Count</span>
-        </div>
-    }
+    <div class="ibr-stats">
+        <StatCard Label="Secciones activas" Value="@AvailableCount.ToString()" Icon="apps" Tone="success"
+                  Hint="@($"de {Portal.Sections.Count} registradas")" />
+        <StatCard Label="Grupos de trabajo" Value="@GroupCount.ToString()" Icon="category" Tone="muted"
+                  Hint="Agrupación del menú lateral" />
+        <StatCard Label="Próximamente" Value="@SoonCount.ToString()" Icon="schedule"
+                  Tone="@(SoonCount > 0 ? "warning" : "muted")" Hint="Secciones en preparación" />
+        <StatCard Label="Acceso al portal" Value="@(Portal.Restricted ? "Limitado" : "Habilitado")" Icon="@(Portal.Restricted ? "lock" : "verified_user")"
+                  Tone="@(Portal.Restricted ? "warning" : "success")"
+                  Hint="@(Portal.Restricted ? "Solo usuarios asignados" : "Disponible para tu perfil")" />
+    </div>
 
     @if (Portal.Sections.Count == 0)
     {
@@ -30,48 +32,103 @@
             <span>Regístralas en Gestión Maestros → Secciones.</span>
         </div>
     }
-    else if (!FilteredGroups.Any())
+    else
     {
-        <div class="ibr-card ibr-empty">
-            <RadzenIcon Icon="search_off" />
-            <strong>No hay secciones que coincidan con «@search»</strong>
-        </div>
-    }
-
-    @foreach (var group in FilteredGroups)
-    {
-        <section class="ibr-directory-group">
-            <h2 class="ibr-section-title">@group.Title <span>@group.Items.Count</span></h2>
-            <div class="ibr-tiles">
-                @foreach (var section in group.Items)
-                {
-                    @if (section.Available)
+        @if (QuickSections.Count > 0)
+        {
+            <section class="ibr-directory-group">
+                <div class="ibr-panel-head">
+                    <h2 class="ibr-section-title">Accesos frecuentes</h2>
+                    <span class="ibr-meta">Las secciones clave de @Portal.Name</span>
+                </div>
+                <div class="ibr-quick-grid">
+                    @foreach (var section in QuickSections)
                     {
-                        <a class="ibr-tile" href="@section.Route">
-                            <span class="ibr-tile__icon"><IconView Icon="@section.Icon" /></span>
-                            <span class="ibr-tile__body"><strong>@section.Title</strong><small>@section.Description</small></span>
-                            <RadzenIcon Icon="chevron_right" class="ibr-tile__chevron" />
+                        <a class="ibr-quick-link" href="@section.Route" style="@PortalUi.AccentStyle(Portal.ColorHex)">
+                            <span class="ibr-quick-link__icon"><IconView Icon="@section.Icon" /></span>
+                            <span class="ibr-quick-link__body">
+                                <strong>@section.Title</strong>
+                                <small>@(string.IsNullOrWhiteSpace(section.Description) ? (section.Group ?? "Sección") : section.Description)</small>
+                            </span>
+                            <RadzenIcon Icon="arrow_forward" class="ibr-quick-link__chevron" aria-hidden="true" />
                         </a>
                     }
-                    else
-                    {
-                        <div class="ibr-tile ibr-tile--soon" aria-disabled="true">
-                            <span class="ibr-tile__icon"><IconView Icon="@section.Icon" /></span>
-                            <span class="ibr-tile__body"><strong>@section.Title</strong><small>@section.Description</small></span>
-                            <span class="ibr-tile__tag">Próximamente</span>
-                        </div>
-                    }
-                }
+                </div>
+            </section>
+        }
+
+        <section class="ibr-directory-group">
+            <div class="ibr-panel-head">
+                <h2 class="ibr-section-title">Directorio de secciones</h2>
+                <span class="ibr-meta">@FilteredCount de @Portal.Sections.Count</span>
             </div>
+
+            @if (Portal.Sections.Count > 6)
+            {
+                <div class="ibr-card ibr-directory-search">
+                    <SearchBox @bind-Value="search"
+                               Placeholder="Buscar por nombre, grupo o descripción…"
+                               AriaLabel="Buscar sección" />
+                </div>
+            }
+
+            @if (!FilteredGroups.Any())
+            {
+                <div class="ibr-card ibr-empty">
+                    <RadzenIcon Icon="search_off" />
+                    <strong>No hay secciones que coincidan con «@search»</strong>
+                    <span>Prueba con el nombre de la sección, su grupo o una palabra de la descripción.</span>
+                    <button type="button" class="ibr-popover__ok" @onclick="ClearSearch">Limpiar búsqueda</button>
+                </div>
+            }
+
+            @foreach (var group in FilteredGroups)
+            {
+                <section class="ibr-directory-group">
+                    <h2 class="ibr-group-title">@group.Title <span>@group.Items.Count</span></h2>
+                    <div class="ibr-tiles">
+                        @foreach (var section in group.Items)
+                        {
+                            @if (section.Available)
+                            {
+                                <a class="ibr-tile" href="@section.Route">
+                                    <span class="ibr-tile__icon"><IconView Icon="@section.Icon" /></span>
+                                    <span class="ibr-tile__body"><strong>@section.Title</strong><small>@section.Description</small></span>
+                                    <RadzenIcon Icon="chevron_right" class="ibr-tile__chevron" />
+                                </a>
+                            }
+                            else
+                            {
+                                <div class="ibr-tile ibr-tile--soon" aria-disabled="true">
+                                    <span class="ibr-tile__icon"><IconView Icon="@section.Icon" /></span>
+                                    <span class="ibr-tile__body"><strong>@section.Title</strong><small>@section.Description</small></span>
+                                    <span class="ibr-tile__tag">Próximamente</span>
+                                </div>
+                            }
+                        }
+                    </div>
+                </section>
+            }
         </section>
     }
 }
 else
 {
-    @* El layout resolvió el acceso pero el portal aún no llegó: no se deja la pantalla en blanco. *@
-    <div class="ibr-loading">
-        <RadzenProgressBarCircular ShowValue="false" Mode="ProgressBarMode.Indeterminate" Size="ProgressBarCircularSize.Medium" />
-        <a href="/dashboard">Volver a los portales</a>
+    @* El layout resolvió el acceso pero el portal aún no llegó: skeleton coherente, no spinner suelto. *@
+    <div class="ibr-skeleton-page" aria-busy="true" aria-label="Cargando portal">
+        <div class="ibr-skeleton ibr-skeleton--title"></div>
+        <div class="ibr-stats">
+            @for (var i = 0; i < 4; i++)
+            {
+                <div class="ibr-skeleton ibr-skeleton--row"></div>
+            }
+        </div>
+        <div class="ibr-fluid-grid">
+            @for (var i = 0; i < 6; i++)
+            {
+                <div class="ibr-skeleton ibr-skeleton--card"></div>
+            }
+        </div>
     </div>
 }
 
@@ -87,6 +144,38 @@ else
         if (Portal?.Id == shownPortalId) return;
         shownPortalId = Portal?.Id;
         search = string.Empty;
+    }
+
+    private void ClearSearch() => search = string.Empty;
+
+    private int AvailableCount => Portal?.Sections.Count(section => section.Available) ?? 0;
+    private int SoonCount => Portal is null ? 0 : Portal.Sections.Count - AvailableCount;
+    private int GroupCount => Portal?.Groups().Count ?? 0;
+    private int FilteredCount => FilteredGroups.Sum(group => group.Items.Count);
+
+    /// <summary>Hasta 6 accesos: primero una sección por grupo y luego el resto, para diversificar.</summary>
+    private IReadOnlyList<PortalSectionDto> QuickSections
+    {
+        get
+        {
+            if (Portal is null) return [];
+            var available = Portal.Sections.Where(section => section.Available).ToList();
+            var picks = new List<PortalSectionDto>();
+
+            foreach (var group in available.GroupBy(section => section.Group ?? PortalUi.DefaultGroup))
+            {
+                var first = group.FirstOrDefault();
+                if (first is not null) picks.Add(first);
+            }
+
+            foreach (var section in available)
+            {
+                if (picks.Count >= 6) break;
+                if (!picks.Contains(section)) picks.Add(section);
+            }
+
+            return picks.Take(6).ToList();
+        }
     }
 
     private IEnumerable<PortalSectionGroup> FilteredGroups => Portal is null ? [] : Portal.Groups()

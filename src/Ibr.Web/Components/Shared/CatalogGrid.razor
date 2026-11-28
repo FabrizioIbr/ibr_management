@@ -5,7 +5,8 @@
 @inject NavigationManager Navigation
 
 <RadzenDataGrid TItem="CatalogRow" Data="@Rows" AllowPaging="true" AllowSorting="true"
-                PageSize="@pageSize" PageSizeOptions="@PageSizes" PageSizeText="registros por página"
+                class="ibr-grid"
+                PageSize="@pageSize" PageSizeOptions="@PageSizes" PageSizeText="por página"
                 PageSizeChanged="@OnPageSizeChanged" ShowPagingSummary="true"
                 PagerHorizontalAlign="HorizontalAlign.Right"
                 RowDoubleClick="@(args => OnDetails.InvokeAsync(args.Data))">
@@ -15,12 +16,17 @@
     <EmptyTemplate>
         <div class="ibr-empty">
             <RadzenIcon Icon="inventory_2" />
-            <strong>Sin resultados</strong>
+            <strong>No se encontraron registros</strong>
             <span>@(HasQuery ? "Ningún registro coincide con la búsqueda o los filtros." : "Aún no hay registros. Crea el primero con el botón superior.")</span>
+            @if (HasQuery && OnClearQuery.HasDelegate)
+            {
+                <RadzenButton Text="Limpiar búsqueda" Icon="restart_alt" ButtonStyle="ButtonStyle.Primary"
+                              Variant="Variant.Outlined" Size="ButtonSize.Small" Click="@(() => OnClearQuery.InvokeAsync())" />
+            }
         </div>
     </EmptyTemplate>
     <Columns>
-        <RadzenDataGridColumn TItem="CatalogRow" Title="@Schema.TitleLabel" MinWidth="260px"
+        <RadzenDataGridColumn TItem="CatalogRow" Title="@Schema.TitleLabel" MinWidth="240px"
                               Property="@PropertyAccess.GetDynamicPropertyExpression(CatalogSchema.TitleKey, typeof(string))">
             <Template Context="row">
                 <div class="ibr-cell-primary">
@@ -44,9 +50,10 @@
 
         @foreach (var field in Schema.Fields.Where(column => column.ShowInGrid && !column.IsKey))
         {
-            <RadzenDataGridColumn TItem="CatalogRow" Title="@field.Label" WhiteSpace="WhiteSpace.Wrap"
+            <RadzenDataGridColumn TItem="CatalogRow" Title="@field.Label" WhiteSpace="WhiteSpace.Nowrap"
                                   Property="@PropertyAccess.GetDynamicPropertyExpression(field.DisplayKey, field.DisplayType)"
-                                  Width="@(field.Kind == FieldKind.Boolean ? "130px" : null)">
+                                  TextAlign="@(field.Kind is FieldKind.Integer or FieldKind.Decimal ? TextAlign.Right : TextAlign.Left)"
+                                  MinWidth="@ColumnMinWidth(field)">
                 <Template Context="row">@RenderCell(field, row)</Template>
             </RadzenDataGridColumn>
         }
@@ -58,29 +65,40 @@
                     <div class="ibr-row-actions">
                         @if (ShowDetailsAction)
                         {
-                            <RadzenButton Icon="visibility" ButtonStyle="ButtonStyle.Base" Variant="Variant.Text" Size="ButtonSize.Small"
-                                          title="Ver detalle" Click="@(() => OnDetails.InvokeAsync(row))" />
+                            <ActionTooltip Text="Ver detalle" AlignEnd="true">
+                                <RadzenButton Icon="visibility" ButtonStyle="ButtonStyle.Base" Variant="Variant.Text" Size="ButtonSize.Small"
+                                              aria-label="Ver detalle" Click="@(() => OnDetails.InvokeAsync(row))" />
+                            </ActionTooltip>
                         }
                         @if (CanEdit)
                         {
-                            <RadzenButton Icon="edit" ButtonStyle="ButtonStyle.Base" Variant="Variant.Text" Size="ButtonSize.Small"
-                                          title="Editar" Click="@(() => OnEdit.InvokeAsync(row))" />
+                            <ActionTooltip Text="Editar" AlignEnd="true">
+                                <RadzenButton Icon="edit" ButtonStyle="ButtonStyle.Base" Variant="Variant.Text" Size="ButtonSize.Small"
+                                              aria-label="Editar" Click="@(() => OnEdit.InvokeAsync(row))" />
+                            </ActionTooltip>
                         }
                         @if (Schema.RowLinkHref is { } href)
                         {
-                            <RadzenButton Icon="@(Schema.RowLinkIcon ?? "link")" ButtonStyle="ButtonStyle.Base" Variant="Variant.Text" Size="ButtonSize.Small"
-                                          title="@Schema.RowLinkText" Click="@(() => OpenRowLink(href, row))" />
+                            <ActionTooltip Text="@(Schema.RowLinkText ?? "Abrir")" AlignEnd="true">
+                                <RadzenButton Icon="@(Schema.RowLinkIcon ?? "link")" ButtonStyle="ButtonStyle.Base" Variant="Variant.Text" Size="ButtonSize.Small"
+                                              aria-label="@(Schema.RowLinkText ?? "Abrir")" Click="@(() => OpenRowLink(href, row))" />
+                            </ActionTooltip>
                         }
                         @if (Schema.RowActionText is { } actionText && OnExecute.HasDelegate)
                         {
-                            <button type="button" class="ibr-row-execute"
-                                    title="@($"{actionText} ahora: {CatalogUiText.Display(row[CatalogSchema.TitleKey] as string)}")"
-                                    @onclick="@(() => OnExecute.InvokeAsync(row))">@RefreshIcon</button>
+                            var executeLabel = $"{actionText} ahora: {CatalogUiText.Display(row[CatalogSchema.TitleKey] as string)}";
+                            <ActionTooltip Text="@executeLabel" AlignEnd="true">
+                                <button type="button" class="ibr-row-execute"
+                                        aria-label="@executeLabel"
+                                        @onclick="@(() => OnExecute.InvokeAsync(row))">@RefreshIcon</button>
+                            </ActionTooltip>
                         }
                         @if (Schema.CanDelete)
                         {
-                            <RadzenButton Icon="delete" ButtonStyle="ButtonStyle.Danger" Variant="Variant.Text" Size="ButtonSize.Small"
-                                          title="Eliminar" Click="@(() => OnDelete.InvokeAsync(row))" />
+                            <ActionTooltip Text="Eliminar" AlignEnd="true">
+                                <RadzenButton Icon="delete" ButtonStyle="ButtonStyle.Danger" Variant="Variant.Text" Size="ButtonSize.Small"
+                                              aria-label="Eliminar" Click="@(() => OnDelete.InvokeAsync(row))" />
+                            </ActionTooltip>
                         }
                     </div>
                 </Template>
@@ -100,6 +118,8 @@
     [Parameter] public EventCallback<CatalogRow> OnDetails { get; set; }
     [Parameter] public EventCallback<CatalogRow> OnDelete { get; set; }
     [Parameter] public EventCallback<CatalogRow> OnExecute { get; set; }
+    /// <summary>Limpia búsqueda y filtros desde el estado vacío.</summary>
+    [Parameter] public EventCallback OnClearQuery { get; set; }
 
     /// <summary>Ícono Tabler "refresh" para la acción por fila (RowActionText).</summary>
     private static readonly MarkupString RefreshIcon = SvgIcon.Sanitize(
@@ -109,13 +129,26 @@
         ShowDetailsAction || CanEdit || Schema.RowLinkHref is not null ||
         (Schema.RowActionText is not null && OnExecute.HasDelegate) || Schema.CanDelete;
 
+    // Ancho mínimo por columna para evitar que encabezados/datos se aplasten a 3-4 letras.
+    private static string ColumnMinWidth(FieldSchema field) => field.Kind switch
+    {
+        FieldKind.Email => "190px",
+        FieldKind.Date or FieldKind.DateTime => "120px",
+        FieldKind.Integer or FieldKind.Decimal => "120px",
+        FieldKind.Boolean => "130px",
+        FieldKind.MultiLookup => "200px",
+        FieldKind.LongText => "220px",
+        FieldKind.Lookup => "180px",
+        _ => "180px"
+    };
+
     private string ActionsWidth => ((ShowDetailsAction ? 1 : 0) + (CanEdit ? 1 : 0) + (Schema.RowLinkHref is null ? 0 : 1) + (Schema.CanDelete ? 1 : 0) + (Schema.RowActionText is not null ? 1 : 0)) switch
     {
-        >= 5 => "250px",
-        4 => "200px",
-        3 => "150px",
-        2 => "110px",
-        _ => "70px"
+        >= 5 => "200px",
+        4 => "168px",
+        3 => "124px",
+        2 => "96px",
+        _ => "72px"
     };
 
     private FieldSchema? SubtitleColumn => Schema.SubtitleField is { } name ? Schema.Fields.FirstOrDefault(column => column.Name == name) : null;
@@ -129,7 +162,7 @@
             ? text
             : null;
 
-    private static readonly int[] PageSizes = [20, 50, 100];
+    private static readonly int[] PageSizes = [10, 20, 50, 100];
     private int pageSize = 20;
 
     private void OnPageSizeChanged(int size) => pageSize = size;

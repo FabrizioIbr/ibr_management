@@ -24,6 +24,16 @@ public interface IRemuneracionesWorkbenchService
         string? period,
         CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// Listado global del Ledger final vigente, con el nombre y documento del colaborador.
+    /// Permite filtrar por periodo y por DNI/nombre sin exigir una búsqueda previa.
+    /// </summary>
+    Task<IReadOnlyList<LedgerEmpleadoRowDto>> GetLedgerAsync(
+        string? period,
+        string? search,
+        int limit = 1000,
+        CancellationToken cancellationToken = default);
+
     /// <summary>Estado de los 5 filtros de conciliación del colaborador.</summary>
     Task<ConciliacionEmpleadoDto?> GetConciliacionAsync(
         int employeeId,

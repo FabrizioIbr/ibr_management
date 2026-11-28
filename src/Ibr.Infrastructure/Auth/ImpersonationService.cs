@@ -3,7 +3,6 @@ using Microsoft.Extensions.Logging;
 using Ibr.Domain.Entities;
 using Ibr.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
 namespace Ibr.Infrastructure.Auth;

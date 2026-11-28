@@ -32,8 +32,10 @@ public sealed class VacationFifoProposalService(
 
         var employee = await db.Employees
             .AsNoTracking()
-            .FirstOrDefaultAsync(item => item.EmployeeId == employeeId, cancellationToken)
-            ?? throw new InvalidOperationException($"El empleado {employeeId} no existe.");
+            .FirstOrDefaultAsync(item => item.EmployeeId == employeeId
+                                         && item.CompanyId == 2
+                                         && item.Status == "activo", cancellationToken)
+            ?? throw new InvalidOperationException($"El empleado {employeeId} no existe o no está activo.");
 
         var employeePeriods = await db.EmployeePeriods
             .AsNoTracking()
@@ -54,6 +56,8 @@ public sealed class VacationFifoProposalService(
             .AsNoTracking()
             .Where(request => request.EmployeeId == employeeId
                               && request.Status == "approved"
+                              && request.EstadoMapeo != VacationRequestMapeoEstado.Corte
+                              && request.EstadoMapeo != VacationRequestMapeoEstado.MapeadaTemp
                               && request.RequiereAuditoria != true)
             .OrderBy(request => request.StartDate)
             .ThenBy(request => request.VacationId)
@@ -138,7 +142,7 @@ public sealed class VacationFifoProposalService(
             if (shortfall > 0m)
             {
                 var periodLabel = PeriodLabel(request.StartDate, anchor);
-                if (SuggestsAdelanto(request.Tipo)
+                if (SuggestsAdelanto(null)
                     && IsFirstPeriod(request.StartDate, anchor)
                     && periodLabel is not null)
                 {
@@ -395,3 +399,5 @@ public sealed class VacationFifoProposalService(
         public decimal Remaining { get; set; } = remaining;
     }
 }
+
+

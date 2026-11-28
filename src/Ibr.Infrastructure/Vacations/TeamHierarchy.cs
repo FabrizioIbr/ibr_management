@@ -17,16 +17,18 @@ internal static class TeamHierarchy
         var recursive = db.Database.ProviderName?.Contains("Sqlite", StringComparison.OrdinalIgnoreCase) == true
             ? "WITH RECURSIVE"
             : "WITH";
+        // Jefe efectivo: el override interno (BossIDMap) manda sobre el jefe que reporta Buk (BossID).
+        // El tope de niveles evita un bucle si un override creara un ciclo en la jerarquía.
         var sql = $"""
             {recursive} Jerarquia AS (
-                SELECT EmployeeID, BossID, 1 AS NivelJerarquico
+                SELECT EmployeeID, COALESCE(BossIDMap, BossID) AS BossID, 1 AS NivelJerarquico
                 FROM Empleados
-                WHERE BossID = @bossId AND Status = 'activo' AND CompanyID = 2 AND EmployeeID <> @bossId
+                WHERE COALESCE(BossIDMap, BossID) = @bossId AND Status = 'activo' AND CompanyID = 2 AND EmployeeID <> @bossId
                 UNION ALL
-                SELECT e.EmployeeID, e.BossID, j.NivelJerarquico + 1
+                SELECT e.EmployeeID, COALESCE(e.BossIDMap, e.BossID), j.NivelJerarquico + 1
                 FROM Empleados e
-                INNER JOIN Jerarquia j ON e.BossID = j.EmployeeID
-                WHERE e.Status = 'activo' AND e.CompanyID = 2
+                INNER JOIN Jerarquia j ON COALESCE(e.BossIDMap, e.BossID) = j.EmployeeID
+                WHERE e.Status = 'activo' AND e.CompanyID = 2 AND j.NivelJerarquico < 50
             )
             SELECT EmployeeID FROM Jerarquia
             """;

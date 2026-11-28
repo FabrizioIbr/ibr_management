@@ -154,10 +154,12 @@ public sealed record VacationPlanFifoBreakdownDto(
     decimal DiasAcumuladas,
     decimal DiasPorVencer,
     decimal DiasDisponibles,
-    decimal DiasSinSaldo)
+    decimal DiasSinSaldo,
+    /// <summary>Días del periodo en curso (truncas) que se tomarían como adelanto.</summary>
+    decimal DiasAdelanto = 0m)
 {
     /// <summary>Días que caen dentro del saldo disponible (todas las bolsas menos el excedente).</summary>
-    public decimal DiasCubiertos => DiasVencidas + DiasAcumuladas + DiasPorVencer + DiasDisponibles;
+    public decimal DiasCubiertos => DiasVencidas + DiasAcumuladas + DiasPorVencer + DiasDisponibles + DiasAdelanto;
 }
 
 /// <summary>Bolsa del saldo que el modal de planificación usa para proyectar el consumo FIFO.</summary>
@@ -428,11 +430,39 @@ public sealed record VacationMatrizRowDto(
     /// <summary>Días "Altos" (4-6 meses): se pintan en amarillo en la matriz; no rompen el SLA.</summary>
     decimal DaysAlerta = 0,
     /// <summary>
-    /// Colaborador en su primer periodo (menos de 1 año desde el ingreso): no entra en la
-    /// Matriz de Riesgo ni en la de Devengo; se gestiona en la Matriz de Adelantos.
+    /// Colaborador en su primer periodo (menos de 1 año desde el ingreso). Se muestra en la
+    /// Matriz de Empleados; su saldo suele ser trunca y puede requerir adelanto.
     /// </summary>
-    bool EsPrimerPeriodo = false)
+    bool EsPrimerPeriodo = false,
+    /// <summary>Días de trunca que forman parte del saldo disponible.</summary>
+    decimal DiasTruncas = 0,
+    /// <summary>
+    /// True cuando ya no quedan bolsas normales/prioritarias: planificar consume el periodo
+    /// en curso (truncas) y por tanto se registra como Adelanto.
+    /// </summary>
+    bool EsAdelanto = false,
+    /// <summary>
+    /// Días cubiertos por planes locales y solicitudes aún no aprobadas por Buk, cuyo goce termina
+    /// a más tardar la fecha de vencimiento del tramo. Confirmado y Gozado no suman porque Buk ya
+    /// descontó ese saldo.
+    /// </summary>
+    decimal CoberturaMeta = 0m)
 {
+    /// <summary>Saldo total devengado: bolsa normal + prioritaria.</summary>
+    public decimal SaldoDevengado => DaysPending + DiasPrioritarios;
+
+    /// <summary>Días que superan el tope de acumulación (30 días).</summary>
+    public decimal DiasExcedidos => Math.Max(0m, SaldoDevengado - 30m);
+
+    /// <summary>Meta de planificación: el mayor entre días en riesgo y exceso sobre el tope de 30.</summary>
+    public decimal MetaPlanificacion => Math.Max(DiasEnRiesgo, DiasExcedidos);
+
+    /// <summary>Días de la meta que todavía no tienen cobertura.</summary>
+    public decimal FaltanteMeta => Math.Max(0m, MetaPlanificacion - CoberturaMeta);
+
+    /// <summary>Excedente que todavía no está cubierto por un plan.</summary>
+    public decimal ExcedenteSinCubrir => Math.Max(0m, DiasExcedidos - DaysPlanned);
+
     /// <summary>Días que faltan por planificar: saldo pendiente menos lo ya planificado.</summary>
     public decimal DaysRemaining => Math.Max(0, DaysPending - DaysPlanned);
 
@@ -446,10 +476,10 @@ public sealed record VacationMatrizRowDto(
     public decimal SaldoTotalBuk => DaysVencido + DiasAcumulados + DaysPorVencer + DaysAlerta + DiasDisponibles;
 
     /// <summary>
-    /// Días en riesgo para la matriz: vencidos + acumulados + por vencer (&lt; 3 meses).
-    /// Los "Altos" (4-6 meses) quedan fuera por decisión de negocio.
+    /// Días en riesgo para la meta: vencidos + acumulados + por vencer (&lt; 3 meses) +
+    /// tramos "Altos" (4-6 meses), aunque estos últimos no tengan columna en la ventana visible.
     /// </summary>
-    public decimal DiasEnRiesgo => DaysVencido + DiasAcumulados + DaysPorVencer;
+    public decimal DiasEnRiesgo => DaysVencido + DiasAcumulados + DaysPorVencer + DaysAlerta;
 
     /// <summary>Pendientes por planificar según el SLA: (Vencidos + Acumulados + Por Vencer) − Días Planificados.</summary>
     public decimal PendientesPorPlanificar => Math.Max(0, DiasEnRiesgo - DaysPlanned);
@@ -682,7 +712,7 @@ public interface IVacationTeamService
 {
     Task<VacationDashboardDto> GetDashboardAsync(int bossEmployeeId, bool unrestricted, CancellationToken cancellationToken = default);
 
-    /// <summary>Indica si el empleado objetivo es el jefe o un subordinado activo de su �rbol.</summary>
+    /// <summary>Indica si el empleado objetivo es el jefe o un subordinado activo de su árbol.</summary>
     Task<bool> IsInScopeAsync(int bossEmployeeId, int employeeId, CancellationToken cancellationToken = default);
 
     Task<VacationDashboardDto> GetDashboardAsync(int bossEmployeeId, bool unrestricted, VacationDashboardFilterDto filter, CancellationToken cancellationToken = default);
@@ -713,8 +743,11 @@ public interface IVacationTeamService
     /// </summary>
     Task<VacationPlanResult> PlanificarAsync(int bossEmployeeId, int targetEmployeeId, DateOnly start, DateOnly end, bool unrestricted, string? observaciones = null, string? createdByEmail = null, CancellationToken cancellationToken = default);
 
-    /// <summary>Elimina un plan "Pendiente" de un colaborador del equipo. Los confirmados ya existen en Buk y no se eliminan.</summary>
-    Task<VacationPlanResult> EliminarPlanAsync(int bossEmployeeId, int planId, bool unrestricted, CancellationToken cancellationToken = default);
+    /// <summary>Actualiza las fechas y observaciones de un plan "Pendiente" del equipo; los confirmados no se editan.</summary>
+    Task<VacationPlanResult> ActualizarPlanAsync(int bossEmployeeId, int planId, DateOnly start, DateOnly end, bool unrestricted, string? observaciones = null, CancellationToken cancellationToken = default);
+
+    /// <summary>Borrado lógico de un plan "Pendiente": exige motivo y conserva la fila para auditoría.</summary>
+    Task<VacationPlanResult> EliminarPlanAsync(int bossEmployeeId, int planId, bool unrestricted, string? motivo = null, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Ajusta las fechas de un plan para que coincidan exactamente con una solicitud de Buk

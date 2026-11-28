@@ -18,14 +18,22 @@
 {
     <div class="ibr-card ibr-empty">
         <RadzenIcon Icon="warning_amber" />
-        <strong>La cuenta suplantada ya no est� disponible</strong>
+        <strong>La cuenta suplantada ya no está disponible</strong>
         <span>No se pudo resolver la cuenta efectiva (puede haberse desactivado). Vuelve a tu cuenta para continuar.</span>
         <button type="button" class="ibr-popover__ok" @onclick="StopImpersonationAsync">Volver a mi cuenta</button>
     </div>
 }
 else if (loading)
 {
-    <div class="ibr-loading"><RadzenProgressBarCircular ShowValue="false" Mode="ProgressBarMode.Indeterminate" Size="ProgressBarCircularSize.Medium" /></div>
+    <div class="ibr-skeleton-page" aria-busy="true" aria-label="Cargando portales">
+        <div class="ibr-skeleton ibr-skeleton--title"></div>
+        <div class="ibr-fluid-grid">
+            @for (var i = 0; i < 6; i++)
+            {
+                <div class="ibr-skeleton ibr-skeleton--card"></div>
+            }
+        </div>
+    </div>
 }
 else if (loadError is not null)
 {
@@ -46,15 +54,61 @@ else if (portals is null || portals.Count == 0)
 }
 else
 {
-    <h2 class="ibr-section-title">Mis portales de trabajo <span>@portals.Count</span></h2>
-    <div class="ibr-card-grid">
-        @foreach (var portal in portals)
-        {
-            <PortalCard Title="@portal.Name" Description="@(portal.Description ?? string.Empty)" Icon="@portal.Icon" Color="@portal.ColorHex"
-                        Href="@portal.Href" Meta="@Meta(portal)" Badge="@portal.Status" Disabled="@(!portal.Available)"
-                        ActionText="@(portal.Available ? "Ingresar al portal" : "No disponible por ahora")" />
-        }
+    var filtered = FilteredPortals;
+
+    <div class="ibr-hub-toolbar">
+        <SearchBox @bind-Value="searchTerm" Shortcut="true"
+                   Placeholder="Buscar portal, sección o grupo…" AriaLabel="Buscar portales" />
+        <span class="ibr-meta" aria-live="polite">
+            @(string.IsNullOrWhiteSpace(searchTerm) ? $"{portals.Count} portales" : $"{filtered.Count} de {portals.Count} portales")
+        </span>
     </div>
+
+    @if (filtered.Count == 0)
+    {
+        <div class="ibr-card ibr-empty">
+            <RadzenIcon Icon="search_off" />
+            <strong>Sin resultados para «@searchTerm»</strong>
+            <span>Prueba con el nombre del portal, una sección o un grupo.</span>
+            <button type="button" class="ibr-popover__ok" @onclick="ClearSearch">Limpiar búsqueda</button>
+        </div>
+    }
+    else
+    {
+        <h2 class="ibr-section-title">Mis portales de trabajo <span>@filtered.Count</span></h2>
+        <div class="ibr-fluid-grid">
+            @foreach (var portal in filtered)
+            {
+                <PortalCard Title="@portal.Name" Description="@(portal.Description ?? string.Empty)" Icon="@portal.Icon" Color="@portal.ColorHex"
+                            Href="@portal.Href" Meta="@Meta(portal)" Badge="@portal.Status"
+                            Tone="@(portal.Available ? "success" : "neutral")" Disabled="@(!portal.Available)"
+                            ActionText="@(portal.Available ? "Ingresar al portal" : "No disponible por ahora")" />
+            }
+        </div>
+
+        @if (QuickLinks.Count > 0)
+        {
+            <section class="ibr-directory-group" style="margin-top:2rem">
+                <div class="ibr-panel-head">
+                    <h2 class="ibr-section-title">Accesos rápidos</h2>
+                    <span class="ibr-meta">Secciones frecuentes de tus portales</span>
+                </div>
+                <div class="ibr-quick-grid">
+                    @foreach (var link in QuickLinks)
+                    {
+                        <a class="ibr-quick-link" href="@link.Section.Route" style="@PortalUi.AccentStyle(link.Portal.ColorHex)">
+                            <span class="ibr-quick-link__icon"><IconView Icon="@link.Section.Icon" /></span>
+                            <span class="ibr-quick-link__body">
+                                <strong>@link.Section.Title</strong>
+                                <small>@link.Portal.Name</small>
+                            </span>
+                            <RadzenIcon Icon="arrow_forward" class="ibr-quick-link__chevron" aria-hidden="true" />
+                        </a>
+                    }
+                </div>
+            </section>
+        }
+    }
 }
 
 @code {
@@ -70,6 +124,7 @@ else
     private string? loadError;
     private int currentUserId;
     private string firstName = "de nuevo";
+    private string searchTerm = string.Empty;
     private List<PortalDto>? portals;
 
     protected override async Task OnInitializedAsync()
@@ -127,6 +182,25 @@ else
 
     private Task RetryAsync() => LoadAsync();
 
+    private void ClearSearch() => searchTerm = string.Empty;
+
+    /// <summary>Filtro en vivo por nombre/descripción del portal o por sus secciones y grupos.</summary>
+    private IReadOnlyList<PortalDto> FilteredPortals
+    {
+        get
+        {
+            var all = portals ?? [];
+            if (string.IsNullOrWhiteSpace(searchTerm)) return all;
+
+            return all
+                .Where(portal =>
+                    TextSearch.Matches(searchTerm, portal.Name, portal.Description, portal.Code)
+                    || portal.Sections.Any(section =>
+                        TextSearch.Matches(searchTerm, section.Title, section.Description, section.Group)))
+                .ToList();
+        }
+    }
+
     private async Task StopImpersonationAsync()
     {
         try
@@ -141,13 +215,45 @@ else
         Navigation.NavigateTo("/dashboard", forceLoad: true);
     }
 
+    private sealed record QuickLink(PortalDto Portal, PortalSectionDto Section);
+
+    /// <summary>Hasta 6 secciones frecuentes: una por portal y luego el resto, sin repetir rutas.</summary>
+    private IReadOnlyList<QuickLink> QuickLinks
+    {
+        get
+        {
+            var available = FilteredPortals.Where(portal => portal.Available).ToList();
+            var picks = new List<QuickLink>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            foreach (var portal in available)
+            {
+                var first = portal.Sections.FirstOrDefault(section => section.Available);
+                if (first is not null && seen.Add(first.Route)) picks.Add(new(portal, first));
+            }
+
+            foreach (var portal in available)
+            {
+                foreach (var section in portal.Sections.Where(section => section.Available))
+                {
+                    if (picks.Count >= 6) break;
+                    if (seen.Add(section.Route)) picks.Add(new(portal, section));
+                }
+
+                if (picks.Count >= 6) break;
+            }
+
+            return picks.Take(6).ToList();
+        }
+    }
+
     private static IReadOnlyList<string> Meta(PortalDto portal)
     {
         var total = portal.Sections.Count;
         var available = portal.Sections.Count(section => section.Available);
         var meta = new List<string> { $"{total} {(total == 1 ? "sección" : "secciones")}" };
         if (available < total) meta.Add(available == 0 ? "En construcción" : $"{total - available} próximamente");
-        if (portal.Restricted) meta.Add("Acceso restringido");
+        if (portal.Restricted) meta.Add("Acceso limitado");
         return meta;
     }
 

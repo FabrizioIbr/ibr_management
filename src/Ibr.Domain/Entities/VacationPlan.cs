@@ -21,6 +21,11 @@ public class VacationPlan
     public string? CreatedByEmail { get; set; }
     public int? CreatedByEmployeeId { get; set; }
 
+    /// <summary>Borrado lógico: el plan deja de existir para el motor y la UI, pero se conserva para auditoría.</summary>
+    public DateTime? DeletedAt { get; set; }
+    public int? DeletedByEmployeeId { get; set; }
+    public string? DeleteReason { get; set; }
+
     public Employee Employee { get; set; } = null!;
     public Employee? CreatedByEmployee { get; set; }
 }

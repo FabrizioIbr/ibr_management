@@ -1,0 +1,211 @@
+@using System.Globalization
+@using Ibr.Application.Vacations.Alerts
+@using Ibr.Domain.Entities
+@inject IVacationAlertQueryService Alerts
+
+@if (loading)
+{
+    <div class="ibr-skeleton" style="min-height:360px"></div>
+}
+else if (error is not null || detail is null)
+{
+    <div class="ibr-empty">
+        <RadzenIcon Icon="error_outline" />
+        <strong>No se pudo cargar la alerta</strong>
+        <span>@(error ?? "La alerta ya no está disponible o no tienes acceso.")</span>
+    </div>
+}
+else
+{
+    <div class="alert-detail">
+        <div class="alert-detail__head">
+            <div>
+                <div class="alert-detail__eyebrow">@detail.Tipo · @MonthLabel(detail.Periodo)</div>
+                <h2>@detail.AprobadorNombre</h2>
+                <p>@(detail.AprobadorEmail ?? "Sin correo")</p>
+            </div>
+            <span class="alerts-badge alerts-badge--@Tone(detail.Estado)">@Label(detail.Estado)</span>
+        </div>
+
+        <div class="alert-detail__meta">
+            <span><strong>Etapa:</strong> @StageLabel(detail.Etapa)</span>
+            <span><strong>Gerente:</strong> @(detail.GerenteNombre ?? "No configurado")</span>
+            <span><strong>Vence plan:</strong> @Date(detail.FechaVencePlan)</span>
+            <span><strong>Vence ejecución:</strong> @Date(detail.FechaVenceEjecucion)</span>
+        </div>
+
+        <div class="alert-detail__stats">
+            <div><span>Días de riesgo</span><strong>@Days(detail.DiasRiesgoTotal)</strong></div>
+            <div><span>Planificado</span><strong>@Days(detail.DiasPlanificados)</strong></div>
+            <div><span>Ejecutado</span><strong>@Days(detail.DiasEjecutados)</strong></div>
+            <div><span>Devengo</span><strong>@Days(detail.DiasDevengoTotal)</strong></div>
+        </div>
+
+        <h3 class="alert-detail__section-title">Colaboradores</h3>
+        <div class="alert-detail__table-wrap">
+            <table class="alert-detail__table">
+                <thead>
+                    <tr>
+                        <th>Colaborador</th>
+                        <th>Clasificación</th>
+                        <th class="is-right">Riesgo</th>
+                        <th class="is-right">Devengo</th>
+                        <th class="is-right">Planificado</th>
+                        <th class="is-right">Ejecutado</th>
+                        <th>Estado</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var employee in detail.Colaboradores)
+                    {
+                        <tr>
+                            <td>
+                                <div class="alert-detail__person">
+                                    <strong>@employee.Nombre</strong>
+                                    <span>@employee.Email</span>
+                                </div>
+                            </td>
+                            <td>@(employee.Clasificacion ?? "—")</td>
+                            <td class="is-right">@Days(employee.DiasRiesgo)</td>
+                            <td class="is-right">@Days(employee.DiasDevengo)</td>
+                            <td class="is-right">@Days(employee.DiasPlanificados)</td>
+                            <td class="is-right">@Days(employee.DiasEjecutados)</td>
+                            <td>@DetailState(employee.Estado)</td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+
+        <h3 class="alert-detail__section-title">Notificaciones</h3>
+        @if (detail.Notificaciones.Count == 0)
+        {
+            <div class="alert-detail__empty">Esta alerta todavía no tiene notificaciones.</div>
+        }
+        else
+        {
+            <div class="alert-detail__notifications">
+                @foreach (var notification in detail.Notificaciones)
+                {
+                    <details class="alert-notification" open="@(notification == detail.Notificaciones[0])">
+                        <summary>
+                            <span class="alerts-badge alerts-badge--@NotificationTone(notification.Estado)">
+                                @NotificationLabel(notification.Estado)
+                            </span>
+                            <strong>@notification.TipoEvento</strong>
+                            <span>@DateTime(notification.EnviadaEl ?? notification.ProgramadaEl)</span>
+                            <span class="alert-notification__recipient">@notification.Destinatario</span>
+                        </summary>
+                        <div class="alert-notification__body">
+                            <div class="alert-notification__subject">@notification.Asunto</div>
+                            @if (notification.Error is not null)
+                            {
+                                <div class="alert-notification__error">@notification.Error</div>
+                            }
+                            <div class="alert-email-preview">@((MarkupString)notification.CuerpoHtml)</div>
+                        </div>
+                    </details>
+                }
+            </div>
+        }
+    </div>
+}
+
+@code {
+    private static readonly CultureInfo Culture = CultureInfo.GetCultureInfo("es-PE");
+
+    [Parameter] public int AlertId { get; set; }
+    [Parameter] public int CurrentEmployeeId { get; set; }
+    [Parameter] public bool Unrestricted { get; set; }
+
+    private VacationAlertDetailDto? detail;
+    private bool loading = true;
+    private string? error;
+
+    protected override async Task OnInitializedAsync()
+    {
+        try
+        {
+            detail = await Alerts.GetDetailAsync(AlertId, CurrentEmployeeId, Unrestricted);
+        }
+        catch (Exception)
+        {
+            error = "No se pudo consultar la alerta. Vuelve a intentarlo en unos segundos.";
+        }
+        finally
+        {
+            loading = false;
+        }
+    }
+
+    private static string Label(string state) => state switch
+    {
+        VacationAlertState.Abierta => "Abierta",
+        VacationAlertState.EnPlazo => "En plazo",
+        VacationAlertState.Recordatorio => "Recordatorio",
+        VacationAlertState.Prorroga => "Prórroga",
+        VacationAlertState.Escalada => "Escalada",
+        VacationAlertState.Completada => "Completada",
+        VacationAlertState.SinRespuesta => "Sin respuesta",
+        VacationAlertState.Reasignada => "Reasignada",
+        _ => state
+    };
+
+    private static string Tone(string state) => state switch
+    {
+        VacationAlertState.Completada => "success",
+        VacationAlertState.Escalada or VacationAlertState.SinRespuesta => "danger",
+        VacationAlertState.Prorroga or VacationAlertState.Recordatorio => "warning",
+        VacationAlertState.Reasignada => "neutral",
+        _ => "info"
+    };
+
+    private static string StageLabel(string stage) => stage switch
+    {
+        VacationAlertStage.Planificacion => "Planificación",
+        VacationAlertStage.Ejecucion => "Ejecución",
+        VacationAlertStage.Cerrada => "Cerrada",
+        _ => stage
+    };
+
+    private static string DetailState(string state) => state switch
+    {
+        VacationAlertDetailState.Pendiente => "Pendiente",
+        VacationAlertDetailState.Parcial => "Parcial",
+        VacationAlertDetailState.Planificado => "Planificado",
+        VacationAlertDetailState.Ejecutado => "Ejecutado",
+        VacationAlertDetailState.Devengo => "Devengo",
+        _ => state
+    };
+
+    private static string NotificationLabel(string state) => state switch
+    {
+        VacationAlertNotificationState.Pendiente => "Pendiente",
+        VacationAlertNotificationState.Enviando => "Enviando",
+        VacationAlertNotificationState.Enviada => "Enviada",
+        VacationAlertNotificationState.Error => "Error",
+        VacationAlertNotificationState.Cancelada => "Cancelada",
+        _ => state
+    };
+
+    private static string NotificationTone(string state) => state switch
+    {
+        VacationAlertNotificationState.Enviada => "success",
+        VacationAlertNotificationState.Error => "danger",
+        VacationAlertNotificationState.Pendiente or VacationAlertNotificationState.Enviando => "warning",
+        _ => "neutral"
+    };
+
+    private static string Days(decimal value) => value.ToString("0.##", Culture);
+
+    private static string Date(DateOnly? value) => value?.ToString("dd/MM/yyyy", Culture) ?? "—";
+
+    private static string DateTime(System.DateTime? value) =>
+        value?.ToString("dd/MM/yyyy HH:mm", Culture) ?? "—";
+
+    private static string MonthLabel(DateOnly value)
+    {
+        var name = value.ToString("MMMM yyyy", Culture);
+        return string.IsNullOrWhiteSpace(name) ? value.ToString("MM/yyyy", Culture) : char.ToUpper(name[0], Culture) + name[1..];
+    }
+}

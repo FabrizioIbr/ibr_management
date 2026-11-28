@@ -176,11 +176,11 @@ else
     {
         var confirmed = await DialogService.Confirm(
             $"Se eliminará «{record[CatalogSchema.TitleKey]}». Esta acción no se puede deshacer.",
-            $"Eliminar {seccionesSchema!.Singular}",
-            new ConfirmOptions { OkButtonText = "Eliminar", CancelButtonText = "Cancelar", CssClass = "ibr-dialog" });
+            $"¿Eliminar {record[CatalogSchema.TitleKey]}?",
+            new ConfirmOptions { OkButtonText = "Eliminar", CancelButtonText = "Cancelar", CssClass = "ibr-dialog ibr-dialog--danger" });
         if (confirmed != true) return;
 
-        var result = await MaestrosService.DeleteAsync(seccionesSchema.Slug, record[seccionesSchema.KeyField]!);
+        var result = await MaestrosService.DeleteAsync(seccionesSchema!.Slug, record[seccionesSchema.KeyField]!);
         if (result.Succeeded)
         {
             NotificationService.Notify(NotificationSeverity.Success, "Registro eliminado");

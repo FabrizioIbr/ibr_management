@@ -48,7 +48,8 @@ public sealed class RemuneracionesWorkbenchService(
             {
                 employee.EmployeeId,
                 employee.DocumentNumber,
-                employee.FullName
+                employee.FullName,
+                employee.Status
             })
             .ToListAsync(cancellationToken);
 
@@ -66,7 +67,8 @@ public sealed class RemuneracionesWorkbenchService(
                 employee.EmployeeId,
                 employee.DocumentNumber,
                 employee.FullName,
-                counts.GetValueOrDefault(employee.EmployeeId)))
+                counts.GetValueOrDefault(employee.EmployeeId),
+                employee.Status))
             .ToList();
     }
 
@@ -158,6 +160,59 @@ public sealed class RemuneracionesWorkbenchService(
             .ToListAsync(cancellationToken);
 
         return new EmpleadoWorkbenchDetalleDto(employee, period, ledger, requests);
+    }
+
+    public async Task<IReadOnlyList<LedgerEmpleadoRowDto>> GetLedgerAsync(
+        string? period,
+        string? search,
+        int limit = 1000,
+        CancellationToken cancellationToken = default)
+    {
+        await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
+
+        var query = db.LedgerFinales.AsNoTracking()
+            .Where(row => row.IsCurrent && row.Employee.CompanyId == 2);
+
+        if (!string.IsNullOrWhiteSpace(period))
+        {
+            query = query.Where(row => row.Period == period);
+        }
+
+        if (!string.IsNullOrWhiteSpace(search))
+        {
+            var parts = search.Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            query = parts.Aggregate(query, (current, part) =>
+                current.Where(row =>
+                    EF.Functions.Like(row.Employee.FullName, $"%{part}%") ||
+                    (row.Employee.DocumentNumber != null && EF.Functions.Like(row.Employee.DocumentNumber, $"%{part}%"))));
+        }
+
+        var take = Math.Clamp(limit, 1, 2000);
+
+        return await query
+            .OrderBy(row => row.Employee.FullName)
+            .ThenByDescending(row => row.Period)
+            .ThenBy(row => row.BagType)
+            .Take(take)
+            .Select(row => new LedgerEmpleadoRowDto(
+                row.Id,
+                row.EmployeeId,
+                row.Employee.DocumentNumber,
+                row.Employee.FullName,
+                row.Period,
+                row.BagType,
+                row.PeriodStartDate,
+                row.PeriodEndDate,
+                row.MaxUseDate,
+                row.EarnedDays,
+                row.TakenDays,
+                row.CompensatedDays,
+                row.AdvancedDays,
+                row.ExpiredDays,
+                row.TruncatedDays,
+                row.AccumulatedDays,
+                row.PendingBalance))
+            .ToListAsync(cancellationToken);
     }
 
     public async Task<ConciliacionEmpleadoDto?> GetConciliacionAsync(
@@ -488,7 +543,7 @@ public sealed class RemuneracionesWorkbenchService(
     {
         var employee = await db.Employees.AsNoTracking()
             .Where(item => item.EmployeeId == employeeId && item.CompanyId == 2)
-            .Select(item => new { item.EmployeeId, item.DocumentNumber, item.FullName })
+            .Select(item => new { item.EmployeeId, item.DocumentNumber, item.FullName, item.Status })
             .FirstOrDefaultAsync(cancellationToken);
 
         if (employee is null) return null;
@@ -500,7 +555,8 @@ public sealed class RemuneracionesWorkbenchService(
             employee.EmployeeId,
             employee.DocumentNumber,
             employee.FullName,
-            discrepancies);
+            discrepancies,
+            employee.Status);
     }
 
     private static readonly (string Key, string Label, string Description)[] FilterDefinitions =

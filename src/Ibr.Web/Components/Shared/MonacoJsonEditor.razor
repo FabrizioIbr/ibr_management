@@ -49,14 +49,31 @@
     private string? parseError;
     private string fallbackValue = string.Empty;
     private string lastEmitted = string.Empty;
+    private bool disposed;
 
     private string? CurrentValue => monacoFailed ? fallbackValue : Value;
 
     protected override void OnParametersSet()
     {
-        if (!monacoFailed && (Value?.Trim() ?? string.Empty) != lastEmitted && monacoReady)
+        if (disposed || monacoFailed || !monacoReady || (Value?.Trim() ?? string.Empty) == lastEmitted)
         {
-            _ = JS.InvokeVoidAsync("ibrMonaco.setValue", elementId, Value);
+            return;
+        }
+
+        // OnParametersSet no puede ser async: el JS se dispara sin bloquear el render, pero
+        // cualquier fallo de interop se absorbe aquí para no tumbar el circuito.
+        _ = SafeSetValueAsync(Value);
+    }
+
+    private async Task SafeSetValueAsync(string? value)
+    {
+        try
+        {
+            if (!disposed) await JS.InvokeVoidAsync("ibrMonaco.setValue", elementId, value);
+        }
+        catch (Exception exception) when (exception is JSException or JSDisconnectedException or InvalidOperationException)
+        {
+            // El diálogo ya se cerró o el circuito cayó: el editor no necesita más cambios.
         }
     }
 
@@ -69,7 +86,7 @@
         {
             monacoReady = await JS.InvokeAsync<bool>("ibrMonaco.create", elementId, Value, selfReference);
         }
-        catch (JSException)
+        catch (Exception exception) when (exception is JSException or JSDisconnectedException or InvalidOperationException)
         {
             monacoReady = false;
         }
@@ -88,10 +105,12 @@
     [JSInvokable]
     public async Task OnMonacoChanged(string text)
     {
+        if (disposed) return;
+
         lastEmitted = text?.Trim() ?? string.Empty;
         parseError = ValidateJson(text);
         await ValueChanged.InvokeAsync(string.IsNullOrWhiteSpace(text) ? null : text);
-        StateHasChanged();
+        if (!disposed) StateHasChanged();
     }
 
     private async Task OnFallbackChanged()
@@ -124,6 +143,7 @@
 
     public async ValueTask DisposeAsync()
     {
+        disposed = true;
         try
         {
             await JS.InvokeVoidAsync("ibrMonaco.dispose", elementId);

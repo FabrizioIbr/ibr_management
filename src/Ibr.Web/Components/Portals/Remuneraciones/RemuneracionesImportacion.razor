@@ -15,27 +15,31 @@
     </Actions>
 </PageHeader>
 
-<RadzenSteps @bind-SelectedIndex="currentStep" ShowStepsButtons="false" AllowStepSelect="false">
-    <Steps>
-        <RadzenStepsItem Text="Carga y Diff">
-            <ImportacionPaso1 OnConfirmado="OnPaso1Confirmado" />
-        </RadzenStepsItem>
+<div class="ibr-import-wizard" data-step="@currentStep">
+    <RadzenSteps @bind-SelectedIndex="currentStep" ShowStepsButtons="false" AllowStepSelect="false">
+        <Steps>
+            <RadzenStepsItem Text="Carga y Diff">
+                <ImportacionPaso1 OnConfirmado="OnPaso1Confirmado" VersionVigente="@VersionVigente" />
+            </RadzenStepsItem>
 
-        <RadzenStepsItem Text="Mapeo de Solicitudes">
-            <ImportacionPaso2 LoteId="@(loteId ?? 0)" Activo="@(currentStep == 1)" OnNext="@(() => currentStep = 2)" />
-        </RadzenStepsItem>
+            <RadzenStepsItem Text="Mapeo de Solicitudes">
+                <ImportacionPaso2 LoteId="@(loteId ?? 0)" Activo="@(currentStep == 1)" OnNext="@(() => currentStep = 2)" />
+            </RadzenStepsItem>
 
-        <RadzenStepsItem Text="Compras y Acumuladas">
-            <ImportacionPaso3 LoteId="@(loteId ?? 0)" Activo="@(currentStep == 2)" OnNext="@(() => currentStep = 3)" />
-        </RadzenStepsItem>
+            <RadzenStepsItem Text="Compras y Acumuladas">
+                <ImportacionPaso3 LoteId="@(loteId ?? 0)" Activo="@(currentStep == 2)" OnNext="@(() => currentStep = 3)" />
+            </RadzenStepsItem>
 
-        <RadzenStepsItem Text="Publicación">
-            <ImportacionPaso4 LoteId="@(loteId ?? 0)" Activo="@(currentStep == 3)" />
-        </RadzenStepsItem>
-    </Steps>
-</RadzenSteps>
+            <RadzenStepsItem Text="Publicación">
+                <ImportacionPaso4 LoteId="@(loteId ?? 0)" Activo="@(currentStep == 3)" />
+            </RadzenStepsItem>
+        </Steps>
+    </RadzenSteps>
+</div>
 
 @code {
+    private const string VersionVigente = "v2026.11";
+
     private int currentStep;
     private int? loteId;
 

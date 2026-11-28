@@ -91,6 +91,9 @@ internal sealed class CatalogDefinition<TEntity> : CatalogDefinition where TEnti
     /// <summary>Campo que evalúa en exclusiva la barra de búsqueda del listado (si es null, se busca en todas las columnas visibles).</summary>
     public string? SearchField { get; init; }
 
+    /// <summary>Pinta cada sección del formulario como una pestaña (útil en formularios con muchos campos).</summary>
+    public bool TabbedForm { get; init; }
+
     public override Type EntityType => typeof(TEntity);
 
     /// <summary>Campo de la entidad. Con <paramref name="options"/> se edita como lista fija (<see cref="FieldKind.Choice"/>).</summary>
@@ -402,7 +405,7 @@ internal sealed class CatalogDefinition<TEntity> : CatalogDefinition where TEnti
         }
 
         return new CatalogSchema(Slug, Label, Singular, Icon, Group, Description, keyProperty.Name, TitleLabel, StatusField, fields, Feminine, CanDelete,
-            GroupField, GroupOrder, GroupEmptyLabel, RowLinkText, RowLinkIcon, RowLinkHref, SubtitleField, RowActionText, SearchField);
+            GroupField, GroupOrder, GroupEmptyLabel, RowLinkText, RowLinkIcon, RowLinkHref, SubtitleField, RowActionText, SearchField, TabbedForm);
     }
 
     private static string? Validate(CatalogSchema schema, IDictionary<string, object?> values, bool isNew)

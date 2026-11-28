@@ -77,6 +77,15 @@
         // Por ahora la única RowActionText del registro es "Ejecutar" en Endpoints; otros catálogos requerirían su propio manejo.
         if (schema!.RowActionText is not { } actionText || !string.Equals(schema.Slug, "endpoints", StringComparison.OrdinalIgnoreCase)) return;
 
+        var endpointCode = row.TryGetValue("Code", out var codeValue) ? codeValue as string : null;
+        if (string.Equals(endpointCode, "employees-history", StringComparison.OrdinalIgnoreCase))
+        {
+            NotificationService.Notify(NotificationSeverity.Info, "Histórico selectivo",
+                "Este endpoint exige números de documento. Ejecútalo por API con { \"documentNumbers\": [\"12345678\"] }; ya no importa todo el historial.",
+                duration: 10000);
+            return;
+        }
+
         var title = CatalogUiText.Display(row[CatalogSchema.TitleKey] as string) ?? "registro";
         if (row.TryGetValue("AllowManualRun", out var manual) && manual is false)
         {
@@ -114,14 +123,21 @@
 
     private async Task OpenFormAsync(CatalogRow? record)
     {
-        var lookups = await MaestrosService.GetLookupsAsync(schema!.Slug);
-        var saved = await SchemaForm.OpenAsync(DialogService, schema, record, lookups,
-            values => MaestrosService.SaveAsync(schema.Slug, values));
-
-        if (saved)
+        try
         {
-            NotificationService.Notify(NotificationSeverity.Success, record is null ? schema.CreatedText : "Cambios guardados");
-            await LoadAsync();
+            var lookups = await MaestrosService.GetLookupsAsync(schema!.Slug);
+            var saved = await SchemaForm.OpenAsync(DialogService, schema, record, lookups,
+                values => MaestrosService.SaveAsync(schema.Slug, values));
+
+            if (saved)
+            {
+                NotificationService.Notify(NotificationSeverity.Success, record is null ? schema.CreatedText : "Cambios guardados");
+                await LoadAsync();
+            }
+        }
+        catch (Exception exception)
+        {
+            NotificationService.Notify(NotificationSeverity.Error, "No se pudo abrir el formulario", exception.Message);
         }
     }
 
@@ -135,8 +151,8 @@
 
         var confirmed = await DialogService.Confirm(
             $"Se eliminará «{record[CatalogSchema.TitleKey]}». Esta acción no se puede deshacer.",
-            $"Eliminar {schema!.Singular}",
-            new ConfirmOptions { OkButtonText = "Eliminar", CancelButtonText = "Cancelar", CssClass = "ibr-dialog" });
+            $"¿Eliminar {record[CatalogSchema.TitleKey]}?",
+            new ConfirmOptions { OkButtonText = "Eliminar", CancelButtonText = "Cancelar", CssClass = "ibr-dialog ibr-dialog--danger" });
         if (confirmed != true) return;
 
         var result = await MaestrosService.DeleteAsync(schema.Slug, record[schema.KeyField]!);
