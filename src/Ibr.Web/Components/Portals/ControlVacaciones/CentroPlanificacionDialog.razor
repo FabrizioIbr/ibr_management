@@ -1,4 +1,4 @@
-﻿@using System.Globalization
+@using System.Globalization
 @using Ibr.Application.Time
 @using Ibr.Application.Vacations
 @using Ibr.Web.Components.Portals
@@ -10,7 +10,7 @@
 
 <PageTitle>Centro de planificación · @EmployeeName</PageTitle>
 
-<div class="cp">
+<div class="cp cp--compact">
     @if (loading)
     {
         <div class="cp__skeleton">
@@ -36,105 +36,104 @@
             <div class="cp__data-warning"><RadzenIcon Icon="warning" /> @model.DataWarning</div>
         }
 
-        <header class="cp__header">
-            <div class="cp__identity">
-                <Avatar Name="@model.EmployeeName" />
-                <div>
-                    <div class="cp__name-row">
-                        <h1>@model.EmployeeName</h1>
-                        <span class="cp__policy" title="CARRY: también se consumen legales vencidas; el motor las usa primero.">Política: @model.Policy</span>
-                        <span class="cp__mode">@model.Mode</span>
-                    </div>
-                    <p>Jefe: <strong>@model.BossName</strong> · @model.PeriodLabel</p>
-                </div>
+        <header class="cp-head">
+            <div class="cp-head__top">
+                <h1>@model.EmployeeName</h1>
+                <button type="button" class="cp-help" @onclick="OpenManualAsync">
+                    <RadzenIcon Icon="help_outline" /> ¿Cómo funciona?
+                </button>
             </div>
-            <div class="cp__kpis">
-                <div class="cp__kpi"><span>Saldo total</span><strong>@VacationUi.Days(model.SaldoTotal) d</strong><small>Devengado</small></div>
-                <div class="cp__kpi"><span>Por planificar</span><strong>@VacationUi.Days(model.PorPlanificar) d</strong><small>Faltante MPAV</small></div>
-                <div class="cp__kpi cp__kpi--risk"><span>En riesgo</span><strong>@VacationUi.Days(model.EnRiesgo) d</strong><small>Riesgo sin cubrir</small></div>
-                <div class="cp__kpi"><span>Próxima crítica</span><strong>@VacationUi.Date(model.CriticalDate)</strong><small>Vencimiento legal</small></div>
+            <div class="cp-head__due">@VencimientoText</div>
+            <div class="cp-indicators">
+                <div class="cp-ind">
+                    <span class="cp-ind__label">Días por vencer</span>
+                    <strong>@VacationUi.Days(model.EnRiesgo) d</strong>
+                </div>
+                <div class="cp-ind">
+                    <span class="cp-ind__label">Planificados (local)</span>
+                    <strong>@VacationUi.Days(model.DiasPlanificadosLocal) d</strong>
+                </div>
+                <div class="cp-ind">
+                    <span class="cp-ind__label">Solicitados (Buk)</span>
+                    <strong>@VacationUi.Days(model.DiasSolicitadosBuk) d</strong>
+                </div>
+                <div class="cp-ind @PlanificarTone">
+                    <span class="cp-ind__label">Sin planificar</span>
+                    @if (model.PorPlanificar > 0m)
+                    {
+                        <strong>@VacationUi.Days(model.PorPlanificar) d</strong>
+                    }
+                    else
+                    {
+                        <strong class="cp-ind__ok">0 d · Al día ✓</strong>
+                    }
+                </div>
             </div>
         </header>
 
-        <div class="cp__mobile-tabs" role="tablist" aria-label="Secciones del Centro">
-            <button type="button" role="tab" aria-selected="@(mobileTab == 0)" class="@(mobileTab == 0 ? "is-active" : null)" @onclick="() => mobileTab = 0">Plan</button>
-            <button type="button" role="tab" aria-selected="@(mobileTab == 1)" class="@(mobileTab == 1 ? "is-active" : null)" @onclick="() => mobileTab = 1">Impacto</button>
-            <button type="button" role="tab" aria-selected="@(mobileTab == 2)" class="@(mobileTab == 2 ? "is-active" : null)" @onclick="() => mobileTab = 2">Bolsas</button>
+        <div class="primary-tabs" role="tablist" aria-label="Secciones del Centro">
+            <button type="button" role="tab" aria-selected="@(cpTab == 0)"
+                    class="primary-tab @(cpTab == 0 ? "primary-tab--active" : null)"
+                    @onclick="() => cpTab = 0">Planificar vacaciones</button>
+            <button type="button" role="tab" aria-selected="@(cpTab == 1)"
+                    class="primary-tab @(cpTab == 1 ? "primary-tab--active" : null)"
+                    @onclick="() => cpTab = 1">Detalle de saldos y bolsas</button>
         </div>
 
-        <div class="cp__grid">
-            <main class="cp__main @(mobileTab != 0 ? "cp__hide-mobile" : null)">
-                <div class="cp__scenarios" role="tablist" aria-label="Escenarios">
-                    @foreach (var scenario in model.Scenarios)
-                    {
-                        <button type="button" role="tab" aria-selected="@(SelectedScenario?.Id == scenario.Id)"
-                                class="cp__scenario @(SelectedScenario?.Id == scenario.Id ? "is-active" : null)"
-                                @onclick="() => SelectScenario(scenario)">
-                            @scenario.Label
-                        </button>
-                    }
-                </div>
+        @if (cpTab == 0)
+        {
+                    <div class="cp-tabbody">
+                        <div class="cp-rule @LegalTone">@LegalText</div>
 
-                @if (SelectedScenario is { } current)
-                {
-                    <section class="cp__card">
-                        <LineaTiempoPlan Months="@model.Months" Blocks="@model.Blocks" Today="@Today"
-                                         CriticalDate="@model.CriticalDate" SelectedBlockId="@SelectedBlockId"
-                                         OnMesClick="OnMesClick" OnBloqueClick="OnBloqueClick"
-                                         OnHolguraAlternada="OnHolguraAlternada" />
-                    </section>
-
-                    <section class="cp__card">
-                        <EditorBloques Blocks="@model.Blocks" CanEdit="@model.CanEdit" IsBusy="@saving"
-                                       OnGuardar="SaveBlockAsync" OnEliminar="DeleteBlockAsync" OnReordenar="ReorderAsync" />
-                    </section>
-
-                    <section class="cp__card">
-                        <PanelBolsas Bags="@model.Bags" AdelantoDias="@model.AdelantoDias" />
-                    </section>
-
-                    @if (model.Warnings.Count > 0)
-                    {
-                        <section class="cp__warnings">
-                            @foreach (var warning in model.Warnings)
+                        <div class="cp-card cp-quick">
+                            <div class="cp-quick__chips">
+                                <button type="button" class="cp-quick-chip" @onclick="() => SetQuickDays(7)" disabled="@saving">+7 d</button>
+                                <button type="button" class="cp-quick-chip" @onclick="() => SetQuickDays(8)" disabled="@saving">+8 d</button>
+                                <button type="button" class="cp-quick-chip" @onclick="() => SetQuickDays(15)" disabled="@saving">+15 d</button>
+                                <button type="button" class="cp-quick-chip cp-quick-chip--fill" @onclick="FillRemaining" disabled="@saving">
+                                    Cubrir @VacationUi.Days(model.PorPlanificar) d
+                                </button>
+                            </div>
+                            <div class="cp-quick__form">
+                                <label class="cp-quick__field">
+                                    <span>Fecha inicio</span>
+                                    <RadzenDatePicker TValue="DateOnly?" @bind-Value="quickStart"
+                                                      DateFormat="dd/MM/yyyy" Min="@ToDateTime(Today)" />
+                                </label>
+                                <label class="cp-quick__field">
+                                    <span>Fecha fin</span>
+                                    <RadzenDatePicker TValue="DateOnly?" @bind-Value="quickEnd"
+                                                      DateFormat="dd/MM/yyyy" Min="@ToDateTime(quickStart ?? Today)" />
+                                </label>
+                                <span class="cp-quick__days">@VacationUi.Days(QuickDays) d</span>
+                                <RadzenButton Text="Guardar plan" ButtonStyle="ButtonStyle.Primary"
+                                              Click="SaveQuickPlanAsync" Disabled="@(saving || QuickDays <= 0 || DurationBlocked)" />
+                            </div>
+                            @if (DurationBlocked)
                             {
-                                <div class="cp__warning cp__warning--@warning.Level.ToLowerInvariant()">
-                                    <RadzenIcon Icon="@(warning.Level == "Bloquear" ? "block" : "warning")" />
-                                    <span>@warning.Text</span>
+                                <div class="cp-days-warn">
+                                    <span>Por regla legal, debes seleccionar al menos 7 días seguidos (actualmente: @VacationUi.Days(QuickDays) d).</span>
+                                    <button type="button" class="cp-quick-chip" @onclick="() => SetQuickDays(7)">Ajustar a 7 días</button>
                                 </div>
                             }
-                        </section>
-                    }
-                }
-            </main>
+                        </div>
 
-            <aside class="cp__side @(mobileTab != 1 ? "cp__hide-mobile" : null)" aria-label="Recomendación e impacto">
-                @if (SelectedScenario is { } selected)
-                {
-                    <TarjetaRecomendacion Recommendation="@selected.Recommendation" IsLoading="@saving" OnAccion="OnRecommendationAction" />
-                    <TarjetaImpacto Scenario="@selected" />
-                    <ComparadorEscenarios Scenarios="@model.Scenarios" SelectedId="@SelectedScenario?.Id" OnSeleccionar="SelectScenario" />
-                }
-            </aside>
-
-            <aside class="cp__bags-mobile @(mobileTab != 2 ? "cp__hide-mobile" : null)">
-                <PanelBolsas Bags="@model.Bags" AdelantoDias="@model.AdelantoDias" />
-            </aside>
-        </div>
-
-        <footer class="cp__bar">
-            <div class="cp__bar-status"><span class="cp__dot"></span> Borrador sin guardar · cambios locales, no descuenta saldo</div>
-            <div class="cp__bar-actions">
-                <button type="button" class="cp__link" @onclick="OpenManualAsync">Manual del Planificador</button>
-                <RadzenButton Text="Cerrar" ButtonStyle="ButtonStyle.Base" Variant="Variant.Outlined" Click="@(() => DialogService.Close(false))" />
-                <RadzenButton Text="Guardar plan" ButtonStyle="ButtonStyle.Primary" Click="ApplySelectedScenarioAsync" Disabled="@saving" />
-                <RadzenButton Text="Guardar y enviar instrucción" ButtonStyle="ButtonStyle.Base" Variant="Variant.Outlined" Click="SaveAndSendAsync" Disabled="@saving" />
-            </div>
-        </footer>
+                        <EditorBloques Blocks="@model.Blocks" CanEdit="@model.CanEdit" IsBusy="@saving"
+                                       OnGuardar="SaveBlockAsync" OnEliminar="DeleteBlockAsync" />
+                    </div>
+        }
+        else
+        {
+                    <div class="cp-tabbody">
+                        <PanelBolsas Bags="@model.Bags" AdelantoDias="@model.AdelantoDias" />
+                    </div>
+        }
     }
 </div>
 
 @code {
+    private static readonly CultureInfo EsPe = new("es-PE");
+
     [Parameter, EditorRequired] public int EmployeeId { get; set; }
     [Parameter, EditorRequired] public int BossEmployeeId { get; set; }
     [Parameter] public string EmployeeName { get; set; } = string.Empty;
@@ -144,13 +143,67 @@
     private bool loading = true;
     private bool saving;
     private string? error;
-    private int mobileTab;
-    private string? selectedScenarioId;
-    private int? SelectedBlockId;
-    private EscenarioVm? SelectedScenario => model?.Scenarios.FirstOrDefault(scenario => scenario.Id == selectedScenarioId)
-        ?? model?.Scenarios.FirstOrDefault(scenario => scenario.IsCurrent)
-        ?? model?.Scenarios.FirstOrDefault();
+    private int cpTab;
+    private DateOnly? quickStart;
+    private DateOnly? quickEnd;
+
     private DateOnly Today => Clock.PeruToday();
+
+    private decimal QuickDays =>
+        quickStart is { } start && quickEnd is { } end && end >= start
+            ? end.DayNumber - start.DayNumber + 1
+            : 0m;
+
+    private string PlanificarTone =>
+        model?.Priority is "critico" or "regularizacion" ? "cp-ind--danger" : "cp-ind--warning";
+
+    private decimal LongBlockDays => model?.Blocks.Where(block => block.Days >= 7m).Sum(block => block.Days) ?? 0m;
+
+    private bool RequiresLongBlock => model is not null && !model.RegularizacionLibre && LongBlockDays < 15m;
+
+    private bool DurationBlocked => RequiresLongBlock && QuickDays > 0m && QuickDays < 7m;
+
+    private string VencimientoText
+    {
+        get
+        {
+            if (model?.CriticalDate is not { } vence) return "Sin vencimiento próximo";
+            var dias = vence.DayNumber - Today.DayNumber;
+            var fecha = vence.ToString("dd 'de' MMMM 'del' yyyy", EsPe);
+            return dias >= 0
+                ? $"Vence el {fecha} · Quedan {dias} días restantes"
+                : $"Venció el {fecha} · Hace {-dias} días";
+        }
+    }
+
+    private string LegalText
+    {
+        get
+        {
+            if (model is null) return string.Empty;
+            if (model.RegularizacionLibre)
+            {
+                return "Prioridad de regularización: estos días ya vencieron y pueden planificarse en cualquier cantidad de días.";
+            }
+
+            var longDays = LongBlockDays;
+            return longDays < 15m
+                ? "Por ley, al menos 15 días del periodo deben tomarse en periodos de 7 días o más (ej. 7 + 8 días). Los demás días pueden tomarse sueltos."
+                : "Cuota legal de 15 días cumplida: puedes planificar cualquier cantidad de días (desde 1 día).";
+        }
+    }
+
+    private string LegalTone
+    {
+        get
+        {
+            if (model is null) return "cp-rule--ok";
+            if (model.RegularizacionLibre) return "cp-rule--free";
+            return LongBlockDays < 15m
+                ? "cp-rule--legal"
+                : "cp-rule--ok";
+        }
+    }
 
     protected override Task OnInitializedAsync() => LoadAsync();
 
@@ -161,8 +214,15 @@
         try
         {
             model = await Presenter.LoadAsync(BossEmployeeId, EmployeeId, Unrestricted);
-            if (model is null) error = "El colaborador no tiene contexto de planificación.";
-            selectedScenarioId ??= model?.Scenarios.FirstOrDefault(scenario => scenario.IsCurrent)?.Id;
+            if (model is null)
+            {
+                error = "El colaborador no tiene contexto de planificación.";
+            }
+            else
+            {
+                quickStart ??= Today;
+                quickEnd ??= quickStart.Value.AddDays(6);
+            }
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
@@ -174,78 +234,32 @@
         }
     }
 
-    private void SelectScenario(EscenarioVm scenario)
+    private void SetQuickDays(int days)
     {
-        selectedScenarioId = scenario.Id;
-        SelectedBlockId = null;
+        var start = quickStart ?? Today;
+        quickStart = start;
+        quickEnd = start.AddDays(Math.Max(1, days) - 1);
     }
 
-    private Task OnMesClick(MesPlanVm month) => Task.CompletedTask;
-
-    private Task OnBloqueClick(BloquePlanVm block)
+    private void FillRemaining()
     {
-        SelectedBlockId = block.Id;
-        return Task.CompletedTask;
+        if (model is null) return;
+        SetQuickDays((int)Math.Ceiling(Math.Max(1m, model.PorPlanificar)));
     }
 
-    private Task OnHolguraAlternada(HolguraToggleArgs args)
+    private async Task SaveQuickPlanAsync()
     {
-        if (model is null) return Task.CompletedTask;
-        model = model with
-        {
-            Months = model.Months
-                .Select(month => month.Year == args.Year && month.Month == args.Month
-                    ? month with { Protegido = args.Protegido }
-                    : month)
-                .ToList()
-        };
-        NotificationService.Notify(NotificationSeverity.Info, "Holgura actualizada", args.Protegido ? "Mes protegido. Ajusta los bloques para respetar la holgura." : "Protección quitada.");
-        return Task.CompletedTask;
-    }
+        if (saving || DurationBlocked || quickStart is not { } start || quickEnd is not { } end || end < start) return;
 
-    private async Task OnRecommendationAction(string action)
-    {
-        if (SelectedScenario is not { } scenario) return;
-
-        if (scenario.Recommendation.RequiresJustification || action.Contains("justificar", StringComparison.OrdinalIgnoreCase))
-        {
-            var result = await DialogService.OpenAsync<DialogoJustificacion>(
-                "Justificar decisión",
-                new Dictionary<string, object?>
-                {
-                    [nameof(DialogoJustificacion.Recomendacion)] = scenario.Recommendation.Title,
-                    [nameof(DialogoJustificacion.Escenario)] = scenario.Label,
-                    [nameof(DialogoJustificacion.Impacto)] = string.Join(" · ", scenario.ImpactRows.Select(row => $"{row.Label} {row.Before} †’ {row.After}"))
-                },
-                new DialogOptions { Width = "min(520px, 94vw)", ShowClose = true, CssClass = "ibr-dialog" });
-
-            if (result is not JustificacionResult) return;
-        }
-
-        await ApplySelectedScenarioAsync();
-    }
-
-    private async Task SaveAndSendAsync()
-    {
-        await ApplySelectedScenarioAsync();
-        NotificationService.Notify(NotificationSeverity.Info, "Instrucción registrada", "Pídele al colaborador subir la solicitud a Buk.");
-    }
-
-    private async Task ApplySelectedScenarioAsync()
-    {
-        if (SelectedScenario is not { } scenario || saving) return;
         saving = true;
         try
         {
-            var days = (int)Math.Ceiling(Math.Max(1m, scenario.Mandatory));
-            var start = scenario.StartDate > Today ? scenario.StartDate : Today;
-            var end = start.AddDays(days - 1);
             var result = await TeamService.PlanificarAsync(BossEmployeeId, EmployeeId, start, end, Unrestricted,
                 "Planificado desde el Centro MPAV");
             if (result.Succeeded)
             {
                 NotificationService.Notify(NotificationSeverity.Success, "Plan guardado",
-                    "Plan guardado. Queda como borrador local hasta que el colaborador lo envíe a Buk.");
+                    "Queda como borrador local hasta que el colaborador envíe la solicitud a Buk.");
                 await LoadAsync();
             }
             else
@@ -304,19 +318,11 @@
         }
     }
 
-    private Task ReorderAsync(IReadOnlyList<int> ids)
-    {
-        NotificationService.Notify(NotificationSeverity.Info, "Orden actualizado", "El orden se recalcula por fecha; ajusta las fechas para cambiarlo.");
-        return Task.CompletedTask;
-    }
-
     private Task OpenManualAsync() =>
         DialogService.OpenAsync<PlannerManualDialog>(
             "Manual del Planificador",
             new Dictionary<string, object?>(),
             new DialogOptions { Width = "min(760px, 96vw)", Resizable = true, Draggable = true, ShowClose = true, CssClass = "ibr-dialog" });
+
+    private static DateTime? ToDateTime(DateOnly? date) => date?.ToDateTime(TimeOnly.MinValue);
 }
-
-
-
-

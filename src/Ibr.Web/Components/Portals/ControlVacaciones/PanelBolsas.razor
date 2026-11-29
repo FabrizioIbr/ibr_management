@@ -4,7 +4,7 @@
     <div class="pb__head">
         <div>
             <h3>Bolsas de saldo</h3>
-            <p>Orden de consumo CARRY: Vencidas → Acumuladas → Legales → Truncas.</p>
+            <p>Saldo total en Buk: @VacationUi.Days(Total) d · Se descuentan primero los días más próximos a vencer.</p>
         </div>
         <div class="pb__chips">
             <span>Total <strong>@VacationUi.Days(Total)</strong> d</span>
@@ -13,10 +13,10 @@
         </div>
     </div>
 
-    <div class="pb__rows">
-        @foreach (var bag in Bags.OrderBy(item => item.Order))
+    <div class="pb__grid">
+        @foreach (var bag in Bags.OrderBy(item => item.Total > 0 ? 0 : 1).ThenBy(item => item.Order))
         {
-            <div class="pb__row @(bag.Lost > 0 ? "is-loss" : null)">
+            <div class="pb__row @(bag.Lost > 0 ? "is-loss" : null) @(bag.Total <= 0 ? "pb__row--zero" : null)">
                 <div class="pb__row-head">
                     <span class="pb__order">@bag.Order</span>
                     <strong>@bag.Label</strong>

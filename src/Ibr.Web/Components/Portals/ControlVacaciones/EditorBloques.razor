@@ -1,33 +1,25 @@
-﻿@using Ibr.Web.Components.Portals
+@using Ibr.Web.Components.Portals
 @inject TimeProvider Clock
 
 <div class="eb">
     <div class="eb__head">
         <div>
-            <h3>Editor de bloques</h3>
-            <p>Al cambiar el orden o las fechas se recalcula el consumo FIFO.</p>
+            <h3>Planes</h3>
+            <p>Vacaciones planificadas y registradas en el periodo.</p>
         </div>
-        @if (CanEdit)
-        {
-            <RadzenButton Text="Agregar bloque" Icon="add" ButtonStyle="ButtonStyle.Base" Variant="Variant.Outlined" Click="BeginAdd" Disabled="@IsBusy" />
-        }
     </div>
 
     @if (IsBusy)
     {
-        <div class="eb__busy">Recalculando FIFO€¦</div>
+        <div class="eb__busy">Recalculando…</div>
     }
 
-    @if (Blocks.Count == 0 && !isAdding)
+    @if (Blocks.Count == 0)
     {
         <div class="eb__empty">
             <RadzenIcon Icon="event_note" />
             <strong>No hay bloques</strong>
-            <span>Agrega el primero para empezar la simulación.</span>
-            @if (CanEdit)
-            {
-                <RadzenButton Text="Agregar bloque" Icon="add" ButtonStyle="ButtonStyle.Primary" Click="BeginAdd" />
-            }
+            <span>Usa el formulario de arriba para agregar el primero.</span>
         </div>
     }
     else
@@ -35,90 +27,37 @@
         <RadzenDataGrid TItem="BloquePlanVm" Data="@Rows" AllowSorting="false" AllowPaging="false" AllowFiltering="false"
                         ShowHeader="true" Class="eb__grid">
             <Columns>
-                <RadzenDataGridColumn TItem="BloquePlanVm" Title="#" Width="54px" TextAlign="TextAlign.Center" Sortable="false">
-                    <Template Context="row">
-                        <div class="eb__order">
-                            <span>@row.Id</span>
-                            @if (CanEdit)
-                            {
-                                <button type="button" title="Subir" aria-label="Subir bloque" @onclick="() => Reorder(row, -1)">
-                                    <RadzenIcon Icon="arrow_upward" />
-                                </button>
-                                <button type="button" title="Bajar" aria-label="Bajar bloque" @onclick="() => Reorder(row, 1)">
-                                    <RadzenIcon Icon="arrow_downward" />
-                                </button>
-                            }
-                        </div>
-                    </Template>
-                </RadzenDataGridColumn>
-                <RadzenDataGridColumn TItem="BloquePlanVm" Title="Inicio" Width="142px" Sortable="false">
+                <RadzenDataGridColumn TItem="BloquePlanVm" Title="Fechas" Sortable="false">
                     <Template Context="row">
                         @if (IsEditing(row))
                         {
-                            <RadzenDatePicker TValue="DateOnly?" Value="@EditStartDate" ValueChanged="@(v => EditStartDate = v)"
-                                              DateFormat="dd/MM/yyyy" Min="@ToDateTime(Today)" Max="@ToDateTime(EditEndDate)" />
+                            <div class="eb__edit-dates">
+                                <RadzenDatePicker TValue="DateOnly?" Value="@EditStartDate" ValueChanged="@(v => EditStartDate = v)"
+                                                  DateFormat="dd/MM/yyyy" Min="@ToDateTime(Today)" Max="@ToDateTime(EditEndDate)" />
+                                <span>–</span>
+                                <RadzenDatePicker TValue="DateOnly?" Value="@EditEndDate" ValueChanged="@(v => EditEndDate = v)"
+                                                  DateFormat="dd/MM/yyyy" Min="@ToDateTime(EditStartDate)" />
+                            </div>
                         }
                         else
                         {
-                            <span>@VacationUi.Date(row.StartDate)</span>
+                            <span>@VacationUi.Date(row.StartDate) – @VacationUi.Date(row.EndDate)</span>
                         }
                     </Template>
                 </RadzenDataGridColumn>
-                <RadzenDataGridColumn TItem="BloquePlanVm" Title="Fin" Width="142px" Sortable="false">
-                    <Template Context="row">
-                        @if (IsEditing(row))
-                        {
-                            <RadzenDatePicker TValue="DateOnly?" Value="@EditEndDate" ValueChanged="@(v => EditEndDate = v)"
-                                              DateFormat="dd/MM/yyyy" Min="@ToDateTime(EditStartDate)" />
-                        }
-                        else
-                        {
-                            <span>@VacationUi.Date(row.EndDate)</span>
-                        }
-                    </Template>
-                </RadzenDataGridColumn>
-                <RadzenDataGridColumn TItem="BloquePlanVm" Title="Días" Width="86px" TextAlign="TextAlign.Right" Sortable="false">
+                <RadzenDataGridColumn TItem="BloquePlanVm" Title="Días" Width="70px" TextAlign="TextAlign.Center" Sortable="false">
                     <Template Context="row">
                         <strong class="eb__days">@VacationUi.Days(row.Days)</strong>
                     </Template>
                 </RadzenDataGridColumn>
-                <RadzenDataGridColumn TItem="BloquePlanVm" Title="Origen" Width="210px" Sortable="false">
-                    <Template Context="row">
-                        <div class="eb__bags">
-                            @if (row.Bags.Count == 0)
-                            {
-                                <span class="eb__muted">Sin asignar</span>
-                            }
-                            else
-                            {
-                                @foreach (var bag in row.Bags)
-                                {
-                                    <span class="eb__bag">@bag</span>
-                                }
-                            }
-                        </div>
-                    </Template>
-                </RadzenDataGridColumn>
-                <RadzenDataGridColumn TItem="BloquePlanVm" Title="Estado" Width="116px" Sortable="false">
+                <RadzenDataGridColumn TItem="BloquePlanVm" Title="Estado" Width="140px" Sortable="false">
                     <Template Context="row">
                         <span class="eb__state eb__state--@row.Kind">@row.Label</span>
                     </Template>
                 </RadzenDataGridColumn>
-                <RadzenDataGridColumn TItem="BloquePlanVm" Title="Advertencias" Width="180px" Sortable="false">
+                <RadzenDataGridColumn TItem="BloquePlanVm" Title="Acciones" Width="90px" TextAlign="TextAlign.Right" Sortable="false">
                     <Template Context="row">
-                        @if (row.IsAdelanto)
-                        {
-                            <span class="eb__warn"><RadzenIcon Icon="schedule" /> Usa adelanto</span>
-                        }
-                        else
-                        {
-                            <span class="eb__muted">€”</span>
-                        }
-                    </Template>
-                </RadzenDataGridColumn>
-                <RadzenDataGridColumn TItem="BloquePlanVm" Title="Acciones" Width="130px" TextAlign="TextAlign.Center" Sortable="false">
-                    <Template Context="row">
-                        @if (CanEdit)
+                        @if (CanEdit && row.Kind == "plan")
                         {
                             if (IsEditing(row))
                             {
@@ -135,30 +74,14 @@
                                 </div>
                             }
                         }
+                        else
+                        {
+                            <span class="eb__muted">—</span>
+                        }
                     </Template>
                 </RadzenDataGridColumn>
             </Columns>
         </RadzenDataGrid>
-    }
-
-    @if (isAdding)
-    {
-        <div class="eb__new">
-            <strong>Nuevo bloque</strong>
-            <RadzenDatePicker TValue="DateOnly?" @bind-Value="EditStartDate" DateFormat="dd/MM/yyyy" Min="@ToDateTime(Today)" />
-            <span>a</span>
-            <RadzenDatePicker TValue="DateOnly?" @bind-Value="EditEndDate" DateFormat="dd/MM/yyyy" Min="@ToDateTime(EditStartDate)" />
-            <RadzenButton Text="Guardar" Icon="check" ButtonStyle="ButtonStyle.Primary" Click="SaveNewAsync" />
-            <RadzenButton Text="Cancelar" ButtonStyle="ButtonStyle.Base" Variant="Variant.Outlined" Click="CancelEdit" />
-        </div>
-    }
-
-    @if (Blocks.Any(block => block.IsAdelanto))
-    {
-        <div class="eb__adelanto">
-            <RadzenIcon Icon="schedule" />
-            <span>Adelanto · Estos días se generan después de esta fecha</span>
-        </div>
     }
 </div>
 
@@ -168,12 +91,11 @@
     [Parameter] public bool IsBusy { get; set; }
     [Parameter] public EventCallback<BloqueEditArgs> OnGuardar { get; set; }
     [Parameter] public EventCallback<BloquePlanVm> OnEliminar { get; set; }
-    [Parameter] public EventCallback<IReadOnlyList<int>> OnReordenar { get; set; }
 
     private int? editingId;
-    private bool isAdding;
     private DateOnly? EditStartDate;
     private DateOnly? EditEndDate;
+
     private DateOnly Today => DateOnly.FromDateTime(Clock.GetLocalNow().DateTime);
 
     private static DateTime? ToDateTime(DateOnly? date) => date?.ToDateTime(TimeOnly.MinValue);
@@ -182,17 +104,8 @@
 
     private bool IsEditing(BloquePlanVm block) => editingId == block.Id;
 
-    private void BeginAdd()
-    {
-        isAdding = true;
-        editingId = null;
-        EditStartDate = Today;
-        EditEndDate = Today.AddDays(6);
-    }
-
     private void BeginEdit(BloquePlanVm block)
     {
-        isAdding = false;
         editingId = block.Id;
         EditStartDate = block.StartDate;
         EditEndDate = block.EndDate;
@@ -200,17 +113,9 @@
 
     private void CancelEdit()
     {
-        isAdding = false;
         editingId = null;
         EditStartDate = null;
         EditEndDate = null;
-    }
-
-    private Task SaveNewAsync()
-    {
-        if (EditStartDate is not { } start || EditEndDate is not { } end || end < start) return Task.CompletedTask;
-        isAdding = false;
-        return OnGuardar.InvokeAsync(new BloqueEditArgs(null, start, end));
     }
 
     private Task SaveEditAsync()
@@ -226,17 +131,4 @@
     }
 
     private Task DeleteAsync(BloquePlanVm block) => OnEliminar.InvokeAsync(block);
-
-    private Task Reorder(BloquePlanVm block, int direction)
-    {
-        var rows = Rows.ToList();
-        var index = rows.FindIndex(candidate => candidate.Id == block.Id);
-        var target = index + direction;
-        if (index < 0 || target < 0 || target >= rows.Count) return Task.CompletedTask;
-        (rows[index], rows[target]) = (rows[target], rows[index]);
-        return OnReordenar.InvokeAsync(rows.Select(candidate => candidate.Id).ToList());
-    }
 }
-
-
-

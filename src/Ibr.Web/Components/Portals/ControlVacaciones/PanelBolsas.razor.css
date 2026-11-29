@@ -5,8 +5,10 @@
 .pb__chips { display: flex; gap: 8px; flex-wrap: wrap; }
 .pb__chips span { border-radius: 999px; background: #f1f5f9; color: var(--ibr-text-muted); font-size: .66rem; padding: 4px 8px; }
 .pb__chips strong { color: var(--ibr-text); }
-.pb__rows { display: grid; gap: 10px; }
+.pb__grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px; }
 .pb__row { border: 1px solid var(--ibr-border); border-radius: 10px; padding: 10px 12px; background: #fff; }
+.pb__row--zero { opacity: .7; padding: 8px 10px; }
+.pb__row--zero .pb__why { display: none; }
 .pb__row.is-loss { border-color: #fde68a; background: #fffdf5; }
 .pb__row-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .pb__order { display: inline-grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; background: #eef2ff; color: #3730a3; font-size: .62rem; font-weight: 800; }
@@ -33,3 +35,7 @@
 .pb__explain { display: flex; gap: 8px; padding: 10px 12px; border-radius: 10px; background: #f8fafc; color: var(--ibr-text-muted); font-size: .68rem; line-height: 1.5; }
 .pb__explain ::deep .rz-icon { color: #2563eb; margin-top: 1px; flex: 0 0 auto; }
 .pb__explain p { margin: 0; }
+
+@media (max-width: 640px) {
+    .pb__grid { grid-template-columns: 1fr; }
+}

@@ -14,8 +14,8 @@
                     @onclick="() => OnSeleccionar.InvokeAsync(item)"
                     @onkeydown="args => OnRowKey(args, item)">
                     <th scope="row">@item.Label</th>
-                    <td>@VacationUi.Days(item.Mandatory) d</td>
-                    <td>@VacationUi.Days(item.Choice) d</td>
+                    <td>@VacationUi.Days(item.MandatoryDays) d</td>
+                    <td>@VacationUi.Days(item.ChoiceDays) d</td>
                     <td><span class="ce__state ce__state--@item.StateTone">@item.State</span></td>
                 </tr>
             }

@@ -1,4 +1,4 @@
-﻿using System.Globalization;
+using System.Globalization;
 using Ibr.Application.Time;
 using Ibr.Application.Vacations;
 using Ibr.Application.Vacations.Planning;
@@ -17,6 +17,8 @@ public sealed record CentroPlanificacionVm(
     decimal SaldoTotal,
     decimal PorPlanificar,
     decimal EnRiesgo,
+    decimal DiasPlanificadosLocal,
+    decimal DiasSolicitadosBuk,
     DateOnly? CriticalDate,
     decimal Consumido,
     decimal Disponible,
@@ -28,6 +30,8 @@ public sealed record CentroPlanificacionVm(
     IReadOnlyList<EscenarioVm> Scenarios,
     IReadOnlyList<AdvertenciaVm> Warnings,
     bool CanEdit,
+    string Priority,
+    bool RegularizacionLibre,
     string? DataWarning);
 
 public sealed record MesPlanVm(
@@ -75,9 +79,9 @@ public sealed record EscenarioVm(
     string Id,
     string Label,
     DateOnly StartDate,
-    decimal Mandatory,
-    decimal Choice,
-    decimal SaldoProyectado,
+    decimal MandatoryDays,
+    decimal ChoiceDays,
+    decimal ProjectedBalance,
     string State,
     string StateTone,
     bool IsCurrent,
@@ -170,6 +174,16 @@ public sealed class PlanningCenterPresenter(
         var scenarios = BuildScenarios(postponement);
         var baseScenario = scenarios.FirstOrDefault(scenario => scenario.IsCurrent) ?? scenarios.FirstOrDefault();
         var months = BuildMonths(matriz, row, scenarios, today);
+        var blocks = BuildBlocks(row, context);
+
+        // Desglose de la meta en días que AÚN faltan por descontar en Buk:
+        // EnRiesgo = planificados local + solicitados (Buk) + sin planificar.
+        var enRiesgo = row.DiasEnRiesgo;
+        var planLocal = blocks.Where(block => block.Kind == "plan").Sum(block => block.Days);
+        var solicitado = blocks.Where(block => block.Kind == "ejecutado").Sum(block => block.Days);
+        if (planLocal > enRiesgo) planLocal = enRiesgo;
+        if (solicitado > enRiesgo - planLocal) solicitado = Math.Max(0m, enRiesgo - planLocal);
+        var porPlanificar = Math.Max(0m, enRiesgo - planLocal - solicitado);
 
         return new CentroPlanificacionVm(
             row.EmployeeId,
@@ -179,19 +193,23 @@ public sealed class PlanningCenterPresenter(
             "CARRY",
             ModeLabel(row),
             row.SaldoTotalBuk,
-            row.FaltanteMeta,
-            row.DiasEnRiesgo,
+            porPlanificar,
+            enRiesgo,
+            planLocal,
+            solicitado,
             row.NextExpiration ?? row.LimitExpiration,
             row.CoberturaMeta,
             Math.Max(0m, row.SaldoTotalBuk - row.CoberturaMeta),
             PlanAdelanto(row, context),
             PlanAdelanto(row, context) > 0m,
             months,
-            BuildBlocks(row, context),
+            blocks,
             BuildBags(row, context),
             scenarios,
             BuildWarnings(row, baseScenario, dataWarning),
             true,
+            row.Priority,
+            row.DaysVencido + row.DiasAcumulados > 0m,
             dataWarning);
     }
 
@@ -212,9 +230,9 @@ public sealed class PlanningCenterPresenter(
                 month.Month,
                 month.Label,
                 risk?.RemainingDays ?? 0m,
-                scenario?.SaldoProyectado ?? 0m,
-                scenario?.Mandatory ?? 0m,
-                scenario?.Choice ?? 0m,
+                scenario?.ProjectedBalance ?? 0m,
+                scenario?.MandatoryDays ?? 0m,
+                scenario?.ChoiceDays ?? 0m,
                 (risk?.RemainingDays ?? 0m) <= 0m,
                 false,
                 scenario?.Viable ?? true,
@@ -367,9 +385,9 @@ public sealed class PlanningCenterPresenter(
                 $"mes-{month.Offset}",
                 label,
                 month.MonthStart,
-                month.MandatoryCents,
-                month.ChoiceCents,
-                month.UsableCents,
+                PlanningCents.ToDays(month.MandatoryCents),
+                PlanningCents.ToDays(month.ChoiceCents),
+                PlanningCents.ToDays(month.UsableCents),
                 state,
                 tone,
                 isCurrent,
@@ -388,9 +406,9 @@ public sealed class PlanningCenterPresenter(
     {
         var title = isCurrent ? "Planifica ahora" : $"Posponer a {MonthLabel(month.MonthStart)}";
         var detail = isCurrent
-            ? $"Primer bloque: {VacationUi.Days(month.MandatoryCents)} días. Elección disponible: {VacationUi.Days(month.ChoiceCents)} días."
-            : $"En {MonthLabel(month.MonthStart)} el saldo proyectado será {VacationUi.Days(month.UsableCents)} y el primer bloque obligatorio será {VacationUi.Days(month.MandatoryCents)}; " +
-              $"pierdes {VacationUi.Days(Math.Max(0, (result.Months.FirstOrDefault()?.ChoiceCents ?? 0) - month.ChoiceCents))} días de elección.";
+            ? $"Primer bloque: {VacationUi.Days(PlanningCents.ToDays(month.MandatoryCents))} días. Elección disponible: {VacationUi.Days(PlanningCents.ToDays(month.ChoiceCents))} días."
+            : $"En {MonthLabel(month.MonthStart)} el saldo proyectado será {VacationUi.Days(PlanningCents.ToDays(month.UsableCents))} y el primer bloque obligatorio será {VacationUi.Days(PlanningCents.ToDays(month.MandatoryCents))}; " +
+              $"pierdes {VacationUi.Days(PlanningCents.ToDays(Math.Max(0, (result.Months.FirstOrDefault()?.ChoiceCents ?? 0) - month.ChoiceCents)))} días de elección.";
 
         if (month.Impossible)
         {
@@ -413,8 +431,8 @@ public sealed class PlanningCenterPresenter(
                 "PLANIFICAR_AHORA",
                 "Info",
                 "AHORA",
-                $"Planifica {VacationUi.Days(month.MandatoryCents)} días ahora",
-                $"Primer bloque: {VacationUi.Days(month.MandatoryCents)} días. Elección disponible: {VacationUi.Days(month.ChoiceCents)} días.",
+                $"Planifica {VacationUi.Days(PlanningCents.ToDays(month.MandatoryCents))} días ahora",
+                $"Primer bloque: {VacationUi.Days(PlanningCents.ToDays(month.MandatoryCents))} días. Elección disponible: {VacationUi.Days(PlanningCents.ToDays(month.ChoiceCents))} días.",
                 null,
                 "Aplicar sugerencia",
                 null,
@@ -505,10 +523,10 @@ public sealed class PlanningCenterPresenter(
             ? $"{char.ToUpper(name[0], CultureInfo.GetCultureInfo("es-PE"))}{name[1..]} {date.Year}"
             : date.ToString("MM/yyyy", CultureInfo.InvariantCulture);
 
-    private static string Days(decimal value) => $"{VacationUi.Days(value)} d";
+    private static string Days(decimal cents) => $"{VacationUi.Days(PlanningCents.ToDays((int)cents))} d";
 
-    private static string Delta(decimal value) =>
-        value == 0m ? "—" : $"{(value > 0m ? "+" : "−")}{VacationUi.Days(Math.Abs(value))} d";
+    private static string Delta(decimal cents) =>
+        cents == 0m ? "—" : $"{(cents > 0m ? "+" : "−")}{VacationUi.Days(PlanningCents.ToDays((int)Math.Abs(cents)))} d";
 
     private static string Tono(decimal value) =>
         value > 0m ? "Costo" : value < 0m ? "Beneficio" : "Neutral";
@@ -518,6 +536,7 @@ public sealed class PlanningCenterPresenter(
             ? result
             : 0m;
 }
+
 
 
 
