@@ -76,7 +76,7 @@ public sealed class EffectiveUserPortalTests : IAsyncLifetime
 
         Assert.Equal(3, (await portals.GetPortalsAsync(admin.UserId!.Value)).Count(p => p.HasAccess));
         var effectivePortals = await portals.GetPortalsAsync(impersonated.UserId!.Value);
-        Assert.Single(effectivePortals.Where(p => p.HasAccess));
+        Assert.Single(effectivePortals, p => p.HasAccess);
         Assert.Equal("control-vacaciones", effectivePortals.Single(p => p.HasAccess).Code);
     }
 

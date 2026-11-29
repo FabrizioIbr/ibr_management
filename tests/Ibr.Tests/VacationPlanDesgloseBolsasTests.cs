@@ -257,6 +257,73 @@ public sealed class VacationPlanDesgloseBolsasTests : IAsyncLifetime
             planes[1].DesgloseBolsas);
     }
 
+    [Fact]
+    public async Task Conciliador_no_borra_un_plan_anterior_cuando_queda_otro_posterior()
+    {
+        _db.Employees.Add(Employee(40, "Cadena Protegida"));
+        _db.VacationRequests.Add(new VacationRequest
+        {
+            VacationId = 900,
+            EmployeeId = 40,
+            StartDate = new DateOnly(2026, 12, 1),
+            EndDate = new DateOnly(2026, 12, 7),
+            CalendarDays = 7m,
+            WorkingDays = 7m,
+            Status = "approved",
+            RequiereAuditoria = true
+        });
+        _db.VacationPlans.AddRange(
+            new VacationPlan
+            {
+                EmployeeId = 40,
+                FechaInicioPropuesta = new DateOnly(2026, 12, 1),
+                FechaFinPropuesta = new DateOnly(2026, 12, 7),
+                DiasPropuestos = 7m,
+                Estado = VacationPlanStatus.Pendiente,
+                CreatedAt = Now.UtcDateTime,
+            },
+            new VacationPlan
+            {
+                EmployeeId = 40,
+                FechaInicioPropuesta = new DateOnly(2027, 1, 10),
+                FechaFinPropuesta = new DateOnly(2027, 1, 17),
+                DiasPropuestos = 8m,
+                Estado = VacationPlanStatus.Pendiente,
+                CreatedAt = Now.UtcDateTime,
+            });
+        await _db.SaveChangesAsync();
+
+        var result = await VacationPlanReconciler.ReconcileAsync(_db, [40], new FixedClock(Now));
+
+        Assert.Equal(0, result.Deleted);
+        Assert.Equal(2, await _db.VacationPlans.CountAsync(plan => plan.EmployeeId == 40));
+    }
+    [Fact]
+    public async Task EliminarPlan_hace_borrado_logico_y_libera_las_fechas()
+    {
+        var start = new DateOnly(2026, 12, 10);
+        var end = new DateOnly(2026, 12, 16);
+
+        var created = await _service.PlanificarAsync(1, 10, start, end, unrestricted: false, observaciones: "plan inicial");
+        Assert.True(created.Succeeded, created.Error);
+        var planId = created.PlanId!.Value;
+
+        var deleted = await _service.EliminarPlanAsync(1, planId, unrestricted: false, motivo: "prueba de borrado lógico");
+        Assert.True(deleted.Succeeded, deleted.Error);
+
+        _db.ChangeTracker.Clear();
+        var raw = await _db.VacationPlans.IgnoreQueryFilters().SingleAsync(plan => plan.Id == planId);
+        Assert.NotNull(raw.DeletedAt);
+        Assert.Equal(1, raw.DeletedByEmployeeId);
+        Assert.Equal("prueba de borrado lógico", raw.DeleteReason);
+        Assert.Equal(0, await _db.VacationPlans.CountAsync(plan => plan.Id == planId));
+
+        // El filtro global libera las fechas: se puede volver a planificar el mismo rango.
+        var recreated = await _service.PlanificarAsync(1, 10, start, end, unrestricted: false, observaciones: "recreado");
+        Assert.True(recreated.Succeeded, recreated.Error);
+        Assert.NotEqual(planId, recreated.PlanId);
+    }
+
     private static Employee Employee(int id, string name) => new()
     {
         EmployeeId = id,

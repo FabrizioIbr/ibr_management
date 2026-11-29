@@ -140,13 +140,10 @@ public sealed class VacationSyncServiceTests : IAsyncLifetime
         // Saldo = (0 - 0 - 0 - 0) + 26.5 = 26.5. Nunca el 27.5 heredado del Excel.
         Assert.Equal(26.5m, legales.PendingBalance);
 
-        var truncasMovement = await db.VacationMovements.SingleAsync(movement =>
+        Assert.False(await db.VacationMovements.AnyAsync(movement =>
             movement.EmployeeId == 6887
             && movement.Type == VacationMovementType.Truncas
-            && movement.Bag == VacationMovementBag.Truncas
-            && movement.Period == "2026-2027"
-            && movement.State == VacationMovementState.Vigente);
-        Assert.Equal(26.5m, truncasMovement.Days);
+            && movement.Bag == VacationMovementBag.Truncas));
     }
     [Fact]
     public async Task SyncEmployeeAsync_keeps_the_full_history_scan_without_cron_optimization()
@@ -196,6 +193,52 @@ public sealed class VacationSyncServiceTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task SyncAsync_deletes_the_plan_when_a_pending_request_disappears_from_buk()
+    {
+        _client.Requests.Add(new BukVacationRequest
+        {
+            Id = 5101,
+            EmployeeId = 6887,
+            StartDate = "2026-12-07",
+            EndDate = "2026-12-11",
+            CalendarDays = 5m,
+            WorkingDays = 5m,
+            Status = "submitted",
+        });
+        _client.Requests.Add(new BukVacationRequest
+        {
+            Id = 5102,
+            EmployeeId = 6887,
+            StartDate = "2026-12-21",
+            EndDate = "2026-12-24",
+            CalendarDays = 4m,
+            WorkingDays = 4m,
+            Status = "pre_approved",
+        });
+
+        await CreateService().SyncAsync(connectionId: 1);
+
+        await using (var first = new IbrDbContext(_options))
+        {
+            Assert.Equal(2, await first.VacationPlans.CountAsync(plan => plan.EmployeeId == 6887));
+        }
+
+        _client.Requests.RemoveAll(request => request.Id == 5101);
+        await CreateService().SyncAsync(connectionId: 1);
+
+        await using var db = new IbrDbContext(_options);
+        var deleted = await db.VacationRequests.SingleAsync(request => request.VacationId == 5101);
+        Assert.True(deleted.RequiereAuditoria);
+        Assert.NotNull(deleted.FechaDeteccionAnulacion);
+
+        var remainingPlan = Assert.Single(await db.VacationPlans
+            .Where(plan => plan.EmployeeId == 6887)
+            .ToListAsync());
+        Assert.Equal(new DateOnly(2026, 12, 21), remainingPlan.FechaInicioPropuesta);
+        Assert.Equal(new DateOnly(2026, 12, 24), remainingPlan.FechaFinPropuesta);
+    }
+
+    [Fact]
     public async Task SyncAsync_ignores_requests_and_ledger_before_the_published_cutoff()
     {
         await using (var seed = new IbrDbContext(_options))
@@ -234,6 +277,86 @@ public sealed class VacationSyncServiceTests : IAsyncLifetime
         Assert.Equal(0, result.LedgerUpdated);
         var legales = await db.LedgerFinales.SingleAsync(row => row.EmployeeId == 6887);
         Assert.Equal(0m, legales.TruncatedDays);
+    }
+
+    [Fact]
+    public async Task SyncAsync_creates_the_ledger_row_for_a_new_hire_without_truncas()
+    {
+        const int newHireId = 7001;
+        var hireDate = new DateOnly(2026, 11, 19);
+
+        await using (var seed = new IbrDbContext(_options))
+        {
+            seed.Employees.Add(new Employee
+            {
+                EmployeeId = newHireId,
+                CompanyId = 2,
+                FullName = "Nuevo Ingreso",
+                Email = "nuevo@example.test",
+                Status = "activo",
+                HireDate = hireDate,
+                LastSyncAt = DateTime.Now,
+            });
+            await seed.SaveChangesAsync();
+        }
+
+        _client.Active.Clear();
+        _client.Active.Add(new BukEmployee { Id = newHireId, FullName = "Nuevo Ingreso" });
+        _client.Earned = [];
+
+        await CreateService().SyncAsync(connectionId: 1);
+
+        await using var db = new IbrDbContext(_options);
+        var rows = await db.LedgerFinales
+            .Where(candidate => candidate.EmployeeId == newHireId)
+            .ToListAsync();
+
+        // Un ingreso nuevo estrena las DOS filas del periodo para que Buk escriba sus truncas.
+        Assert.Equal(2, rows.Count);
+        var legales = Assert.Single(rows, row => row.BagType == VacationLedgerCategory.Legales);
+        Assert.Equal(hireDate, legales.PeriodStartDate);
+        Assert.Equal(0m, legales.TruncatedDays);
+        var vencidas = Assert.Single(rows, row => row.BagType == VacationLedgerCategory.LegalesVencidas);
+        Assert.Equal(hireDate, vencidas.PeriodStartDate);
+    }
+
+    [Fact]
+    public async Task SyncAsync_writes_first_truncas_on_the_hire_period_without_duplicating_rows()
+    {
+        const int newHireId = 7002;
+        var hireDate = new DateOnly(2026, 11, 19);
+
+        await using (var seed = new IbrDbContext(_options))
+        {
+            seed.Employees.Add(new Employee
+            {
+                EmployeeId = newHireId,
+                CompanyId = 2,
+                FullName = "Nuevo Con Trunca",
+                Email = "nuevo.trunca@example.test",
+                Status = "activo",
+                HireDate = hireDate,
+                LastSyncAt = DateTime.Now,
+            });
+            await seed.SaveChangesAsync();
+        }
+
+        _client.Active.Clear();
+        _client.Active.Add(new BukEmployee { Id = newHireId, FullName = "Nuevo Con Trunca" });
+        _client.Earned = [Earned(8, "2026-11-19", 2.5m, proportional: true)];
+
+        await CreateService().SyncAsync(connectionId: 1);
+
+        await using var db = new IbrDbContext(_options);
+        var rows = await db.LedgerFinales
+            .Where(candidate => candidate.EmployeeId == newHireId)
+            .ToListAsync();
+
+        Assert.Equal(2, rows.Count);
+        var legales = Assert.Single(rows, row => row.BagType == VacationLedgerCategory.Legales);
+        Assert.Equal(2.5m, legales.TruncatedDays);
+        Assert.Equal(2.5m, legales.PendingBalance);
+        Assert.Single(rows, row => row.BagType == VacationLedgerCategory.LegalesVencidas);
     }
 
     private VacationSyncService CreateService() => new(
@@ -284,6 +407,15 @@ public sealed class VacationSyncServiceTests : IAsyncLifetime
         public Task<IReadOnlyList<BukEmployee>> GetEmployeesAsync(int connectionId, CancellationToken cancellationToken) =>
             Task.FromResult<IReadOnlyList<BukEmployee>>(Active);
 
+        public Task<IReadOnlyList<BukEmployee>> GetEmployeesHistoryAsync(
+            int connectionId, string path, CancellationToken cancellationToken) =>
+            Task.FromResult<IReadOnlyList<BukEmployee>>(Active);
+
+        public Task<IReadOnlyList<BukEmployee>> GetEmployeesByDocumentAsync(
+            int connectionId, string documentNumber, CancellationToken cancellationToken) =>
+            Task.FromResult<IReadOnlyList<BukEmployee>>(
+                Active.Where(employee => employee.DocumentNumber == documentNumber).ToList());
+
         public Task<BukEmployee?> GetEmployeeAsync(int connectionId, int employeeId, CancellationToken cancellationToken) =>
             Task.FromResult(Active.SingleOrDefault(employee => employee.Id == employeeId));
 
@@ -307,3 +439,4 @@ public sealed class VacationSyncServiceTests : IAsyncLifetime
             Task.FromResult<IReadOnlyList<BukVacationDefinition>>([]);
     }
 }
+

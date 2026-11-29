@@ -38,15 +38,7 @@
                     <option value="all">Todos</option>
                     <option value="critico">Crítico</option>
                     <option value="alto">Alto</option>
-                    <option value="regularizacion">Regularización</option>
-                    @if (ShowExcessOption)
-                    {
-                        <option value="exceso">Exceso &gt; 30d</option>
-                    }
-                    else
-                    {
-                        <option value="normal">Normal</option>
-                    }
+                    <option value="normal">Normal</option>
                 </select>
             </div>
         }
@@ -109,8 +101,6 @@
     [Parameter] public bool ShowSearch { get; set; } = true;
 
     [Parameter] public bool ShowPriority { get; set; } = true;
-    /// <summary>Agrega la opción "Exceso &gt; 30d" al selector de prioridad/motivo.</summary>
-    [Parameter] public bool ShowExcessOption { get; set; }
     [Parameter] public string SelectedPriority { get; set; } = "all";
     [Parameter] public EventCallback<string> SelectedPriorityChanged { get; set; }
 

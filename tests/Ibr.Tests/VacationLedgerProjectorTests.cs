@@ -43,6 +43,33 @@ public sealed class VacationLedgerProjectorTests
     }
 
     [Fact]
+    public void Una_fila_estructural_vacia_no_rompe_la_coincidencia()
+    {
+        var projection = VacationLedgerProjector.Build(
+            [Movement(VacationMovementType.Devengo, VacationMovementBag.Legales, "2026-2027", 30m)]);
+
+        var ledger = new[]
+        {
+            new VacationLedgerFinal
+            {
+                Period = "2026-2027",
+                BagType = VacationLedgerCategory.Legales,
+                EarnedDays = 30m,
+                PendingBalance = 30m,
+                IsCurrent = true,
+            },
+            new VacationLedgerFinal
+            {
+                Period = "2027-2028",
+                BagType = VacationLedgerCategory.Legales,
+                IsCurrent = true,
+            },
+        };
+
+        Assert.True(VacationLedgerProjector.Matches(projection, ledger));
+    }
+
+    [Fact]
     public void Reparte_un_goce_multibolsa_desde_sus_asignaciones()
     {
         var movement = Movement(VacationMovementType.Goce, bag: null, period: null, -9m);

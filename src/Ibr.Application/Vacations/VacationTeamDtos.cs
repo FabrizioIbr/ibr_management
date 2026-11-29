@@ -72,13 +72,12 @@ public sealed record VacationBalanceDto(
     /// <summary>Total del ledger maestro (prioritaria + normal + trunca).</summary>
     public decimal TotalLedger => DiasPrioritarios + DiasNormales + DiasTruncas;
 
-    /// <summary>Orden jerárquico para el sort de la columna Prioridad: Regularización, Crítico, Alto, Normal.</summary>
+    /// <summary>Orden jerárquico para el sort de la columna Prioridad: Crítico, Alto, Normal.</summary>
     public int PriorityRank => Priority switch
     {
-        "regularizacion" => 0,
-        "critico" => 1,
-        "alto" => 2,
-        _ => 3
+        "critico" => 0,
+        "alto" => 1,
+        _ => 2
     };
 }
 
@@ -106,8 +105,8 @@ public static class VacationPriorityLabel
     public static string Of(string? priority) => priority switch
     {
         "critico" => "Crítico",
+        "regularizacion" => "Crítico",
         "alto" => "Alto",
-        "regularizacion" => "Regularización",
         _ => "Normal"
     };
 }

@@ -107,7 +107,7 @@
                 @if (Block.PlanId is not null)
                 {
                     <dt>Estado</dt>
-                    <dd><span class="ibr-badge ibr-badge--@(IsConfirmed ? "success" : "info")">@Block.PlanStatus</span></dd>
+                    <dd><span class="ibr-badge ibr-badge--@(IsConfirmed || IsGozado ? "success" : "info")">@Label</span></dd>
                     @if (!string.IsNullOrWhiteSpace(Block.PlanCreatedBy))
                     {
                         <dt>Planificado por</dt>
@@ -120,26 +120,6 @@
                     }
                 }
             </dl>
-
-            @if (IsGozado)
-            {
-                <div class="ibr-tip__ok"><RadzenIcon Icon="beach_access" />Gozado: la solicitud existe en Buk y el goce ya terminó.</div>
-            }
-            else if (IsConfirmed)
-            {
-                <div class="ibr-tip__ok"><RadzenIcon Icon="verified" />Confirmado: la solicitud existe en Buk.</div>
-            }
-            else if (IsEjecutado)
-            {
-                <div class="ibr-tip__hint"><RadzenIcon Icon="pending" />Pendiente en Buk: la solicitud existe pero aún no está aprobada (solicitada o preaprobada). No resta saldo en el ledger hasta que Buk la apruebe.</div>
-            }
-            else
-            {
-                <div class="ibr-tip__hint">
-                    Planificado por el jefe, pendiente en Buk. Se confirmará automáticamente cuando el colaborador registre la solicitud.
-                    @(CanClick ? " Clic para editar el plan." : null)
-                </div>
-            }
         </div>, new TooltipOptions { Position = TooltipPosition.Top, Duration = null, CssClass = "ibr-tooltip" });
     }
 

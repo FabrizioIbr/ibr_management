@@ -69,6 +69,17 @@ public sealed class MaestrosServiceTests : IAsyncLifetime
     }
 
     [Fact]
+    public void Portal_form_uses_tabs_and_keeps_users_in_their_own_section()
+    {
+        var schema = _service.FindCatalog("portales")!;
+
+        Assert.True(schema.TabbedForm);
+        var users = schema.Fields.Single(field => field.Name == "Users");
+        Assert.Equal("Usuarios con acceso", users.Section);
+        Assert.True(users.ShowInForm);
+    }
+
+    [Fact]
     public void Every_registered_catalog_builds_its_schema()
     {
         var catalogs = _service.GetCatalogs();
@@ -153,6 +164,76 @@ public sealed class MaestrosServiceTests : IAsyncLifetime
 
         Assert.False(result.Succeeded);
         Assert.Contains("Ya existe", result.Error);
+    }
+
+    [Fact]
+    public async Task Save_employee_rejects_internal_boss_that_closes_a_cycle()
+    {
+        _dbContext.Companies.Add(new Company { CompanyId = 2, Name = "IBR Perú", IsActive = true });
+        _dbContext.Employees.AddRange(
+            new Employee { EmployeeId = 1, CompanyId = 2, FullName = "Erick", Email = "erick@example.test", Status = "activo" },
+            new Employee { EmployeeId = 2, CompanyId = 2, FullName = "A", Email = "a@example.test", Status = "activo", BossId = 1 },
+            new Employee { EmployeeId = 3, CompanyId = 2, FullName = "B", Email = "b@example.test", Status = "activo", BossId = 1, BossIdMap = 2 });
+        await _dbContext.SaveChangesAsync();
+        _dbContext.ChangeTracker.Clear();
+
+        var result = await _service.SaveAsync("empleados", new Dictionary<string, object?>
+        {
+            [nameof(Employee.EmployeeId)] = 2,
+            [nameof(Employee.CompanyId)] = 2,
+            [nameof(Employee.FullName)] = "A",
+            [nameof(Employee.Email)] = "a@example.test",
+            [nameof(Employee.BossIdMap)] = 3
+        });
+
+        Assert.False(result.Succeeded);
+        Assert.Contains("ciclo", result.Error);
+    }
+
+    [Fact]
+    public async Task Save_endpoint_toggles_status_without_touching_json_options()
+    {
+        var connection = new IntegrationConnection
+        {
+            ConnectionName = "Internal",
+            Provider = IntegrationProvider.Internal,
+            BaseUrl = "internal://local",
+            AuthType = IntegrationAuthType.None,
+            SecretKey = "Integrations:Internal:Secret",
+            IsEnabled = true,
+            CreatedAt = DateTime.UtcNow
+        };
+        _dbContext.IntegrationConnections.Add(connection);
+        await _dbContext.SaveChangesAsync();
+
+        var endpoint = new IntegrationEndpoint
+        {
+            ConnectionId = connection.ConnectionId,
+            Code = "indicators-snapshot",
+            Path = "/snapshots",
+            CronExpression = "0 5 * * *",
+            TimeZoneId = "America/Lima",
+            AllowManualRun = true,
+            PageSize = 1,
+            SettingsJson = null,
+            IsEnabled = false,
+            CreatedAt = DateTime.UtcNow
+        };
+        _dbContext.IntegrationEndpoints.Add(endpoint);
+        await _dbContext.SaveChangesAsync();
+        _dbContext.ChangeTracker.Clear();
+
+        var row = Assert.Single(await _service.GetRecordsAsync("endpoints"));
+        row[nameof(IntegrationEndpoint.IsEnabled)] = true;
+
+        var result = await _service.SaveAsync("endpoints", row);
+
+        Assert.True(result.Succeeded, result.Error);
+        _dbContext.ChangeTracker.Clear();
+        var saved = await _dbContext.IntegrationEndpoints.AsNoTracking()
+            .SingleAsync(candidate => candidate.EndpointId == endpoint.EndpointId);
+        Assert.True(saved.IsEnabled);
+        Assert.Null(saved.SettingsJson);
     }
 
     [Fact]

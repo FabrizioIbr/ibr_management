@@ -12,8 +12,8 @@ namespace Ibr.Tests;
 
 /// <summary>
 /// Reglas del semáforo de la Matriz de Riesgo: vencidos y acumulados rompen en el MES ACTUAL (rojo);
-/// los días "Altos" (4-6 meses) pintan AMARILLO su mes pero no suman al SLA; un plan o solicitud
-/// posterior a la fecha de vencimiento del tramo no cubre el riesgo
+/// los días "Altos" (4-6 meses) también entran en la meta unificada y disparan alerta; un plan o
+/// solicitud posterior a la fecha de vencimiento del tramo no cubre el riesgo
 /// (hay que terminar el goce a más tardar ese día).
 /// </summary>
 public sealed class VacationMatrizRiskTests : IAsyncLifetime
@@ -155,18 +155,21 @@ public sealed class VacationMatrizRiskTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Alto_de_4_a_6_meses_pinta_amarillo_sin_romper_el_sla()
+    public async Task Alto_de_4_a_6_meses_entra_en_la_meta_unificada_y_dispara_alerta()
     {
         var matriz = await _service.GetMatrizAsync(1, unrestricted: false);
         var row = matriz.Rows.Single(item => item.EmployeeId == 11);
 
         // El saldo (10 d) vence el 20-feb-2027: pasado el tope crítico (< 3 meses) pero dentro
-        // de la ventana alta (4-6 meses). Pinta amarillo su mes, sin romper el SLA.
+        // de la ventana alta (4-6 meses). Ahora entra en la meta unificada y dispara alerta.
         Assert.Equal(10m, row.DaysPending);
         Assert.Equal(10m, row.DaysAlerta);
         Assert.Equal(0m, row.DaysPorVencer);
-        Assert.Equal(0m, row.DiasEnRiesgo);
-        Assert.Equal(0m, row.PendientesPorPlanificar);
+        Assert.Equal(10m, row.DiasEnRiesgo);
+        Assert.Equal(10m, row.PendientesPorPlanificar);
+        Assert.Equal(10m, row.MetaPlanificacion);
+        Assert.Equal(0m, row.CoberturaMeta);
+        Assert.Equal(10m, row.FaltanteMeta);
 
         var february = row.MonthlyRisks[3];
         Assert.Equal(10m, february.ExpiringDays);
@@ -215,6 +218,11 @@ public sealed class VacationMatrizRiskTests : IAsyncLifetime
         Assert.Equal(0m, january.RemainingDays);
         Assert.Equal("parcial", january.Status);
         Assert.Equal(0m, row.PendientesPorPlanificar);
+
+        // Meta unificada: 6 días en riesgo cubiertos por 5 de Buk + 1 del plan local (tope del tramo).
+        Assert.Equal(6m, row.MetaPlanificacion);
+        Assert.Equal(6m, row.CoberturaMeta);
+        Assert.Equal(0m, row.FaltanteMeta);
     }
 
     [Fact]

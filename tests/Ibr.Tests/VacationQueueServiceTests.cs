@@ -9,8 +9,8 @@ using Microsoft.Extensions.Configuration;
 namespace Ibr.Tests;
 
 /// <summary>
-/// Cola de conciliaciÃ³n: empleados con solicitudes sin Goce, sugerencia FIFO, estado y
-/// comparaciÃ³n con el LedgerFinal (solo referencia).
+/// Cola de conciliación: empleados con solicitudes sin Goce, sugerencia FIFO, estado y
+/// comparación con el LedgerFinal (solo referencia).
 /// </summary>
 public sealed class VacationQueueServiceTests : IAsyncLifetime
 {

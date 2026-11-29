@@ -123,7 +123,7 @@ public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContex
 	private static string BuildAtRiskBreakdown(IReadOnlyDictionary<string, int> priorityCounts)
 	{
 		List<string> list = new List<string>();
-		string[] array = new string[3] { "regularizacion", "critico", "alto" };
+		string[] array = new string[2] { "critico", "alto" };
 		foreach (string text in array)
 		{
 			int valueOrDefault = priorityCounts.GetValueOrDefault(text);
@@ -1248,7 +1248,17 @@ public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContex
 					return new VacationMatrizMonthRiskDto(month.Year, month.Month, num2, valueOrDefault, remainingDays, valueOrDefault2, details, daysAlerta, coveredAlertaDays, bukAlertaDays, remainingAlertaDays);
 				}).ToList(), EsAdelanto: balance.DiasTruncas > 0m && balance.DiasNormales - balance.DiasTruncas <= 0.01m && balance.DiasPrioritarios <= 0m && balance.DiasAcumulados <= 0m, EmployeeId: balance.EmployeeId, FullName: balance.FullName, Email: balance.Email, IsBoss: balance.EmployeeId == bossEmployeeId, DaysPending: balance.DaysPending, NextExpiration: balance.UpcomingExpiration ?? limitExpiration, RequiresAudit: balance.RequiresAudit, HasActiveRequests: balance.HasActiveRequests, Blocks: blocks, Expirations: merged, DaysPorVencer: balance.DaysCritico, LimitExpiration: limitExpiration, Priority: balance.Priority, DaysVencido: balance.DaysVencido, DiasPrioritarios: balance.DiasPrioritarios, DiasHistoricosPrioritarios: balance.DiasHistoricosPrioritarios, PrioridadVencimiento: balance.PrioridadVencimiento, DiasAcumulados: balance.DiasAcumulados, DaysAlerta: balance.DaysAlerta, EsPrimerPeriodo: esPrimerPeriodo, DiasTruncas: balance.DiasTruncas));
 			}
-			rows = rows.OrderByDescending((VacationMatrizRowDto row) => row.IsBoss).ThenBy((VacationMatrizRowDto row) => row.FullName, StringComparer.CurrentCultureIgnoreCase).ToList();
+			rows = rows
+				.OrderBy((VacationMatrizRowDto row) => row.Priority switch
+				{
+					"critico" => 0,
+					"alto" => 1,
+					_ => 2
+				})
+				.ThenByDescending((VacationMatrizRowDto row) => row.FaltanteMeta)
+				.ThenBy((VacationMatrizRowDto row) => row.NextExpiration ?? row.LimitExpiration ?? DateOnly.MaxValue)
+				.ThenBy((VacationMatrizRowDto row) => row.FullName, StringComparer.CurrentCultureIgnoreCase)
+				.ToList();
 			List<VacationMatrizRowDto> list2 = new List<VacationMatrizRowDto>();
 			list2.AddRange(rows.Where((VacationMatrizRowDto row) => !row.EsPrimerPeriodo));
 			IReadOnlyList<VacationMatrizAccrualRowDto> accrualRows = BuildAccrualRows(list2, accrualEmployees, months, now);
@@ -1885,7 +1895,7 @@ public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContex
 		string priority;
 		if (num3 > 0m)
 		{
-			priority = "regularizacion";
+			priority = "critico";
 		}
 		else if (num4 > 0m || num6 > 0m)
 		{

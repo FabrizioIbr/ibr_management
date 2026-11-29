@@ -85,7 +85,7 @@ public sealed class VacationDashboardClassificationTests : IAsyncLifetime
         Assert.Equal(49.5m, critical.DaysPending);
 
         var regularization = Assert.Single(balances, balance => balance.EmployeeId == 3);
-        Assert.Equal("regularizacion", regularization.Priority);
+        Assert.Equal("critico", regularization.Priority);
         Assert.Equal("vencido", regularization.RiskLevel);
         Assert.Equal(5m, regularization.DaysVencido);
 
@@ -113,10 +113,10 @@ public sealed class VacationDashboardClassificationTests : IAsyncLifetime
         var regularization = Assert.Single(balances, balance => balance.EmployeeId == 3);
         Assert.Equal(5m, regularization.UpcomingExpirationDays);
 
-        // El peor caso manda: con días vencidos y días por vencer, la prioridad es Regularización
+        // El peor caso manda: con días vencidos y días por vencer, la prioridad es Crítico
         // y el número de la columna suma ambas bolsas (7 vencidos + 4 por vencer).
         var mixed = Assert.Single(balances, balance => balance.EmployeeId == 6);
-        Assert.Equal("regularizacion", mixed.Priority);
+        Assert.Equal("critico", mixed.Priority);
         Assert.Equal(7m, mixed.DaysVencido);
         Assert.Equal(0m, mixed.DiasAcumulados);
         Assert.Equal(4m, mixed.DiasPorVencer);

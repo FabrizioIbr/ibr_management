@@ -169,7 +169,7 @@ public sealed class VacationFifoProposalServiceTests : IAsyncLifetime
 
         Assert.True(marked.EsAcumulada);
         Assert.Equal(before.Total, after.Total);
-        Assert.Equal(1, audits);
+        Assert.Equal(0, audits);
         Assert.Equal(
             before.Lines.Single(line => line.Bag == VacationMovementBag.LegalesVencidas).Days,
             after.Lines.Single(line => line.Bag == VacationMovementBag.LegalesVencidas).Days);
@@ -193,29 +193,6 @@ public sealed class VacationFifoProposalServiceTests : IAsyncLifetime
         Assert.Equal(2, overlap.Casos.Count(item => item.Kind == VacationProposalCaseKind.Solapada));
         Assert.Contains(inconsistent.Casos, item => item.VacationId == 72
                                                     && item.Kind == VacationProposalCaseKind.DiasInconsistentes);
-    }
-
-    [Fact]
-    public async Task Adelantada_solo_se_sugiere_en_el_primer_periodo_laboral()
-    {
-        _db.Employees.Add(Employee(20, "Primer Año", "30000020", D(2024, 10, 4)));
-        _db.VacationRequests.AddRange(
-            Request(200, 20, D(2026, 6, 22), 1m, tipo: "Adelanto"),
-            Request(201, 20, D(2025, 3, 15), 1m, tipo: "Adelanto"));
-        await _db.SaveChangesAsync();
-        _db.ChangeTracker.Clear();
-
-        var result = await CreateProposal().ProposeAsync(20);
-
-        var secondPeriod = result.Solicitudes.Single(item => item.VacationId == 200);
-        Assert.DoesNotContain(secondPeriod.Assignments, item => item.EsAdelantada);
-        Assert.Contains(result.Casos, item => item.VacationId == 200
-                                              && item.Kind == VacationProposalCaseKind.SinSaldo);
-
-        var firstPeriod = result.Solicitudes.Single(item => item.VacationId == 201);
-        var adelanto = Assert.Single(firstPeriod.Assignments, item => item.EsAdelantada);
-        Assert.Equal(VacationMovementBag.Adelantada, adelanto.Bag);
-        Assert.Equal("2024-2025", adelanto.Period);
     }
 
     private VacationFifoProposalService CreateProposal(
@@ -253,8 +230,7 @@ public sealed class VacationFifoProposalServiceTests : IAsyncLifetime
         int employeeId,
         DateOnly start,
         decimal days,
-        DateOnly? end = null,
-        string? tipo = null) => new()
+        DateOnly? end = null) => new()
     {
         VacationId = id,
         EmployeeId = employeeId,
@@ -263,7 +239,6 @@ public sealed class VacationFifoProposalServiceTests : IAsyncLifetime
         CalendarDays = days,
         WorkingDays = days,
         Status = "approved",
-        Tipo = tipo,
         RequestedAt = Now.UtcDateTime
     };
 

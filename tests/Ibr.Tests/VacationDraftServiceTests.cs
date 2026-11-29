@@ -93,7 +93,7 @@ public sealed class VacationDraftServiceTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Borrador_se_persiste_sin_crear_movimientos_y_muestra_cuadre()
+    public async Task Borrador_se_persiste_sin_crear_movimientos_y_no_marca_celda_nueva_como_descuadre()
     {
         var board = await _service.SaveAsync(new VacationDraftSaveInput(
             EmployeeId,
@@ -110,9 +110,9 @@ public sealed class VacationDraftServiceTests : IAsyncLifetime
         var cell = Assert.Single(board.Celdas);
         Assert.Equal(0m, cell.Declarado);
         Assert.Equal(16m, cell.EnBorrador);
-        Assert.Equal(-16m, cell.Diferencia);
-        Assert.False(cell.Cuadra);
-        Assert.Contains(board.Advertencias, warning => warning.Kind == "CeldaNoCuadra");
+        Assert.Equal(0m, cell.Diferencia);
+        Assert.True(cell.Cuadra);
+        Assert.DoesNotContain(board.Advertencias, warning => warning.Kind == "CeldaNoCuadra");
     }
 
     [Fact]
@@ -145,6 +145,39 @@ public sealed class VacationDraftServiceTests : IAsyncLifetime
         Assert.Equal(2m, cell.EnBorrador);
         Assert.True(cell.Cuadra);
         Assert.DoesNotContain(board.Advertencias, warning => warning.Kind == "CeldaNoCuadra");
+    }
+
+    [Fact]
+    public async Task Celda_con_declarado_y_borrador_distintos_sigue_siendo_descuadre()
+    {
+        _db.VacationMovements.Add(new VacationMovement
+        {
+            EmployeeId = EmployeeId,
+            Type = VacationMovementType.Goce,
+            Bag = VacationMovementBag.Adelantada,
+            Period = "2026-2027",
+            Date = new DateOnly(2026, 8, 10),
+            Days = -2m,
+            ReferenceType = VacationMovementReference.Solicitud,
+            ReferenceId = 100,
+            State = VacationMovementState.Vigente,
+            CreatedAt = Now.UtcDateTime,
+        });
+        await _db.SaveChangesAsync();
+        _db.ChangeTracker.Clear();
+
+        var board = await _service.SaveAsync(new VacationDraftSaveInput(
+            EmployeeId,
+            "tester",
+            [new VacationDraftLineInput(100, VacationMovementBag.Adelantada, "2026-2027", false, 1m)]));
+
+        var cell = Assert.Single(board.Celdas, candidate =>
+            candidate.Bag == VacationMovementBag.Adelantada && candidate.Period == "2026-2027");
+        Assert.Equal(2m, cell.Declarado);
+        Assert.Equal(1m, cell.EnBorrador);
+        Assert.Equal(1m, cell.Diferencia);
+        Assert.False(cell.Cuadra);
+        Assert.Contains(board.Advertencias, warning => warning.Kind == "CeldaNoCuadra");
     }
 
     [Fact]

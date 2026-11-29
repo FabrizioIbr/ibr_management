@@ -48,6 +48,17 @@ public sealed class VacationPeriodResolverTests
     }
 
     [Fact]
+    public void Ancla_1_enero_usa_la_etiqueta_del_maestro_yyyy_mas_uno()
+    {
+        var period = VacationPeriodResolver.Resolve(new DateOnly(2026, 11, 27), new DateOnly(2020, 1, 1));
+
+        Assert.NotNull(period);
+        Assert.Equal("2026-2027", period!.Label);
+        Assert.Equal(new DateOnly(2026, 1, 1), period.Start);
+        Assert.Equal(new DateOnly(2026, 12, 31), period.End);
+    }
+
+    [Fact]
     public void Reingreso_usa_el_hiredate_del_periodo_abierto()
     {
         var periods = new[]

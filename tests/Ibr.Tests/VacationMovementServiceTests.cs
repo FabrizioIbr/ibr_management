@@ -288,35 +288,6 @@ public sealed class VacationMovementServiceTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Reasignacion_se_bloquea_si_hay_un_cierre_posterior()
-    {
-        await _service.RegistrarDevengoAsync(new VacationAccrualInput(
-            ErickId, 10m, VacationMovementBag.Legales, "2025-2026", D(2026, 1, 1)));
-        var goce = await _service.RegistrarGoceAsync(new VacationGoceInput(
-            ErickId, RequestId, 5m, D(2026, 1, 5), "2025-2026", VacationMovementBag.Legales));
-
-        _db.VacationClosures.Add(new VacationClosure
-        {
-            EmployeeId = ErickId,
-            CutoffDate = D(2026, 2, 1),
-            ClosedBy = "tester",
-            ClosedAt = Now.UtcDateTime,
-        });
-        await _db.SaveChangesAsync();
-
-        await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            _service.ReasignarGoceAsync(RequestId, new VacationReassignmentInput(
-                "Intento",
-                "tester",
-                D(2026, 2, 2),
-                [new VacationReassignmentAllocationInput(VacationMovementBag.Legales, "2025-2026", 5m)])));
-
-        var still = await _db.VacationMovements.AsNoTracking()
-            .SingleAsync(movement => movement.Id == goce.MovementId);
-        Assert.Equal(VacationMovementState.Vigente, still.State);
-    }
-
-    [Fact]
     public async Task Reasignacion_con_fallo_a_mitad_deja_el_goce_anterior_vigente()
     {
         await _service.RegistrarDevengoAsync(new VacationAccrualInput(
@@ -369,6 +340,43 @@ public sealed class VacationMovementServiceTests : IAsyncLifetime
         });
         Assert.Contains(persisted, movement => movement.Bag == VacationMovementBag.LegalesVencidas
                                                && movement.EsAcumulada);
+    }
+
+    [Fact]
+    public async Task Confirmar_borrador_crea_el_goce_y_limpia_el_borrador()
+    {
+        _db.VacationAssignmentDrafts.Add(new VacationAssignmentDraft
+        {
+            EmployeeId = ErickId,
+            VacationId = RequestId,
+            Period = "2026-2027",
+            Bag = VacationMovementBag.Adelantada,
+            Days = 5m,
+            Author = "tester",
+            CreatedAt = Now.UtcDateTime,
+            UpdatedAt = Now.UtcDateTime,
+        });
+        await _db.SaveChangesAsync();
+        _db.ChangeTracker.Clear();
+
+        var created = await _service.ConfirmarBorradorAsync(ErickId, "tester@example.test");
+
+        var movement = Assert.Single(created);
+        Assert.Equal(VacationMovementType.Goce, movement.Type);
+        Assert.Equal(VacationMovementBag.Adelantada, movement.Bag);
+        Assert.Equal("2026-2027", movement.Period);
+        Assert.Equal(-5m, movement.Days);
+        Assert.Equal(RequestId, movement.ReferenceId);
+
+        var assignment = Assert.Single(await _db.VacationRequestAssignments
+            .Where(item => item.VacationId == RequestId)
+            .ToListAsync());
+        Assert.Equal(VacationMovementBag.Adelantada, assignment.Bag);
+        Assert.Equal("2026-2027", assignment.Period);
+        Assert.Equal(5m, assignment.Days);
+
+        Assert.Equal(0, await _db.VacationAssignmentDrafts.CountAsync(
+            draft => draft.EmployeeId == ErickId));
     }
 
     [Fact]

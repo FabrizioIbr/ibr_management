@@ -97,7 +97,7 @@ public sealed class VacationActionServiceTests : IAsyncLifetime
         var vencida = await _db.VacationMovements.AsNoTracking()
             .SingleAsync(movement => movement.Bag == VacationMovementBag.LegalesVencidas);
         Assert.True(vencida.EsAcumulada);
-        Assert.Equal(1, await _db.VacationMovementAudits.CountAsync());
+        Assert.Equal(0, await _db.VacationMovementAudits.CountAsync());
     }
 
     [Fact]
