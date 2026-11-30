@@ -554,3 +554,9 @@ button.ibr-matrix__risk:focus-visible { outline: 2px solid var(--ibr-blue); outl
 .ibr-popover__month-label { color: var(--ibr-text); font-weight: 700; }
 .ibr-popover__month.is-need .ibr-popover__month-label { color: var(--ibr-danger); }
 .ibr-popover__month-balance { margin-left: auto; }
+
+.ibr-matrix__conciliation-filter { height: 24px; padding: 0 9px; border: 1px solid #fed7aa; border-radius: 999px; background: #fff7ed; color: #c2410c; font-size: .62rem; font-weight: 700; cursor: pointer; white-space: nowrap; }
+.ibr-matrix__conciliation-filter.is-active { background: #c2410c; border-color: #c2410c; color: #fff; }
+.ibr-matrix__conciliation-btn { display: inline-flex; align-items: center; gap: 3px; height: 22px; padding: 0 6px; border: 1px solid #fed7aa; border-radius: 5px; background: #fff7ed; color: #c2410c; font-size: .6rem; font-weight: 700; cursor: pointer; white-space: nowrap; }
+.ibr-matrix__conciliation-btn:hover { border-color: #fb923c; background: #ffedd5; }
+.ibr-matrix__conciliation-btn ::deep .rz-icon { font-size: 12px; width: 12px; height: 12px; }

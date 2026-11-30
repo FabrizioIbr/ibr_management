@@ -125,7 +125,7 @@ Listo: `/admin/departamentos` muestra grid, KPIs y formulario, y aparece en el s
 | Miembro | Para qué |
 |---|---|
 | `.Field(prop, label, kind?, grid, form, options?, section?, hideWhenActive?)` | Campo escalar. El tipo se infiere de EF; `kind` solo para forzar (`FieldKind.Email`, `FieldKind.Date`, `FieldKind.LongText`). Una FK se vuelve desplegable automáticamente. Con `options: [...]` es una lista fija (`FieldKind.Choice`) y se valida al guardar. `section` agrupa el campo con subtítulo en el modal de detalle; `hideWhenActive: true` lo oculta cuando el registro está activo (ej. fecha de cese). |
-| `.Many(navegación, label, section?)` | Relación N:N (skip navigation de EF) → selección múltiple con chips. |
+| `.Many(navegación, label, section?)` | Relación N:N (skip navigation de EF) → selección múltiple. Con muchas opciones (>12) el popup la pinta como lista con buscador y checkboxes. |
 | `.Password(label, (entidad, texto, services) => …, section?)` | Campo virtual de contraseña: obligatorio al crear, opcional al editar. Nunca muestres el hash. |
 | `section` (en `.Field`/`.Many`/`.Password`) | Agrupa los campos con subtítulo en el **formulario popup** y en el modal de detalle. |
 | `StatusField` | Propiedad `bool` / `bool?` de activo/inactivo: badge en el grid, KPIs y estado en la cabecera del popup. |
@@ -135,6 +135,7 @@ Listo: `/admin/departamentos` muestra grid, KPIs y formulario, y aparece en el s
 | `TitleLabel` | Encabezado de la columna principal (por defecto "Nombre"). |
 | `Feminine` | Género de `Singular` para "Nueva …" / "… creada". |
 | `Group` | Agrupa en el sidebar y en el directorio. Reutiliza grupos existentes antes de crear uno. |
+| `TabbedForm` | Pinta cada `section` del formulario popup como una pestaña. Úsalo en formularios densos o con listas largas (ej. Portales: datos, acceso y usuarios). |
 
 **Reglas del motor**
 
@@ -156,7 +157,7 @@ Listo: `/admin/departamentos` muestra grid, KPIs y formulario, y aparece en el s
 | `Date`, `DateTime` | `RadzenDatePicker` |
 | `Choice` (lista fija) | `RadzenDropDown` de textos |
 | `Lookup` (FK) | `RadzenDropDown` con filtro |
-| `MultiLookup` (N:N) | `RadzenDropDown Multiple Chips` con filtro (ancho completo) |
+| `MultiLookup` (N:N) | `RadzenDropDown Multiple Chips` con filtro; con >12 opciones, lista con buscador y checkboxes (ancho completo) |
 
 Si necesitas un tipo nuevo: agrégalo a `FieldKind`, a `InferKind` (Infrastructure), a `RenderInput` (SchemaFormDialog) y a `RenderCell` (SchemaDataGrid). No lo resuelvas con un formulario aparte.
 

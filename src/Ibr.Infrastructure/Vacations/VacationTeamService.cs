@@ -17,11 +17,14 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 
 namespace Ibr.Infrastructure.Vacations;
 
-public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContextFactory, IVacationSettingsService settings, IVacationAdminService adminService, TimeProvider clock, IMemoryCache cache, IServiceScopeFactory scopeFactory, ILogger<VacationTeamService> logger, bool enableRegularizacion = true, IImpersonationWriteGuard? writeGuard = null) : IVacationTeamService
+public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContextFactory, IVacationSettingsService settings, IVacationAdminService adminService, TimeProvider clock, IMemoryCache cache, IServiceScopeFactory scopeFactory, ILogger<VacationTeamService> logger, bool enableRegularizacion = true, IImpersonationWriteGuard? writeGuard = null, IOptions<PlanificacionControlOptions>? controlOptions = null) : IVacationTeamService
 {
+	private readonly DateOnly planningControlStart = controlOptions?.Value.FechaInicioControlPlanificacion ?? PlanificacionControlOptions.DefaultStart;
+
 	public const string LevelNormal = "normal";
 
 	public const string LevelAlerta = "alerta";
@@ -1059,7 +1062,7 @@ public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContex
 			if (row is null) return new SimulacionPlanInterna(null, null, Falla: true);
 
 			RitmoSnapshot snapshot = await VacationRitmoSnapshotLoader.LoadAsync(
-				db, row, today, excludePlanId, cancellationToken);
+				db, row, today, excludePlanId, planningControlStart, cancellationToken);
 
 			var ledgerRows = await db.LedgerFinales
 				.AsNoTracking()
@@ -1374,6 +1377,7 @@ public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContex
 					plan.FechaFinPropuesta = request.EndDate;
 					plan.DiasPropuestos = request.EndDate.DayNumber - request.StartDate.DayNumber + 1;
 					plan.Estado = "Confirmado";
+					plan.SolicitudId = request.VacationId;
 					VacationPlan vacationPlan = plan;
 					vacationPlan.DesgloseBolsas = await DesgloseBolsasAsync(db, plan.EmployeeId, request.StartDate, plan.DiasPropuestos, plan.Id, cancellationToken);
 					plan.UpdatedAt = clock.UtcStamp();
@@ -1386,6 +1390,30 @@ public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContex
 		return result;
 	}
 
+	public async Task<VacationPlanResult> EmparejarPlanConSolicitudAsync(int bossEmployeeId, int planId, int vacationId, bool unrestricted, CancellationToken cancellationToken = default(CancellationToken))
+	{
+		if (writeGuard != null) await writeGuard.EnsureCanWriteAsync(cancellationToken);
+		await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
+		var plan = await db.VacationPlans.FirstOrDefaultAsync(candidate => candidate.Id == planId, cancellationToken);
+		if (plan is null) return new VacationPlanResult(false, null, "El plan ya no existe.");
+		var request = await db.VacationRequests.AsNoTracking().FirstOrDefaultAsync(candidate => candidate.VacationId == vacationId, cancellationToken);
+		if (request is null) return new VacationPlanResult(false, null, "La solicitud ya no existe.");
+		if (request.RequiereAuditoria == true || string.Equals(request.Status, "rejected", StringComparison.OrdinalIgnoreCase)
+			|| string.Equals(request.Status, "cancelled", StringComparison.OrdinalIgnoreCase)
+			|| string.Equals(request.Status, "canceled", StringComparison.OrdinalIgnoreCase))
+			return new VacationPlanResult(false, null, "La solicitud no está vigente en Buk.");
+		if (request.EmployeeId != plan.EmployeeId) return new VacationPlanResult(false, null, "La solicitud pertenece a otro colaborador.");
+		if (!unrestricted && !(await GetTeamEmployeeIdsAsync(db, bossEmployeeId, cancellationToken)).Contains(plan.EmployeeId))
+			return new VacationPlanResult(false, null, "El colaborador no está en tu equipo.");
+		if (plan.FechaInicioPropuesta != request.StartDate || plan.FechaFinPropuesta != request.EndDate)
+			return new VacationPlanResult(false, null, "El emparejamiento manual solo une coincidencias exactas. Usa AjustarPlanASolicitudAsync para adaptar fechas.");
+
+		plan.SolicitudId = request.VacationId;
+		plan.Estado = VacationPlanStatus.Confirmado;
+		plan.UpdatedAt = clock.UtcStamp();
+		await db.SaveChangesAsync(cancellationToken);
+		return new VacationPlanResult(true, plan.Id);
+	}
 	public async Task<VacationPlanResult> VincularSolicitudAMatrizAsync(int bossEmployeeId, int vacationId, bool unrestricted, string? createdByEmail = null, CancellationToken cancellationToken = default(CancellationToken))
 	{
 		if (writeGuard != null)
@@ -1412,33 +1440,58 @@ public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContex
 			{
 				result = new VacationPlanResult(false, null, "El colaborador no está en tu equipo.");
 			}
-			else if (await db.VacationPlans.AnyAsync((VacationPlan candidate) => candidate.EmployeeId == request.EmployeeId && candidate.FechaInicioPropuesta == request.StartDate && candidate.FechaFinPropuesta == request.EndDate, cancellationToken))
-			{
-				result = new VacationPlanResult(false, null, "Ya existe un plan con las mismas fechas de esa solicitud.");
-			}
 			else
 			{
+				VacationPlan? exactPlan = await db.VacationPlans.FirstOrDefaultAsync(
+					(VacationPlan candidate) => candidate.EmployeeId == request.EmployeeId
+						&& candidate.FechaInicioPropuesta == request.StartDate
+						&& candidate.FechaFinPropuesta == request.EndDate,
+					cancellationToken);
 				DateTime now = clock.UtcStamp();
-				int dias = request.EndDate.DayNumber - request.StartDate.DayNumber + 1;
-				VacationPlan vacationPlan = new VacationPlan
+
+				if (exactPlan is not null && !VacationPlanOrigin.IsAutoGenerated(exactPlan))
 				{
-					EmployeeId = request.EmployeeId,
-					FechaInicioPropuesta = request.StartDate,
-					FechaFinPropuesta = request.EndDate,
-					DiasPropuestos = dias,
-					Estado = "Confirmado"
-				};
-				VacationPlan vacationPlan2 = vacationPlan;
-				vacationPlan2.DesgloseBolsas = await DesgloseBolsasAsync(db, request.EmployeeId, request.StartDate, dias, null, cancellationToken);
-				vacationPlan.CreatedAt = now;
-				vacationPlan.UpdatedAt = now;
-				vacationPlan.CreatedByEmail = (string.IsNullOrWhiteSpace(createdByEmail) ? null : createdByEmail.Trim());
-				vacationPlan.CreatedByEmployeeId = ((bossEmployeeId > 0) ? new int?(bossEmployeeId) : ((int?)null));
-				VacationPlan plan = vacationPlan;
-				db.VacationPlans.Add(plan);
-				await db.SaveChangesAsync(cancellationToken);
-				RefrescarSnapshotEnSegundoPlano(request.EmployeeId, request.StartDate, request.EndDate);
-				result = new VacationPlanResult(true, plan.Id);
+					result = new VacationPlanResult(false, null, "Ya existe un plan local con las mismas fechas de esa solicitud.");
+				}
+				else if (exactPlan is not null)
+				{
+					// El plan espejo de Buk se reconoce como planificación incorporada sin tocar fechas.
+					exactPlan.Estado = "Confirmado";
+					exactPlan.Origen = VacationPlanOrigin.BukIncorporado;
+					exactPlan.SolicitudId = request.VacationId;
+					exactPlan.Observaciones = $"{VacationPlanOrigin.IncorporadoPrefix} - Solicitud #{request.VacationId}";
+					exactPlan.UpdatedAt = now;
+					exactPlan.CreatedByEmail = string.IsNullOrWhiteSpace(createdByEmail) ? exactPlan.CreatedByEmail : createdByEmail.Trim();
+					exactPlan.CreatedByEmployeeId = bossEmployeeId > 0 ? bossEmployeeId : exactPlan.CreatedByEmployeeId;
+					await db.SaveChangesAsync(cancellationToken);
+					RefrescarSnapshotEnSegundoPlano(request.EmployeeId, request.StartDate, request.EndDate);
+					result = new VacationPlanResult(true, exactPlan.Id);
+				}
+				else
+				{
+					int dias = request.EndDate.DayNumber - request.StartDate.DayNumber + 1;
+					VacationPlan vacationPlan = new VacationPlan
+					{
+						EmployeeId = request.EmployeeId,
+						FechaInicioPropuesta = request.StartDate,
+						FechaFinPropuesta = request.EndDate,
+						DiasPropuestos = dias,
+						Estado = "Confirmado",
+						Origen = VacationPlanOrigin.BukIncorporado,
+						SolicitudId = request.VacationId
+					};
+					VacationPlan vacationPlan2 = vacationPlan;
+					vacationPlan2.DesgloseBolsas = await DesgloseBolsasAsync(db, request.EmployeeId, request.StartDate, dias, null, cancellationToken);
+					vacationPlan.CreatedAt = now;
+					vacationPlan.UpdatedAt = now;
+					vacationPlan.CreatedByEmail = (string.IsNullOrWhiteSpace(createdByEmail) ? null : createdByEmail.Trim());
+					vacationPlan.CreatedByEmployeeId = ((bossEmployeeId > 0) ? new int?(bossEmployeeId) : ((int?)null));
+					VacationPlan plan = vacationPlan;
+					db.VacationPlans.Add(plan);
+					await db.SaveChangesAsync(cancellationToken);
+					RefrescarSnapshotEnSegundoPlano(request.EmployeeId, request.StartDate, request.EndDate);
+					result = new VacationPlanResult(true, plan.Id);
+				}
 			}
 		}
 		return result;
@@ -1467,25 +1520,33 @@ public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContex
 		{
 			int[] employeeIds = balances.Select((VacationBalanceDto vacationBalanceDto) => vacationBalanceDto.EmployeeId).ToArray();
 			Dictionary<int, Employee> accrualEmployees = (await GetTeamEmployeesAsync(db, bossEmployeeId, unrestricted, cancellationToken)).ToDictionary((Employee employee) => employee.EmployeeId);
-			await VacationPlanReconciler.ReconcileAsync(db, employeeIds, clock, cancellationToken);
+			logger.LogInformation("[DIAG-COVERAGE] GetMatriz: {EmployeeCount} colaboradores; inicio reconciliación.", employeeIds.Length);
+			try
+			{
+				await VacationPlanReconciler.ReconcileAsync(db, employeeIds, clock, cancellationToken);
+			}
+			catch (Exception exception)
+			{
+				logger.LogError(exception, "[DIAG-COVERAGE] GetMatriz falló en VacationPlanReconciler. Empleados={EmployeeIds}.", string.Join(',', employeeIds));
+				throw;
+			}
 			List<VacationRequest> requests = await (from request in db.VacationRequests.AsNoTracking()
 				where employeeIds.Contains(request.EmployeeId) && request.VacationId > 0 && request.Status != "rejected" && request.Status != "cancelled" && request.Status != "canceled" && request.RequiereAuditoria != (bool?)true && request.EndDate >= firstMonth
 				select request).ToListAsync(cancellationToken);
-			List<VacationPlan> plans = await (from plan in db.VacationPlans.Include((VacationPlan plan) => plan.CreatedByEmployee)
-				where employeeIds.Contains(plan.EmployeeId) && plan.FechaFinPropuesta >= firstMonth
-				select plan).ToListAsync(cancellationToken);
-			Dictionary<int, List<(DateOnly End, decimal Days)>> bukPlanItems = (from row in await (from request in db.VacationRequests.AsNoTracking()
-					where employeeIds.Contains(request.EmployeeId) && request.VacationId > 0 && request.Status != "approved" && request.Status != "rejected" && request.Status != "cancelled" && request.Status != "canceled" && request.RequiereAuditoria != (bool?)true
-					select new { request.EmployeeId, request.EndDate, request.CalendarDays }).ToListAsync(cancellationToken)
-				group row by row.EmployeeId).ToDictionary(group => group.Key, group => (from item in @group
-				orderby item.EndDate
-				select (End: item.EndDate, Days: item.CalendarDays)).ToList());
-			Dictionary<int, List<(DateOnly End, decimal Days)>> localPlanItems = (from plan in plans
-				where plan.Estado == "Pendiente"
-				group plan by plan.EmployeeId).ToDictionary((IGrouping<int, VacationPlan> group) => group.Key, (IGrouping<int, VacationPlan> group) => (from plan in @group
-				orderby plan.FechaFinPropuesta
-				select ((DateOnly End, decimal Days))(End: plan.FechaFinPropuesta, Days: plan.FechaFinPropuesta.DayNumber - plan.FechaInicioPropuesta.DayNumber + 1)).ToList());
-			DateOnly criticalLimit = now.AddMonths(3);
+			logger.LogInformation("[DIAG-COVERAGE] GetMatriz: {RequestCount} solicitudes cargadas.", requests.Count);
+			List<VacationPlan> plans;
+			try
+			{
+				plans = await (from plan in db.VacationPlans.Include((VacationPlan plan) => plan.CreatedByEmployee)
+					where employeeIds.Contains(plan.EmployeeId) && plan.FechaFinPropuesta >= firstMonth
+					select plan).ToListAsync(cancellationToken);
+			}
+			catch (Exception exception)
+			{
+				logger.LogError(exception, "[DIAG-COVERAGE] GetMatriz falló al cargar planes. Empleados={EmployeeIds}.", string.Join(',', employeeIds));
+				throw;
+			}
+			logger.LogInformation("[DIAG-COVERAGE] GetMatriz: {PlanCount} planes cargados. Mes inicial={FirstMonth}.", plans.Count, firstMonth);			DateOnly criticalLimit = now.AddMonths(3);
 			DateOnly alertLimit = now.AddMonths(6);
 			Dictionary<int, List<(DateOnly Expiration, decimal Days, string Level)>> c4RiskTranches = (from row in (await (from row in db.LedgerFinales.AsNoTracking()
 					where employeeIds.Contains(row.EmployeeId) && row.BagType == "Legales" && row.PendingBalance > 0m && row.MaxUseDate != null
@@ -1542,17 +1603,60 @@ public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContex
 					num = 0;
 				}
 				bool esPrimerPeriodo = (byte)num != 0;
-				List<VacationMatrizBlockDto> blocks = BuildBlocks(requests.Where((VacationRequest request) => request.EmployeeId == balance.EmployeeId && request.StartDate <= windowEnd).ToList(), plans.Where((VacationPlan plan) => plan.EmployeeId == balance.EmployeeId && plan.FechaInicioPropuesta <= windowEnd).ToList());
+				var employeeRequests = requests
+					.Where((VacationRequest request) => request.EmployeeId == balance.EmployeeId)
+					.ToList();
+				var employeePlans = plans
+					.Where((VacationPlan plan) => plan.EmployeeId == balance.EmployeeId)
+					.ToList();
+				decimal overdueDays = balance.DaysVencido + balance.DiasAcumulados;
+				decimal riskTotal = balance.DaysVencido + balance.DiasAcumulados + balance.DaysCritico + balance.DaysAlerta;
+				PlanningCoverageResult planningCoverage;
+				try
+				{
+					planningCoverage = PlanningCoverageBuilder.Build(new PlanningCoverageInput(
+						balance.EmployeeId,
+						now,
+						riskTotal,
+						PlanningCoverageReader.MapPlans(employeePlans),
+						PlanningCoverageReader.MapRequests(employeeRequests),
+						HistoricalRegularizationStart: planningControlStart));
+				}
+				catch (Exception exception)
+				{
+					logger.LogError(exception,
+						"[DIAG-COVERAGE] PlanningCoverageBuilder falló. Empleado={EmployeeId}; planes={PlanCount}; solicitudes={RequestCount}; riesgo={Risk}; pendientes={Pending}.",
+						balance.EmployeeId, employeePlans.Count, employeeRequests.Count, riskTotal, balance.DaysPending);
+					throw;
+				}
+				logger.LogInformation(
+					"[DIAG-COVERAGE] Empleado={EmployeeId}; planes={PlanCount}; solicitudes={RequestCount}; cobertura={Covered}; local={Local}; conciliado={Conciliated}; pendientePlan={Pending}.",
+					balance.EmployeeId, employeePlans.Count, employeeRequests.Count,
+					planningCoverage.TotalPlanningCoverageDays,
+					planningCoverage.LocalUnconciliatedDays,
+					planningCoverage.ConciliatedBukDays,
+					planningCoverage.PendingPlanningDays);				int pendingConciliations = planningCoverage.PendingConciliations;
+
+				List<VacationMatrizBlockDto> blocks = BuildBlocks(
+					employeeRequests.Where((VacationRequest request) => request.StartDate <= windowEnd).ToList(),
+					employeePlans
+						.Where((VacationPlan plan) => !VacationPlanOrigin.IsAutoGenerated(plan) && plan.FechaInicioPropuesta <= windowEnd)
+						.ToList());
 				blocks = SplitBlocksByMonth(blocks, firstMonth, windowEnd);
 				blocks = blocks.Select((VacationMatrizBlockDto block) => (block.Kind == "consolidado" && block.EndDate <= now) ? block with
 				{
 					Kind = "gozado"
 				} : block).ToList();
-				List<(DateOnly End, decimal Days)> bukItems = bukPlanItems.GetValueOrDefault(balance.EmployeeId, new List<(DateOnly, decimal)>());
-				List<(DateOnly End, decimal Days)> localItems = localPlanItems.GetValueOrDefault(balance.EmployeeId, new List<(DateOnly, decimal)>());
+				List<(DateOnly End, decimal Days)> bukItems = planningCoverage.CoverageItems
+					.Where(item => item.Kind == PlanningCoverageKind.Conciliated)
+					.Select(item => (End: item.EndDate, Days: item.Days))
+					.ToList();
+				List<(DateOnly End, decimal Days)> localItems = planningCoverage.CoverageItems
+					.Where(item => item.Kind == PlanningCoverageKind.Local)
+					.Select(item => (End: item.EndDate, Days: item.Days))
+					.ToList();
 				List<(DateOnly End, decimal Days)> bukPeriodItems = bukItems.ToList();
 				List<(DateOnly End, decimal Days)> localPeriodItems = localItems.ToList();
-				decimal overdueDays = balance.DaysVencido + balance.DiasAcumulados;
 				List<(DateOnly Expiration, decimal Days, string Level)> riskTranches = new List<(DateOnly, decimal, string)>();
 				if (overdueDays > 0m)
 				{
@@ -1599,14 +1703,13 @@ public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContex
 				decimal coberturaMeta = coveredByMonth.Values.Sum();
 				decimal bukCoveredTotal = bukCoveredByMonth.Values.Sum();
 				decimal planCoveredTotal = Math.Max(0m, coberturaMeta - bukCoveredTotal);
-				decimal riskTotal = balance.DaysVencido + balance.DiasAcumulados + balance.DaysCritico + balance.DaysAlerta;
 				decimal remainingCoverage = Math.Max(0m, riskTotal - coberturaMeta);
 				IReadOnlyList<VacationPeriodCoverageDto> periodCoverage = BuildPeriodCoverage(
 					periodsByEmployee.GetValueOrDefault(balance.EmployeeId) ?? [],
 					bukPeriodItems,
 					localPeriodItems,
 					now);
-				rows.Add(new VacationMatrizRowDto(DaysPlanned: Math.Max(0m, coberturaMeta - alertPlanned), CoberturaMeta: coberturaMeta, PlanCoveredDays: planCoveredTotal, BukCoveredDays: bukCoveredTotal, RemainingDays: remainingCoverage, PeriodCoverage: periodCoverage, Risks: months.Select((VacationMatrizMonthDto month) =>
+				rows.Add(new VacationMatrizRowDto(DaysPlanned: Math.Max(0m, coberturaMeta - alertPlanned), CoberturaMeta: Math.Min(riskTotal, planningCoverage.TotalPlanningCoverageDays), PlanCoveredDays: planCoveredTotal, BukCoveredDays: bukCoveredTotal, RemainingDays: remainingCoverage, PeriodCoverage: periodCoverage, PlanningCoveredDays: planningCoverage.TotalPlanningCoverageDays, LocalUnconciliatedDays: planningCoverage.LocalUnconciliatedDays, ConciliatedBukDays: planningCoverage.ConciliatedBukDays, PendingPlanningDays: planningCoverage.PendingPlanningDays, Risks: months.Select((VacationMatrizMonthDto month) =>
 				{
 					(int, int) key2 = (month.Year, month.Month);
 					List<VacationMatrizRiskExpirationDto> list3 = tranchesByMonth.GetValueOrDefault(key2) ?? new List<VacationMatrizRiskExpirationDto>();
@@ -1628,7 +1731,7 @@ public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContex
 					}
 					IReadOnlyList<VacationMatrizRiskDetailDto> details = readOnlyList2;
 					return new VacationMatrizMonthRiskDto(month.Year, month.Month, num2, valueOrDefault, remainingDays, valueOrDefault2, details, daysAlerta, coveredAlertaDays, bukAlertaDays, remainingAlertaDays);
-				}).ToList(), EsAdelanto: balance.DiasTruncas > 0m && balance.DiasNormales - balance.DiasTruncas <= 0.01m && balance.DiasPrioritarios <= 0m && balance.DiasAcumulados <= 0m, EmployeeId: balance.EmployeeId, FullName: balance.FullName, Email: balance.Email, IsBoss: balance.EmployeeId == bossEmployeeId, DaysPending: balance.DaysPending, NextExpiration: balance.UpcomingExpiration ?? limitExpiration, RequiresAudit: balance.RequiresAudit, HasActiveRequests: balance.HasActiveRequests, Blocks: blocks, Expirations: merged, DaysPorVencer: balance.DaysCritico, LimitExpiration: limitExpiration, Priority: balance.Priority, DaysVencido: balance.DaysVencido, DiasPrioritarios: balance.DiasPrioritarios, DiasHistoricosPrioritarios: balance.DiasHistoricosPrioritarios, PrioridadVencimiento: balance.PrioridadVencimiento, DiasAcumulados: balance.DiasAcumulados, DaysAlerta: balance.DaysAlerta, EsPrimerPeriodo: esPrimerPeriodo, DiasTruncas: balance.DiasTruncas));
+				}).ToList(), EsAdelanto: balance.DiasTruncas > 0m && balance.DiasNormales - balance.DiasTruncas <= 0.01m && balance.DiasPrioritarios <= 0m && balance.DiasAcumulados <= 0m, EmployeeId: balance.EmployeeId, FullName: balance.FullName, Email: balance.Email, IsBoss: balance.EmployeeId == bossEmployeeId, DaysPending: balance.DaysPending, NextExpiration: balance.UpcomingExpiration ?? limitExpiration, RequiresAudit: balance.RequiresAudit, HasActiveRequests: balance.HasActiveRequests, Blocks: blocks, Expirations: merged, DaysPorVencer: balance.DaysCritico, LimitExpiration: limitExpiration, Priority: balance.Priority, DaysVencido: balance.DaysVencido, DiasPrioritarios: balance.DiasPrioritarios, DiasHistoricosPrioritarios: balance.DiasHistoricosPrioritarios, PrioridadVencimiento: balance.PrioridadVencimiento, DiasAcumulados: balance.DiasAcumulados, DaysAlerta: balance.DaysAlerta, EsPrimerPeriodo: esPrimerPeriodo, DiasTruncas: balance.DiasTruncas, PendingConciliations: pendingConciliations));
 			}
 			rows = rows
 				.OrderBy((VacationMatrizRowDto row) => row.Priority switch
@@ -1643,8 +1746,28 @@ public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContex
 				.ToList();
 			List<VacationMatrizRowDto> list2 = new List<VacationMatrizRowDto>();
 			list2.AddRange(rows.Where((VacationMatrizRowDto row) => !row.EsPrimerPeriodo));
-			IReadOnlyList<VacationMatrizAccrualRowDto> accrualRows = BuildAccrualRows(list2, accrualEmployees, months, now);
-			result = new VacationMatrizDto(months, rows, accrualRows, await BuildAdelantoRowsAsync(db, rows, accrualEmployees, now, cancellationToken));
+			IReadOnlyList<VacationMatrizAccrualRowDto> accrualRows;
+			try
+			{
+				accrualRows = BuildAccrualRows(list2, accrualEmployees, months, now);
+			}
+			catch (Exception exception)
+			{
+				logger.LogError(exception, "[DIAG-COVERAGE] GetMatriz falló construyendo devengo. Filas={RowCount}.", list2.Count);
+				throw;
+			}
+			IReadOnlyList<VacationMatrizAdelantoRowDto> adelantoRows;
+			try
+			{
+				adelantoRows = await BuildAdelantoRowsAsync(db, rows, accrualEmployees, now, cancellationToken);
+			}
+			catch (Exception exception)
+			{
+				logger.LogError(exception, "[DIAG-COVERAGE] GetMatriz falló construyendo adelantos. Filas={RowCount}.", rows.Count);
+				throw;
+			}
+			result = new VacationMatrizDto(months, rows, accrualRows, adelantoRows);
+			logger.LogInformation("[DIAG-COVERAGE] GetMatriz completado. Filas={RowCount}; devengo={AccrualCount}; adelantos={AdvanceCount}.", rows.Count, accrualRows.Count, adelantoRows.Count);
 		}
 		return result;
 	}

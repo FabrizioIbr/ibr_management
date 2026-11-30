@@ -1,4 +1,4 @@
-namespace Ibr.Application.Vacations;
+﻿namespace Ibr.Application.Vacations;
 
 public sealed record VacationBalanceDto(
     int EmployeeId,
@@ -60,7 +60,7 @@ public sealed record VacationBalanceDto(
     /// </summary>
     public decimal DiasEnRiesgo => DaysVencido + DiasAcumulados + DiasPorVencer;
 
-    /// <summary>Días que se muestran en «Próx. a vencer»: todos los días en riesgo.</summary>
+    /// <summary>Días que se muestran en Â«Próx. a vencerÂ»: todos los días en riesgo.</summary>
     public decimal UpcomingExpirationDays => DiasEnRiesgo;
 
     /// <summary>Riesgo de planificación: Normal, Por Vencer o Crítico. Los vencidos son informativos.</summary>
@@ -141,12 +141,19 @@ public sealed record VacationDashboardFiltersDto(
     IReadOnlyList<VacationFilterOptionDto> Groups);
 
 /// <summary>Resultado de registrar o eliminar un plan de vacaciones (tabla Planificacion_Vacaciones) desde el portal.</summary>
-public sealed record VacationPlanResult(bool Succeeded, int? PlanId = null, string? Error = null);
+public sealed record VacationPlanResult(
+    bool Succeeded,
+    int? PlanId = null,
+    string? Error = null,
+    Ibr.Application.Vacations.Planning.Contratos.ImpactoPlan? Impacto = null,
+    IReadOnlyList<Ibr.Application.Vacations.Planning.Contratos.AdvertenciaRitmo>? Advertencias = null,
+    int? SBrutoCents = null,
+    IReadOnlyList<Ibr.Application.Vacations.Planning.ExistenteRitmo>? Existentes = null);
 
 /// <summary>
 /// Desglose FIFO del consumo de un plan nuevo sobre el Historial (C4): en qué bolsas caerían los días
-/// propuestos al registrar el plan, siguiendo el orden de consumo Vencidas → Acumuladas → Por Vencer
-/// (&lt; 3 meses) → Disponibles/Truncas. <see cref="DiasSinSaldo"/> es lo que excede el saldo total.
+/// propuestos al registrar el plan, siguiendo el orden de consumo Vencidas â†’ Acumuladas â†’ Por Vencer
+/// (&lt; 3 meses) â†’ Disponibles/Truncas. <see cref="DiasSinSaldo"/> es lo que excede el saldo total.
 /// </summary>
 public sealed record VacationPlanFifoBreakdownDto(
     decimal DiasVencidas,
@@ -203,7 +210,7 @@ public sealed record VacationPlanContextDto(
 
 /// <summary>
 /// Proyección FIFO local del plan sobre las bolsas del contexto. El orden es
-/// Vencidas → Acumuladas → Por Vencer (&lt; 3 meses) → Por Vencer (4-6 meses) → Disponibles/Truncas.
+/// Vencidas â†’ Acumuladas â†’ Por Vencer (&lt; 3 meses) â†’ Por Vencer (4-6 meses) â†’ Disponibles/Truncas.
 /// No toca la base: solo reparte los días solicitados sobre las bolsas ya cargadas.
 /// </summary>
 public static class VacationPlanFifo
@@ -259,9 +266,9 @@ public sealed record VacationMatrizMonthDto(int Year, int Month, string Label);
 /// <summary>
 /// Bloque de días en la matriz. Estados visuales:
 /// "plan" (azul punteado: el jefe lo creó y aún no existe en Buk),
-/// "ejecutado" (azul sólido: existe en Buk pero sin aprobar — submitted/pre_approved —, no resta saldo en C4),
+/// "ejecutado" (azul sólido: existe en Buk pero sin aprobar â€” submitted/pre_approved â€”, no resta saldo en C4),
 /// "consolidado" (verde: solicitud approved en Buk y la conciliación es automática) y
-/// "gozado" (celeste: consolidado con EndDate ≤ hoy, el colaborador ya descansó esos días).
+/// "gozado" (celeste: consolidado con EndDate â‰¤ hoy, el colaborador ya descansó esos días).
 /// </summary>
 public sealed record VacationMatrizBlockDto(
     string Kind,
@@ -271,7 +278,7 @@ public sealed record VacationMatrizBlockDto(
     decimal WorkingDays,
     /// <summary>Solicitud de Buk (null si el bloque es solo un plan).</summary>
     int? VacationId = null,
-    /// <summary>Estado interno de Buk: submitted, pre_approved, approved…</summary>
+    /// <summary>Estado interno de Buk: submitted, pre_approved, approvedâ€¦</summary>
     string? BukStatus = null,
     DateTime? RequestedAt = null,
     DateTime? ApprovedAt = null,
@@ -281,7 +288,7 @@ public sealed record VacationMatrizBlockDto(
     string? PlanStatus = null,
     string? PlanNotes = null,
     string? PlanCreatedBy = null,
-    /// <summary>Conciliación plan ↔ solicitud. La matriz actual solo usa <c>exacto</c>; el campo se conserva por compatibilidad.</summary>
+    /// <summary>Conciliación plan â†” solicitud. La matriz actual solo usa <c>exacto</c>; el campo se conserva por compatibilidad.</summary>
     string? MatchStatus = null,
     /// <summary>Solicitud de Buk con la que se comparó el plan.</summary>
     int? MatchVacationId = null,
@@ -294,7 +301,9 @@ public sealed record VacationMatrizBlockDto(
     /// <summary>Posición del tramo dentro del plan que cruza de mes (1..SegmentCount).</summary>
     int SegmentIndex = 1,
     /// <summary>Cuántos tramos mensuales tiene el plan. &gt; 1 = cruza de mes.</summary>
-    int SegmentCount = 1)
+    int SegmentCount = 1,
+    string? ConnectId = null,
+    int? SolicitudId = null)
 {
     /// <summary>El plan/solicitud ocupa días de más de un mes.</summary>
     public bool CrossesMonth => SegmentCount > 1;
@@ -392,6 +401,18 @@ public sealed record VacationMatrizMonthRiskDto(
             : CoveredDays >= ExpiringDays ? "parcial" : "sin_cubrir";
 }
 
+/// <summary>Cobertura consolidada de un periodo vacacional (C4 + planes locales + Buk pendiente).</summary>
+public sealed record VacationPeriodCoverageDto(
+    string Label,
+    DateOnly Start,
+    DateOnly Limit,
+    decimal SaldoPeriodo,
+    decimal PlanCovered,
+    decimal BukCovered,
+    decimal Faltante,
+    bool EsTrunco,
+    bool IsCurrent);
+
 public sealed record VacationMatrizRowDto(
     int EmployeeId,
     string FullName,
@@ -445,8 +466,29 @@ public sealed record VacationMatrizRowDto(
     /// a más tardar la fecha de vencimiento del tramo. Confirmado y Gozado no suman porque Buk ya
     /// descontó ese saldo.
     /// </summary>
-    decimal CoberturaMeta = 0m)
+    decimal CoberturaMeta = 0m,
+    /// <summary>Parte de <see cref="CoberturaMeta"/> cubierta por planes locales (sin Buk).</summary>
+    decimal PlanCoveredDays = 0m,
+    /// <summary>Parte de <see cref="CoberturaMeta"/> cubierta por solicitudes Buk no aprobadas.</summary>
+    decimal BukCoveredDays = 0m,
+    /// <summary>Días de riesgo que siguen sin cobertura (DiasEnRiesgo âˆ’ CoberturaMeta).</summary>
+    decimal RemainingDays = 0m,
+    /// <summary>Cobertura por periodo vacacional; nunca null para las filas que produce el servicio.</summary>
+    IReadOnlyList<VacationPeriodCoverageDto>? PeriodCoverage = null,
+    /// <summary>Descuadres o solicitudes huérfanas que requieren revisión en Conciliación.</summary>
+    int PendingConciliations = 0,
+    /// <summary>Cobertura total de planificación: planes locales + conciliaciones válidas.</summary>
+    decimal PlanningCoveredDays = 0m,
+    /// <summary>Días de planes locales todavía sin conciliación.</summary>
+    decimal LocalUnconciliatedDays = 0m,
+    /// <summary>Días de planes locales reconocidos por una conciliación válida con BUK.</summary>
+    decimal ConciliatedBukDays = 0m,
+    /// <summary>Días que faltan para la meta de planificación según la política central.</summary>
+    decimal PendingPlanningDays = 0m)
 {
+    /// <summary>Cobertura por periodo; nunca null para las filas que produce el servicio.</summary>
+    public IReadOnlyList<VacationPeriodCoverageDto> PeriodsCoverage => PeriodCoverage ?? [];
+
     /// <summary>Saldo total devengado: bolsa normal + prioritaria.</summary>
     public decimal SaldoDevengado => DaysPending + DiasPrioritarios;
 
@@ -480,7 +522,7 @@ public sealed record VacationMatrizRowDto(
     /// </summary>
     public decimal DiasEnRiesgo => DaysVencido + DiasAcumulados + DaysPorVencer + DaysAlerta;
 
-    /// <summary>Pendientes por planificar según el SLA: (Vencidos + Acumulados + Por Vencer) − Días Planificados.</summary>
+    /// <summary>Pendientes por planificar según el SLA: (Vencidos + Acumulados + Por Vencer) âˆ’ Días Planificados.</summary>
     public decimal PendientesPorPlanificar => Math.Max(0, DiasEnRiesgo - DaysPlanned);
 
     /// <summary>Riesgo por mes; nunca null para las filas que produce el servicio.</summary>
@@ -572,7 +614,7 @@ public sealed record VacationMatrizAdelantoRowDto(
     decimal Adelantadas,
     /// <summary>Días comprometidos en planes/solicitudes aún no gozados dentro de la ventana visible.</summary>
     decimal Proyectadas,
-    /// <summary>Saldo disponible: Truncos − Adelantadas − Proyectadas. Negativo: debe días al siguiente periodo.</summary>
+    /// <summary>Saldo disponible: Truncos âˆ’ Adelantadas âˆ’ Proyectadas. Negativo: debe días al siguiente periodo.</summary>
     decimal Disponible)
 {
     /// <summary>Ya gozó días de adelanto (sin periodo completo ganado).</summary>
@@ -662,7 +704,7 @@ public sealed record VacationColaboradorResumenDto(
     decimal CajaADisponible = 0,
     /// <summary>Caja B mostrada: stock <c>legales_vencidas</c> de Buk (o el local si aún no se sincronizó).</summary>
     decimal CajaBDisponible = 0,
-    /// <summary>Σ físicas Def-16 − stock de Buk. Si es distinto de cero: alerta de descuadre, nunca un ajuste inventado.</summary>
+    /// <summary>Î£ físicas Def-16 âˆ’ stock de Buk. Si es distinto de cero: alerta de descuadre, nunca un ajuste inventado.</summary>
     decimal? DescuadreCajaB = null,
     /// <summary>Saldo disponible de la bolsa prioritaria.</summary>
     decimal DiasPrioritarios = 0,
@@ -736,14 +778,23 @@ public interface IVacationTeamService
     /// <summary>Resumen explicativo (datos + periodos + solicitudes) de un colaborador del equipo.</summary>
     Task<VacationColaboradorResumenDto?> GetColaboradorResumenAsync(int bossEmployeeId, int targetEmployeeId, bool unrestricted, CancellationToken cancellationToken = default);
 
+    /// <summary>Filas de Vacaciones_LedgerFinal con saldo pendiente distinto de cero (selector de periodos).</summary>
+    Task<IReadOnlyList<VacationLedgerRowDto>> GetLedgerSaldoPeriodosAsync(int bossEmployeeId, int targetEmployeeId, bool unrestricted, CancellationToken cancellationToken = default);
+
     /// <summary>
     /// Registra un plan del jefe en Planificacion_Vacaciones (estado "Pendiente") para un colaborador del equipo.
     /// Pasa a "Confirmado" cuando Buk trae una solicitud del colaborador con las mismas fechas.
     /// </summary>
     Task<VacationPlanResult> PlanificarAsync(int bossEmployeeId, int targetEmployeeId, DateOnly start, DateOnly end, bool unrestricted, string? observaciones = null, string? createdByEmail = null, CancellationToken cancellationToken = default);
 
+    /// <summary>Registra un Plan de Pares: crea dos tramos con el mismo Connect_Id en una sola transacción.</summary>
+    Task<VacationPlanResult> PlanificarConjuntoAsync(int bossEmployeeId, int targetEmployeeId, DateOnly start1, DateOnly end1, DateOnly start2, DateOnly end2, bool unrestricted, string? observaciones = null, string? createdByEmail = null, CancellationToken cancellationToken = default);
+
     /// <summary>Actualiza las fechas y observaciones de un plan "Pendiente" del equipo; los confirmados no se editan.</summary>
     Task<VacationPlanResult> ActualizarPlanAsync(int bossEmployeeId, int planId, DateOnly start, DateOnly end, bool unrestricted, string? observaciones = null, CancellationToken cancellationToken = default);
+
+    /// <summary>Actualiza los dos tramos de un Plan de Pares en una sola transacción.</summary>
+    Task<VacationPlanResult> ActualizarConjuntoAsync(int bossEmployeeId, int planId, DateOnly start1, DateOnly end1, DateOnly start2, DateOnly end2, bool unrestricted, string? observaciones = null, CancellationToken cancellationToken = default);
 
     /// <summary>Borrado lógico de un plan "Pendiente": exige motivo y conserva la fila para auditoría.</summary>
     Task<VacationPlanResult> EliminarPlanAsync(int bossEmployeeId, int planId, bool unrestricted, string? motivo = null, CancellationToken cancellationToken = default);
@@ -753,6 +804,17 @@ public interface IVacationTeamService
     /// (resuelve una desviación parcial o total) y lo deja "Confirmado".
     /// </summary>
     Task<VacationPlanResult> AjustarPlanASolicitudAsync(
+        int bossEmployeeId,
+        int planId,
+        int vacationId,
+        bool unrestricted,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Asocia un plan y una solicitud con fechas idénticas sin recalcular ni mover el plan.
+    /// Se usa para el emparejamiento manual cuando existen varias coincidencias posibles.
+    /// </summary>
+    Task<VacationPlanResult> EmparejarPlanConSolicitudAsync(
         int bossEmployeeId,
         int planId,
         int vacationId,
@@ -770,8 +832,8 @@ public interface IVacationTeamService
         string? createdByEmail = null,
         CancellationToken cancellationToken = default);
 
-    /// <summary>Matriz de planificación: empleado × próximos 4 meses con bloques Buk/Plan/Consolidado y vencimientos.</summary>
-    Task<VacationMatrizDto> GetMatrizAsync(int bossEmployeeId, bool unrestricted, CancellationToken cancellationToken = default);
+    /// <summary>Matriz de planificación: empleado Ã— próximos 4 meses con bloques Buk/Plan/Consolidado y vencimientos.</summary>
+    Task<VacationMatrizDto> GetMatrizAsync(int bossEmployeeId, bool unrestricted, int horizonMonths = 4, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Desglose FIFO (solo lectura sobre C4) de <paramref name="dias"/> días que se planificarían para
@@ -786,3 +848,4 @@ public interface IVacationTeamService
     /// </summary>
     Task<VacationPlanContextDto?> GetPlanContextAsync(int bossEmployeeId, int targetEmployeeId, bool unrestricted, CancellationToken cancellationToken = default);
 }
+

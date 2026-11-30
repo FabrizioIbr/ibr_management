@@ -1,0 +1,273 @@
+@inject IVacationConciliationService ConciliationService
+@inject IImpersonationWriteGuard WriteGuard
+@inject DialogService DialogService
+@inject NotificationService NotificationService
+@inject ILogger<ConciliacionResolucionDialog> Logger
+
+<div class="pcon-dialog">
+    <header class="pcon-dialog__head">
+        <span class="pcon-dialog__glyph" aria-hidden="true"><RadzenIcon Icon="handshake" /></span>
+        <div class="pcon-dialog__heading">
+            <h2>Resolver conciliación</h2>
+            <p class="pcon-dialog__title">@Item.Titulo</p>
+            @if (!string.IsNullOrWhiteSpace(Item.Detalle))
+            {
+                <p class="pcon-dialog__lede">@Item.Detalle</p>
+            }
+        </div>
+        <span class="pcon-dialog__tag">@DecisionLabel</span>
+        <button type="button" class="pcon-dialog__close" aria-label="Cerrar" disabled="@saving" @onclick="Cancel">
+            <RadzenIcon Icon="close" />
+        </button>
+    </header>
+
+    <div class="pcon-dialog__body">
+        @if (readOnly)
+        {
+            <div class="pcon-readonly" role="status">
+                <RadzenIcon Icon="visibility" />
+                <div>
+                    <strong>Modo lectura.</strong>
+                    <span>La suplantación está activa: no se puede registrar la decisión. Sal de la suplantación e ingresa como el aprobador.</span>
+                </div>
+            </div>
+        }
+
+        <section class="pcon-compare" aria-label="Comparación entre planificación y solicitud">
+            <article class="pcon-compare__card @(IsNoLocalPlan ? "is-empty" : null)">
+                <div class="pcon-compare__top">
+                    <span class="pcon-compare__label">Planificación local</span>
+                    <RadzenIcon Icon="event_available" />
+                </div>
+                @if (IsNoLocalPlan)
+                {
+                    <strong class="pcon-compare__value">Sin planificación</strong>
+                    <small class="pcon-compare__meta">0 días</small>
+                }
+                else
+                {
+                    <strong class="pcon-compare__value">@Range(Item.PlanStart, Item.PlanEnd)</strong>
+                    <small class="pcon-compare__meta">@VacationUi.Days(Item.PlanDays) días</small>
+                }
+            </article>
+
+            <article class="pcon-compare__card">
+                <div class="pcon-compare__top">
+                    <span class="pcon-compare__label">Solicitud BUK</span>
+                    <RadzenIcon Icon="fact_check" />
+                </div>
+                <strong class="pcon-compare__value">@Range(Item.RequestStart, Item.RequestEnd)</strong>
+                <small class="pcon-compare__meta">
+                    @VacationUi.Days(Item.RequestDays) días
+                    <span class="pcon-status is-@Buk.BadgeClass">@Buk.Label</span>
+                </small>
+            </article>
+
+            <article class="pcon-compare__card pcon-compare__card--diff @DiffCardClass">
+                <div class="pcon-compare__top">
+                    <span class="pcon-compare__label">Diferencia</span>
+                    <RadzenIcon Icon="compare_arrows" />
+                </div>
+                <strong class="pcon-compare__value">@DiffDisplay</strong>
+                <small class="pcon-compare__meta">@DiffCaption</small>
+            </article>
+        </section>
+
+        <section class="pcon-impact" aria-live="polite">
+            <span class="pcon-impact__icon" aria-hidden="true"><RadzenIcon Icon="info" /></span>
+            <div class="pcon-impact__copy">
+                <strong>@ImpactTitle</strong>
+                <p>@ImpactDescription</p>
+                <p class="pcon-impact__note"><RadzenIcon Icon="lock" /><span>@ImpactNote</span></p>
+            </div>
+        </section>
+
+        <div class="pcon-field">
+            <label for="pconJustificacion">
+                <span>Justificación / evidencia</span>
+                <span class="pcon-field__optional">Opcional</span>
+            </label>
+            <textarea id="pconJustificacion" rows="3" @bind="justification"
+                      placeholder="@JustificationPlaceholder" disabled="@(saving || readOnly)"></textarea>
+        </div>
+
+        @if (error is not null)
+        {
+            <div class="pcon-alert" role="alert">
+                <RadzenIcon Icon="error" />
+                <span>@error</span>
+            </div>
+        }
+    </div>
+
+    <footer class="pcon-dialog__actions">
+        <button type="button" class="pcon-btn pcon-btn--ghost" disabled="@saving" @onclick="Cancel">Cancelar</button>
+        <button type="button" class="pcon-btn pcon-btn--primary" disabled="@(saving || readOnly)" @onclick="ConfirmAsync">
+            @if (saving)
+            {
+                <span class="pcon-spin"><RadzenIcon Icon="progress_activity" /></span>
+                <span>Procesando…</span>
+            }
+            else
+            {
+                <RadzenIcon Icon="@ConfirmIcon" />
+                <span>@ConfirmLabel</span>
+            }
+        </button>
+    </footer>
+</div>
+
+@code {
+    [Parameter] public int BossEmployeeId { get; set; }
+    [Parameter] public int EmployeeId { get; set; }
+    [Parameter] public PlanificacionConciliacionItemDto Item { get; set; } = null!;
+    [Parameter] public string Decision { get; set; } = PlanificacionConciliacionDecision.Mantener;
+
+    private string? justification;
+    private string? error;
+    private bool saving;
+    private bool readOnly;
+
+    protected override async Task OnInitializedAsync()
+    {
+        try
+        {
+            readOnly = !await WriteGuard.CanWriteAsync();
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            Logger.LogWarning(exception, "No se pudo verificar el modo de escritura del diálogo de conciliación.");
+        }
+    }
+
+    /// <summary>La solicitud no tiene planificación propia del aprobador; el plan espejo de Buk no cuenta.</summary>
+    private bool IsNoLocalPlan =>
+        Item.Clasificacion == PlanificacionConciliacionClasificacion.SolicitudSinPlanificacion;
+
+    private string DecisionLabel => Decision switch
+    {
+        PlanificacionConciliacionDecision.Adaptar => "Adaptar planificación a BUK",
+        PlanificacionConciliacionDecision.Mantener => "Mantener planificación",
+        PlanificacionConciliacionDecision.Emparejar => "Emparejar manualmente",
+        PlanificacionConciliacionDecision.Incorporar => "Incorporar solicitud",
+        _ => "Resolver conciliación"
+    };
+
+    private string ConfirmLabel => Decision switch
+    {
+        PlanificacionConciliacionDecision.Adaptar => "Adaptar planificación",
+        PlanificacionConciliacionDecision.Mantener => "Mantener planificación",
+        PlanificacionConciliacionDecision.Emparejar => "Confirmar asociación",
+        PlanificacionConciliacionDecision.Incorporar => "Incorporar solicitud",
+        _ => "Confirmar"
+    };
+
+    private string ConfirmIcon => Decision switch
+    {
+        PlanificacionConciliacionDecision.Adaptar => "sync_alt",
+        PlanificacionConciliacionDecision.Mantener => "task_alt",
+        PlanificacionConciliacionDecision.Emparejar => "link",
+        PlanificacionConciliacionDecision.Incorporar => "add_task",
+        _ => "check"
+    };
+
+    private string DiffDisplay =>
+        IsNoLocalPlan ? "—" : SignedDays;
+
+    private string DiffCaption => IsNoLocalPlan ? "sin planificación previa" : "días calendario";
+
+    private string DiffCardClass =>
+        IsNoLocalPlan ? "is-neutral" : Item.DaysDifference == 0m ? "is-zero" : "is-diff";
+
+    private string ImpactTitle => Decision switch
+    {
+        PlanificacionConciliacionDecision.Adaptar => "Qué cambia al adaptar",
+        PlanificacionConciliacionDecision.Mantener => "Qué cambia al mantener",
+        PlanificacionConciliacionDecision.Emparejar => "Qué cambia al asociar",
+        _ => "Qué cambia al incorporar"
+    };
+
+    private string ImpactDescription => Decision switch
+    {
+        PlanificacionConciliacionDecision.Adaptar =>
+            "Las fechas del plan local se alinearán a la solicitud oficial y el desglose FIFO se recalculará con el saldo vigente.",
+        PlanificacionConciliacionDecision.Mantener =>
+            "La planificación local conserva sus fechas y el descuadre seguirá visible hasta que se corrija o se adopte otra decisión.",
+        PlanificacionConciliacionDecision.Emparejar =>
+            "Se vinculará la solicitud seleccionada con esta planificación, sin ajustar fechas ni días.",
+        _ => "La solicitud de BUK se reconocerá dentro de la matriz local para dejar trazabilidad, sin alterar su origen oficial."
+    };
+
+    private string ImpactNote => Decision switch
+    {
+        PlanificacionConciliacionDecision.Adaptar => "En BUK, la solicitud y su estado oficial permanecen intactos.",
+        PlanificacionConciliacionDecision.Mantener => "En BUK, la solicitud no se modifica desde esta pantalla.",
+        PlanificacionConciliacionDecision.Emparejar => "En BUK, la solicitud asociada no cambia.",
+        _ => "El estado, las fechas y la aprobación en BUK no cambian."
+    };
+
+    private string JustificationPlaceholder => Decision switch
+    {
+        PlanificacionConciliacionDecision.Adaptar =>
+            "Ej. Se ajusta la planificación a las fechas de la solicitud de BUK.",
+        PlanificacionConciliacionDecision.Mantener =>
+            "Ej. Se mantiene la planificación local y se solicita la corrección en BUK.",
+        PlanificacionConciliacionDecision.Emparejar =>
+            "Ej. Se confirma que esta planificación corresponde a la solicitud seleccionada.",
+        _ => "Ej. Se incorpora la solicitud de BUK para mantener la trazabilidad de la planificación."
+    };
+
+    private string SignedDays =>
+        Item.DaysDifference == 0m
+            ? "0 d"
+            : $"{(Item.DaysDifference > 0m ? "+" : string.Empty)}{VacationUi.Days(Item.DaysDifference)} d";
+
+    private (string BadgeClass, string Label) Buk => VacationUi.BukStatus(Item.BukStatus);
+
+    private async Task ConfirmAsync()
+    {
+        if (saving || readOnly) return;
+
+        saving = true;
+        error = null;
+        try
+        {
+            var result = await ConciliationService.ResolveAsync(new PlanificacionConciliacionResolveRequest(
+                BossEmployeeId,
+                EmployeeId,
+                false,
+                Decision,
+                Item.PlanId,
+                Item.VacationId,
+                justification));
+
+            if (result.Succeeded) DialogService.Close(result);
+            else error = result.Error ?? "No se pudo registrar la decisión.";
+        }
+        catch (ImpersonationWriteDeniedException exception)
+        {
+            readOnly = true;
+            error = exception.Message;
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            Logger.LogError(exception,
+                "No se pudo registrar la conciliación {Decision} del empleado {EmployeeId} (solicitud {VacationId}, plan {PlanId}).",
+                Decision, EmployeeId, Item.VacationId, Item.PlanId);
+
+            var detail = exception.GetBaseException().Message;
+            error = string.IsNullOrWhiteSpace(detail)
+                ? "No se pudo registrar la decisión. Intenta nuevamente."
+                : $"No se pudo registrar la decisión: {detail}";
+        }
+        finally
+        {
+            saving = false;
+        }
+    }
+
+    private void Cancel() => DialogService.Close(null);
+
+    private static string Range(DateOnly? start, DateOnly? end) =>
+        start is null && end is null ? "Sin fechas" : $"{VacationUi.Date(start)} - {VacationUi.Date(end)}";
+}

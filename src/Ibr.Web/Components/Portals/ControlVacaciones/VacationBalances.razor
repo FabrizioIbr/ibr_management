@@ -5,7 +5,9 @@
 @using System.Text
 @using Ibr.Application.Time
 @using Ibr.Application.Vacations
+@using Microsoft.Extensions.Logging
 @inject IVacationTeamService TeamService
+@inject ILogger<VacationBalances> Logger
 @inject TimeProvider Clock
 @inject IJSRuntime JS
 @inject NotificationService NotificationService
@@ -153,6 +155,18 @@
             {
                 <div class="ibr-skeleton" style="min-height:340px"></div>
             }
+            else if (error is not null)
+            {
+                <div class="ibr-card">
+                    <div class="ibr-empty ibr-empty--error">
+                        <RadzenIcon Icon="error_outline" />
+                        <strong>No se pudo cargar la matriz</strong>
+                        <span>La pestaña Estado actual sigue disponible. Revisa el detalle en el mensaje superior.</span>
+                        <RadzenButton Text="Reintentar" Icon="refresh" ButtonStyle="ButtonStyle.Base"
+                                      Variant="Variant.Text" Click="LoadAsync" Disabled="@loading" />
+                    </div>
+                </div>
+            }
             else if (matriz is null || matriz.Rows.Count == 0)
             {
                 <div class="ibr-card">
@@ -177,6 +191,13 @@
                                             OnReset="@ResetMatrixFilters" />
                     </div>
                     <div class="ibr-matrix__summary-row">
+                        @if (PendingConciliationTotal > 0)
+                        {
+                            <button type="button" class="ibr-matrix__conciliation-filter @(onlyConciliation ? "is-active" : null)"
+                                    @onclick="() => onlyConciliation = !onlyConciliation">
+                                Requiere conciliación (@PendingConciliationTotal)
+                            </button>
+                        }
                         <span class="ibr-matrix__summary">@($"{MatrixRows.Count} de {RiesgoRows.Count} colaboradores · {matriz.Months[0].Label} a {matriz.Months[^1].Label}")</span>
                         <div class="ibr-matrix__legend" aria-label="Leyenda">
                             <span class="ibr-matrix__legend-item"><span class="ibr-swatch ibr-swatch--plan"></span>Planificado</span>
@@ -252,6 +273,14 @@
                                                                 @onclick="() => OpenPlanAsync(row)">
                                                             @CalendarIcon Planificar
                                                         </button>
+                                                        @if (row.PendingConciliations > 0)
+                                                        {
+                                                            <button type="button" class="ibr-matrix__conciliation-btn"
+                                                                    title="Revisar descuadres de @row.FullName"
+                                                                    @onclick="() => OpenConciliationAsync(row)">
+                                                                <RadzenIcon Icon="rule" /> @row.PendingConciliations descuadre(s)
+                                                            </button>
+                                                        }
                                                     </div>
                                                 </div>
                                             </div>
@@ -351,6 +380,7 @@
     private string matrixPriority = "all";
     private string matrixSort = "default";
     private bool onlyAlerts;
+    private bool onlyConciliation;
     private int bossEmployeeId;
     private int activeTab;
     private int matrixTab;
@@ -371,6 +401,7 @@
         matrixPriority = "all";
         matrixSort = "default";
         onlyAlerts = false;
+        onlyConciliation = false;
         StateHasChanged();
     }
 
@@ -441,9 +472,16 @@
         {
             error = $"La consulta superó los {UiTimeout.Duration.TotalSeconds:0} segundos. La base de datos puede estar ocupada; vuelve a intentarlo.";
         }
-        catch (Exception)
+        catch (Exception exception)
         {
-            error = "No se pudo cargar la planificación. Vuelve a intentarlo en unos segundos.";
+            Logger.LogError(exception,
+                "Error al cargar la matriz de planificación. Jefe={BossEmployeeId}; balances={BalanceCount}; matrizNula={MatrizNull}.",
+                bossEmployeeId, balances.Count, matriz is null);
+
+            error = exception.Message.Contains("timeout", StringComparison.OrdinalIgnoreCase)
+                || exception.Message.Contains("tiempo de espera", StringComparison.OrdinalIgnoreCase)
+                ? $"La consulta superó el tiempo de espera. {exception.GetType().Name}: {exception.Message}"
+                : "No se pudo cargar la planificación. Vuelve a intentarlo en unos segundos.";
         }
         finally
         {
@@ -627,6 +665,7 @@
         {
             var rows = RiesgoRows
                 .Where(row => !onlyAlerts || Months.Any(month => HasAlert(row, month)))
+                .Where(row => !onlyConciliation || row.PendingConciliations > 0)
                 .Where(row => matrixPriority switch
                 {
                     "all" => true,
@@ -660,6 +699,8 @@
 
     /// <summary>Todas las filas del equipo, incluyendo el primer periodo.</summary>
     private IReadOnlyList<VacationMatrizRowDto> RiesgoRows => matriz?.Rows ?? [];
+
+    private int PendingConciliationTotal => RiesgoRows.Sum(row => row.PendingConciliations);
 
     /// <summary>Icono Tabler "calendar" para el botón Planificar.</summary>
     private static readonly MarkupString CalendarIcon = new(
@@ -770,6 +811,9 @@
     /// <summary>Abre la página completa de planificación del colaborador.</summary>
     private void OpenPlanAsync(VacationMatrizRowDto row) =>
         Navigation.NavigateTo($"/control-vacaciones/planificacion/{row.EmployeeId}");
+
+    private void OpenConciliationAsync(VacationMatrizRowDto row) =>
+        Navigation.NavigateTo($"/control-vacaciones/planificacion/{row.EmployeeId}?tab=conciliacion");
 
 
     /// <summary>Tono del faltante: rojo para crítico/regularización; ámbar para alto/exceso.</summary>

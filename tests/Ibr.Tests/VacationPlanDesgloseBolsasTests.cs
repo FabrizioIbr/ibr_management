@@ -260,12 +260,19 @@ public sealed class VacationPlanDesgloseBolsasTests : IAsyncLifetime
             .Sum(item => (item.Fin.DayNumber - item.Inicio.DayNumber + 1) * 100);
         Assert.Equal(input.SBrutoCents - existenteInput, resultado.SBrutoCents - existenteServicio);
 
+        // La perspectiva de planificación reconoce los planes exactos conciliados una sola vez.
+        // Para 13664 el bruto y los existentes son 10 d (2 planes) y la disponibilidad oficial C4
+        // sigue siendo 2 d: la base de planificación está separada del saldo oficial.
         var (sBruto, existentes, neto) = employeeId == 15153
             ? (2700, 1600, 1100)
-            : (200, 200, 0);
+            : (1000, 1000, 0);
         Assert.Equal(sBruto, input.SBrutoCents);
         Assert.Equal(existentes, existenteInput);
         Assert.Equal(neto, input.SBrutoCents - existenteInput);
+        if (employeeId == 13664)
+        {
+            Assert.Equal(200, input.UsableNowCents);
+        }
     }
 
     [Fact]

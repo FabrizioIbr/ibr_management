@@ -37,7 +37,12 @@ public sealed record CentroPlanificacionVm(
     string Priority,
     bool RegularizacionLibre,
     string? DataWarning,
-    ResultadoRitmo? Ritmo = null);
+    ResultadoRitmo? Ritmo = null,
+    decimal PlanningCoveredDays = 0m,
+    decimal PendingPlanningDays = 0m,
+    decimal LocalUnconciliatedDays = 0m,
+    decimal ConciliatedBukDays = 0m,
+    int PendingConciliations = 0);
 
 public sealed record PeriodoVacacionalVm(
     string Label,
@@ -336,11 +341,12 @@ public sealed class PlanningCenterPresenter(
         }
         var blocks = BuildBlocks(row, context);
 
-        // Cobertura consolidada por GetMatrizAsync: plan local + Buk pendiente + faltante.
+        // Perspectiva de planificación: local + conciliado. BUK no conciliado no entra aquí.
         var enRiesgo = row.DiasEnRiesgo;
-        var planLocal = row.PlanCoveredDays;
-        var solicitado = row.BukCoveredDays;
-        var porPlanificar = row.RemainingDays;
+        var planLocal = row.LocalUnconciliatedDays;
+        var solicitado = row.ConciliatedBukDays;
+        var planningCovered = row.PlanningCoveredDays;
+        var porPlanificar = row.PendingPlanningDays;
 
         return new CentroPlanificacionVm(
             row.EmployeeId,
@@ -355,8 +361,8 @@ public sealed class PlanningCenterPresenter(
             planLocal,
             solicitado,
             row.NextExpiration ?? row.LimitExpiration,
-            row.CoberturaMeta,
-            Math.Max(0m, row.SaldoTotalBuk - row.CoberturaMeta),
+            planningCovered,
+            Math.Max(0m, row.SaldoTotalBuk - planningCovered),
             PlanAdelanto(row, context),
             PlanAdelanto(row, context) > 0m,
             months,
@@ -369,7 +375,12 @@ public sealed class PlanningCenterPresenter(
             row.Priority,
             row.DaysVencido + row.DiasAcumulados > 0m,
             dataWarning,
-            ritmo);
+            ritmo,
+            row.PlanningCoveredDays,
+            row.PendingPlanningDays,
+            row.LocalUnconciliatedDays,
+            row.ConciliatedBukDays,
+            row.PendingConciliations);
     }
 
     private static IReadOnlyList<PeriodoVacacionalVm> BuildPeriodos(VacationMatrizRowDto row, DateOnly today)

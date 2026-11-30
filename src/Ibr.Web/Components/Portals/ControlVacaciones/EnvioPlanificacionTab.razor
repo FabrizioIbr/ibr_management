@@ -1,0 +1,319 @@
+﻿@using System.Globalization
+@inject IPlanificacionEnvioService EnvioService
+@inject DialogService DialogService
+@inject NotificationService NotificationService
+
+<section class="pex-envio">
+    <header class="pex-head">
+        <div>
+            <h2>Envío de planificación</h2>
+            <p>Comunica las fechas que tu colaborador debe solicitar en BUK.</p>
+        </div>
+        @if (envio is not null)
+        {
+            <div class="pex-sync">
+                @SyncText(envio.Sync)
+            </div>
+        }
+    </header>
+
+    @if (loading)
+    {
+        <div class="pex-skeleton"></div>
+    }
+    else if (error is not null)
+    {
+        <div class="pex-alert">
+            <span>@error</span>
+            <button type="button" @onclick="LoadAsync">Reintentar</button>
+        </div>
+    }
+    else if (envio is not null)
+    {
+        <div class="pex-metrics">
+            <div class="pex-metric">
+                <span>Planes pendientes de solicitar</span>
+                <strong>@envio.Resumen.PlanesPendientes</strong>
+            </div>
+            <div class="pex-metric">
+                <span>Planes sin comunicar</span>
+                <strong>@envio.Resumen.PlanesSinComunicar</strong>
+            </div>
+            <div class="pex-metric pex-metric--accent">
+                <span>Días pendientes de solicitar</span>
+                <strong>@VacationUi.Days(envio.Resumen.DiasPendientes) d</strong>
+            </div>
+        </div>
+
+        @if (envio.EmailWarning is { } warning)
+        {
+            <div class="pex-warning">
+                <RadzenIcon Icon="mark_email_unread" />
+                <span>@warning</span>
+            </div>
+        }
+
+        @if (envio.Planes.Count == 0)
+        {
+            <div class="pex-empty">
+                <RadzenIcon Icon="task_alt" />
+                <strong>No tienes planificaciones pendientes de comunicar o solicitar en BUK.</strong>
+                <span>Cuando exista un plan local sin una solicitud conciliada aparecerá aquí.</span>
+            </div>
+        }
+        else
+        {
+            <div class="pex-toolbar">
+                <div class="pex-filters" role="group" aria-label="Filtro de estado de comunicación">
+                    <button type="button" class="@FilterClass("todos")" @onclick="SetFilterTodos">Todos los planes</button>
+                    <button type="button" class="@FilterClass("sin")" @onclick="SetFilterSin">Sin comunicar</button>
+                    <button type="button" class="@FilterClass("modificados")" @onclick="SetFilterModificados">Modificados después del envío</button>
+                    @if (envio.Planes.Any(item => item.IsError))
+                    {
+                        <button type="button" class="@FilterClass("errores")" @onclick="SetFilterErrores">Con error</button>
+                    }
+                </div>
+                <button type="button" class="pex-selectall" disabled="@(!SelectableFiltered.Any())" @onclick="ToggleAllAsync">
+                    @(AllFilteredSelected ? "Quitar selección" : "Seleccionar todos")
+                </button>
+            </div>
+
+            @if (Filtered.Count == 0)
+            {
+                <div class="pex-empty pex-empty--compact">
+                    <RadzenIcon Icon="filter_alt_off" />
+                    <strong>No hay planes con este filtro.</strong>
+                </div>
+            }
+            else
+            {
+                @foreach (var group in Groups)
+                {
+                    <section class="pex-month">
+                        <h3>@group.Label</h3>
+                        <table class="pex-table">
+                            <thead>
+                                <tr>
+                                    <th class="pex-check"></th>
+                                    <th>Fechas</th>
+                                    <th>Días</th>
+                                    <th>Planificación histórica</th>
+                                    <th>Tipo</th>
+                                    <th>Estado de comunicación</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                @foreach (var item in group.Items)
+                                {
+                                    <tr class="@(item.RequiresConciliation ? "is-blocked" : null)">
+                                        <td class="pex-check">
+                                            <input type="checkbox" aria-label="Seleccionar planificación"
+                                                   checked="@selected.Contains(item.PlanId)"
+                                                   disabled="@(!item.CanSelect)"
+                                                   @onchange="e => Toggle(item.PlanId, e)" />
+                                        </td>
+                                        <td>
+                                            <strong>@VacationUi.Date(item.StartDate) - @VacationUi.Date(item.EndDate)</strong>
+                                            @if (item.IsSplitPart)
+                                            {
+                                                <span class="pex-tag">Plan dividido</span>
+                                            }
+                                            @if (item.RequiresConciliation)
+                                            {
+                                                <span class="pex-tag pex-tag--warning">Requiere conciliación</span>
+                                            }
+                                        </td>
+                                        <td>@VacationUi.Days(item.Days) d</td>
+                                        <td>@item.Periodo</td>
+                                        <td>@item.TipoVacaciones</td>
+                                        <td>
+                                            <span class="pex-status @StatusClass(item.EstadoComunicacion)">@item.EstadoComunicacion</span>
+                                            @if (item.RequiresConciliation)
+                                            {
+                                                <button type="button" class="pex-link" @onclick="OnGoToConciliation">Ir a conciliación</button>
+                                            }
+                                            else if (item.BlockReason is { } reason)
+                                            {
+                                                <small class="pex-reason">@reason</small>
+                                            }
+                                        </td>
+                                    </tr>
+                                }
+                            </tbody>
+                        </table>
+                    </section>
+                }
+            }
+
+            <footer class="pex-summary">
+                <div>
+                    <span>@selected.Count planificación(es) seleccionada(s)</span>
+                    <strong>@VacationUi.Days(SelectedDays) días</strong>
+                </div>
+                <button type="button" class="pcol-primary-action" disabled="@(selected.Count == 0 || openingPreview)" @onclick="OpenPreviewAsync">
+                    Continuar al envío
+                </button>
+            </footer>
+        }
+    }
+</section>
+
+@code {
+    [Parameter] public int BossEmployeeId { get; set; }
+    [Parameter] public int EmployeeId { get; set; }
+    [Parameter] public EventCallback OnChanged { get; set; }
+    [Parameter] public EventCallback OnGoToConciliation { get; set; }
+
+    private PlanificacionEnvioPageDto? envio;
+    private bool loading = true;
+    private bool openingPreview;
+    private string? error;
+    private string filter = "todos";
+    private readonly HashSet<int> selected = [];
+
+    private IReadOnlyList<PlanificacionEnvioItemDto> Filtered => envio?.Planes
+        .Where(item => filter switch
+        {
+            "sin" => item.EstadoComunicacion == PlanificacionEnvioEstado.SinComunicar,
+            "modificados" => item.EstadoComunicacion == PlanificacionEnvioEstado.Modificado,
+            "errores" => item.EstadoComunicacion == PlanificacionEnvioEstado.Error,
+            _ => true
+        })
+        .ToList() ?? [];
+
+    private IReadOnlyList<PlanificacionEnvioItemDto> SelectableFiltered =>
+        Filtered.Where(item => item.CanSelect).ToList();
+
+    private bool AllFilteredSelected =>
+        SelectableFiltered.Count > 0 && SelectableFiltered.All(item => selected.Contains(item.PlanId));
+
+    private decimal SelectedDays => envio?.Planes
+        .Where(item => selected.Contains(item.PlanId))
+        .Sum(item => item.Days) ?? 0m;
+
+    private IEnumerable<(string Label, IReadOnlyList<PlanificacionEnvioItemDto> Items)> Groups =>
+        Filtered
+            .GroupBy(item => new DateOnly(item.StartDate.Year, item.StartDate.Month, 1))
+            .OrderBy(group => group.Key)
+            .Select(group => (
+                group.Key.ToString("MMMM yyyy", CultureInfo.GetCultureInfo("es-PE")),
+                (IReadOnlyList<PlanificacionEnvioItemDto>)group.OrderBy(item => item.StartDate).ToList()));
+
+    protected override async Task OnInitializedAsync() => await LoadAsync();
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (envio is not null && envio.EmployeeId != EmployeeId)
+        {
+            selected.Clear();
+            await LoadAsync();
+        }
+    }
+
+    private async Task LoadAsync()
+    {
+        loading = true;
+        error = null;
+        try
+        {
+            envio = await EnvioService.GetAsync(BossEmployeeId, EmployeeId, false);
+            if (envio is null) error = "No se pudo cargar la planificación del colaborador.";
+            selected.RemoveWhere(id => envio?.Planes.Any(item => item.PlanId == id && item.CanSelect) != true);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            error = "No se pudo cargar la pantalla de envío. Intenta nuevamente.";
+        }
+        finally
+        {
+            loading = false;
+        }
+    }
+
+    private void SetFilterTodos() => filter = "todos";
+    private void SetFilterSin() => filter = "sin";
+    private void SetFilterModificados() => filter = "modificados";
+    private void SetFilterErrores() => filter = "errores";
+
+    private void Toggle(int planId, ChangeEventArgs args)
+    {
+        if (args.Value is true) selected.Add(planId);
+        else selected.Remove(planId);
+    }
+
+    private async Task ToggleAllAsync()
+    {
+        if (AllFilteredSelected)
+        {
+            foreach (var item in SelectableFiltered) selected.Remove(item.PlanId);
+        }
+        else
+        {
+            foreach (var item in SelectableFiltered) selected.Add(item.PlanId);
+        }
+
+        await Task.CompletedTask;
+    }
+
+    private async Task OpenPreviewAsync()
+    {
+        if (selected.Count == 0 || envio is null) return;
+        openingPreview = true;
+        try
+        {
+            var result = await DialogService.OpenAsync<EnvioPlanificacionPreviewDialog>(
+                "Vista previa del correo",
+                new Dictionary<string, object?>
+                {
+                    [nameof(EnvioPlanificacionPreviewDialog.BossEmployeeId)] = BossEmployeeId,
+                    [nameof(EnvioPlanificacionPreviewDialog.EmployeeId)] = EmployeeId,
+                    [nameof(EnvioPlanificacionPreviewDialog.PlanIds)] = selected.ToArray()
+                },
+                new DialogOptions
+                {
+                    Width = "980px",
+                    CloseDialogOnOverlayClick = false,
+                    Resizable = true,
+                    Draggable = true
+                });
+
+            if (result is PlanificacionEnvioSendResult { Succeeded: true })
+            {
+                NotificationService.Notify(NotificationSeverity.Success, "Planificación comunicada",
+                    "Microsoft Graph aceptó el correo. La planificación permanece visible hasta que se concilie con BUK.");
+                selected.Clear();
+                await LoadAsync();
+                await OnChanged.InvokeAsync();
+            }
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            NotificationService.Notify(NotificationSeverity.Error, "No se pudo preparar el envío",
+                "Revisa los datos del colaborador e intenta nuevamente.");
+        }
+        finally
+        {
+            openingPreview = false;
+        }
+    }
+
+    private string FilterClass(string value) => $"pex-filter {(filter == value ? "is-active" : null)}";
+
+    private static string StatusClass(string state) => state switch
+    {
+        PlanificacionEnvioEstado.Comunicado => "is-ok",
+        PlanificacionEnvioEstado.Modificado => "is-warning",
+        PlanificacionEnvioEstado.Error => "is-error",
+        PlanificacionEnvioEstado.RequiereConciliacion => "is-blocked",
+        _ => "is-pending"
+    };
+
+    private static string SyncText(PlanificacionSyncStatusDto sync)
+    {
+        if (sync.IsRunning) return "Sincronización con BUK en curso";
+        if (sync.LastSuccessAtUtc is { } ok)
+            return $"Última sincronización exitosa: {PlanificacionSyncUi.LastSuccess(sync)}";
+        if (sync.LastFailureAtUtc is not null) return "La última sincronización falló";
+        return "Sincronización con BUK pendiente";
+    }
+}

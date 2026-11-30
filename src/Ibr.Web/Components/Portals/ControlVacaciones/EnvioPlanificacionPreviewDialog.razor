@@ -1,0 +1,184 @@
+@using System.Net.Mail
+@inject IPlanificacionEnvioService EnvioService
+@inject DialogService DialogService
+@inject NotificationService NotificationService
+
+<div class="pex-preview">
+    @if (loading)
+    {
+        <div class="pex-skeleton"></div>
+    }
+    else if (preview is null)
+    {
+        <div class="pex-alert">
+            <span>@error ?? "No se pudo preparar la vista previa."</span>
+        </div>
+    }
+    else
+    {
+        @if (preview.Bloqueo is { } bloqueo)
+        {
+            <div class="pex-alert">
+                <span>@bloqueo</span>
+            </div>
+        }
+
+        <div class="pex-preview-grid">
+            <section class="pex-preview-form">
+                <div class="pex-field">
+                    <label for="envioTo">Destinatario</label>
+                    <input id="envioTo" type="email" @bind="to" placeholder="correo corporativo del colaborador" />
+                    @if (preview.EmailAutorizado)
+                    {
+                        <small class="pex-ok">Correo autorizado por la política corporativa.</small>
+                    }
+                    else
+                    {
+                        <small class="pex-warn">El correo de Buk no es corporativo. Ingresa o corrige el destinatario antes de continuar.</small>
+                    }
+                </div>
+
+                <div class="pex-field">
+                    <label for="envioCc">CC opcional</label>
+                    <input id="envioCc" type="text" @bind="cc" placeholder="correo1@ibr.com.pe; correo2@ibr.com.pe" />
+                    <small>No se agrega al jefe directo automáticamente. Separa varios correos con punto y coma.</small>
+                </div>
+
+                <div class="pex-field">
+                    <label for="envioAsunto">Asunto</label>
+                    <input id="envioAsunto" type="text" value="@preview.Asunto" readonly />
+                </div>
+
+                <div class="pex-file">
+                    <RadzenIcon Icon="attach_file" />
+                    <div>
+                        <strong>@preview.NombreAdjunto</strong>
+                        <span>Excel adjunto · @FileSize(preview.AdjuntoBytes)</span>
+                    </div>
+                </div>
+
+                <div class="pex-preview-meta">
+                    <span>@preview.PlanesCount planificación(es)</span>
+                    <strong>@VacationUi.Days(preview.TotalDias) días incluidos</strong>
+                </div>
+
+                <div class="pex-preview-actions">
+                    <button type="button" class="pcol-secondary-action" disabled="@sending" @onclick="Cancel">Cancelar</button>
+                    <button type="button" class="pcol-primary-action" disabled="@(!CanSend || sending)" @onclick="ConfirmAsync">
+                        @(sending ? "Enviando..." : "Confirmar envío")
+                    </button>
+                </div>
+            </section>
+
+            <section class="pex-mail-preview" aria-label="Vista previa del correo">
+                <div class="pex-mail-preview__bar">
+                    <span>Vista previa</span>
+                    <span>@preview.TipoEnvio</span>
+                </div>
+                <iframe title="Vista previa del correo" srcdoc="@preview.CuerpoHtml"></iframe>
+            </section>
+        </div>
+    }
+</div>
+
+@code {
+    [Parameter] public int BossEmployeeId { get; set; }
+    [Parameter] public int EmployeeId { get; set; }
+    [Parameter] public IReadOnlyList<int> PlanIds { get; set; } = [];
+
+    private PlanificacionEnvioPreviewDto? preview;
+    private bool loading = true;
+    private bool sending;
+    private string? error;
+    private string to = string.Empty;
+    private string cc = string.Empty;
+
+    private bool CanSend =>
+        preview?.PuedeEnviar == true
+        && !sending
+        && IsAuthorized(to);
+
+    protected override async Task OnInitializedAsync()
+    {
+        try
+        {
+            preview = await EnvioService.PrepareAsync(BossEmployeeId, EmployeeId, false, PlanIds);
+            to = preview.DestinatarioSugerido ?? string.Empty;
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            error = "No se pudo generar la vista previa. Revisa la planificación e intenta nuevamente.";
+        }
+        finally
+        {
+            loading = false;
+        }
+    }
+
+    private async Task ConfirmAsync()
+    {
+        if (preview is null || !CanSend) return;
+        sending = true;
+        error = null;
+        try
+        {
+            var result = await EnvioService.SendAsync(new PlanificacionEnvioSendRequest(
+                BossEmployeeId,
+                EmployeeId,
+                false,
+                preview.Planes.Select(plan => plan.PlanId).ToArray(),
+                preview.ClaveIdempotencia,
+                preview.HuellaPlanes,
+                to.Trim(),
+                SplitCc(cc)));
+
+            if (result.Succeeded)
+            {
+                DialogService.Close(result);
+                return;
+            }
+
+            if (result.RequiereNuevaVistaPrevia && result.PreviewActualizada is { } updated)
+            {
+                preview = updated;
+                to = updated.DestinatarioSugerido ?? to;
+                NotificationService.Notify(NotificationSeverity.Warning, "La planificación cambió",
+                    result.Error ?? "Revisa la nueva vista previa y confirma nuevamente.");
+                return;
+            }
+
+            error = result.Error ?? "Microsoft Graph no aceptó el envío.";
+            NotificationService.Notify(NotificationSeverity.Error, "No se pudo enviar", error);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            error = "Ocurrió un error al enviar. La planificación no se marcó como comunicada.";
+            NotificationService.Notify(NotificationSeverity.Error, "No se pudo enviar", error);
+        }
+        finally
+        {
+            sending = false;
+        }
+    }
+
+    private void Cancel() => DialogService.Close(null);
+
+    private bool IsAuthorized(string? email)
+    {
+        if (preview is null || string.IsNullOrWhiteSpace(email)) return false;
+        if (!MailAddress.TryCreate(email.Trim(), out var address)) return false;
+        var domain = address.Host.Trim().TrimEnd('.');
+        return preview.DominiosAutorizados.Any(value =>
+            string.Equals(value.Trim().TrimStart('@').TrimEnd('.'), domain, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static IReadOnlyList<string> SplitCc(string value) =>
+        value.Split([';', ','], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Where(item => item.Length > 0)
+            .ToArray();
+
+    private static string FileSize(long bytes) =>
+        bytes >= 1024 * 1024
+            ? $"{bytes / 1024d / 1024d:0.0} MB"
+            : $"{Math.Max(1, bytes / 1024d):0.0} KB";
+}

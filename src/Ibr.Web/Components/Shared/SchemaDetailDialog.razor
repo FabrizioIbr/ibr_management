@@ -1,4 +1,4 @@
-@using System.Globalization
+﻿@using System.Globalization
 @using Ibr.Application.Maestros
 @inject DialogService DialogService
 @inject IMaestrosService MaestrosService
@@ -48,7 +48,7 @@
                                             <dd class="@(IsEmpty(field) ? "is-empty" : null)">
                                                 @if (IsEmpty(field))
                                                 {
-                                                    <span class="ibr-detail__na">�</span>
+                                                    <span class="ibr-detail__na">—</span>
                                                 }
                                                 else if (IsNavigable(field))
                                                 {
@@ -121,7 +121,7 @@
                                 <dd class="@(IsEmpty(field) ? "is-empty" : null)">
                                     @if (IsEmpty(field))
                                     {
-                                        <span class="ibr-detail__na">�</span>
+                                        <span class="ibr-detail__na">—</span>
                                     }
                                     else if (IsNavigable(field))
                                     {
@@ -177,7 +177,7 @@
         }
     }
 
-    private string Title => CatalogUiText.Display(Current[CatalogSchema.TitleKey] as string) ?? "�";
+    private string Title => CatalogUiText.Display(Current[CatalogSchema.TitleKey] as string) ?? "—";
 
     private bool CanEdit => OnEdit.HasDelegate && CurrentSchema.Slug == Schema.Slug;
 
@@ -348,7 +348,7 @@
         await edit.InvokeAsync(row);
     }
 
-    // ---------- Descripci�n con vi�etas reales ----------
+    // ---------- Descripci?n con vi?etas reales ----------
 
     private RenderFragment RenderRichText(FieldSchema field) => builder =>
     {
@@ -393,16 +393,16 @@
     private static List<(bool IsItem, string Text)> BulletSegments(string text)
     {
         var lines = text
-            .Replace("�", "\n�", StringComparison.Ordinal)
+            .Replace("?", "\n?", StringComparison.Ordinal)
             .Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 
         var segments = new List<(bool, string)>(lines.Length);
         foreach (var line in lines)
         {
             if (line.Length == 0) continue;
-            var item = line.StartsWith("�") || line.StartsWith("- ") || line.StartsWith("* ");
+            var item = line.StartsWith("?") || line.StartsWith("- ") || line.StartsWith("* ");
             var content = item
-                ? line[0] == '�' ? line[1..].Trim(' ', '-', '�', '�') : line[2..].Trim()
+                ? line[0] == '?' ? line[1..].Trim(' ', '-', '?', '?') : line[2..].Trim()
                 : line;
             if (content.Length > 0) segments.Add((item, content));
         }

@@ -553,4 +553,6 @@
     .pcol-panel { height: 100dvh; max-height: 100dvh; overflow: hidden; }
     .pcol-panel__body { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
     .pdrawer-footer { position: static; flex: 0 0 auto; }
-}
+}.pcol-conciliation { display: inline-flex; align-items: center; gap: 4px; border: 1px solid #fed7aa; border-radius: 999px; background: #fff7ed; color: #c2410c; padding: 3px 8px; font-size: .65rem; font-weight: 700; cursor: pointer; }
+.pcol-conciliation:hover { background: #ffedd5; border-color: #fb923c; }
+.pcol-conciliation ::deep .rz-icon { font-size: 12px; width: 12px; height: 12px; }

@@ -1,4 +1,4 @@
-using Ibr.Application.Vacations;
+﻿using Ibr.Application.Vacations;
 using Ibr.Domain.Entities;
 using Ibr.Infrastructure.Persistence;
 using Ibr.Infrastructure.Vacations;
@@ -107,18 +107,19 @@ public sealed class VacationMatrizEjecutadoTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Bianco_pre_approved_cuenta_como_buk_y_cubre_el_faltante()
+    public async Task Bianco_pre_approved_sin_planificacion_no_cubre_el_faltante()
     {
         var matriz = await _service.GetMatrizAsync(1, unrestricted: false);
         var fila = matriz.Rows.Single(row => row.EmployeeId == 10);
 
-        Assert.Equal(2m, fila.BukCoveredDays);
+        // La solicitud preaprobada no tiene plan original del aprobador: no aporta cobertura.
+        Assert.Equal(0m, fila.BukCoveredDays);
         Assert.Equal(0m, fila.PlanCoveredDays);
-        Assert.Equal(0m, fila.RemainingDays);
+        Assert.Equal(2m, fila.RemainingDays);
 
         var periodo = fila.PeriodsCoverage.Single(item => item.Label == "2025-2026");
-        Assert.Equal(2m, periodo.BukCovered);
-        Assert.Equal(0m, periodo.Faltante);
+        Assert.Equal(0m, periodo.BukCovered);
+        Assert.Equal(2m, periodo.Faltante);
         Assert.True(periodo.IsCurrent);
 
         var trunco = fila.PeriodsCoverage.Single(item => item.Label == "2026-2027");

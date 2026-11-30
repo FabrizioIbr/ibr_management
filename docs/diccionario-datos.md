@@ -140,7 +140,8 @@ borrado de la cuenta o del empleado.
 | `Status` | `Status` | `string?` | `varchar(50)` | sí |
 | `AreaId` | `AreaID` | `int?` | `int` | sí · FK a `Areas` |
 | `CargoId` | `CargoID` | `int?` | `int` | sí · FK a `Cargos` |
-| `BossId` | `BossID` | `int?` | `int` | sí · FK a `Empleados` (jefe) |
+| `BossId` | `BossID` | `int?` | `int` | sí · FK a `Empleados` (jefe que reporta Buk; solo lo escribe el sync) |
+| `BossIdMap` | `BossIDMap` | `int?` | `int` | sí · FK a `Empleados` (jefe interno; reemplaza a `BossID` cuando tiene valor) |
 | `LastSyncAt` | `LastSyncAt` | `DateTime?` | `datetime2` | sí · `DEFAULT getdate()` |
 | `FechaCese` | `FechaCese` | `DateOnly?` | `date` | sí |
 | `MotivoCese` | `MotivoCese` | `string?` | `varchar(100)` | sí |

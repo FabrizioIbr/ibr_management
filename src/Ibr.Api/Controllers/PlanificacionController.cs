@@ -1,4 +1,4 @@
-using Ibr.Application.Auth;
+﻿using Ibr.Application.Auth;
 using Ibr.Application.Vacations;
 using Ibr.Infrastructure.Persistence;
 using Microsoft.AspNetCore.Authorization;
@@ -22,7 +22,7 @@ public sealed class PlanificacionController(
         var employeeId = await EffectiveIbrEmployeeAsync(cancellationToken);
         if (employeeId is null) return NotFound();
 
-        return Ok(await team.GetMatrizAsync(employeeId.Value, unrestricted: false, cancellationToken));
+        return Ok(await team.GetMatrizAsync(employeeId.Value, unrestricted: false, cancellationToken: cancellationToken));
     }
 
     private async Task<int?> EffectiveIbrEmployeeAsync(CancellationToken cancellationToken)

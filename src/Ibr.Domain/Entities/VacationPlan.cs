@@ -1,4 +1,4 @@
-namespace Ibr.Domain.Entities;
+﻿namespace Ibr.Domain.Entities;
 
 public class VacationPlan
 {
@@ -8,6 +8,13 @@ public class VacationPlan
     public DateOnly FechaFinPropuesta { get; set; }
     public decimal DiasPropuestos { get; set; }
     public string Estado { get; set; } = "Planificado";
+
+    /// <summary>
+    /// Origen explícito: Aprobador, BukEspejo o BukIncorporado. No se debe inferir solo desde
+    /// Observaciones; la migración 69 completa los registros históricos.
+    /// </summary>
+    public string Origen { get; set; } = VacationPlanOrigin.Aprobador;
+
     public string? Observaciones { get; set; }
     /// <summary>
     /// Desglose FIFO exacto del consumo en las cuatro bolsas, en JSON:
@@ -25,6 +32,14 @@ public class VacationPlan
     public DateTime? DeletedAt { get; set; }
     public int? DeletedByEmployeeId { get; set; }
     public string? DeleteReason { get; set; }
+
+    /// <summary>Agrupador de tramos de un mismo plan conciliado.</summary>
+    public string? ConnectId { get; set; }
+
+    /// <summary>Solicitud Buk vinculada; null para planes locales sin conciliar.</summary>
+    public int? SolicitudId { get; set; }
+
+    public VacationRequest? Solicitud { get; set; }
 
     public Employee Employee { get; set; } = null!;
     public Employee? CreatedByEmployee { get; set; }

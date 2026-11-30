@@ -1,4 +1,4 @@
-using Ibr.Application.Buk;
+﻿using Ibr.Application.Buk;
 using Ibr.Application.Time;
 using Ibr.Domain.Entities;
 using Ibr.Infrastructure.Persistence;
@@ -54,12 +54,12 @@ internal sealed class VacationSyncService(
         var processed = 0;
         var failed = new ConcurrentQueue<int>();
         var concurrency = Math.Clamp(options.Value.MaxDegreeOfParallelism, 1, 16);
-        // Corte del Excel limpio publicado: nada anterior a esa fecha se toca en esta pasada.
-        var cutoff = await GetPublishedCutoffAsync(db, cancellationToken);
+        // Ya no existe el lote de Excel publicado: se sincroniza toda la información que devuelve Buk.
+        DateOnly? cutoff = null;
 
         logger.LogInformation(
-            "Vacaciones: refrescando {Count} empleados activos de Buk (concurrencia {Concurrency}, corte {Cutoff}).",
-            targetIds.Count, concurrency, cutoff?.ToString("yyyy-MM-dd") ?? "sin publicación");
+            "Vacaciones: refrescando {Count} empleados activos de Buk (concurrencia {Concurrency}).",
+            targetIds.Count, concurrency);
 
         // Un DbContext por empleado (DbContext no es thread-safe); las dos lecturas de Buk del mismo
         // empleado salen en paralelo y TODO lo de ese empleado se persiste en UN solo SaveChanges.
@@ -320,19 +320,6 @@ internal sealed class VacationSyncService(
         return kept;
     }
 
-    /// <summary>Fecha de corte del último lote de importación publicado (null si nunca se publicó).</summary>
-    private static async Task<DateOnly?> GetPublishedCutoffAsync(
-        IbrDbContext db,
-        CancellationToken cancellationToken)
-    {
-        var dates = await db.StgLotes
-            .AsNoTracking()
-            .Where(lote => lote.Estado == VacationStgLoteEstado.Publicado)
-            .Select(lote => lote.FechaCorte)
-            .ToListAsync(cancellationToken);
-
-        return dates.Count == 0 ? null : dates.Max();
-    }
     /// <summary>
     /// Ejecuta una lectura de Buk capturando su error en el resultado (la cancelación sí se deja
     /// pasar): permite lanzar <c>earned_vacations</c> y <c>vacations_available</c> juntas con

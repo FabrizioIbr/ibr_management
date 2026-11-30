@@ -72,6 +72,12 @@ else if (model is not null)
             <span><RadzenIcon Icon="event" /> @VencimientoText</span>
             <span><RadzenIcon Icon="pending_actions" /> @(model.AdelantoDias > 0 ? $"Adelanto: {VacationUi.Days(model.AdelantoDias)} d" : "Sin adelanto")</span>
             <span><RadzenIcon Icon="shield" /> Riesgo @RiskLabel</span>
+            @if (model.PendingConciliations > 0)
+            {
+                <button type="button" class="pcol-conciliation" @onclick="OpenConciliationTab">
+                    <RadzenIcon Icon="rule" /> @model.PendingConciliations descuadre(s)
+                </button>
+            }
         </div>
 
         <div class="pcol-indicators">
@@ -84,7 +90,7 @@ else if (model is not null)
                 <strong>@VacationUi.Days(model.DiasPlanificadosLocal) d</strong>
             </div>
             <div class="pcol-ind">
-                <span class="pcol-ind__label">Solicitados (BUK)</span>
+                <span class="pcol-ind__label">Solicitados conciliados (BUK)</span>
                 <strong>@VacationUi.Days(model.DiasSolicitadosBuk) d</strong>
             </div>
             <div class="pcol-ind pcol-ind--action">
@@ -112,21 +118,24 @@ else if (model is not null)
     </header>
 
     <div class="primary-tabs" role="tablist" aria-label="Vistas de planificación">
-        <button type="button" role="tab" aria-selected="@(activeTab == 0)"
-                class="primary-tab @(activeTab == 0 ? "primary-tab--active" : null)"
-                @onclick="() => activeTab = 0">Planificación por periodo</button>
-        <button type="button" role="tab" aria-selected="@(activeTab == 1)"
-                class="primary-tab @(activeTab == 1 ? "primary-tab--active" : null)"
-                @onclick="() => activeTab = 1">Historial de periodos y bolsas</button>
-        <button type="button" role="tab" aria-selected="@(activeTab == 2)"
-                class="primary-tab @(activeTab == 2 ? "primary-tab--active" : null)"
-                @onclick="() => activeTab = 2">Simulador de postergación</button>
+        @foreach (var tab in PlanificacionTabs.All)
+        {
+            <button type="button" role="tab" aria-selected="@(activeTab == tab.Index)"
+                    class="primary-tab @(activeTab == tab.Index ? "primary-tab--active" : null)"
+                    @onclick="() => activeTab = tab.Index">@tab.Label</button>
+        }
+        @if (PlanificacionTabs.MostrarSimuladorPostergacion)
+        {
+            <button type="button" role="tab" aria-selected="@(activeTab == PlanificacionTabs.SimuladorOculto)"
+                    class="primary-tab @(activeTab == PlanificacionTabs.SimuladorOculto ? "primary-tab--active" : null)"
+                    @onclick="() => activeTab = PlanificacionTabs.SimuladorOculto">Simulador de postergación</button>
+        }
     </div>
 
     <div class="pcol-tabs">
     <RadzenTabs @bind-SelectedIndex="activeTab">
         <Tabs>
-            <RadzenTabsItem Text="Planificación por periodo">
+            <RadzenTabsItem Text="@PlanificacionTabs.Label(PlanificacionTabs.Planificacion)">
                 <div class="pcol-planner @(panelOpen ? "is-panel-open" : null)">
                     <section class="pcol-months">
                         <div class="pcol-planner__intro">
@@ -491,7 +500,15 @@ else if (model is not null)
                 </div>
             </RadzenTabsItem>
 
-            <RadzenTabsItem Text="Historial de periodos y bolsas">
+            <RadzenTabsItem Text="@PlanificacionTabs.Label(PlanificacionTabs.Envio)">
+                <EnvioPlanificacionTab BossEmployeeId="@bossEmployeeId" EmployeeId="@EmployeeId" OnChanged="LoadAsync" OnGoToConciliation="OpenConciliationTab" />
+            </RadzenTabsItem>
+
+            <RadzenTabsItem Text="@PlanificacionTabs.Label(PlanificacionTabs.Conciliacion)">
+                <ConciliacionPlanificacionTab BossEmployeeId="@bossEmployeeId" EmployeeId="@EmployeeId" OnChanged="LoadAsync" />
+            </RadzenTabsItem>
+
+            <RadzenTabsItem Text="@PlanificacionTabs.Label(PlanificacionTabs.Historial)">
                 <div class="pcol-tabbody">
                     <PanelBolsas Bags="@model.Bags" AdelantoDias="@model.AdelantoDias" />
 
@@ -517,6 +534,8 @@ else if (model is not null)
                 </div>
             </RadzenTabsItem>
 
+            @if (PlanificacionTabs.MostrarSimuladorPostergacion)
+            {
             <RadzenTabsItem Text="Simulador de plazos">
                 <div class="pcol-tabbody">
                     @if (model.Ritmo is { } ritmo)
@@ -559,6 +578,7 @@ else if (model is not null)
                     }
                 </div>
             </RadzenTabsItem>
+            }
         </Tabs>
     </RadzenTabs>
     </div>
@@ -568,6 +588,7 @@ else if (model is not null)
     private static readonly CultureInfo EsPe = new("es-PE");
 
     [Parameter] public int EmployeeId { get; set; }
+    [SupplyParameterFromQuery(Name = "tab")] public string? Tab { get; set; }
     [CascadingParameter] private Task<AuthenticationState> AuthState { get; set; } = null!;
 
     private CentroPlanificacionVm? model;
@@ -967,6 +988,8 @@ else if (model is not null)
             tipoPlan == "Conjunto" ? QuickDays + QuickDays2 : QuickDays,
             MonthPiso);
 
+    private void OpenConciliationTab() => activeTab = PlanificacionTabs.Conciliacion;
+
     private void SelectIndividual() => tipoPlan = "Individual";
 
     private async Task SelectConjunto()
@@ -1179,9 +1202,23 @@ else if (model is not null)
 
     protected override async Task OnInitializedAsync()
     {
+        ApplyTabFromQuery();
         var user = (await AuthState).User;
         bossEmployeeId = user.GetCurrentEmployeeId() ?? 0;
         await LoadAsync();
+    }
+
+    protected override void OnParametersSet() => ApplyTabFromQuery();
+
+    private void ApplyTabFromQuery()
+    {
+        activeTab = Tab?.Trim().ToLowerInvariant() switch
+        {
+            "envio" => PlanificacionTabs.Envio,
+            "conciliacion" => PlanificacionTabs.Conciliacion,
+            "historial" => PlanificacionTabs.Historial,
+            _ => PlanificacionTabs.Planificacion
+        };
     }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
@@ -1229,7 +1266,12 @@ else if (model is not null)
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
-            error = "No se pudo cargar la planificación. Puedes reintentar.";
+            Logger.LogError(exception, "No se pudo cargar el planificador del empleado {EmployeeId}.", EmployeeId);
+            error = exception.Message.Contains("Origen", StringComparison.OrdinalIgnoreCase)
+                ? "Falta aplicar la migración 69 de origen de planificación. Ejecuta db/migrations/69_2026-11-30_planificacion_origen.sql y vuelve a intentar."
+                : exception.Message.Contains("Planificacion_Envios", StringComparison.OrdinalIgnoreCase)
+                    ? "Falta aplicar la migración 67 de envíos de planificación. Ejecuta db/migrations/67_2026-11-29_planificacion_envios.sql y vuelve a intentar."
+                    : $"No se pudo cargar la planificación. {exception.GetType().Name}: {exception.Message}";
         }
         finally
         {
@@ -1273,6 +1315,11 @@ else if (model is not null)
             // SqlClient puede surfacear la cancelación como SqlException
             // ("Operación cancelada por el usuario") en vez de OperationCanceledException.
             // Es el debounce cancelando una simulación anterior: no es un error real.
+        }
+        catch (Exception exception)
+        {
+            Logger.LogError(exception, "No se pudo simular el impacto del empleado {EmployeeId}.", EmployeeId);
+            impacto = null;
         }
     }
 

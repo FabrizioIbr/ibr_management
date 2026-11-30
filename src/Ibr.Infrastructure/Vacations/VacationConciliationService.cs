@@ -1,0 +1,533 @@
+﻿using System.Text.Json;
+using Ibr.Application.Auth;
+using Ibr.Application.Time;
+using Ibr.Application.Vacations;
+using Ibr.Application.Vacations.Planning;
+using Ibr.Application.Vacations.Communication;
+using Ibr.Domain.Entities;
+using Ibr.Infrastructure.Persistence;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
+
+namespace Ibr.Infrastructure.Vacations;
+
+/// <summary>
+/// Lectura y resolución de diferencias entre planes locales y solicitudes oficiales de Buk.
+/// Reutiliza los métodos existentes de IVacationTeamService; no ejecuta aprobaciones ni rechazos
+/// en Buk y no altera el estado oficial de la solicitud.
+/// </summary>
+public sealed class VacationConciliationService(
+    IDbContextFactory<IbrDbContext> dbContextFactory,
+    IVacationTeamService teamService,
+    IImpersonationWriteGuard? writeGuard,
+    TimeProvider clock,
+    IOptions<PlanificacionControlOptions>? controlOptions = null) : IVacationConciliationService
+{
+    private readonly DateOnly planningControlStart = controlOptions?.Value.FechaInicioControlPlanificacion ?? PlanificacionControlOptions.DefaultStart;
+    private static readonly string[] ClosedStatuses = ["rejected", "cancelled", "canceled"];
+    private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
+
+    public async Task<PlanificacionConciliacionPageDto?> GetAsync(
+        int bossEmployeeId,
+        int employeeId,
+        bool unrestricted,
+        CancellationToken cancellationToken = default)
+    {
+        if (!unrestricted && !await teamService.IsInScopeAsync(bossEmployeeId, employeeId, cancellationToken))
+            return null;
+
+        await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
+        await VacationPlanReconciler.ReconcileAsync(db, [employeeId], clock, cancellationToken);
+
+        var employee = await db.Employees.AsNoTracking()
+            .FirstOrDefaultAsync(row => row.EmployeeId == employeeId, cancellationToken);
+        if (employee is null) return null;
+
+        var requests = await db.VacationRequests.AsNoTracking()
+            .Where(request => request.EmployeeId == employeeId
+                              && request.VacationId > 0
+                              && !ClosedStatuses.Contains(request.Status))
+            .OrderBy(request => request.StartDate)
+            .ThenBy(request => request.VacationId)
+            .ToListAsync(cancellationToken);
+        var plans = await db.VacationPlans.AsNoTracking()
+            .Where(plan => plan.EmployeeId == employeeId)
+            .OrderBy(plan => plan.FechaInicioPropuesta)
+            .ThenBy(plan => plan.Id)
+            .ToListAsync(cancellationToken);
+        var logs = await db.PlanificacionConciliacionLogs.AsNoTracking()
+            .Where(log => log.EmployeeId == employeeId)
+            .OrderByDescending(log => log.Fecha)
+            .Take(200)
+            .ToListAsync(cancellationToken);
+        var sync = await GetSyncStatusAsync(db, cancellationToken);
+        var coverage = PlanningCoverageBuilder.Build(new PlanningCoverageInput(
+            employeeId,
+            clock.PeruToday(),
+            0m,
+            PlanningCoverageReader.MapPlans(plans),
+            PlanningCoverageReader.MapRequests(requests),
+            HistoricalRegularizationStart: planningControlStart));
+        var items = BuildItems(employeeId, plans, requests, logs, coverage.HistoricalRequestIds);
+        var counts = items
+            .GroupBy(item => item.Clasificacion)
+            .ToDictionary(group => group.Key, group => group.Count());
+
+        return new PlanificacionConciliacionPageDto(
+            employee.EmployeeId,
+            employee.FullName,
+            items,
+            counts,
+            coverage.PendingConciliations,
+            sync);
+    }
+
+    public async Task<PlanificacionConciliacionResolveResult> ResolveAsync(
+        PlanificacionConciliacionResolveRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        if (writeGuard is not null)
+            await writeGuard.EnsureCanWriteAsync(cancellationToken);
+
+        if (!request.Unrestricted && !await teamService.IsInScopeAsync(request.BossEmployeeId, request.EmployeeId, cancellationToken))
+            return new(false, "El colaborador no está en tu equipo.", null);
+
+        await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
+        var plan = request.PlanId is { } planId
+            ? await db.VacationPlans.AsNoTracking().FirstOrDefaultAsync(row => row.Id == planId && row.EmployeeId == request.EmployeeId, cancellationToken)
+            : null;
+        var vacation = request.VacationId is { } vacationId
+            ? await db.VacationRequests.AsNoTracking().FirstOrDefaultAsync(row => row.VacationId == vacationId && row.EmployeeId == request.EmployeeId, cancellationToken)
+            : null;
+
+        var before = new
+        {
+            Plan = plan is null ? null : PlanEvidence(plan),
+            Solicitud = vacation is null ? null : RequestEvidence(vacation)
+        };
+        var justificacion = string.IsNullOrWhiteSpace(request.Justificacion)
+            ? null
+            : request.Justificacion.Trim();
+
+        string decision = request.Decision.Trim().ToUpperInvariant();
+        VacationPlanResult? result = null;
+
+        switch (decision)
+        {
+            case PlanificacionConciliacionDecision.Adaptar:
+                if (plan is null || vacation is null)
+                    return new(false, "Selecciona una planificación y una solicitud.", null);
+                if (vacation.RequiereAuditoria == true || IsClosed(vacation))
+                    return new(false, "La solicitud no está vigente en Buk.", null);
+                result = await teamService.AjustarPlanASolicitudAsync(
+                    request.BossEmployeeId, plan.Id, vacation.VacationId, request.Unrestricted, cancellationToken);
+                if (!result.Succeeded)
+                    return new(false, result.Error, null);
+                justificacion ??= $"Plan original {DateText(plan.FechaInicioPropuesta, plan.FechaFinPropuesta)} adaptado a BUK {DateText(vacation.StartDate, vacation.EndDate)}.";
+                break;
+
+            case PlanificacionConciliacionDecision.Mantener:
+                if (plan is null || vacation is null)
+                    return new(false, "Selecciona una planificación y una solicitud.", null);
+                if (vacation.RequiereAuditoria == true || IsClosed(vacation))
+                    return new(false, "La solicitud no está vigente en Buk.", null);
+                justificacion ??= "Se mantiene la planificación local y se solicita corregir la solicitud en BUK.";
+                break;
+
+            case PlanificacionConciliacionDecision.Emparejar:
+                if (plan is null || vacation is null)
+                    return new(false, "Selecciona una planificación y una solicitud.", null);
+                if (vacation.RequiereAuditoria == true || IsClosed(vacation))
+                    return new(false, "La solicitud no está vigente en Buk.", null);
+                if (plan.FechaInicioPropuesta != vacation.StartDate || plan.FechaFinPropuesta != vacation.EndDate)
+                    return new(false, "Para fechas distintas usa Adaptar planificación a BUK. El emparejamiento manual solo une coincidencias exactas.", null);
+                result = await teamService.EmparejarPlanConSolicitudAsync(
+                    request.BossEmployeeId, plan.Id, vacation.VacationId, request.Unrestricted, cancellationToken);
+                if (!result.Succeeded)
+                    return new(false, result.Error, null);
+                justificacion ??= $"Emparejamiento manual de la solicitud #{vacation.VacationId} con el plan #{plan.Id}.";
+                break;
+
+            case PlanificacionConciliacionDecision.Incorporar:
+                if (vacation is null)
+                    return new(false, "Selecciona una solicitud sin planificación.", null);
+                if (vacation.RequiereAuditoria == true || IsClosed(vacation))
+                    return new(false, "La solicitud no está vigente en Buk.", null);
+                result = await teamService.VincularSolicitudAMatrizAsync(
+                    request.BossEmployeeId,
+                    vacation.VacationId,
+                    request.Unrestricted,
+                    createdByEmail: null,
+                    cancellationToken);
+                if (!result.Succeeded)
+                    return new(false, result.Error, null);
+                justificacion ??= $"Solicitud #{vacation.VacationId} incorporada a la planificación local.";
+                break;
+
+            default:
+                return new(false, "Decisión de conciliación no reconocida.", null);
+        }
+
+        var planAfter = result?.PlanId is { } resultingPlanId
+            ? await db.VacationPlans.AsNoTracking().FirstOrDefaultAsync(row => row.Id == resultingPlanId, cancellationToken)
+            : plan;
+        var vacationAfter = vacation is null
+            ? null
+            : await db.VacationRequests.AsNoTracking().FirstOrDefaultAsync(row => row.VacationId == vacation.VacationId, cancellationToken);
+
+        var log = new PlanificacionConciliacionLog
+        {
+            EmployeeId = request.EmployeeId,
+            UsuarioEmployeeId = request.BossEmployeeId,
+            Accion = decision,
+            PlanIds = planAfter?.Id.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? plan?.Id.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            SolicitudIds = vacation?.VacationId.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            ConnectId = planAfter?.ConnectId ?? plan?.ConnectId,
+            Justificacion = justificacion is { Length: > 1000 } ? justificacion[..1000] : justificacion,
+            AntesJson = JsonSerializer.Serialize(before, JsonOptions),
+            DespuesJson = JsonSerializer.Serialize(new
+            {
+                Plan = planAfter is null ? null : PlanEvidence(planAfter),
+                Solicitud = vacationAfter is null ? null : RequestEvidence(vacationAfter)
+            }, JsonOptions),
+            Fecha = clock.UtcStamp()
+        };
+        db.PlanificacionConciliacionLogs.Add(log);
+        await db.SaveChangesAsync(cancellationToken);
+
+        return new(true, null, DecisionDetail(decision));
+    }
+
+    private static List<PlanificacionConciliacionItemDto> BuildItems(
+        int employeeId,
+        IReadOnlyList<VacationPlan> plans,
+        IReadOnlyList<VacationRequest> requests,
+        IReadOnlyList<PlanificacionConciliacionLog> logs,
+        IReadOnlySet<int> historicalRequestIds)
+    {
+        var result = new List<PlanificacionConciliacionItemDto>();
+        var exactRequestGroups = requests
+            .GroupBy(request => (request.StartDate, request.EndDate))
+            .ToDictionary(group => group.Key, group => group.ToList());
+        var localPlanGroups = plans
+            .Where(plan => !VacationPlanOrigin.IsAutoGenerated(plan))
+            .GroupBy(plan => (plan.FechaInicioPropuesta, plan.FechaFinPropuesta))
+            .ToDictionary(group => group.Key, group => group.ToList());
+        var splitCounts = plans
+            .Where(plan => plan.ConnectId is not null)
+            .GroupBy(plan => plan.ConnectId!)
+            .ToDictionary(group => group.Key, group => group.Count());
+
+        foreach (var plan in plans.Where(plan => !VacationPlanOrigin.IsAutoGenerated(plan)))
+        {
+            var exactRequests = exactRequestGroups.GetValueOrDefault((plan.FechaInicioPropuesta, plan.FechaFinPropuesta)) ?? [];
+            var linked = plan.SolicitudId is { } linkedId
+                ? requests.FirstOrDefault(request => request.VacationId == linkedId)
+                : null;
+            if (linked is not null
+                && (linked.StartDate != plan.FechaInicioPropuesta || linked.EndDate != plan.FechaFinPropuesta))
+            {
+                linked = null;
+            }
+            var overlaps = requests
+                .Where(request => request.StartDate <= plan.FechaFinPropuesta
+                                  && request.EndDate >= plan.FechaInicioPropuesta)
+                .OrderBy(request => request.StartDate)
+                .ToList();
+            var log = FindLog(logs, plan.Id, linked?.VacationId ?? exactRequests.FirstOrDefault()?.VacationId);
+            var split = plan.ConnectId is not null && splitCounts.GetValueOrDefault(plan.ConnectId) > 1;
+
+            if (linked is not null)
+            {
+                result.Add(Item(
+                    plan, linked,
+                    log is null ? PlanificacionConciliacionClasificacion.Coincide : PlanificacionConciliacionClasificacion.Resuelto,
+                    requires: false, title: "Plan asociado a una solicitud de BUK",
+                    detail: log is null
+                        ? "Coincidencia exacta persistida en SolicitudID."
+                        : "Decisión auditada: " + (log.Justificacion ?? log.Accion),
+                    canAdapt: false, canKeep: false, canMatch: false, canIncorporate: false,
+                    log, split));
+                continue;
+            }
+
+            if (exactRequests.Count == 1)
+            {
+                var request = exactRequests[0];
+                var localSameDates = localPlanGroups.GetValueOrDefault((plan.FechaInicioPropuesta, plan.FechaFinPropuesta)) ?? [];
+                if (localSameDates.Count > 1)
+                {
+                    result.Add(Item(
+                        plan, request, PlanificacionConciliacionClasificacion.AsociacionAmbigua,
+                        requires: true,
+                        title: "Varias planificaciones tienen las mismas fechas",
+                        detail: "Selecciona manualmente la planificación correcta para esta solicitud.",
+                        canAdapt: false, canKeep: false, canMatch: true, canIncorporate: false,
+                        log, split));
+                    continue;
+                }
+
+                result.Add(Item(
+                    plan, request,
+                    log is null ? PlanificacionConciliacionClasificacion.Coincide : PlanificacionConciliacionClasificacion.Resuelto,
+                    requires: false,
+                    title: "Coincide con BUK",
+                    detail: "Las fechas del plan y de la solicitud son exactamente iguales.",
+                    canAdapt: false, canKeep: false, canMatch: false, canIncorporate: false,
+                    log, split));
+                continue;
+            }
+
+            if (exactRequests.Count > 1)
+            {
+                foreach (var request in exactRequests)
+                {
+                    result.Add(Item(
+                        plan, request, PlanificacionConciliacionClasificacion.AsociacionAmbigua,
+                        requires: true,
+                        title: "Más de una solicitud coincide",
+                        detail: "Selecciona manualmente la solicitud correcta.",
+                        canAdapt: false, canKeep: false, canMatch: true, canIncorporate: false,
+                        log, split));
+                }
+
+                continue;
+            }
+
+            if (overlaps.Count == 1)
+            {
+                var request = overlaps[0];
+                result.Add(Item(
+                    plan, request, PlanificacionConciliacionClasificacion.Descuadre,
+                    requires: true,
+                    title: "Existe un descuadre de fechas",
+                    detail: $"Plan: {DateText(plan.FechaInicioPropuesta, plan.FechaFinPropuesta)}. BUK: {DateText(request.StartDate, request.EndDate)}.",
+                    canAdapt: true, canKeep: true, canMatch: false, canIncorporate: false,
+                    log, split));
+                continue;
+            }
+
+            if (overlaps.Count > 1)
+            {
+                foreach (var request in overlaps)
+                {
+                    result.Add(Item(
+                        plan, request, PlanificacionConciliacionClasificacion.AsociacionAmbigua,
+                        requires: true,
+                        title: "Varias solicitudes se cruzan con el plan",
+                        detail: "Selecciona la solicitud que corresponde a esta planificación.",
+                        canAdapt: false, canKeep: false, canMatch: true, canIncorporate: false,
+                        log, split));
+                }
+
+                continue;
+            }
+
+            result.Add(Item(
+                plan, null, PlanificacionConciliacionClasificacion.PorSolicitar,
+                requires: false,
+                title: "Plan local sin solicitud en BUK",
+                detail: "El plan sigue disponible para comunicarlo al colaborador.",
+                canAdapt: false, canKeep: false, canMatch: false, canIncorporate: false,
+                log, split));
+        }
+
+        // Solicitudes oficiales sin planificación local. Los espejos automáticos de Buk también
+        // se muestran aquí: existen para la matriz histórica, no como plan original del jefe.
+        foreach (var request in requests)
+        {
+            var hasLocalExact = plans.Any(plan =>
+                !VacationPlanOrigin.IsAutoGenerated(plan)
+                && plan.FechaInicioPropuesta == request.StartDate
+                && plan.FechaFinPropuesta == request.EndDate);
+            var hasLocalOverlap = plans.Any(plan =>
+                !VacationPlanOrigin.IsAutoGenerated(plan)
+                && plan.FechaInicioPropuesta <= request.EndDate
+                && plan.FechaFinPropuesta >= request.StartDate);
+            if (hasLocalExact || hasLocalOverlap) continue;
+
+            var mirror = plans.FirstOrDefault(plan =>
+                VacationPlanOrigin.IsAutoGenerated(plan)
+                && plan.FechaInicioPropuesta == request.StartDate
+                && plan.FechaFinPropuesta == request.EndDate);
+            var log = FindLog(logs, mirror?.Id, request.VacationId);
+
+            if (historicalRequestIds.Contains(request.VacationId))
+            {
+                result.Add(new PlanificacionConciliacionItemDto(
+                    $"hist-{request.VacationId}",
+                    PlanificacionConciliacionClasificacion.HistoricaRegularizada,
+                    mirror?.Id,
+                    mirror?.ConnectId,
+                    mirror?.FechaInicioPropuesta,
+                    mirror?.FechaFinPropuesta,
+                    mirror?.DiasPropuestos ?? 0m,
+                    request.VacationId,
+                    request.StartDate,
+                    request.EndDate,
+                    request.CalendarDays,
+                    request.Status,
+                    0m,
+                    false,
+                    "Regularizada — Goce histórico",
+                    "Solicitud aprobada antes del inicio del control de planificación. Se conserva como evidencia histórica y no requiere conciliación.",
+                    CanAdapt: false,
+                    CanKeep: false,
+                    CanMatch: false,
+                    CanIncorporate: false,
+                    log?.Fecha,
+                    log?.Accion,
+                    IsSplitPart: false,
+                    SplitPartCount: 1));
+                continue;
+            }
+            result.Add(new PlanificacionConciliacionItemDto(
+                $"req-{request.VacationId}",
+                PlanificacionConciliacionClasificacion.SolicitudSinPlanificacion,
+                mirror?.Id,
+                mirror?.ConnectId,
+                mirror?.FechaInicioPropuesta,
+                mirror?.FechaFinPropuesta,
+                mirror?.DiasPropuestos ?? 0m,
+                request.VacationId,
+                request.StartDate,
+                request.EndDate,
+                request.CalendarDays,
+                request.Status,
+                Math.Abs(request.CalendarDays - (mirror?.DiasPropuestos ?? 0m)),
+                true,
+                "Solicitud de BUK sin planificación local",
+                "La solicitud existe en BUK pero no fue planificada por el jefe. Puedes incorporarla para dejarla trazada.",
+                CanAdapt: false,
+                CanKeep: false,
+                CanMatch: false,
+                CanIncorporate: true,
+                log?.Fecha,
+                log?.Accion,
+                IsSplitPart: false,
+                SplitPartCount: 1));
+        }
+
+        return result
+            .OrderByDescending(item => item.RequiresReview)
+            .ThenBy(item => item.PlanStart ?? item.RequestStart ?? DateOnly.MaxValue)
+            .ThenBy(item => item.Key)
+            .ToList();
+    }
+
+    private static PlanificacionConciliacionItemDto Item(
+        VacationPlan plan,
+        VacationRequest? request,
+        string classification,
+        bool requires,
+        string title,
+        string detail,
+        bool canAdapt,
+        bool canKeep,
+        bool canMatch,
+        bool canIncorporate,
+        PlanificacionConciliacionLog? log,
+        bool split) => new(
+            $"plan-{plan.Id}-{request?.VacationId.ToString() ?? "none"}",
+            classification,
+            plan.Id,
+            plan.ConnectId,
+            plan.FechaInicioPropuesta,
+            plan.FechaFinPropuesta,
+            plan.DiasPropuestos,
+            request?.VacationId,
+            request?.StartDate,
+            request?.EndDate,
+            request?.CalendarDays ?? 0m,
+            request?.Status,
+            request is null ? 0m : plan.DiasPropuestos - request.CalendarDays,
+            requires,
+            title,
+            detail,
+            canAdapt,
+            canKeep,
+            canMatch,
+            canIncorporate,
+            log?.Fecha,
+            log?.Accion,
+            split,
+            split ? 2 : 1);
+
+    private static PlanificacionConciliacionLog? FindLog(
+        IReadOnlyList<PlanificacionConciliacionLog> logs,
+        int? planId,
+        int? vacationId) =>
+        logs.FirstOrDefault(log =>
+            (planId is { } pid && ContainsId(log.PlanIds, pid))
+            || (vacationId is { } vid && ContainsId(log.SolicitudIds, vid)));
+
+    private static bool ContainsId(string? csv, int id) =>
+        csv?.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Any(value => string.Equals(value, id.ToString(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal)) == true;
+
+    private static bool IsClosed(VacationRequest request) =>
+        ClosedStatuses.Contains((request.Status ?? string.Empty).Trim(), StringComparer.OrdinalIgnoreCase);
+
+    private static string DateText(DateOnly start, DateOnly end) =>
+        $"{start:dd/MM/yyyy} al {end:dd/MM/yyyy}";
+
+    private static object PlanEvidence(VacationPlan plan) => new
+    {
+        plan.Id,
+        plan.EmployeeId,
+        Inicio = plan.FechaInicioPropuesta,
+        Fin = plan.FechaFinPropuesta,
+        plan.DiasPropuestos,
+        plan.Estado,
+        plan.SolicitudId,
+        plan.ConnectId,
+        plan.UpdatedAt
+    };
+
+    private static object RequestEvidence(VacationRequest request) => new
+    {
+        request.VacationId,
+        request.EmployeeId,
+        Inicio = request.StartDate,
+        Fin = request.EndDate,
+        request.CalendarDays,
+        request.Status,
+        request.RequiereAuditoria
+    };
+
+    private static string DecisionDetail(string decision) => decision switch
+    {
+        PlanificacionConciliacionDecision.Adaptar => "Planificación adaptada a las fechas de BUK. La evidencia anterior quedó registrada.",
+        PlanificacionConciliacionDecision.Mantener => "Descuadre mantenido. La solicitud oficial no fue modificada.",
+        PlanificacionConciliacionDecision.Emparejar => "Plan y solicitud emparejados manualmente.",
+        PlanificacionConciliacionDecision.Incorporar => "Solicitud incorporada a la planificación local.",
+        _ => "Decisión registrada."
+    };
+
+    private async Task<PlanificacionSyncStatusDto> GetSyncStatusAsync(IbrDbContext db, CancellationToken cancellationToken)
+    {
+        var endpoint = await db.IntegrationEndpoints.AsNoTracking()
+            .Where(row => row.Code == "vacations")
+            .OrderBy(row => row.EndpointId)
+            .Select(row => new { row.EndpointId, row.CronExpression, row.TimeZoneId })
+            .FirstOrDefaultAsync(cancellationToken);
+        if (endpoint is null) return new(false, null, null, null, null, null, "America/Lima");
+
+        var runs = await db.IntegrationRuns.AsNoTracking()
+            .Where(run => run.EndpointId == endpoint.EndpointId)
+            .OrderByDescending(run => run.StartedAt)
+            .Take(100)
+            .ToListAsync(cancellationToken);
+        var success = runs.FirstOrDefault(run => run.Status == IntegrationRunStatus.Success);
+        var failure = runs.FirstOrDefault(run => run.Status == IntegrationRunStatus.Failed);
+        var last = runs.FirstOrDefault();
+        return new PlanificacionSyncStatusDto(
+            runs.Any(run => run.Status == IntegrationRunStatus.Running),
+            success?.FinishedAt ?? success?.StartedAt,
+            failure?.FinishedAt ?? failure?.StartedAt,
+            last?.StartedAt,
+            failure?.ErrorMessage,
+            endpoint.CronExpression,
+            endpoint.TimeZoneId);
+    }
+}

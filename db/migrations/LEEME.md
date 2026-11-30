@@ -1,4 +1,4 @@
-# db/migrations
+﻿# db/migrations
 
 Scripts SQL idempotentes y transaccionales. Se ejecutan a mano, en orden, **antes** del build que los necesita. La app no migra sola.
 
@@ -68,7 +68,12 @@ Scripts SQL idempotentes y transaccionales. Se ejecutan a mano, en orden, **ante
 | 62 | 62_2026-11-27_mpav_planificacion_adaptativa.sql | MPAV: bloques, periodo, configuración y auditoría de planificación adaptativa |
 | 63 | 63_2026-11-27_planificacion_borrado_logico.sql | Planificacion_Vacaciones: borrado lógico con actor y motivo |
 | 64 | 64_2026-11-27_mpav_h4_rowversion_indice_tdrift.sql | MPAV H4: rowversion, snapshot T con hash e índice filtrado de bloques vivos |
+| 65 | 65_2026-11-29_planificacion_connect_id.sql | Planificacion_Vacaciones.Connect_Id (VARCHAR(100), nullable, default NULL) |
+| 66 | 66_2026-11-29_planificacion_conciliacion.sql | Planificacion_Vacaciones.SolicitudID + FK + índices; tabla de auditoría de conciliación |
+| 67 | 67_2026-11-29_planificacion_envios.sql | Planificacion_Envios + detalle/snapshot + evidencia antes/después de conciliación |
+| 68 | 68_2026-11-29_cron_vacaciones_tres_horarios.sql | Cron vacations a 03:00, 12:00 y 17:00 America/Lima |
+| 69 | 69_2026-11-30_planificacion_origen.sql | Origen explícito de planes: Aprobador, BukEspejo o BukIncorporado |
 
 > Estado de ejecucion: verificar contra el entorno destino. Los scripts 3A/3B/3C de esta rama son los pendientes habituales.
 >
-> Scripts destructivos (revisar antes de ejecutar sobre datos): 18, 19, 24, 40, 44 y 55. Los scripts 08, 12, 15, 21, 22, 39, 47, 49 y 50 son backfills/ajustes de datos, no solo esquema.
+> Scripts destructivos (revisar antes de ejecutar sobre datos): 18, 19, 24, 40, 44 y 55. Los scripts 08, 12, 15, 21, 22, 39, 47, 49, 50, 68 y 69 son backfills/ajustes de datos, no solo esquema.

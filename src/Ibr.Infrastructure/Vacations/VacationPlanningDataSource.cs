@@ -135,7 +135,7 @@ public sealed class VacationPlanningDataSource(
 
         await using var snapshotDb = await dbContextFactory.CreateDbContextAsync(cancellationToken);
         var snapshot = await VacationRitmoSnapshotLoader.LoadAsync(
-            snapshotDb, row, asOf, excludePlanId, cancellationToken);
+            snapshotDb, row, asOf, excludePlanId, ResolveControlStart(configuration), cancellationToken);
         var maxGoce = row.LimitExpiration ?? row.NextExpiration ?? asOf.AddMonths(12);
 
         if (period is not null)
@@ -156,6 +156,14 @@ public sealed class VacationPlanningDataSource(
             GlobalPolicy.SeparacionMinimaDias,
             GlobalPolicy.MaxDiasEleccion);
     }
+    private static DateOnly ResolveControlStart(IConfiguration? configuration)
+    {
+        var raw = configuration?["PlanificacionControl:FechaInicioControlPlanificacion"];
+        return DateOnly.TryParse(raw, out var value)
+            ? value
+            : PlanificacionControlOptions.DefaultStart;
+    }
+
     private async Task<bool> IsInScopeAsync(
         int bossEmployeeId,
         int employeeId,

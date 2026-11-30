@@ -1,4 +1,4 @@
-using Ibr.Application.Vacations;
+﻿using Ibr.Application.Vacations;
 using Ibr.Domain.Entities;
 using Ibr.Infrastructure.Persistence;
 using Ibr.Infrastructure.Vacations;
@@ -205,24 +205,25 @@ public sealed class VacationMatrizRiskTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Planes_antes_del_vencimiento_cubren_buk_primero_y_luego_los_locales()
+    public async Task Plan_local_sin_conciliacion_cubre_antes_del_vencimiento_y_buk_parcial_no_suma()
     {
         var matriz = await _service.GetMatrizAsync(1, unrestricted: false);
         var row = matriz.Rows.Single(item => item.EmployeeId == 13);
         var january = row.MonthlyRisks[2];
 
         Assert.Equal(6m, january.ExpiringDays);
-        // Buk (5 d, termina el 24-dic) primero y el sobrante lo tapa el plan local (termina el 6-ene).
-        Assert.Equal(5m, january.BukCoveredDays);
-        Assert.Equal(6m, january.CoveredDays);
-        Assert.Equal(0m, january.RemainingDays);
-        Assert.Equal("parcial", january.Status);
-        Assert.Equal(0m, row.PendientesPorPlanificar);
+        // La solicitud de 5 d no está conciliada con ningún plan original: no cubre.
+        // El plan local de 2 d (termina el 6-ene) sí cubre 2 d del tramo de enero.
+        Assert.Equal(0m, january.BukCoveredDays);
+        Assert.Equal(2m, january.CoveredDays);
+        Assert.Equal(4m, january.RemainingDays);
+        Assert.Equal("sin_cubrir", january.Status);
+        Assert.Equal(4m, row.PendientesPorPlanificar);
 
-        // Meta unificada: 6 días en riesgo cubiertos por 5 de Buk + 1 del plan local (tope del tramo).
+        // Meta unificada: 6 días en riesgo, cubiertos solo por el plan local de 2 d.
         Assert.Equal(6m, row.MetaPlanificacion);
-        Assert.Equal(6m, row.CoberturaMeta);
-        Assert.Equal(0m, row.FaltanteMeta);
+        Assert.Equal(2m, row.CoberturaMeta);
+        Assert.Equal(4m, row.FaltanteMeta);
     }
 
     [Fact]

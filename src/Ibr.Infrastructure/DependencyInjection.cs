@@ -1,4 +1,4 @@
-using Ibr.Application.Auth;
+﻿using Ibr.Application.Auth;
 using Ibr.Application.Buk;
 using Ibr.Application.Integrations;
 using Ibr.Infrastructure.Integrations;
@@ -10,6 +10,7 @@ using Ibr.Application.Remuneraciones;
 using Ibr.Application.Users;
 using Ibr.Application.Vacations;
 using Ibr.Application.Vacations.Alerts;
+using Ibr.Application.Vacations.Communication;
 using Ibr.Application.Vacations.Indicators;
 using Ibr.Application.Vacations.Mpav;
 using Ibr.Application.Vacations.Planning;
@@ -192,11 +193,6 @@ public static class DependencyInjection
         services.AddScoped<IVacationQueueService, VacationQueueService>();
         services.AddScoped<IVacationHistoryService, VacationHistoryService>();
         services.AddScoped<IVacationLedgerReferenceService, VacationLedgerReferenceService>();
-        // Asistente de importación (paso 1): staging + diff. Respeta el guard de suplantación.
-        services.AddScoped<IRemuneracionesImportacionService>(provider => new RemuneracionesImportacionService(
-            provider.GetRequiredService<IDbContextFactory<IbrDbContext>>(),
-            provider.GetRequiredService<TimeProvider>(),
-            provider.GetService<IImpersonationWriteGuard>()));
         services.AddScoped<IVacationLedgerConsolidator, VacationLedgerConsolidatorService>();
         // Capa 1 (reset 4 capas): guarda el Excel crudo en Vacaciones_ReporteExcel, sin transformar.
         services.AddScoped<IReporteExcelImportService>(provider => new ReporteExcelImportService(
@@ -234,6 +230,20 @@ public static class DependencyInjection
 
         // Motor MPAV: planificación adaptativa con bloques, secuencia y auditoría.
         // H5: adaptador C4 -> motor y fachada con disponibilidad/postergación.
+        // Envío de planificación y conciliación manual. Reutilizan Graph, ClosedXML y el
+        // reconciliador existente; no crean clientes ni motores paralelos.
+        services.Configure<PlanificacionEnvioOptions>(configuration.GetSection(PlanificacionEnvioOptions.SectionName));
+        services.Configure<PlanificacionControlOptions>(configuration.GetSection(PlanificacionControlOptions.SectionName));
+        services.AddScoped<IPlanificacionEnvioService>(provider => new PlanificacionEnvioService(
+            provider.GetRequiredService<IDbContextFactory<IbrDbContext>>(),
+            provider.GetRequiredService<IVacationTeamService>(),
+            provider.GetService<IImpersonationWriteGuard>(),
+            provider.GetRequiredService<IMailService>(),
+            provider.GetRequiredService<TimeProvider>(),
+            provider.GetRequiredService<IOptions<PlanificacionEnvioOptions>>(),
+            contentRootPath));
+        services.AddScoped<IVacationConciliationService, VacationConciliationService>();
+
         services.AddScoped<IVacationPlanningDataSource, VacationPlanningDataSource>();
         services.AddScoped<IVacationPlanningFacade, MpavVacationPlanningFacade>();
 

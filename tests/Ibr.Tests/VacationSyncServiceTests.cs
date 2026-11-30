@@ -239,47 +239,6 @@ public sealed class VacationSyncServiceTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task SyncAsync_ignores_requests_and_ledger_before_the_published_cutoff()
-    {
-        await using (var seed = new IbrDbContext(_options))
-        {
-            seed.StgLotes.Add(new VacationStgLote
-            {
-                FechaCorte = new DateOnly(2026, 11, 1),
-                NombreArchivo = "data_master.xlsx",
-                HashArchivo = "HASH",
-                ImportadoPor = "tester",
-                Estado = VacationStgLoteEstado.Publicado,
-                ImportadoEl = DateTime.UtcNow,
-            });
-            await seed.SaveChangesAsync();
-        }
-
-        _client.Requests.Add(new BukVacationRequest
-        {
-            Id = 6000, EmployeeId = 6887, StartDate = "2026-10-01", EndDate = "2026-10-02",
-            CalendarDays = 2m, WorkingDays = 2m, Status = "submitted",
-        });
-        _client.Requests.Add(new BukVacationRequest
-        {
-            Id = 6001, EmployeeId = 6887, StartDate = "2026-12-07", EndDate = "2026-12-08",
-            CalendarDays = 2m, WorkingDays = 2m, Status = "submitted",
-        });
-
-        var result = await CreateService().SyncAsync(connectionId: 1);
-
-        await using var db = new IbrDbContext(_options);
-        var requests = await db.VacationRequests.Where(request => request.EmployeeId == 6887).ToListAsync();
-        Assert.DoesNotContain(requests, request => request.VacationId == 6000);
-        Assert.Contains(requests, request => request.VacationId == 6001);
-
-        // El ledger sembrado (2026-08-01) es anterior al corte: no se toca.
-        Assert.Equal(0, result.LedgerUpdated);
-        var legales = await db.LedgerFinales.SingleAsync(row => row.EmployeeId == 6887);
-        Assert.Equal(0m, legales.TruncatedDays);
-    }
-
-    [Fact]
     public async Task SyncAsync_creates_the_ledger_row_for_a_new_hire_without_truncas()
     {
         const int newHireId = 7001;
