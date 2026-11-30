@@ -1,4 +1,4 @@
-html, body {
+﻿html, body {
     font-family: 'Helvetica Neue', Helvetica, Arial, sans-serif;
 }
 
@@ -420,3 +420,5 @@ h1:focus {
 @media (prefers-reduced-motion: reduce) {
     .login-microsoft-btn, .login-spinner { transition: none; animation: none; }
 }
+
+.planner-scroll-lock { overflow: hidden; }

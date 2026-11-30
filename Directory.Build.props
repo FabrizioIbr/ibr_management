@@ -1,0 +1,12 @@
+<Project>
+
+  <!--
+    Fuente siempre en UTF-8. Sin esto, los archivos .cs sin BOM se compilan con la
+    página ANSI del sistema y los acentos terminan como mojibake en la UI
+    (p. ej. «Crítico» → «CrÃ­tico»).
+  -->
+  <PropertyGroup>
+    <CodePage>65001</CodePage>
+  </PropertyGroup>
+
+</Project>

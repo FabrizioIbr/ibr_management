@@ -1,4 +1,4 @@
-namespace Ibr.Application.Vacations.Planning;
+﻿namespace Ibr.Application.Vacations.Planning;
 
 public sealed record PlanningBlockInput(
     int Id,

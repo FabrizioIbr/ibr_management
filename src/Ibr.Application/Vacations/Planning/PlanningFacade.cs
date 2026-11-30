@@ -1,3 +1,5 @@
+﻿using Ibr.Application.Vacations.Planning.Contratos;
+
 namespace Ibr.Application.Vacations.Planning;
 
 public sealed record EnvelopeRequest(
@@ -64,8 +66,14 @@ public interface IVacationPlanningFacade
     Task<AvailabilityResponse> GetAvailabilityAsync(AvailabilityRequest request, CancellationToken cancellationToken = default);
 
     /// <summary>Simulación real ahora vs postergar, con horizonte de meses.</summary>
-    Task<PostponementResponse> GetPostponementAsync(PostponementRequest request, CancellationToken cancellationToken = default);
+
+    /// <summary>Ritmo puro (piso, elección y meses) para el Centro de Planificación.</summary>
+    Task<RitmoResponse> GetRitmoAsync(RitmoRequest request, CancellationToken cancellationToken = default);
+
+    Task<ImpactoPlan?> SimularRangoAsync(RangoSimulacionRequest request, CancellationToken cancellationToken = default);
+    Task<ImpactoPlan?> SimularContextoAsync(RangoSimulacionRequest request, CancellationToken cancellationToken = default);
 }
+
 
 /// <summary>
 /// H1: fachada que sigue delegando en el motor viejo. No cambia comportamiento:
@@ -151,8 +159,15 @@ public sealed class LegacyVacationPlanningFacade(IVacationTeamService team) : IV
     public Task<AvailabilityResponse> GetAvailabilityAsync(AvailabilityRequest request, CancellationToken cancellationToken = default) =>
         Task.FromResult(new AvailabilityResponse(false, null, null, [PlanningErrors.NotSupportedYet]));
 
-    public Task<PostponementResponse> GetPostponementAsync(PostponementRequest request, CancellationToken cancellationToken = default) =>
-        Task.FromResult(new PostponementResponse(false, null, null, [PlanningErrors.NotSupportedYet]));
+
+    public Task<RitmoResponse> GetRitmoAsync(RitmoRequest request, CancellationToken cancellationToken = default) =>
+        Task.FromResult(new RitmoResponse(false, null, null, null, null, [PlanningErrors.NotSupportedYet]));
+
+    public Task<ImpactoPlan?> SimularRangoAsync(RangoSimulacionRequest request, CancellationToken cancellationToken = default) =>
+        Task.FromResult<ImpactoPlan?>(null);
+
+    public Task<ImpactoPlan?> SimularContextoAsync(RangoSimulacionRequest request, CancellationToken cancellationToken = default) =>
+        Task.FromResult<ImpactoPlan?>(null);
 
     private static int MonthsBetween(DateOnly from, DateOnly to)
     {
@@ -161,3 +176,4 @@ public sealed class LegacyVacationPlanningFacade(IVacationTeamService team) : IV
         return Math.Max(0, months);
     }
 }
+

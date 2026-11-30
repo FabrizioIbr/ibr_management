@@ -1,48 +1,448 @@
-@* Manual del Planificador: guía breve y visual. *@
+﻿@using Ibr.Web.Components.Portals.ControlVacaciones
+@* Guía de planificación: contenido agrupado por pestañas. *@
 @inject DialogService DialogService
+@inject IJSRuntime JS
 
 <div class="manual">
-    <section class="manual__section">
-        <h3 class="manual__title">¿Cómo funciona?</h3>
-        <div class="manual__steps">
-            <div class="manual__step">
-                <span class="manual__num">1</span>
-                <strong>Planificas aquí</strong>
-                <p>Crear el plan es un borrador: aún no descuenta tu saldo.</p>
-            </div>
-            <div class="manual__step">
-                <span class="manual__num">2</span>
-                <strong>El colaborador solicita en Buk</strong>
-                <p>Sube la solicitud con las fechas acordadas.</p>
-            </div>
-            <div class="manual__step">
-                <span class="manual__num">3</span>
-                <strong>Buk aprueba y descuenta</strong>
-                <p>Recién al aprobarse se descuenta el saldo oficial.</p>
-            </div>
+    <header class="manual__header">
+        <span class="manual__header-icon"><RadzenIcon Icon="menu_book" /></span>
+        <div>
+            <h2>Guía de planificación</h2>
+            <p>Aprende a distribuir tus días y a leer cada estado del planificador.</p>
         </div>
-    </section>
+    </header>
 
-    <section class="manual__section">
-        <h3 class="manual__title">Estados</h3>
-        <ul class="manual__states">
-            <li><span class="manual__badge manual__badge--plan">Planificado</span> Borrador local, aún no está en Buk.</li>
-            <li><span class="manual__badge manual__badge--buk">Pendiente en Buk</span> Solicitado; falta aprobación.</li>
-            <li><span class="manual__badge manual__badge--confirmado">Confirmado</span> Buk lo aprobó y descontó el saldo.</li>
-            <li><span class="manual__badge manual__badge--gozado">Gozado</span> Vacaciones ya disfrutadas.</li>
-        </ul>
-    </section>
+    <nav class="manual__tabs" role="tablist" aria-label="Secciones de la guía">
+        <button type="button" role="tab" class="@(activeTab == 0 ? "is-active" : null)" aria-selected="@(activeTab == 0)" @onclick="() => SelectTabAsync(0)">Cómo empezar</button>
+        <button type="button" role="tab" class="@(activeTab == 1 ? "is-active" : null)" aria-selected="@(activeTab == 1)" @onclick="() => SelectTabAsync(1)">¿Cuántos días planificar?</button>
+        <button type="button" role="tab" class="@(activeTab == 2 ? "is-active" : null)" aria-selected="@(activeTab == 2)" @onclick="() => SelectTabAsync(2)">Periodos</button>
+        <button type="button" role="tab" class="@(activeTab == 3 ? "is-active" : null)" aria-selected="@(activeTab == 3)" @onclick="() => SelectTabAsync(3)">Solicitudes</button>
+    </nav>
 
-    <section class="manual__rule">
-        <RadzenIcon Icon="info" />
-        <p>
-            <strong>Regla de 15 días:</strong> por ley, 15 días deben tomarse en periodos de 7 días o más (ej. 7 + 8);
-            los otros 15 son libres. Si hay días vencidos, tienen prioridad y puedes planificarlos en cualquier cantidad.
-        </p>
-    </section>
+    <main class="manual__content" @ref="contentRef">
+        @if (activeTab == 0)
+        {
+            <section class="manual__panel">
+                <div class="manual__copy">
+                    <span class="manual__eyebrow">Tu objetivo</span>
+                    <h3>Distribuye los días antes del vencimiento</h3>
+                    <p>El planificador existe para que el equipo no llegue al último mes con todos los días acumulados. Planificar antes evita cargar los vencimientos al final y te da más margen para elegir.</p>
+                </div>
+                <div class="manual__charts">
+                    <div class="manual__chart-card manual__chart-card--bad">
+                        <div class="manual__chart-head"><strong>Planificación tardía</strong><span>19 días al final</span></div>
+                        <div class="manual__bars">
+                            <div class="manual__bar"><span style="height:4%"></span><b>Feb</b><em>0 d</em></div>
+                            <div class="manual__bar"><span style="height:4%"></span><b>Mar</b><em>0 d</em></div>
+                            <div class="manual__bar manual__bar--bad"><span style="height:82%"></span><b>Abr</b><em>19 d</em></div>
+                        </div>
+                    </div>
+                    <div class="manual__chart-card manual__chart-card--good">
+                        <div class="manual__chart-head"><strong>Planificación anticipada</strong><span>Distribución equilibrada</span></div>
+                        <div class="manual__bars">
+                            <div class="manual__bar"><span style="height:34%"></span><b>Feb</b><em>7 d</em></div>
+                            <div class="manual__bar"><span style="height:29%"></span><b>Mar</b><em>6 d</em></div>
+                            <div class="manual__bar"><span style="height:29%"></span><b>Abr</b><em>6 d</em></div>
+                        </div>
+                    </div>
+                </div>
+                <p class="manual__note">Ejemplo ilustrativo. Los valores reales dependen de tus días y de tu fecha de vencimiento.</p>
 
-    <div class="manual__footer">
+                <div class="manual__copy">
+                    <span class="manual__eyebrow">Cómo funciona</span>
+                    <h3>Cuatro pasos para empezar</h3>
+                    <p>No necesitas planificar todos los meses al mismo tiempo. Empieza por el mes que tengas delante y vuelve cuando lo necesites.</p>
+                </div>
+                <div class="manual__steps manual__steps--four">
+                    <div class="manual__step"><span class="manual__num">1</span><strong>Revisa los días pendientes</strong><p>Mira el saldo del colaborador y la fecha de vencimiento.</p></div>
+                    <div class="manual__step"><span class="manual__num">2</span><strong>Consulta nuestra recomendación</strong><p>Te orientamos sobre cuántos días conviene planificar este mes.</p></div>
+                    <div class="manual__step"><span class="manual__num">3</span><strong>Elige las fechas</strong><p>Ajusta la duración y las fechas según la operación del equipo.</p></div>
+                    <div class="manual__step"><span class="manual__num">4</span><strong>Guarda y continúa</strong><p>Guarda el plan y revisa el siguiente mes cuando corresponda.</p></div>
+                </div>
+            </section>
+        }
+        else if (activeTab == 1)
+        {
+            <section class="manual__panel manual__states-panel">
+                <div class="manual__copy manual__hero">
+                    <span class="manual__eyebrow">Antes de elegir</span>
+                    <h3>Tú decides, nosotros te orientamos</h3>
+                    <p>Organizar las vacaciones de un equipo implica equilibrar la carga de trabajo, las necesidades de cada persona y las fechas de vencimiento.</p>
+                    <p>Analizamos los días pendientes y el tiempo disponible para orientarte. Hay meses en los que puedes elegir libremente y otros en los que necesitas cumplir una cantidad mínima. La idea no es quitarte el control: es ayudarte a llegar a tiempo.</p>
+                </div>
+
+                <div class="manual__concept-grid">
+                    <div class="manual__concept">
+                        <span>Objetivo del mes</span>
+                        <strong>8 días</strong>
+                        <p>La cantidad total que la recomendación sugiere cubrir en el mes.</p>
+                    </div>
+                    <div class="manual__concept">
+                        <span>Ya planificados</span>
+                        <strong>4 días</strong>
+                        <p>Lo que ya registraste en este mismo mes.</p>
+                    </div>
+                    <div class="manual__concept manual__concept--highlight">
+                        <span>Días adicionales</span>
+                        <strong>4 días</strong>
+                        <p>Lo que falta para alcanzar el objetivo. No vuelvas a sumar los 4 ya planificados.</p>
+                    </div>
+                </div>
+                <p class="manual__note">La recomendación es un objetivo total, no una nueva obligación. Si el mes ya está cubierto, una planificación adicional empieza con un día y solo se permite si existe saldo elegible.</p>
+
+                <div class="manual__states-anchor" @ref="stateAnchorRef"></div>
+                <div class="manual__states-layout">
+                    <aside class="manual__state-nav" aria-label="Estados de planificación">
+                        <span class="manual__state-nav-title">Estados de planificación</span>
+                        <select class="manual__state-select" @onchange="OnStateChanged" aria-label="Elegir estado">
+                            @foreach (var item in PlanningZoneVisuals.All)
+                            {
+                                <option value="@item.Zone" selected="@(SelectedStateKey == item.Zone)">@item.Label</option>
+                            }
+                        </select>
+                        @foreach (var item in PlanningZoneVisuals.All)
+                        {
+                            <button type="button" class="manual__state-nav-item @(SelectedStateKey == item.Zone ? "is-active" : null)" @onclick="() => SelectStateAsync(item.Zone)">
+                                <span class="manual__state-icon" style="color:@item.TextColor;background:@item.Background"><RadzenIcon Icon="@item.Icon" /></span>
+                                <span>@item.Label</span>
+                            </button>
+                        }
+                    </aside>
+
+                    @if (SelectedGuide is { } guide)
+                    {
+                        <article class="manual__state-content">
+                            <header class="manual__state-content-head">
+                                <span class="manual__state-kicker">@SelectedState?.Label</span>
+                                <span class="manual__state-position">@(SelectedStateIndex + 1) de @PlanningZoneVisuals.All.Count</span>
+                            </header>
+                            <h3>@guide.Subtitle</h3>
+                            <div class="manual__guide-block">
+                                <h4>¿Por qué existe?</h4>
+                                <p>@guide.Why</p>
+                            </div>
+                            <div class="manual__guide-block">
+                                <h4>¿Qué significa para ti?</h4>
+                                <p>@guide.Meaning</p>
+                                <p>@guide.Choice</p>
+                            </div>
+                            <div class="manual__guide-example">
+                                <h4>@guide.ExampleTitle</h4>
+                                <div class="manual__guide-rows">
+                                    @foreach (var row in guide.ExampleRows)
+                                    {
+                                        <div><span>@row.Label</span><strong>@row.Value</strong></div>
+                                    }
+                                </div>
+                                <div class="manual__decision manual__decision--@guide.Tone">
+                                    <RadzenIcon Icon="@(guide.Tone == "ok" ? "check_circle" : guide.Tone == "blocked" ? "error_outline" : "info")" />
+                                    <span>@guide.Result</span>
+                                </div>
+                            </div>
+                            <div class="manual__guide-block">
+                                <h4>¿Qué pasa si planifico menos?</h4>
+                                <p>@guide.IfLess</p>
+                            </div>
+                            <div class="manual__guide-block">
+                                <h4>¿Qué debería hacer?</h4>
+                                <p>@guide.Action</p>
+                            </div>
+
+                            @if (guide.SplitRows is { Count: > 0 })
+                            {
+                                <div class="manual__guide-example manual__guide-example--split">
+                                    <h4>Dividir en 2 partes</h4>
+                                    <div class="manual__guide-rows">
+                                        @foreach (var row in guide.SplitRows)
+                                        {
+                                            <div><span>@row.Label</span><strong>@row.Value</strong></div>
+                                        }
+                                    </div>
+                                    <p>@guide.SplitText</p>
+                                </div>
+                            }
+
+                            <nav class="manual__state-pager">
+                                <button type="button" class="manual__pager-button" disabled="@(SelectedStateIndex <= 0)" @onclick="PreviousStateAsync">← Anterior</button>
+                                <span>@(SelectedStateIndex + 1) / @PlanningZoneVisuals.All.Count</span>
+                                <button type="button" class="manual__pager-button" disabled="@(SelectedStateIndex >= PlanningZoneVisuals.All.Count - 1)" @onclick="NextStateAsync">Siguiente →</button>
+                            </nav>
+                        </article>
+                    }
+                </div>
+            </section>
+        }
+        else if (activeTab == 2)
+        {
+            <section class="manual__panel">
+                <div class="manual__copy">
+                    <span class="manual__eyebrow">Cómo se generan tus vacaciones</span>
+                    <h3>Un periodo nace, se consolida y vence</h3>
+                    <p>Mientras trabajas, generas días de vacaciones. Cuando completas el tiempo que exige la política, ese derecho se consolida y empieza a contar su propia fecha de vencimiento. Al mismo tiempo, el siguiente periodo comienza a generarse.</p>
+                </div>
+
+                <div class="manual__period-timeline" aria-label="Ciclo de un periodo vacacional">
+                    <div class="manual__period-node">
+                        <span>1</span>
+                        <strong>Fecha de ingreso</strong>
+                        <p>Empieza a generarse el primer derecho vacacional.</p>
+                    </div>
+                    <div class="manual__period-node">
+                        <span>2</span>
+                        <strong>Consolidación</strong>
+                        <p>El derecho queda disponible según la política de la empresa.</p>
+                    </div>
+                    <div class="manual__period-node">
+                        <span>3</span>
+                        <strong>Vencimiento</strong>
+                        <p>El saldo ganado tiene una fecha límite para usarse.</p>
+                    </div>
+                    <div class="manual__period-node">
+                        <span>4</span>
+                        <strong>Siguiente periodo</strong>
+                        <p>La generación continúa de forma simultánea.</p>
+                    </div>
+                </div>
+
+                <div class="manual__compare">
+                    <div class="manual__example manual__example--earned">
+                        <span class="manual__example-icon"><RadzenIcon Icon="verified" /></span>
+                        <strong>Vacaciones ganadas</strong>
+                        <p>Ya completaste el periodo. Estos días forman parte de tu saldo y tienen una fecha de vencimiento.</p>
+                    </div>
+                    <div class="manual__example manual__example--advance">
+                        <span class="manual__example-icon"><RadzenIcon Icon="schedule" /></span>
+                        <strong>Vacaciones adelantadas</strong>
+                        <p>Usas días del periodo que todavía se está generando. Se descuentan cuando ese periodo se consolide.</p>
+                    </div>
+                </div>
+
+                <div class="manual__example manual__example--advance">
+                    <strong>Ejemplo de adelanto</strong>
+                    <div class="manual__numbers">
+                        <span><b>30 d</b> esperados</span>
+                        <span><b>-5 d</b> adelantados</span>
+                        <span><b>25 d</b> disponibles al completar</span>
+                    </div>
+                    <p>Si no existen otros descuentos, al completar el periodo te quedarían 25 días. El adelanto no regala días: los toma del saldo futuro.</p>
+                </div>
+            </section>
+        }
+        else
+        {
+            <section class="manual__panel">
+                <div class="manual__copy">
+                    <span class="manual__eyebrow">Del plan a las vacaciones</span>
+                    <h3>Planificar no equivale a tener vacaciones aprobadas</h3>
+                    <p>Planificar organiza los días dentro del periodo y te ayuda a llegar a tiempo. La solicitud oficial y el descuento del saldo se gestionan en BUK. Por eso un plan puede estar completo aquí y, aun así, seguir pendiente de aprobación allá.</p>
+                </div>
+                <div class="manual__timeline">
+                    <div class="manual__timeline-item manual__timeline-item--plan"><span><RadzenIcon Icon="edit_calendar" /></span><div><strong>Planificado</strong><p>Organizaste las fechas en el planificador. Todavía no es una solicitud aprobada.</p></div></div>
+                    <div class="manual__timeline-item manual__timeline-item--buk"><span><RadzenIcon Icon="pending" /></span><div><strong>Pendiente en BUK</strong><p>La solicitud ya está en BUK y espera revisión.</p></div></div>
+                    <div class="manual__timeline-item manual__timeline-item--confirmed"><span><RadzenIcon Icon="verified" /></span><div><strong>Confirmado</strong><p>BUK aprobó la solicitud y el saldo oficial quedó actualizado.</p></div></div>
+                    <div class="manual__timeline-item manual__timeline-item--taken"><span><RadzenIcon Icon="beach_access" /></span><div><strong>Gozado</strong><p>El colaborador ya disfrutó las vacaciones.</p></div></div>
+                </div>
+                <div class="manual__copy">
+                    <span class="manual__eyebrow">Qué significa cada paso</span>
+                    <h3>Un mismo plan, distintos momentos</h3>
+                </div>
+                <div class="manual__status-examples">
+                    <div><strong>Planificado</strong><span>Ejemplo: reservaste del 10 al 14 de marzo. El plan existe, pero aún no descuenta saldo en BUK.</span></div>
+                    <div><strong>Pendiente en BUK</strong><span>Ejemplo: la solicitud fue enviada y el equipo de BUK todavía debe aprobarla.</span></div>
+                    <div><strong>Confirmado</strong><span>Ejemplo: BUK aprobó. Ahora esos días sí forman parte del saldo oficial utilizado.</span></div>
+                    <div><strong>Gozado</strong><span>Ejemplo: las fechas ya pasaron y las vacaciones fueron disfrutadas.</span></div>
+                </div>
+                <details class="manual__advanced">
+                    <summary>Condiciones y reglas adicionales</summary>
+                    <p>El vencimiento es un corte duro. Si cae el día 1, ese mes no es planificable. Al consolidarse un nuevo periodo, las truncas pasan a ganadas.</p>
+                    <p>Se validan fechas, elegibilidad, solapamientos, planes conjuntos y mínimos obligatorios. Los días recomendados orientan; los mínimos obligatorios condicionan el guardado.</p>
+                </details>
+            </section>
+        }
+    </main>
+
+    <footer class="manual__footer">
         <RadzenButton Text="Cerrar" ButtonStyle="ButtonStyle.Base" Variant="Variant.Outlined"
                       Click="@(() => DialogService.Close(true))" />
-    </div>
+    </footer>
 </div>
+
+@code {
+    private sealed record StateRow(string Label, string Value);
+
+    private sealed record StateGuide(
+        string Subtitle,
+        string Why,
+        string Meaning,
+        string Choice,
+        string IfLess,
+        string Action,
+        string ExampleTitle,
+        IReadOnlyList<StateRow> ExampleRows,
+        string Result,
+        string Tone,
+        IReadOnlyList<StateRow>? SplitRows = null,
+        string? SplitText = null);
+
+    private int activeTab;
+    private ElementReference contentRef;
+    private ElementReference stateAnchorRef;
+    private bool firstRenderDone;
+    private bool scrollRequested;
+    private bool scrollToStateAnchor;
+    [Parameter] public string? InitialState { get; set; }
+    private string SelectedStateKey { get; set; } = PlanningZoneVisuals.All[0].Zone;
+
+    private static readonly IReadOnlyDictionary<string, StateGuide> Guides = new Dictionary<string, StateGuide>
+    {
+        [PlanningZoneVisuals.All[0].Zone] = new(
+            "Todavía tienes margen para organizar el equipo.",
+            "Existe porque aún hay tiempo suficiente para distribuir las vacaciones sin cargar demasiados días en un solo mes.",
+            "Puedes elegir cuántos días planificar este mes. La recomendación es una guía, no una obligación.",
+            "Puedes tomar más o menos días según la carga del equipo y las necesidades del colaborador.",
+            "Puedes guardar aunque planifiques menos. Los meses siguientes se recalcularán con el saldo pendiente.",
+            "Elige una cantidad que funcione para el equipo y revisa cómo queda el saldo.",
+            "El sistema recomienda 6 días",
+            [new("Objetivo total", "6 días"), new("Ya planificados", "2 días"), new("Días adicionales", "4 días")],
+            "Puedes guardar.",
+            "ok"),
+
+        [PlanningZoneVisuals.All[1].Zone] = new(
+            "Todavía puedes elegir, pero con menos margen.",
+            "Existe cuando queda menos margen para distribuir el saldo. Todavía puedes decidir, pero conviene no seguir dejando días pendientes.",
+            "Funciona como la planificación libre, aunque el margen para decidir es menor.",
+            "El sistema recomienda una cantidad. Si decides menos, el saldo restante puede hacer que los próximos meses necesiten una cantidad mínima.",
+            "Puedes guardar con menos días. La condición de los siguientes meses dependerá de cuánto saldo quede.",
+            "Si el equipo lo necesita, planifica menos; si puedes, aprovecha este margen para reducir el saldo.",
+            "El sistema recomienda 6 días",
+            [new("Objetivo total", "6 días"), new("Ya planificados", "2 días"), new("Días adicionales", "4 días")],
+            "Puedes guardar. El próximo mes se recalculará con el saldo restante.",
+            "ok"),
+
+        [PlanningZoneVisuals.All[2].Zone] = new(
+            "Ya toca asegurar un ritmo de planificación.",
+            "Existe porque los días pendientes y el tiempo disponible requieren asegurar que no se acumulen demasiados días al final.",
+            "Este mes necesitas alcanzar una cantidad mínima para guardar. Aun así, tú sigues eligiendo las fechas y puedes planificar más días.",
+            "Una planificación anticipada reduce la probabilidad de llegar a este estado, pero no garantiza que nunca ocurra.",
+            "Si planificas menos del mínimo, el guardado se bloquea. Si otro plan lógico ya cubre ese mínimo, puedes agregar días adicionales.",
+            "Completa el mínimo o revisa si otro plan ya lo cubre. Si necesitas repartir los días, usa dos partes del mismo plan.",
+            "Mínimo requerido: 7 días",
+            [new("Mínimo requerido", "7 días"), new("Días seleccionados", "4 días"), new("Diferencia", "3 días")],
+            "Aún no puedes guardar. Te faltan 3 días para cumplir el mínimo.",
+            "blocked",
+            [new("Primera parte", "4 días"), new("Segunda parte", "3 días"), new("Total del plan", "7 días")],
+            "Ambas partes pertenecen al mismo plan lógico. No necesitas tomar los 7 días seguidos para cumplir el mínimo."),
+
+        [PlanningZoneVisuals.All[3].Zone] = new(
+            "Hay muchos días pendientes para el tiempo disponible.",
+            "Existe cuando el saldo pendiente es alto en relación con el tiempo o la capacidad disponible. Concentrar muchos días en un solo mes puede complicar la operación.",
+            "La plataforma recomienda reducir el saldo de forma progresiva. No es una obligación: puedes planificar menos si el equipo lo necesita.",
+            "Cada día que planificas ahora reduce el saldo que quedará para después.",
+            "Puedes guardar aunque planifiques por debajo de la recomendación, siempre que cumplas las demás validaciones.",
+            "Avanza con una cantidad razonable para el equipo y reserva margen para los siguientes meses.",
+            "Saldo pendiente: 30 días",
+            [new("Recomendación", "15 días"), new("Decisión del aprobador", "10 días"), new("Saldo restante", "20 días")],
+            "Puedes guardar si cumples las demás restricciones.",
+            "ok"),
+
+        [PlanningZoneVisuals.All[4].Zone] = new(
+            "No alcanza la capacidad del mes para todo el objetivo.",
+            "Existe cuando los días disponibles del mes no son suficientes para alcanzar el objetivo calculado.",
+            "La plataforma te muestra la diferencia para que puedas decidir qué hacer con los días que no caben.",
+            "Puedes planificar lo que sí cabe, pero necesitarás redistribuir el resto si hay otros meses habilitados.",
+            "Este estado no bloquea automáticamente por el mínimo, pero conserva las validaciones de saldo, fechas, capacidad, elegibilidad y solapamientos.",
+            "Revisa las fechas disponibles y planifica lo posible. Si no hay tiempo antes del vencimiento, coordina con Remuneraciones y Administración.",
+            "Objetivo calculado: 20 días",
+            [new("Días disponibles en el mes", "12 días"), new("Diferencia", "8 días")],
+            "No alcanza para todo el objetivo en este mes. Planifica lo posible y revisa los demás meses.",
+            "warn"),
+
+        [PlanningZoneVisuals.All[5].Zone] = new(
+            "El objetivo de este mes ya está cubierto.",
+            "Existe cuando ya hay suficientes días planificados o solicitados para cubrir el objetivo mensual.",
+            "No necesitas volver a cumplir el mínimo. Puedes consultar lo planificado y, si existe saldo elegible, agregar días adicionales.",
+            "Un objetivo mensual cubierto no significa que todo el periodo esté agotado; son dos situaciones distintas.",
+            "Puedes agregar un día adicional solo si queda saldo elegible y se cumplen las validaciones de fechas, solapamientos y elegibilidad.",
+            "Revisa los días ya planificados y agrega días solo si aportan valor y hay saldo disponible.",
+            "Objetivo: 6 días",
+            [new("Días ya planificados", "6 días"), new("Día adicional solicitado", "1 día")],
+            "Puedes agregar ese día si existe saldo elegible.",
+            "ok")
+    };
+
+    private StateGuide? SelectedGuide => Guides.GetValueOrDefault(SelectedStateKey);
+    private PlanningZoneVisual? SelectedState => PlanningZoneVisuals.For(SelectedStateKey);
+    private int SelectedStateIndex => Math.Max(0, PlanningZoneVisuals.All.ToList().FindIndex(item => item.Zone == SelectedStateKey));
+
+    protected override void OnInitialized()
+    {
+        if (!string.IsNullOrWhiteSpace(InitialState) && PlanningZoneVisuals.For(InitialState) is { } state)
+        {
+            activeTab = 1;
+            SelectedStateKey = state.Zone;
+        }
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRenderDone)
+        {
+            firstRenderDone = true;
+            if (activeTab == 1 && SelectedStateKey != PlanningZoneVisuals.All[0].Zone)
+            {
+                scrollRequested = true;
+                scrollToStateAnchor = true;
+            }
+        }
+
+        if (!scrollRequested) return;
+        scrollRequested = false;
+        if (scrollToStateAnchor)
+        {
+            scrollToStateAnchor = false;
+            await JS.InvokeVoidAsync("plannerManual.scrollToAnchor", contentRef, stateAnchorRef);
+            return;
+        }
+
+        await JS.InvokeVoidAsync("plannerManual.scrollTop", contentRef);
+    }
+
+    private async Task SelectTabAsync(int tab)
+    {
+        if (activeTab == tab) return;
+        activeTab = tab;
+        scrollToStateAnchor = false;
+        await ScrollToTopAsync();
+    }
+
+    private async Task SelectStateAsync(string zone)
+    {
+        if (PlanningZoneVisuals.For(zone) is null || SelectedStateKey == zone) return;
+        SelectedStateKey = zone;
+        scrollToStateAnchor = true;
+        await ScrollToTopAsync();
+    }
+
+    private async Task OnStateChanged(ChangeEventArgs args)
+    {
+        if (args.Value?.ToString() is { } zone) await SelectStateAsync(zone);
+    }
+
+    private async Task PreviousStateAsync()
+    {
+        var index = SelectedStateIndex;
+        if (index > 0) await SelectStateAsync(PlanningZoneVisuals.All[index - 1].Zone);
+    }
+
+    private async Task NextStateAsync()
+    {
+        var index = SelectedStateIndex;
+        if (index < PlanningZoneVisuals.All.Count - 1) await SelectStateAsync(PlanningZoneVisuals.All[index + 1].Zone);
+    }
+
+    private Task ScrollToTopAsync()
+    {
+        scrollRequested = true;
+        return InvokeAsync(StateHasChanged);
+    }
+}

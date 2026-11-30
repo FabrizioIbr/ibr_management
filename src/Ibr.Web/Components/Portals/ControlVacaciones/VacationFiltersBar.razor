@@ -1,4 +1,4 @@
-@* Barra de filtros reutilizable para Estado actual, Matriz de empleados y Devengo. *@
+﻿@* Barra de filtros reutilizable para Estado actual, Matriz de empleados y Devengo. *@
 <div class="filters-panel @CssClass">
     <div class="filters-grid @(IsCustomOnly ? "filters-grid--custom" : null)">
         @if (ShowSearch)
@@ -33,12 +33,11 @@
                 <label class="filter-label" for="@_priorityId">Prioridad / motivo</label>
                 <select id="@_priorityId"
                         class="filter-select"
-                        value="@SelectedPriority"
                         @onchange="HandlePriorityChange">
-                    <option value="all">Todos</option>
-                    <option value="critico">Crítico</option>
-                    <option value="alto">Alto</option>
-                    <option value="normal">Normal</option>
+                    <option value="all" selected="@(SelectedPriority == "all")">Todos</option>
+                    <option value="critico" selected="@(SelectedPriority == "critico")">Crítico</option>
+                    <option value="alto" selected="@(SelectedPriority == "alto")">Alto</option>
+                    <option value="normal" selected="@(SelectedPriority == "normal")">Normal</option>
                 </select>
             </div>
         }
@@ -49,11 +48,10 @@
                 <label class="filter-label" for="@_sortId">Ordenar por saldo</label>
                 <select id="@_sortId"
                         class="filter-select"
-                        value="@SortOrder"
                         @onchange="HandleSortChange">
-                    <option value="default">Predeterminado</option>
-                    <option value="pending-desc">Saldo: mayor a menor</option>
-                    <option value="pending-asc">Saldo: menor a mayor</option>
+                    <option value="default" selected="@(SortOrder == "default")">Predeterminado</option>
+                    <option value="pending-desc" selected="@(SortOrder == "pending-desc")">Saldo: mayor a menor</option>
+                    <option value="pending-asc" selected="@(SortOrder == "pending-asc")">Saldo: menor a mayor</option>
                 </select>
             </div>
         }

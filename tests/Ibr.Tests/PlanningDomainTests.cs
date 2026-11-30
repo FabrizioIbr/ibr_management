@@ -1,4 +1,4 @@
-using Ibr.Application.Vacations.Planning;
+﻿using Ibr.Application.Vacations.Planning;
 using Xunit.Abstractions;
 
 namespace Ibr.Tests;
@@ -384,60 +384,10 @@ public sealed class PlanningDomainTests
     }
 
     [Fact]
-    public void Postergar_sube_bloque_obligatorio_y_recomienda_planificar_ahora()
-    {
-        var result = PostponementCalculator.Calculate(new PostponementInput(
-            UsableNowCents: 3000,
-            RiskNowCents: 700,
-            Today: Today,
-            MaxGoceDate: Today.AddMonths(12),
-            MinFirstBlockCents: 700,
-            MaxConsecutivos: 15,
-            SeparacionMinimaDias: 1,
-            MargenBukDias: 7,
-            MaxChoiceDays: 5,
-            LaterMonths:
-            [
-                new PostponementMonthInput(1, Today.AddMonths(1), 3000, 1200)
-            ]));
-
-        Assert.Equal(0, result.RecommendedOffset);
-        Assert.True(result.PostponePossible);
-        Assert.True(result.RequiresJustification);
-        Assert.Equal(700, result.Months[0].MandatoryCents);
-        Assert.Equal(1200, result.Months[1].MandatoryCents);
-        Assert.Equal(500, result.Months[1].DelayCostCents);
-        Assert.Contains("sube", result.Warning);
-    }
-
-    [Fact]
-    public void Erick_20_dias_por_vencer_en_un_mes_no_permite_postergar()
-    {
-        var maxGoce = Today.AddMonths(1);
-        var result = PostponementCalculator.Calculate(new PostponementInput(
-            UsableNowCents: 2000,
-            RiskNowCents: 2000,
-            Today: Today,
-            MaxGoceDate: maxGoce,
-            MinFirstBlockCents: 700,
-            MaxConsecutivos: 7,
-            SeparacionMinimaDias: 2,
-            MargenBukDias: 7,
-            MaxChoiceDays: 5,
-            LaterMonths:
-            [
-                new PostponementMonthInput(1, Today.AddMonths(1), 2500, 2000)
-            ]));
-
-        Assert.Equal(0, result.RecommendedOffset);
-        Assert.False(result.PostponePossible);
-        Assert.All(result.Months, month => Assert.True(month.Impossible));
-        Assert.Contains("no es viable", result.Warning);
-    }
-
-    [Fact]
     public void Codigo_de_error_max_goce_esta_corregido()
     {
         Assert.Equal("REPLAN_EXCEEDS_MAX_GOCE", PlanningErrors.ReplanExceedsMaxGoce);
     }
+
+
 }

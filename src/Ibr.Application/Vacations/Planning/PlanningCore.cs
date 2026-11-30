@@ -1,4 +1,4 @@
-namespace Ibr.Application.Vacations.Planning;
+﻿namespace Ibr.Application.Vacations.Planning;
 
 /// <summary>Estados de dominio. No existe CONFIRMED: APPROVED se etiqueta "Confirmado" en la UI.</summary>
 public enum VacationBlockState

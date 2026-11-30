@@ -1,4 +1,4 @@
-namespace Ibr.Application.Vacations.Planning.Contratos;
+﻿namespace Ibr.Application.Vacations.Planning.Contratos;
 
 public sealed record SolicitudSimulacion(
     int EmpleadoId,
@@ -143,3 +143,115 @@ public sealed record CalidadDatos(
     string Fuente,
     DateTimeOffset? ActualizadoEn,
     IReadOnlyList<string> Inconsistencias);
+
+// Contrato del motor de dos ejes (Ritmo + Forma). Puro y determinista.
+public sealed record EntradaRitmo(
+    DateOnly FechaReferencia,
+    DateOnly FechaLimite,
+    decimal DiasEnRiesgo,
+    decimal SaldoUsable,
+    string? Nivel = null,
+    int SeparacionMinimaDias = 1,
+    int MesesVencimiento = 6,
+    int MaxDiasEleccion = 5,
+    decimal TasaDevengoMensual = 2.5m,
+    IReadOnlyDictionary<string, int?>? CapacidadesPorNivel = null,
+    int CapacidadComodaMaxima = 8,
+    int BloqueRecomendado = 8,
+    bool AvisoUltimoMesLibre = true);
+
+public sealed record CurvaPisoItem(
+    DateOnly Mes,
+    decimal Piso,
+    bool Viable,
+    string? Motivo,
+    decimal Obligatorio,
+    decimal Eleccion,
+    string Zona = "Obligatoria",
+    int DiasDisponibles = 0,
+    decimal Recomendado = 0m,
+    decimal HolguraMeses = 0m,
+    decimal MinimoEsteMes = 0m,
+    decimal MinimoMesSiguiente = 0m);
+
+public sealed record AdelantoRitmo(
+    DateOnly? FechaCobertura,
+    decimal SaldoProyectadoAlCierre,
+    decimal NoCubierto);
+
+public sealed record MensajePrincipal(
+    string Codigo,
+    string Texto,
+    string Severidad,
+    IReadOnlyDictionary<string, string> Parametros);
+
+public sealed record AdvertenciaRitmo(
+    string Nivel,
+    string Codigo,
+    bool RequiereJustificacion,
+    IReadOnlyDictionary<string, string> Parametros);
+
+public sealed record SupuestoRitmo(
+    string Nombre,
+    string Valor,
+    string Fuente);
+
+public sealed record ResultadoRitmo(
+    string Modo,
+    decimal S,
+    int M,
+    decimal PisoActual,
+    decimal EleccionActual,
+    IReadOnlyList<CurvaPisoItem> CurvaPiso,
+    DateOnly? UltimoMesViable,
+    decimal PerdidaInevitable,
+    int? CapacidadMensualNivel,
+    AdelantoRitmo? Adelanto,
+    MensajePrincipal MensajePrincipal,
+    IReadOnlyList<AdvertenciaRitmo> Advertencias,
+    IReadOnlyList<SupuestoRitmo> Supuestos,
+    DateOnly? UltimoMesRecuperable = null,
+    int MesesRestantesAntesDeReduccion = 0,
+    decimal PerdidaEstimada = 0m,
+    decimal Holgura = 0m,
+    DateOnly? FechaLimite = null,
+    int K = 0,
+    int N = 0);
+
+public sealed record BloqueSimulacion(DateOnly Inicio, DateOnly Fin, int? Id = null);
+
+public sealed record EntradaSimulacion(
+    EntradaRitmo Base,
+    IReadOnlyList<BloqueSimulacion> Bloques,
+    IReadOnlyList<BloqueSimulacion>? Existentes = null);
+
+public sealed record ImpactoMesSimulacion(
+    DateOnly Mes,
+    int Tomados,
+    decimal Piso,
+    bool Cumple,
+    decimal Excedente,
+    decimal Obligatorio = 0m,
+    decimal Eleccion = 0m,
+    string Zona = "Exigible",
+    int DiasExistentes = 0,
+    decimal HolguraMeses = 0m,
+    decimal MinimoEsteMes = 0m,
+    decimal MinimoMesSiguiente = 0m);
+
+public sealed record DeltaPisoMes(
+    DateOnly Mes,
+    decimal Antes,
+    decimal Despues,
+    decimal Delta);
+
+public sealed record ImpactoPlan(
+    int DiasBloque,
+    IReadOnlyList<DateOnly> MesesAfectados,
+    IReadOnlyList<ImpactoMesSimulacion> Meses,
+    decimal SPosterior,
+    int MPosterior,
+    IReadOnlyList<CurvaPisoItem> CurvaPosterior,
+    IReadOnlyList<DeltaPisoMes> DeltaPiso,
+    IReadOnlyList<AdvertenciaRitmo> Advertencias);
+

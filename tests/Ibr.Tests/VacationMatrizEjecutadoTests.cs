@@ -40,24 +40,39 @@ public sealed class VacationMatrizEjecutadoTests : IAsyncLifetime
             new Employee { EmployeeId = 1, CompanyId = 2, FullName = "Jefa Uno", Email = "jefa@example.test", Status = "activo", BossId = null, HireDate = new DateOnly(2020, 1, 1) },
             new Employee { EmployeeId = 10, CompanyId = 2, FullName = "Erick Estados", Email = "erick@example.test", Status = "activo", BossId = 1, HireDate = new DateOnly(2020, 1, 1) });
 
-        _db.LedgerFinales.Add(new VacationLedgerFinal
-        {
-            EmployeeId = 10,
-            Period = "2026-2027",
-            PeriodStartDate = new DateOnly(2026, 8, 1),
-            PeriodEndDate = new DateOnly(2027, 7, 31),
-            MaxUseDate = new DateOnly(2027, 12, 31),
-            BagType = VacationLedgerCategory.Legales,
-            EarnedDays = 30m,
-            PendingBalance = 30m,
-            CalculatedAt = Now.UtcDateTime,
-        });
+        _db.LedgerFinales.AddRange(
+            new VacationLedgerFinal
+            {
+                EmployeeId = 10,
+                Period = "2025-2026",
+                PeriodStartDate = new DateOnly(2025, 1, 19),
+                PeriodEndDate = new DateOnly(2026, 1, 18),
+                MaxUseDate = new DateOnly(2027, 1, 18),
+                BagType = VacationLedgerCategory.Legales,
+                EarnedDays = 30m,
+                PendingBalance = 2m,
+                CalculatedAt = Now.UtcDateTime,
+            },
+            new VacationLedgerFinal
+            {
+                EmployeeId = 10,
+                Period = "2026-2027",
+                PeriodStartDate = new DateOnly(2026, 8, 1),
+                PeriodEndDate = new DateOnly(2027, 7, 31),
+                MaxUseDate = new DateOnly(2027, 12, 31),
+                BagType = VacationLedgerCategory.Legales,
+                EarnedDays = 30m,
+                PendingBalance = 30m,
+                TruncatedDays = 25.42m,
+                CalculatedAt = Now.UtcDateTime,
+            });
 
         _db.VacationRequests.AddRange(
             Request(501, 10, new DateOnly(2027, 1, 5), new DateOnly(2027, 1, 8), "submitted"),
             Request(502, 10, new DateOnly(2026, 12, 1), new DateOnly(2026, 12, 5), "pre_approved"),
             Request(503, 10, new DateOnly(2026, 12, 15), new DateOnly(2026, 12, 20), "approved"),
-            Request(504, 10, new DateOnly(2026, 11, 2), new DateOnly(2026, 11, 10), "approved"));
+            Request(504, 10, new DateOnly(2026, 11, 2), new DateOnly(2026, 11, 10), "approved"),
+            Request(35604, 10, new DateOnly(2026, 12, 1), new DateOnly(2026, 12, 2), "pre_approved"));
 
         await _db.SaveChangesAsync();
         _db.ChangeTracker.Clear();
@@ -89,6 +104,26 @@ public sealed class VacationMatrizEjecutadoTests : IAsyncLifetime
         Assert.Equal("ejecutado", BloqueDe(fila, 502).Kind);
         Assert.Equal("consolidado", BloqueDe(fila, 503).Kind);
         Assert.Equal("gozado", BloqueDe(fila, 504).Kind);
+    }
+
+    [Fact]
+    public async Task Bianco_pre_approved_cuenta_como_buk_y_cubre_el_faltante()
+    {
+        var matriz = await _service.GetMatrizAsync(1, unrestricted: false);
+        var fila = matriz.Rows.Single(row => row.EmployeeId == 10);
+
+        Assert.Equal(2m, fila.BukCoveredDays);
+        Assert.Equal(0m, fila.PlanCoveredDays);
+        Assert.Equal(0m, fila.RemainingDays);
+
+        var periodo = fila.PeriodsCoverage.Single(item => item.Label == "2025-2026");
+        Assert.Equal(2m, periodo.BukCovered);
+        Assert.Equal(0m, periodo.Faltante);
+        Assert.True(periodo.IsCurrent);
+
+        var trunco = fila.PeriodsCoverage.Single(item => item.Label == "2026-2027");
+        Assert.True(trunco.EsTrunco);
+        Assert.Equal(new DateOnly(2026, 11, 20), trunco.Start);
     }
 
     private static VacationMatrizBlockDto BloqueDe(VacationMatrizRowDto fila, int vacationId) =>

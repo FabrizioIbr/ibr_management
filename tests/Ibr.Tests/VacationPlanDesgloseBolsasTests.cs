@@ -1,7 +1,10 @@
-using Ibr.Application.Vacations;
+﻿using Ibr.Application.Vacations;
+using Ibr.Application.Vacations.Planning;
+using Ibr.Application.Vacations.Planning.Contratos;
 using Ibr.Domain.Entities;
 using Ibr.Infrastructure.Persistence;
 using Ibr.Infrastructure.Vacations;
+using Ibr.Web.Components.Portals.ControlVacaciones;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Memory;
@@ -23,7 +26,9 @@ public sealed class VacationPlanDesgloseBolsasTests : IAsyncLifetime
 
     private SqliteConnection _connection = null!;
     private IbrDbContext _db = null!;
+    private DbContextOptions<IbrDbContext> _options = null!;
     private VacationTeamService _service = null!;
+    private FakeAdminService _admin = null!;
 
     public async Task InitializeAsync()
     {
@@ -32,7 +37,8 @@ public sealed class VacationPlanDesgloseBolsasTests : IAsyncLifetime
         _connection.CreateFunction("getdate", () => DateTime.UtcNow);
         _connection.CreateFunction("sysutcdatetime", () => DateTime.UtcNow);
 
-        var options = new DbContextOptionsBuilder<IbrDbContext>().UseSqlite(_connection).Options;
+        _options = new DbContextOptionsBuilder<IbrDbContext>().UseSqlite(_connection).Options;
+        var options = _options;
         _db = new IbrDbContext(options);
         await _db.Database.EnsureCreatedAsync();
 
@@ -74,14 +80,54 @@ public sealed class VacationPlanDesgloseBolsasTests : IAsyncLifetime
             Status = "approved",
         });
 
+        // Casos reales para comparar DataSource vs servicio.
+        _db.Employees.AddRange(Employee(15153, "Marcell Sanchez"), Employee(13664, "Bianco Liza"));
+        _db.LedgerFinales.Add(new VacationLedgerFinal
+        {
+            EmployeeId = 15153,
+            Period = "2025-2026",
+            BagType = VacationLedgerCategory.Legales,
+            EarnedDays = 30m,
+            PendingBalance = 27m,
+            PeriodStartDate = new DateOnly(2025, 4, 29),
+            PeriodEndDate = new DateOnly(2026, 4, 28),
+            MaxUseDate = new DateOnly(2027, 4, 28),
+            CalculatedAt = Now.UtcDateTime,
+        });
+        _db.VacationPlans.AddRange(
+            Plan(15153, new DateOnly(2026, 12, 1), new DateOnly(2026, 12, 7), 7m),
+            Plan(15153, new DateOnly(2026, 12, 8), new DateOnly(2026, 12, 15), 8m),
+            Plan(15153, new DateOnly(2027, 1, 1), new DateOnly(2027, 1, 1), 1m));
+
+        _db.LedgerFinales.Add(new VacationLedgerFinal
+        {
+            EmployeeId = 13664,
+            Period = "2025-2026",
+            BagType = VacationLedgerCategory.Legales,
+            EarnedDays = 30m,
+            TakenDays = 28m,
+            PendingBalance = 2m,
+            PeriodStartDate = new DateOnly(2025, 1, 19),
+            PeriodEndDate = new DateOnly(2026, 1, 18),
+            MaxUseDate = new DateOnly(2027, 1, 18),
+            CalculatedAt = Now.UtcDateTime,
+        });
+        _db.VacationPlans.AddRange(
+            Plan(13664, new DateOnly(2026, 11, 23), new DateOnly(2026, 11, 30), 8m),
+            Plan(13664, new DateOnly(2026, 12, 1), new DateOnly(2026, 12, 2), 2m));
+        _db.VacationRequests.AddRange(
+            Request(31875, 13664, new DateOnly(2026, 11, 23), new DateOnly(2026, 11, 30), 8m, "approved"),
+            Request(35604, 13664, new DateOnly(2026, 12, 1), new DateOnly(2026, 12, 2), 2m, "pre_approved"));
+
         await _db.SaveChangesAsync();
         _db.ChangeTracker.Clear();
 
         var scopeFactory = new ServiceCollection().BuildServiceProvider().GetRequiredService<IServiceScopeFactory>();
+        _admin = new FakeAdminService();
         _service = new VacationTeamService(
             new TestDbContextFactory(options),
             new FakeSettings(),
-            new FakeAdminService(),
+            _admin,
             new FixedClock(Now),
             new MemoryCache(new MemoryCacheOptions()),
             scopeFactory,
@@ -187,6 +233,59 @@ public sealed class VacationPlanDesgloseBolsasTests : IAsyncLifetime
         Assert.Equal(
             """[{"Tipo":"Vencida","Dias":4},{"Tipo":"Disponible","Dias":3}]""",
             plan.DesgloseBolsas);
+    }
+
+    [Theory]
+    [InlineData(15153)]
+    [InlineData(13664)]
+    public async Task DataSource_y_servicio_dan_el_mismo_S_bruto_y_existentes(int employeeId)
+    {
+        var asOf = DateOnly.FromDateTime(Now.DateTime);
+        var dataSource = new VacationPlanningDataSource(new TestDbContextFactory(_options), _service);
+        var input = await dataSource.GetRitmoInputAsync(1, employeeId, unrestricted: true, asOf, horizonMonths: 12);
+        Assert.NotNull(input);
+
+        var inicio = new DateOnly(2027, 2, 1);
+        var fin = new DateOnly(2027, 2, 7);
+        var resultado = await _service.PlanificarAsync(1, employeeId, inicio, fin, unrestricted: true);
+        Assert.True(resultado.Succeeded);
+        Assert.NotNull(resultado.Existentes);
+
+        Assert.Equal(input!.SBrutoCents, resultado.SBrutoCents);
+        Assert.Equal(input.Existentes, resultado.Existentes);
+
+        var existenteInput = input.Existentes!
+            .Sum(item => (item.Fin.DayNumber - item.Inicio.DayNumber + 1) * 100);
+        var existenteServicio = resultado.Existentes!
+            .Sum(item => (item.Fin.DayNumber - item.Inicio.DayNumber + 1) * 100);
+        Assert.Equal(input.SBrutoCents - existenteInput, resultado.SBrutoCents - existenteServicio);
+
+        var (sBruto, existentes, neto) = employeeId == 15153
+            ? (2700, 1600, 1100)
+            : (200, 200, 0);
+        Assert.Equal(sBruto, input.SBrutoCents);
+        Assert.Equal(existentes, existenteInput);
+        Assert.Equal(neto, input.SBrutoCents - existenteInput);
+    }
+
+    [Fact]
+    public async Task Crear_y_editar_el_mismo_plan_producen_el_mismo_impacto()
+    {
+        var inicio = new DateOnly(2026, 12, 1);
+        var fin = new DateOnly(2026, 12, 7);
+
+        var crear = await _service.PlanificarAsync(1, 10, inicio, fin, unrestricted: false, null, null);
+        Assert.True(crear.Succeeded);
+        Assert.NotNull(crear.Impacto);
+
+        var editar = await _service.ActualizarPlanAsync(1, crear.PlanId!.Value, inicio, fin, unrestricted: false, null);
+        Assert.True(editar.Succeeded);
+        Assert.NotNull(editar.Impacto);
+
+        Assert.Equal(crear.Impacto!.SPosterior, editar.Impacto!.SPosterior);
+        Assert.Equal(
+            crear.Advertencias?.Select(item => item.Codigo) ?? [],
+            editar.Advertencias?.Select(item => item.Codigo) ?? []);
     }
 
     [Fact]
@@ -299,6 +398,127 @@ public sealed class VacationPlanDesgloseBolsasTests : IAsyncLifetime
         Assert.Equal(2, await _db.VacationPlans.CountAsync(plan => plan.EmployeeId == 40));
     }
     [Fact]
+    public async Task RitmoInput_Marcell_zonas_fijas_con_S_neto_11()
+    {
+        var dataSource = new VacationPlanningDataSource(
+            new TestDbContextFactory(_options), _service, NullLogger<VacationPlanningDataSource>.Instance);
+        var asOf = new DateOnly(2026, 11, 20);
+        var input = await dataSource.GetRitmoInputAsync(1, 15153, unrestricted: false, asOf, horizonMonths: 12);
+        Assert.NotNull(input);
+
+        var existenteCents = input.Existentes.Sum(item =>
+            PlanningCents.FromDays(item.Fin.DayNumber - item.Inicio.DayNumber + 1));
+        var sNeto = Math.Max(0, input.SBrutoCents - existenteCents);
+        Assert.Equal(11, PlanningCents.ToDays(sNeto));
+
+        var entrada = new EntradaRitmo(
+            input.FechaReferencia,
+            input.FechaLimite,
+            PlanningCents.ToDays(input.SBrutoCents),
+            PlanningCents.ToDays(input.UsableNowCents),
+            Nivel: input.Nivel,
+            SeparacionMinimaDias: input.SeparacionMinimaDias,
+            MaxDiasEleccion: input.MaxDiasEleccion);
+        var simulado = MotorRitmoForma.SimularPlan(new EntradaSimulacion(
+            entrada,
+            [],
+            input.Existentes.Select(item => new BloqueSimulacion(item.Inicio, item.Fin, item.Id)).ToList()));
+        Assert.Equal(11m, simulado.SPosterior);
+        Assert.Equal("Cubierto", simulado.Meses.Single(item => item.Mes == new DateOnly(2026, 12, 1)).Zona);
+        Assert.Equal("Libre", simulado.Meses.Single(item => item.Mes == new DateOnly(2027, 1, 1)).Zona);
+        Assert.Equal("UltimoMesLibre", simulado.Meses.Single(item => item.Mes == new DateOnly(2027, 2, 1)).Zona);
+        Assert.Equal("Obligatoria", simulado.Meses.Single(item => item.Mes == new DateOnly(2027, 3, 1)).Zona);
+    }
+
+    [Fact]
+    public async Task Marcell_UI_meses_visibles_etiquetas_y_minimos_desde_el_motor()
+    {
+        var clock = new FixedClock(new DateTimeOffset(2026, 11, 29, 15, 0, 0, TimeSpan.Zero));
+        var dataSource = new VacationPlanningDataSource(
+            new TestDbContextFactory(_options), _service, NullLogger<VacationPlanningDataSource>.Instance);
+        var facade = new MpavVacationPlanningFacade(_service, dataSource, clock);
+        var presenter = new PlanningCenterPresenter(
+            _service, facade, clock, NullLogger<PlanningCenterPresenter>.Instance);
+
+        var model = await presenter.LoadAsync(1, 15153, unrestricted: false);
+        Assert.NotNull(model);
+
+        var november = model.Months.Single(month => month.Year == 2026 && month.Month == 11);
+        Assert.Null(november.Zona);
+        Assert.False(november.Habilitado);
+
+        var conEtiqueta = model.Months
+            .Where(month => month.Zona is not null)
+            .Select(month => (Mes: new DateOnly(month.Year, month.Month, 1), month.Zona))
+            .ToList();
+        Assert.Equal(
+            [
+                (new DateOnly(2026, 12, 1), "Cubierto"),
+                (new DateOnly(2027, 1, 1), "Libre"),
+                (new DateOnly(2027, 2, 1), "UltimoMesLibre"),
+                (new DateOnly(2027, 3, 1), "Obligatoria"),
+                (new DateOnly(2027, 4, 1), "Obligatoria")
+            ],
+            conEtiqueta);
+
+        var conZona = model.Months
+            .Where(month => month.Zona is not null)
+            .OrderBy(month => month.Year)
+            .ThenBy(month => month.Month)
+            .ToList();
+        Assert.All(conZona, month => Assert.Equal(month.MinimoEsteMes, month.Piso));
+        for (var index = 0; index + 1 < conZona.Count; index++)
+        {
+            Assert.Equal(conZona[index].MinimoMesSiguiente, conZona[index + 1].MinimoEsteMes);
+        }
+
+        var december = model.Months.Single(month => month.Year == 2026 && month.Month == 12);
+        Assert.Equal(6m, december.MinimoEsteMes);
+        Assert.Equal(3m, december.MinimoMesSiguiente);
+        Assert.All(
+            model.Months.Where(month => new DateOnly(month.Year, month.Month, 1) > new DateOnly(2027, 4, 1)),
+            month => Assert.Null(month.Zona));
+    }
+
+    [Fact]
+    public async Task Zona_Libre_permite_bajo_piso_y_Obligatoria_lo_bloquea_al_crear_y_editar()
+    {
+        _db.Employees.AddRange(Employee(41, "Libre Bajo Piso"), Employee(42, "Obligatoria Bajo Piso"));
+        var libreLedger = Ledger(41, "2026-2027", VacationLedgerCategory.Legales, ganadas: 20m, pending: 20m);
+        var obligatoriaLedger = Ledger(42, "2026-2027", VacationLedgerCategory.Legales, ganadas: 27m, pending: 27m);
+        obligatoriaLedger.MaxUseDate = new DateOnly(2027, 3, 28);
+        _db.LedgerFinales.AddRange(libreLedger, obligatoriaLedger);
+        await _db.SaveChangesAsync();
+        _admin.Vacations[42] = new EmployeeVacationDto(
+            42,
+            "Obligatoria Bajo Piso",
+            "obligatoria@example.test",
+            27m,
+            0m,
+            27m,
+            [new VacationPeriodDto(1, new DateOnly(2025, 4, 29), new DateOnly(2026, 4, 28), 27m, 0m, 27m, new DateOnly(2027, 3, 28), false)]);
+
+        var libreStart = new DateOnly(2026, 12, 1);
+        var libre = await _service.PlanificarAsync(1, 41, libreStart, libreStart, unrestricted: false);
+        Assert.True(libre.Succeeded, libre.Error);
+        var libreEdit = await _service.ActualizarPlanAsync(1, libre.PlanId!.Value, libreStart, libreStart, unrestricted: false);
+        Assert.True(libreEdit.Succeeded, libreEdit.Error);
+
+        var obligatoriaStart = new DateOnly(2026, 12, 1);
+        var obligatoria = await _service.PlanificarAsync(1, 42, obligatoriaStart, obligatoriaStart, unrestricted: false);
+        Assert.False(obligatoria.Succeeded);
+        Assert.Contains("piso", obligatoria.Error, StringComparison.OrdinalIgnoreCase);
+
+        var planObligatorio = Plan(42, obligatoriaStart, obligatoriaStart, 1m);
+        _db.VacationPlans.Add(planObligatorio);
+        await _db.SaveChangesAsync();
+        var obligatoriaEdit = await _service.ActualizarPlanAsync(
+            1, planObligatorio.Id, obligatoriaStart, obligatoriaStart, unrestricted: false);
+        Assert.False(obligatoriaEdit.Succeeded);
+        Assert.Contains("piso", obligatoriaEdit.Error, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
     public async Task EliminarPlan_hace_borrado_logico_y_libera_las_fechas()
     {
         var start = new DateOnly(2026, 12, 10);
@@ -333,6 +553,34 @@ public sealed class VacationPlanDesgloseBolsasTests : IAsyncLifetime
         Status = "activo",
         BossId = id == 1 ? null : 1,
         HireDate = new DateOnly(2020, 1, 1),
+    };
+
+    private static VacationPlan Plan(int employeeId, DateOnly inicio, DateOnly fin, decimal dias) => new()
+    {
+        EmployeeId = employeeId,
+        FechaInicioPropuesta = inicio,
+        FechaFinPropuesta = fin,
+        DiasPropuestos = dias,
+        Estado = "Pendiente",
+        CreatedAt = Now.UtcDateTime,
+        UpdatedAt = Now.UtcDateTime,
+    };
+
+    private static VacationRequest Request(
+        int vacationId,
+        int employeeId,
+        DateOnly inicio,
+        DateOnly fin,
+        decimal dias,
+        string status) => new()
+    {
+        VacationId = vacationId,
+        EmployeeId = employeeId,
+        StartDate = inicio,
+        EndDate = fin,
+        CalendarDays = dias,
+        WorkingDays = dias,
+        Status = status,
     };
 
     private static VacationLedgerFinal Ledger(
@@ -374,8 +622,10 @@ public sealed class VacationPlanDesgloseBolsasTests : IAsyncLifetime
         public Task<IReadOnlyList<EmployeeSearchDto>> SearchEmployeesAsync(string term, CancellationToken cancellationToken = default) =>
             Task.FromResult<IReadOnlyList<EmployeeSearchDto>>([]);
 
+        public Dictionary<int, EmployeeVacationDto> Vacations { get; } = new();
+
         public Task<EmployeeVacationDto?> GetEmployeeVacationsAsync(int employeeId, CancellationToken cancellationToken = default) =>
-            Task.FromResult<EmployeeVacationDto?>(null);
+            Task.FromResult(Vacations.GetValueOrDefault(employeeId));
 
         public Task<IReadOnlyList<VacationAuditDto>> GetAuditoriaAsync(int employeeId, CancellationToken cancellationToken = default) =>
             Task.FromResult<IReadOnlyList<VacationAuditDto>>([]);

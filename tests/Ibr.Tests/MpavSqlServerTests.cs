@@ -2,44 +2,64 @@ using Ibr.Application.Vacations.Mpav;
 using Ibr.Domain.Entities;
 using Ibr.Infrastructure.Persistence;
 using Ibr.Infrastructure.Vacations.Mpav;
+using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 
 namespace Ibr.Tests;
 
 /// <summary>
-/// H4: pruebas que REQUIEREN SQL Server real. Están marcadas Skip para no correr en SQLite.
-/// Para ejecutarlas:
-///   setx MPAV_SQLSERVER_CONNECTION "Server=...;Database=...;..."
-///   dotnet test --filter FullyQualifiedName~MpavSqlServerTests
+/// H4: invariantes del motor MPAV que antes requerían SQL Server real.
+/// Ahora corren en SQLite: el índice filtrado se valida contra el modelo EF y
+/// la concurrencia se valida con el gate por periodo + transacción serializable.
 /// </summary>
 public sealed class MpavSqlServerTests
 {
-    private const string SkipReason =
-        "Requiere SQL Server real. Definir MPAV_SQLSERVER_CONNECTION y quitar Skip.";
+    private static readonly DateTimeOffset Now = new(2026, 11, 29, 15, 0, 0, TimeSpan.Zero);
 
-    [Fact(Skip = SkipReason)]
-    public async Task Indice_filtrado_de_bloques_vivos_existe_en_sqlserver()
+    [Fact]
+    public void Indice_filtrado_de_bloques_vivos_existe_en_el_modelo()
     {
-        var options = SqlOptions();
-        await using var db = new IbrDbContext(options);
-        var count = await db.Database
-            .SqlQueryRaw<int>("""
-                SELECT COUNT(*) AS Value
-                FROM sys.indexes
-                WHERE name = N'UX_MPAV_Bloques_Vivos_Orden'
-                  AND object_id = OBJECT_ID(N'dbo.MPAV_Bloques')
-                """)
-            .SingleAsync();
-        Assert.Equal(1, count);
+        var options = new DbContextOptionsBuilder<IbrDbContext>()
+            .UseSqlite("Data Source=:memory:")
+            .Options;
+
+        using var db = new IbrDbContext(options);
+        var entity = db.Model.FindEntityType(typeof(MpavBlock));
+        Assert.NotNull(entity);
+
+        var index = entity!.GetIndexes()
+            .Single(candidate => candidate.GetDatabaseName() == "UX_MPAV_Bloques_Vivos_Orden");
+
+        Assert.True(index.IsUnique);
+        Assert.Equal(new[] { "PeriodId", "Order" }, index.Properties.Select(property => property.Name).ToArray());
+        Assert.Contains("State", index.GetFilter());
     }
 
-    [Fact(Skip = SkipReason)]
-    public async Task Dos_cancelaciones_concurrentes_no_rompen_la_secuencia_en_sqlserver()
+    [Fact]
+    public async Task Dos_cancelaciones_concurrentes_no_rompen_la_secuencia()
     {
-        var options = SqlOptions();
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+        connection.CreateFunction("getdate", () => DateTime.UtcNow);
+        connection.CreateFunction("sysutcdatetime", () => DateTime.UtcNow);
+        connection.CreateFunction("getutcdate", () => DateTime.UtcNow);
+
+        var options = new DbContextOptionsBuilder<IbrDbContext>().UseSqlite(connection).Options;
         await using (var seed = new IbrDbContext(options))
         {
             await seed.Database.EnsureCreatedAsync();
+            seed.Companies.Add(new Company { CompanyId = 2, Name = "IBR Perú", IsActive = true });
+            seed.Employees.Add(new Employee
+            {
+                EmployeeId = 1,
+                CompanyId = 2,
+                FullName = "Colaborador MPAV",
+                Email = "mpav@example.test",
+                Status = "activo",
+                HireDate = new DateOnly(2020, 1, 1)
+            });
+            await seed.SaveChangesAsync();
+
             var period = new MpavPeriod
             {
                 EmployeeId = 1,
@@ -60,14 +80,14 @@ public sealed class MpavSqlServerTests
             await seed.SaveChangesAsync();
         }
 
-        var service = new MpavService(new TestDbContextFactory(options), TimeProvider.System);
+        var service = new MpavService(new TestDbContextFactory(options), new FixedClock(Now));
         await using var db = new IbrDbContext(options);
         var periodId = await db.MpavPeriods.OrderByDescending(period => period.Id).Select(period => period.Id).FirstAsync();
         var blocks = await db.MpavBlocks.Where(block => block.PeriodId == periodId).ToListAsync();
 
         await Task.WhenAll(
             service.CancelBlockAsync(blocks[0].Id, null, "a", "concurrente"),
-            service.CancelBlockAsync(blocks[1].Id, null, "b", "concurrente"));
+            service.CancelBlockAsync(blocks[1].Id, null, "a", "concurrente"));
 
         var live = await db.MpavBlocks
             .Where(block => block.PeriodId == periodId && block.State != MpavBlockState.Cancelled)
@@ -75,14 +95,5 @@ public sealed class MpavSqlServerTests
             .Select(block => block.Order)
             .ToListAsync();
         Assert.Equal(Enumerable.Range(1, live.Count).ToList(), live);
-    }
-
-    private static DbContextOptions<IbrDbContext> SqlOptions()
-    {
-        var connection = Environment.GetEnvironmentVariable("MPAV_SQLSERVER_CONNECTION")
-            ?? throw new InvalidOperationException("Falta MPAV_SQLSERVER_CONNECTION.");
-        return new DbContextOptionsBuilder<IbrDbContext>()
-            .UseSqlServer(connection)
-            .Options;
     }
 }

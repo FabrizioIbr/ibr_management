@@ -1,4 +1,4 @@
-@page "/control-vacaciones/planificacion"
+﻿@page "/control-vacaciones/planificacion"
 @layout PortalLayout
 @attribute [Authorize]
 @using System.Globalization
@@ -10,6 +10,7 @@
 @inject IJSRuntime JS
 @inject NotificationService NotificationService
 @inject DialogService DialogService
+@inject NavigationManager Navigation
 
 <PageTitle>Planificación de vacaciones</PageTitle>
 
@@ -17,7 +18,9 @@
     <a href="/dashboard">Portales</a><RadzenIcon Icon="chevron_right" /><span>Control de vacaciones</span><RadzenIcon Icon="chevron_right" /><span>Planificación de vacaciones</span>
 </nav>
 
-<PageHeader Eyebrow="Control de vacaciones" Title="Planificación de Vacaciones" Subtitle="Días pendientes y próximos a vencer según el cálculo FIFO." />
+<div class="vacation-planning-head">
+    <PageHeader Eyebrow="Control de vacaciones" Title="Planificación de Vacaciones" Subtitle="Días pendientes y próximos a vencer según el cálculo FIFO." />
+</div>
 
 @if (error is not null)
 {
@@ -162,7 +165,7 @@
             }
             else
             {
-                <div class="ibr-card ibr-card--flush">
+                <div class="ibr-card ibr-card--flush ibr-matrix-card">
                     <div class="ibr-card__toolbar ibr-matrix__toolbar">
                         <VacationFiltersBar CssClass="filters-panel--embedded"
                                             SearchText="@matrixSearch" SearchTextChanged="@(v => matrixSearch = v)"
@@ -171,18 +174,16 @@
                                             ShowRiskOnly="true" RiskOnly="@onlyAlerts" RiskOnlyChanged="@(v => onlyAlerts = v)"
                                             RiskOnlyLabel="@(esDevengo ? "Excedente" : "Alertas")"
                                             RiskOnlyText="@(esDevengo ? "Solo con excedente actual" : "Solo con riesgo sin cubrir")"
-                                            ResultSummary="@($"{MatrixRows.Count} de {RiesgoRows.Count} colaboradores · {matriz.Months[0].Label} a {matriz.Months[^1].Label}")"
                                             OnReset="@ResetMatrixFilters" />
                     </div>
-                    <div class="ibr-matrix__legend" aria-label="Leyenda">
-                        <span class="ibr-matrix__legend-item"><span class="ibr-swatch ibr-swatch--plan"></span>Planificado</span>
-                        <span class="ibr-matrix__legend-item"><span class="ibr-swatch ibr-swatch--ejecutado"></span>Pendiente en Buk</span>
-                        <span class="ibr-matrix__legend-item"><span class="ibr-swatch ibr-swatch--consolidado"></span>Confirmado</span>
-                        <span class="ibr-matrix__legend-item"><span class="ibr-swatch ibr-swatch--gozado"></span>Gozado</span>
-                        <span class="ibr-matrix__legend-note">
-                            <RadzenIcon Icon="info" />
-                            Planificar reduce tus días pendientes de cubrir, pero tus días por vencer y saldo oficial solo se descuentan cuando la solicitud es aprobada en Buk.
-                        </span>
+                    <div class="ibr-matrix__summary-row">
+                        <span class="ibr-matrix__summary">@($"{MatrixRows.Count} de {RiesgoRows.Count} colaboradores · {matriz.Months[0].Label} a {matriz.Months[^1].Label}")</span>
+                        <div class="ibr-matrix__legend" aria-label="Leyenda">
+                            <span class="ibr-matrix__legend-item"><span class="ibr-swatch ibr-swatch--plan"></span>Planificado</span>
+                            <span class="ibr-matrix__legend-item"><span class="ibr-swatch ibr-swatch--ejecutado"></span>Pendiente en Buk</span>
+                            <span class="ibr-matrix__legend-item"><span class="ibr-swatch ibr-swatch--consolidado"></span>Confirmado</span>
+                            <span class="ibr-matrix__legend-item"><span class="ibr-swatch ibr-swatch--gozado"></span>Gozado</span>
+                        </div>
                     </div>
                     <div class="ibr-matrix-scroll">
                         <table class="ibr-matrix">
@@ -361,6 +362,7 @@
         searchTerm = string.Empty;
         priorityFilter = "all";
         balanceSort = "default";
+        StateHasChanged();
     }
 
     private void ResetMatrixFilters()
@@ -369,6 +371,7 @@
         matrixPriority = "all";
         matrixSort = "default";
         onlyAlerts = false;
+        StateHasChanged();
     }
 
     private void ResetDevengoFilters()
@@ -402,6 +405,9 @@
     [SupplyParameterFromQuery(Name = "buscar")]
     public string? Buscar { get; set; }
 
+    [SupplyParameterFromQuery(Name = "tab")]
+    public string? InitialTab { get; set; }
+
     protected override async Task OnInitializedAsync()
     {
         if (!string.IsNullOrWhiteSpace(Buscar))
@@ -409,6 +415,11 @@
             matrixSearch = Buscar;
             activeTab = 1;
             matrixTab = 0;
+        }
+
+        if (string.Equals(InitialTab, "planificacion", StringComparison.OrdinalIgnoreCase))
+        {
+            activeTab = 1;
         }
 
         await LoadAsync();
@@ -424,7 +435,7 @@
             var user = (await AuthState).User;
             bossEmployeeId = user.GetCurrentEmployeeId() ?? 0;
             balances = await TeamService.GetBalancesAsync(bossEmployeeId, unrestricted: false, timeout.Token);
-            matriz = await TeamService.GetMatrizAsync(bossEmployeeId, unrestricted: false, timeout.Token);
+            matriz = await TeamService.GetMatrizAsync(bossEmployeeId, unrestricted: false, cancellationToken: timeout.Token);
         }
         catch (OperationCanceledException)
         {
@@ -756,23 +767,9 @@
         };
     }
 
-    /// <summary>Abre el Centro de Planificación (motor MPAV) del colaborador y refresca la matriz al cerrar.</summary>
-    private async Task OpenPlanAsync(VacationMatrizRowDto row)
-    {
-        await DialogService.OpenAsync<CentroPlanificacionDialog>(
-            "Centro de planificación",
-            new Dictionary<string, object?>
-            {
-                [nameof(CentroPlanificacionDialog.EmployeeId)] = row.EmployeeId,
-                [nameof(CentroPlanificacionDialog.BossEmployeeId)] = bossEmployeeId,
-                [nameof(CentroPlanificacionDialog.EmployeeName)] = row.FullName,
-                [nameof(CentroPlanificacionDialog.Unrestricted)] = false
-            },
-            new DialogOptions { Width = "min(720px, 95vw)", Resizable = true, Draggable = true, ShowClose = true, CssClass = "ibr-dialog" });
-
-        // Al cerrar, recargamos siempre para que la matriz y los contadores reflejen lo guardado.
-        await LoadAsync();
-    }
+    /// <summary>Abre la página completa de planificación del colaborador.</summary>
+    private void OpenPlanAsync(VacationMatrizRowDto row) =>
+        Navigation.NavigateTo($"/control-vacaciones/planificacion/{row.EmployeeId}");
 
 
     /// <summary>Tono del faltante: rojo para crítico/regularización; ámbar para alto/exceso.</summary>

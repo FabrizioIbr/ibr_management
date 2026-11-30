@@ -1,12 +1,15 @@
-using System.Globalization;
+﻿using System.Globalization;
 using Ibr.Application.Time;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging;
 using Ibr.Application.Vacations;
 using Ibr.Application.Vacations.Planning;
+using Ibr.Application.Vacations.Planning.Contratos;
 using Ibr.Web.Components.Portals;
 
 namespace Ibr.Web.Components.Portals.ControlVacaciones;
 
-/// <summary>Vista del Centro de Planificación. Todo dato de negocio llega calculado.</summary>
+/// <summary>Vista del Centro de PlanificaciÃƒÂ³n. Todo dato de negocio llega calculado.</summary>
 public sealed record CentroPlanificacionVm(
     int EmployeeId,
     string EmployeeName,
@@ -27,12 +30,29 @@ public sealed record CentroPlanificacionVm(
     IReadOnlyList<MesPlanVm> Months,
     IReadOnlyList<BloquePlanVm> Blocks,
     IReadOnlyList<BolsaPlanVm> Bags,
+    IReadOnlyList<PeriodoVacacionalVm> Periodos,
     IReadOnlyList<EscenarioVm> Scenarios,
     IReadOnlyList<AdvertenciaVm> Warnings,
     bool CanEdit,
     string Priority,
     bool RegularizacionLibre,
-    string? DataWarning);
+    string? DataWarning,
+    ResultadoRitmo? Ritmo = null);
+
+public sealed record PeriodoVacacionalVm(
+    string Label,
+    decimal Days,
+    DateOnly? VenceEl,
+    bool EsProporcional,
+    DateOnly Start,
+    DateOnly Limit,
+    string Estado,
+    bool IsCurrent,
+    string Modo,
+    decimal Faltante,
+    decimal PlanCovered,
+    decimal BukCovered,
+    decimal AdelantoDays);
 
 public sealed record MesPlanVm(
     int Year,
@@ -46,7 +66,34 @@ public sealed record MesPlanVm(
     bool Protegido,
     bool Viable,
     bool IsCurrent,
-    string? Motivo);
+    string? Motivo,
+    DateOnly? RiskDate = null,
+    decimal Piso = 0m,
+    bool EsLibre = false,
+    bool IsMonthCovered = false,
+    decimal CoveredDays = 0m,
+    string? Zona = null,
+    decimal HolguraMeses = 0m,
+    DateOnly? FechaLimite = null,
+    string? MensajeCodigo = null,
+    string? MensajeTexto = null,
+    decimal MinimoEsteMes = 0m,
+    decimal MinimoMesSiguiente = 0m,
+    bool Habilitado = true,
+    decimal DiasPorCubrir = 0m,
+    decimal Recomendado = 0m)
+{
+    public bool PermiteGuardarBajoPiso => IsMonthCovered
+        || Zona is "Libre" or "UltimoMesLibre" or "Inviable" or "Reduccion" or "Cubierto";
+
+    /// <summary>Objetivo total del mes: recomendado cuando existe, mínimo cuando es exigible.</summary>
+    public decimal ObjetivoRecomendado => Recomendado > 0m ? Recomendado : MinimoEsteMes;
+
+    /// <summary>Días que faltan para el objetivo total, descontando una sola vez la cobertura existente.</summary>
+    public decimal DiasPendientesObjetivo => IsMonthCovered
+        ? 0m
+        : Math.Max(0m, ObjetivoRecomendado - CoveredDays);
+}
 
 public sealed record BloquePlanVm(
     int Id,
@@ -59,7 +106,16 @@ public sealed record BloquePlanVm(
     decimal Days,
     IReadOnlyList<string> Bags,
     bool IsAdelanto,
-    string? InvalidReason);
+    string? InvalidReason,
+    int? MatchVacationId = null,
+    string? BukStatus = null,
+    DateTime? RequestedAt = null,
+    DateTime? ApprovedAt = null,
+    string? PlanStatus = null,
+    string? PlanNotes = null,
+    string? PlanCreatedBy = null,
+    string? ConnectId = null,
+    int? SolicitudId = null);
 
 public sealed record BolsaPlanVm(
     string Kind,
@@ -88,7 +144,8 @@ public sealed record EscenarioVm(
     bool Viable,
     string? Motivo,
     IReadOnlyList<ImpactoFilaVm> ImpactRows,
-    RecomendacionVm Recommendation);
+    RecomendacionVm Recommendation,
+    decimal Piso = 0m);
 
 public sealed record ImpactoFilaVm(
     string Label,
@@ -129,8 +186,59 @@ public sealed record JustificacionResult(string Categoria, string Motivo);
 public sealed class PlanningCenterPresenter(
     IVacationTeamService team,
     IVacationPlanningFacade facade,
-    TimeProvider clock)
+    TimeProvider clock,
+    ILogger<PlanningCenterPresenter>? logger = null,
+    IConfiguration? configuration = null)
 {
+    private bool DiagnosticoMpav => configuration?.GetValue<bool>("DiagnosticoMpav") == true;
+
+    public static string? MinimumGuardMessage(MesPlanVm? month, decimal requested, decimal piso)
+    {
+        if (month?.PermiteGuardarBajoPiso == true || piso <= 0m) return null;
+        if (requested <= 0m || requested >= piso) return null;
+
+        return $"Debes planificar al menos {VacationUi.Days(piso)} días en {month?.Label ?? "este mes"}. Te faltan {VacationUi.Days(Math.Max(0m, piso - requested))} días para cumplir el mínimo.";
+    }
+
+    public Task<ImpactoPlan?> SimularImpactoAsync(
+        int bossEmployeeId,
+        int employeeId,
+        DateOnly start,
+        DateOnly end,
+        RitmoPeriodInput? period = null,
+        DateOnly? start2 = null,
+        DateOnly? end2 = null,
+        int? excludePlanId = null,
+        CancellationToken cancellationToken = default) =>
+        facade.SimularRangoAsync(
+            new RangoSimulacionRequest(
+                bossEmployeeId,
+                employeeId,
+                Unrestricted: false,
+                start,
+                end,
+                Period: period,
+                Inicio2: start2,
+                Fin2: end2,
+                ExcludePlanId: excludePlanId),
+            cancellationToken);
+
+    public Task<ImpactoPlan?> SimularContextoAsync(
+        int bossEmployeeId,
+        int employeeId,
+        RitmoPeriodInput? period = null,
+        int? excludePlanId = null,
+        CancellationToken cancellationToken = default) =>
+        facade.SimularContextoAsync(
+            new RangoSimulacionRequest(
+                bossEmployeeId,
+                employeeId,
+                false,
+                default,
+                default,
+                Period: period,
+                ExcludePlanId: excludePlanId),
+            cancellationToken);
     public async Task<CentroPlanificacionVm?> LoadAsync(
         int bossEmployeeId,
         int employeeId,
@@ -140,16 +248,24 @@ public sealed class PlanningCenterPresenter(
         var context = await team.GetPlanContextAsync(bossEmployeeId, employeeId, unrestricted, cancellationToken);
         if (context is null) return null;
 
-        var matriz = await team.GetMatrizAsync(bossEmployeeId, unrestricted, cancellationToken);
+        var today = clock.PeruToday();
+
+        var matriz = await team.GetMatrizAsync(bossEmployeeId, unrestricted, horizonMonths: 12, cancellationToken: cancellationToken);
         var row = matriz.Rows.FirstOrDefault(candidate => candidate.EmployeeId == employeeId);
         if (row is null) return null;
 
         var balances = await team.GetBalancesAsync(bossEmployeeId, unrestricted, cancellationToken);
         var balance = balances.FirstOrDefault(candidate => candidate.EmployeeId == employeeId);
-        var today = clock.PeruToday();
+
+        var periodos = BuildPeriodos(row, today);
+        var activePeriod = periodos
+            .Where(periodo => periodo.Limit >= today)
+            .OrderBy(periodo => periodo.Limit)
+            .FirstOrDefault()
+            ?? periodos.OrderBy(periodo => periodo.Limit).FirstOrDefault();
 
         AvailabilityResponse? availability = null;
-        PostponementResponse? postponement = null;
+        RitmoResponse? ritmoResponse = null;
         string? dataWarning = null;
         try
         {
@@ -163,27 +279,68 @@ public sealed class PlanningCenterPresenter(
 
         try
         {
-            postponement = await facade.GetPostponementAsync(
-                new PostponementRequest(bossEmployeeId, employeeId, unrestricted, 6, today), cancellationToken);
+            RitmoPeriodInput? periodInput = activePeriod is null
+                ? null
+                : new RitmoPeriodInput(
+                    activePeriod.Label,
+                    activePeriod.Start,
+                    activePeriod.Limit,
+                    activePeriod.Days,
+                    activePeriod.Faltante,
+                    activePeriod.EsProporcional);
+            ritmoResponse = await facade.GetRitmoAsync(
+                new RitmoRequest(bossEmployeeId, employeeId, unrestricted, 12, today, periodInput), cancellationToken);
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
-            dataWarning ??= "No se pudo calcular la postergación. Se muestra el escenario actual.";
+            dataWarning ??= "No se pudo calcular el ritmo. Se muestra el escenario actual.";
         }
 
-        var scenarios = BuildScenarios(postponement);
+        var ritmo = ritmoResponse?.Resultado ?? MotorRitmoForma.Calcular(new EntradaRitmo(
+            today,
+            row.LimitExpiration ?? row.NextExpiration ?? today.AddMonths(6),
+            row.DiasEnRiesgo,
+            row.SaldoDevengado,
+            Nivel: "operativo",
+            TasaDevengoMensual: new AccrualPolicy().DaysPerMonth));
+
+        if (DiagnosticoMpav)
+        {
+            logger?.LogInformation(
+                "[DIAG-MPAV] Presenter ritmo: modo={Modo} s={S} m={M} piso={Piso} eleccion={Eleccion}",
+                ritmo.Modo,
+                ritmo.S,
+                ritmo.M,
+                ritmo.PisoActual,
+                ritmo.EleccionActual);
+        }
+        var scenarios = BuildScenarios(ritmoResponse, today);
         var baseScenario = scenarios.FirstOrDefault(scenario => scenario.IsCurrent) ?? scenarios.FirstOrDefault();
-        var months = BuildMonths(matriz, row, scenarios, today);
+        var months = BuildMonths(matriz, row, scenarios, ritmo, today, ritmoResponse?.ConExistentes);
+        if (DiagnosticoMpav)
+        {
+            foreach (var month in months)
+            {
+                logger?.LogInformation(
+                    "[DIAG-MPAV][UI] empleado={EmployeeId} mes={Mes} zona={Zona} piso={Piso} min={Minimo} siguiente={Siguiente} recomendado={Recomendado} cubierto={Cubierto} permiteBajoPiso={Permite}",
+                    employeeId,
+                    month.Label,
+                    month.Zona,
+                    month.Piso,
+                    month.MinimoEsteMes,
+                    month.MinimoMesSiguiente,
+                    month.Recomendado,
+                    month.IsMonthCovered,
+                    month.PermiteGuardarBajoPiso);
+            }
+        }
         var blocks = BuildBlocks(row, context);
 
-        // Desglose de la meta en días que AÚN faltan por descontar en Buk:
-        // EnRiesgo = planificados local + solicitados (Buk) + sin planificar.
+        // Cobertura consolidada por GetMatrizAsync: plan local + Buk pendiente + faltante.
         var enRiesgo = row.DiasEnRiesgo;
-        var planLocal = blocks.Where(block => block.Kind == "plan").Sum(block => block.Days);
-        var solicitado = blocks.Where(block => block.Kind == "ejecutado").Sum(block => block.Days);
-        if (planLocal > enRiesgo) planLocal = enRiesgo;
-        if (solicitado > enRiesgo - planLocal) solicitado = Math.Max(0m, enRiesgo - planLocal);
-        var porPlanificar = Math.Max(0m, enRiesgo - planLocal - solicitado);
+        var planLocal = row.PlanCoveredDays;
+        var solicitado = row.BukCoveredDays;
+        var porPlanificar = row.RemainingDays;
 
         return new CentroPlanificacionVm(
             row.EmployeeId,
@@ -205,44 +362,134 @@ public sealed class PlanningCenterPresenter(
             months,
             blocks,
             BuildBags(row, context),
+            periodos,
             scenarios,
             BuildWarnings(row, baseScenario, dataWarning),
             true,
             row.Priority,
             row.DaysVencido + row.DiasAcumulados > 0m,
-            dataWarning);
+            dataWarning,
+            ritmo);
+    }
+
+    private static IReadOnlyList<PeriodoVacacionalVm> BuildPeriodos(VacationMatrizRowDto row, DateOnly today)
+    {
+        if (row.PeriodsCoverage.Count == 0) return [];
+
+        return row.PeriodsCoverage
+            .OrderBy(periodo => periodo.Limit)
+            .ThenBy(periodo => periodo.Label, StringComparer.OrdinalIgnoreCase)
+            .Select(periodo => new PeriodoVacacionalVm(
+                periodo.Label,
+                periodo.SaldoPeriodo,
+                periodo.Limit,
+                periodo.EsTrunco,
+                periodo.Start > today ? periodo.Start : today,
+                periodo.Limit,
+                periodo.EsTrunco ? "Truncos / Adelanto" : "Con saldo",
+                periodo.IsCurrent,
+                periodo.EsTrunco ? "Adelanto" : "Vigente",
+                periodo.Faltante,
+                periodo.PlanCovered,
+                periodo.BukCovered,
+                periodo.EsTrunco ? Math.Max(0m, row.DiasTruncas) : 0m))
+            .ToList();
     }
 
     private static IReadOnlyList<MesPlanVm> BuildMonths(
         VacationMatrizDto matriz,
         VacationMatrizRowDto row,
         IReadOnlyList<EscenarioVm> scenarios,
-        DateOnly today)
+        ResultadoRitmo ritmo,
+        DateOnly today,
+        ImpactoPlan? conExistentes = null)
     {
+        var currentMonth = new DateOnly(today.Year, today.Month, 1);
+        var lastCurveMonth = ritmo.CurvaPiso.LastOrDefault()?.Mes;
+        var trackedMonths = matriz.Months
+            .Select(month => new DateOnly(month.Year, month.Month, 1))
+            .Where(month => month >= currentMonth
+                            && (lastCurveMonth is null || month <= lastCurveMonth))
+            .Distinct()
+            .OrderBy(month => month)
+            .ToList();
+
+        var coveredByMonth = trackedMonths.ToDictionary(
+            month => month,
+            month =>
+            {
+                var point = ritmo.CurvaPiso.FirstOrDefault(item => item.Mes == month);
+                var conMonth = conExistentes?.Meses.FirstOrDefault(item => item.Mes == month);
+                var risk = row.MonthlyRisks.FirstOrDefault(candidate =>
+                    candidate.Year == month.Year && candidate.Month == month.Month);
+                var plannedDays = Math.Max(risk?.CoveredDays ?? 0m, conMonth?.DiasExistentes ?? 0m);
+                var target = Math.Max(point?.Piso ?? 0m, conMonth?.Piso ?? 0m);
+                return (IsCovered: plannedDays > 0m && target > 0m && plannedDays >= target, PlannedDays: plannedDays);
+            });
+
         var months = new List<MesPlanVm>();
         foreach (var month in matriz.Months)
         {
+            var monthStart = new DateOnly(month.Year, month.Month, 1);
+            if (monthStart < currentMonth) continue;
+            if (lastCurveMonth is { } lastMonth && monthStart > lastMonth) continue;
+
             var risk = row.MonthlyRisks.FirstOrDefault(candidate =>
                 candidate.Year == month.Year && candidate.Month == month.Month);
             var scenario = scenarios.FirstOrDefault(candidate => candidate.Label.StartsWith(month.Label, StringComparison.OrdinalIgnoreCase));
+            var punto = ritmo.CurvaPiso.FirstOrDefault(candidate =>
+                candidate.Mes.Year == month.Year && candidate.Mes.Month == month.Month);
+            var conMonth = conExistentes?.Meses.FirstOrDefault(candidate =>
+                candidate.Mes.Year == month.Year && candidate.Mes.Month == month.Month);
+            var riskDetail = risk?.RiskDetails.FirstOrDefault(detail => detail.RemainingDays > 0m)
+                ?? risk?.RiskDetails.FirstOrDefault();
+
+            var coveredInfo = coveredByMonth.TryGetValue(monthStart, out var coveredMonth)
+                ? coveredMonth
+                : (IsCovered: false, PlannedDays: 0m);
+            var isCovered = conMonth?.Zona == MotorRitmoForma.ModoCubierto;
+            var zona = isCovered
+                ? MotorRitmoForma.ModoCubierto
+                : conMonth?.Zona ?? punto?.Zona;
+
+            var minimoEsteMes = conMonth?.MinimoEsteMes ?? punto?.MinimoEsteMes ?? punto?.Piso ?? 0m;
+            var minimoSiguiente = conMonth?.MinimoMesSiguiente ?? punto?.MinimoMesSiguiente ?? 0m;
+            var obligation = isCovered ? 0m : conMonth?.Obligatorio ?? punto?.Obligatorio ?? 0m;
+            var eleccion = isCovered ? 0m : conMonth?.Eleccion ?? punto?.Eleccion ?? 0m;
+            var coveredDays = Math.Max(coveredInfo.PlannedDays, conMonth?.DiasExistentes ?? 0);
+
             months.Add(new MesPlanVm(
                 month.Year,
                 month.Month,
                 month.Label,
                 risk?.RemainingDays ?? 0m,
                 scenario?.ProjectedBalance ?? 0m,
-                scenario?.MandatoryDays ?? 0m,
-                scenario?.ChoiceDays ?? 0m,
-                (risk?.RemainingDays ?? 0m) <= 0m,
+                obligation,
+                eleccion,
+                !isCovered && zona == MotorRitmoForma.ModoLibre,
                 false,
-                scenario?.Viable ?? true,
+                punto?.Viable ?? scenario?.Viable ?? true,
                 month.Year == today.Year && month.Month == today.Month,
-                scenario?.Motivo));
+                punto?.Motivo ?? scenario?.Motivo,
+                riskDetail?.ExpirationDate,
+                minimoEsteMes,
+                !isCovered && zona == MotorRitmoForma.ModoLibre,
+                isCovered,
+                coveredDays,
+                zona,
+                punto?.HolguraMeses ?? 0m,
+                ritmo.FechaLimite,
+                zona,
+                null,
+                minimoEsteMes,
+                minimoSiguiente,
+                monthStart > currentMonth || punto is not null || conMonth is not null,
+                ritmo.S,
+                punto?.Recomendado ?? 0m));
         }
 
         return months;
     }
-
     private static IReadOnlyList<BloquePlanVm> BuildBlocks(VacationMatrizRowDto row, VacationPlanContextDto context) =>
         row.Blocks
             .OrderBy(block => block.StartDate)
@@ -272,7 +519,16 @@ public sealed class PlanningCenterPresenter(
                     block.CalendarDays,
                     allocations,
                     allocations.Any(item => item.StartsWith("Truncas", StringComparison.OrdinalIgnoreCase)),
-                    null);
+                    null,
+                    block.MatchVacationId,
+                    block.BukStatus,
+                    block.RequestedAt,
+                    block.ApprovedAt,
+                    block.PlanStatus,
+                    block.PlanNotes,
+                    block.PlanCreatedBy,
+                    block.ConnectId,
+                    block.SolicitudId);
             })
             .ToList();
 
@@ -285,7 +541,7 @@ public sealed class PlanningCenterPresenter(
         var rows = new List<BolsaPlanVm>();
 
         Add("vencidas", "Vencidas", 1, b => b.Kind == "vencidas", "Se consumen primero porque vencen antes.");
-        Add("acumuladas", "Acumuladas", 2, b => b.Kind == "acumuladas", "Se consumen después de las vencidas.");
+        Add("acumuladas", "Acumuladas", 2, b => b.Kind == "acumuladas", "Se consumen despuÃƒÂ©s de las vencidas.");
         Add("legales", "Legales", 3, b => b.Kind is "por_vencer" or "alto" or "disponibles", "Son el saldo legal normal.");
         Add("truncas", "Truncas", 4, b => b.Kind == "truncas", "Si se usan, generan adelanto.");
 
@@ -324,16 +580,16 @@ public sealed class PlanningCenterPresenter(
         }
     }
 
-    private static IReadOnlyList<EscenarioVm> BuildScenarios(PostponementResponse? response)
+    private static IReadOnlyList<EscenarioVm> BuildScenarios(RitmoResponse? response, DateOnly today)
     {
-        if (response?.Result is not { } result)
+        if (response?.Resultado is not { } ritmo || ritmo.CurvaPiso.Count == 0)
         {
             return
             [
                 new EscenarioVm(
                     "ahora",
                     "Ahora",
-                    DateOnly.FromDateTime(DateTime.Today),
+                    today,
                     0m,
                     0m,
                     0m,
@@ -341,14 +597,14 @@ public sealed class PlanningCenterPresenter(
                     "neutral",
                     true,
                     false,
-                    "No se pudo calcular la simulación.",
+                    "No se pudo calcular la simulaci\u00f3n.",
                     [],
                     new RecomendacionVm(
                         "SIN_DATOS",
                         "Advertir",
                         "AHORA",
-                        "No se pudo calcular la recomendación",
-                        "Puedes reintentar o revisar el último resultado.",
+                        "No se pudo calcular la recomendaci\u00f3n",
+                        "Puedes reintentar o revisar el \u00faltimo resultado.",
                         null,
                         "Reintentar",
                         null,
@@ -357,71 +613,133 @@ public sealed class PlanningCenterPresenter(
             ];
         }
 
-        var now = result.Months.FirstOrDefault(month => month.Offset == 0);
-        var baseMandatory = now?.MandatoryCents ?? 0;
-        var baseChoice = now?.ChoiceCents ?? 0;
-        var firstViable = result.Months
-            .Where(month => month.Offset > 0 && month.Viable)
-            .OrderBy(month => month.Offset)
-            .FirstOrDefault();
-
-        return result.Months.Select(month =>
+        var basePoint = ritmo.CurvaPiso[0];
+        var sNeto = PlanningCents.ToDays(response.SNetoCents ?? 0);
+        var ahoraPiso = ritmo.M > 0 ? Math.Ceiling(sNeto / ritmo.M) : 0m;
+        var scenarios = new List<EscenarioVm>
         {
-            var isCurrent = month.Offset == 0;
-            var label = isCurrent ? "Ahora" : MonthLabel(month.MonthStart);
-            var delay = month.MandatoryCents - baseMandatory;
-            var choiceDelta = month.ChoiceCents - baseChoice;
+            new(
+                "ahora",
+                "Ahora",
+                today,
+                ahoraPiso,
+                ahoraPiso,
+                0m,
+                "Viable",
+                "success",
+                true,
+                true,
+                null,
+                [
+                    new("S neto", Days(sNeto), Days(sNeto), null, "Neutral"),
+                    new("Piso ahora", Days(ahoraPiso), Days(ahoraPiso), null, "Neutral")
+                ],
+                new RecomendacionVm(
+                    "PLANIFICAR_AHORA",
+                    "Info",
+                    "AHORA",
+                    $"Planifica {VacationUi.Days(sNeto)} d\u00edas ahora",
+                    $"S neto tras planes existentes: {VacationUi.Days(sNeto)} d\u00edas.",
+                    null,
+                    "Aplicar sugerencia",
+                    null,
+                    false,
+                    []),
+                ahoraPiso)
+        };
+
+        foreach (var point in ritmo.CurvaPiso)
+        {
+            var isCurrent = point == basePoint;
+            var label = isCurrent ? "Ahora" : MonthLabel(point.Mes);
+            var conPlan = response.ConExistentes?.Meses.FirstOrDefault(month => month.Mes == point.Mes);
+            var deltaPiso = point.Piso - basePoint.Piso;
+            var deltaObligatorio = point.Obligatorio - basePoint.Obligatorio;
+            var deltaEleccion = point.Eleccion - basePoint.Eleccion;
             var rows = new List<ImpactoFilaVm>
             {
-                new("Primer bloque", Days(baseMandatory), Days(month.MandatoryCents), Delta(delay), Tono(delay)),
-                new("Elección", Days(baseChoice), Days(month.ChoiceCents), Delta(choiceDelta), Tono(choiceDelta)),
-                new("Saldo proyectado", Days(result.Months.FirstOrDefault()?.UsableCents ?? 0), Days(month.UsableCents), null, "Neutral")
+                new("Piso postergaci\u00f3n", Days(basePoint.Piso), Days(point.Piso), Delta(deltaPiso), Tono(deltaPiso)),
+                new("Obligatorio", Days(basePoint.Obligatorio), Days(point.Obligatorio), Delta(deltaObligatorio), Tono(deltaObligatorio)),
+                new("Elecci\u00f3n", Days(basePoint.Eleccion), Days(point.Eleccion), Delta(deltaEleccion), Tono(deltaEleccion)),
+                new("Piso con planes", Days(basePoint.Piso), Days(conPlan?.Piso ?? point.Piso), null, "Neutral"),
+                new("Aporte planes", "0 d", Days(conPlan?.DiasExistentes ?? 0), null, "Neutral")
             };
 
-            var state = month.Impossible ? "No viable" : month.Viable ? (delay > 0 ? "Advertencia" : "Viable") : "No viable";
-            var tone = month.Impossible ? "danger" : delay > 0 ? "warning" : "success";
-            var recommendation = BuildRecommendation(result, month, firstViable, isCurrent);
-            return new EscenarioVm(
-                $"mes-{month.Offset}",
+            var state = !point.Viable
+                ? "No viable"
+                : point.Zona == MotorRitmoForma.ModoReduccion
+                    ? "Advertencia"
+                    : deltaPiso > 0 ? "Advertencia" : "Viable";
+            var tone = !point.Viable ? "danger" : point.Zona == MotorRitmoForma.ModoReduccion || deltaPiso > 0 ? "warning" : "success";
+            var recommendation = BuildRecommendation(ritmo, point, basePoint, isCurrent);
+            scenarios.Add(new EscenarioVm(
+                $"mes-{point.Mes:yyyyMM}",
                 label,
-                month.MonthStart,
-                PlanningCents.ToDays(month.MandatoryCents),
-                PlanningCents.ToDays(month.ChoiceCents),
-                PlanningCents.ToDays(month.UsableCents),
+                point.Mes,
+                point.Obligatorio,
+                point.Eleccion,
+                0m,
                 state,
                 tone,
                 isCurrent,
-                month.Viable,
-                month.Reason,
+                point.Viable,
+                point.Motivo,
                 rows,
-                recommendation);
-        }).ToList();
-    }
+                recommendation,
+                point.Piso));
+        }
 
+        return scenarios;
+    }
     private static RecomendacionVm BuildRecommendation(
-        PostponementResult result,
-        PostponementMonthResult month,
-        PostponementMonthResult? firstViable,
+        ResultadoRitmo ritmo,
+        CurvaPisoItem point,
+        CurvaPisoItem basePoint,
         bool isCurrent)
     {
-        var title = isCurrent ? "Planifica ahora" : $"Posponer a {MonthLabel(month.MonthStart)}";
-        var detail = isCurrent
-            ? $"Primer bloque: {VacationUi.Days(PlanningCents.ToDays(month.MandatoryCents))} días. Elección disponible: {VacationUi.Days(PlanningCents.ToDays(month.ChoiceCents))} días."
-            : $"En {MonthLabel(month.MonthStart)} el saldo proyectado será {VacationUi.Days(PlanningCents.ToDays(month.UsableCents))} y el primer bloque obligatorio será {VacationUi.Days(PlanningCents.ToDays(month.MandatoryCents))}; " +
-              $"pierdes {VacationUi.Days(PlanningCents.ToDays(Math.Max(0, (result.Months.FirstOrDefault()?.ChoiceCents ?? 0) - month.ChoiceCents)))} días de elección.";
-
-        if (month.Impossible)
+        var label = isCurrent ? "ahora" : MonthLabel(point.Mes);
+        if (ritmo.Modo == MotorRitmoForma.ModoCubierto)
         {
             return new RecomendacionVm(
-                "POSTERGACION_INVIABLE",
+                "PERIODO_CUBIERTO",
+                "Ok",
+                "CUBIERTO",
+                "Periodo cubierto",
+                "Todos los d\u00edas ya est\u00e1n planificados o en tr\u00e1mite en Buk.",
+                null,
+                null,
+                null,
+                false,
+                []);
+        }
+
+        if (!point.Viable)
+        {
+            return new RecomendacionVm(
+                "MES_INVIABLE",
                 "Bloquear",
                 isCurrent ? "AHORA" : "POSTERGAR",
-                isCurrent ? "No hay distribución viable" : $"Postergar a {MonthLabel(month.MonthStart)} no es viable",
-                "Postergar no es viable: el riesgo no alcanza a cubrirse.",
+                $"No viable en {label}",
+                $"El piso de {VacationUi.Days(point.Piso)} d\u00edas supera los d\u00edas disponibles del mes.",
                 null,
                 null,
-                firstViable is null ? null : $"La fecha más tardía viable es {MonthLabel(firstViable.MonthStart)}.",
+                "Puedes elegir otro mes.",
                 false,
+                []);
+        }
+
+        if (point.Zona == MotorRitmoForma.ModoReduccion)
+        {
+            return new RecomendacionVm(
+                "REDUCCION",
+                "Justificar",
+                "REDUCCI\u00d3N",
+                $"Planifica {VacationUi.Days(point.Recomendado)} d\u00edas en {label}",
+                $"Cada d\u00eda que tomes reduce la p\u00e9rdida estimada. Piso: {VacationUi.Days(point.Piso)} d\u00edas.",
+                null,
+                "Aplicar y justificar",
+                null,
+                true,
                 []);
         }
 
@@ -431,8 +749,8 @@ public sealed class PlanningCenterPresenter(
                 "PLANIFICAR_AHORA",
                 "Info",
                 "AHORA",
-                $"Planifica {VacationUi.Days(PlanningCents.ToDays(month.MandatoryCents))} días ahora",
-                $"Primer bloque: {VacationUi.Days(PlanningCents.ToDays(month.MandatoryCents))} días. Elección disponible: {VacationUi.Days(PlanningCents.ToDays(month.ChoiceCents))} días.",
+                $"Planifica {VacationUi.Days(point.Piso)} d\u00edas ahora",
+                $"Piso: {VacationUi.Days(point.Piso)} d\u00edas. Elecci\u00f3n disponible: {VacationUi.Days(point.Eleccion)} d\u00edas.",
                 null,
                 "Aplicar sugerencia",
                 null,
@@ -440,20 +758,19 @@ public sealed class PlanningCenterPresenter(
                 []);
         }
 
-        var requiresJustification = month.MandatoryCents > (result.Months.FirstOrDefault()?.MandatoryCents ?? 0);
+        var requiresJustification = point.Piso > basePoint.Piso;
         return new RecomendacionVm(
             requiresJustification ? "POSTERGACION_AUMENTA_BLOQUE" : "ESCENARIO_ALTERNATIVO",
             requiresJustification ? "Justificar" : "Info",
             "POSTERGAR",
-            title,
-            detail,
-            requiresJustification ? $"Deltas: bloque {Delta(month.MandatoryCents - (result.Months.FirstOrDefault()?.MandatoryCents ?? 0))}, elección {Delta(month.ChoiceCents - (result.Months.FirstOrDefault()?.ChoiceCents ?? 0))}." : null,
+            $"Posponer a {label}",
+            $"Piso: {VacationUi.Days(point.Piso)} d\u00edas. Elecci\u00f3n: {VacationUi.Days(point.Eleccion)} d\u00edas.",
+            requiresJustification ? $"Deltas: piso {Delta(point.Piso - basePoint.Piso)}, elecci\u00f3n {Delta(point.Eleccion - basePoint.Eleccion)}." : null,
             requiresJustification ? "Aplicar y justificar" : "Aplicar escenario",
             null,
             requiresJustification,
             []);
     }
-
     private static IReadOnlyList<AdvertenciaVm> BuildWarnings(
         VacationMatrizRowDto row,
         EscenarioVm? baseScenario,
@@ -469,7 +786,7 @@ public sealed class PlanningCenterPresenter(
             warnings.Add(new AdvertenciaVm(
                 row.Priority is "critico" or "regularizacion" ? "Justificar" : "Advertir",
                 "RIESGO_NO_CUBIERTO",
-                $"El plan no cubre {VacationUi.Days(row.FaltanteMeta)} d en riesgo. Puedes agregar un bloque antes del {VacationUi.Date(row.NextExpiration)} o justificar la decisión.",
+                $"El plan no cubre {VacationUi.Days(row.FaltanteMeta)} d en riesgo. Puedes agregar un bloque antes del {VacationUi.Date(row.NextExpiration)} o justificar la decisiÃƒÂ³n.",
                 row.Priority is "critico" or "regularizacion"));
         }
         if (row.EsAdelanto)
@@ -477,7 +794,7 @@ public sealed class PlanningCenterPresenter(
             warnings.Add(new AdvertenciaVm(
                 "Justificar",
                 "ADELANTO_POLITICA",
-                "Este bloque usa adelanto: estos días se generan después de esta fecha. Puedes ajustar la fecha o justificar el adelanto.",
+                "Este bloque usa adelanto: estos dÃƒÂ­as se generan despuÃƒÂ©s de esta fecha. Puedes ajustar la fecha o justificar el adelanto.",
                 true));
         }
         return warnings;
@@ -493,7 +810,7 @@ public sealed class PlanningCenterPresenter(
     private static string ModeLabel(VacationMatrizRowDto row) =>
         row.Priority switch
         {
-            "regularizacion" => "Salvación",
+            "regularizacion" => "SalvaciÃƒÂ³n",
             "critico" => "Vencimiento",
             "alto" => "Preventivo",
             _ => "Preventivo"
@@ -526,7 +843,7 @@ public sealed class PlanningCenterPresenter(
     private static string Days(decimal cents) => $"{VacationUi.Days(PlanningCents.ToDays((int)cents))} d";
 
     private static string Delta(decimal cents) =>
-        cents == 0m ? "—" : $"{(cents > 0m ? "+" : "−")}{VacationUi.Days(PlanningCents.ToDays((int)Math.Abs(cents)))} d";
+        cents == 0m ? "Ã¢â‚¬â€" : $"{(cents > 0m ? "+" : "Ã¢Ë†â€™")}{VacationUi.Days(PlanningCents.ToDays((int)Math.Abs(cents)))} d";
 
     private static string Tono(decimal value) =>
         value > 0m ? "Costo" : value < 0m ? "Beneficio" : "Neutral";
@@ -536,6 +853,8 @@ public sealed class PlanningCenterPresenter(
             ? result
             : 0m;
 }
+
+
 
 
 

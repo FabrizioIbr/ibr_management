@@ -1,0 +1,197 @@
+﻿@using System.Globalization
+@using Ibr.Application.Vacations.Planning
+@using Ibr.Web.Components.Portals
+@using Ibr.Web.Components.Portals.ControlVacaciones
+
+<div class="pmc @(Month.IsCurrent ? "is-current" : null) @(IsSelected ? "is-selected" : null) @(!PuedeSeleccionar ? "is-disabled" : null) @(Visibilidad.Tipo == TipoVisibilidadMes.Vencimiento ? "is-expiring" : null) @(Month.IsMonthCovered ? "is-complete" : null) @(Visibilidad.Tipo == TipoVisibilidadMes.Accion ? "is-action" : null) @(EsAdelantoPeriodo ? "is-advance" : null)"
+     role="button" tabindex="@(PuedeSeleccionar ? 0 : -1)"
+     aria-disabled="@(!PuedeSeleccionar ? "true" : null)"
+     aria-label="@($"{Label}: {Blocks.Count} periodos")"
+     @onclick="HandleSelect"
+     @onkeydown="OnKeyDown">
+    <div class="pmc__head">
+        <span class="pmc__month">@Label</span>
+        <span class="pmc__badges">
+            @if (Month.IsCurrent)
+            {
+                <span class="pmc__current">Actual</span>
+            }
+            @if (IsSelected)
+            {
+                <span class="pmc__selected">Seleccionado</span>
+            }
+        </span>
+    </div>
+
+    @if (Month.IsMonthCovered)
+    @if (EsAdelantoPeriodo)
+    {
+        <span class="pmc__status pmc__status--advance"><RadzenIcon Icon="schedule" /> Adelanto</span>
+    }
+    else if (Month.IsMonthCovered)
+    {
+        <span class="pmc__status pmc__status--complete"><RadzenIcon Icon="check_circle" /> Completo</span>
+    }
+    else if (Month.Zona is not null)
+    {
+        <span class="pmc__zone pmc__zone--@PlanningVisibility.Tono(Month.Zona)">
+            <RadzenIcon Icon="@PlanningVisibility.Icono(Month.Zona)" />
+            @PlanningVisibility.Etiqueta(Month.Zona)
+        </span>
+    }
+
+    @if (!EsAdelantoPeriodo && Visibilidad.MostrarAviso)
+    {
+        <span class="pmc__notice">@Visibilidad.Aviso</span>
+    }
+
+    @if (!EsAdelantoPeriodo && Visibilidad.MostrarVencimiento)
+    {
+        <span class="pmc__limit">@Visibilidad.Vencimiento</span>
+    }
+
+    <div class="pmc__details">
+        @if (EsAdelantoPeriodo)
+        {
+            <span>Periodo en generación</span>
+        }
+        else if (Month.IsMonthCovered)
+        {
+            <span><strong>@VacationUi.Days(Month.CoveredDays) d</strong> planificados</span>
+        }
+        else if (Month.Zona == "Obligatoria")
+        {
+            <span>Mínimo obligatorio <strong>@VacationUi.Days(Month.ObjetivoRecomendado) d</strong></span>
+            @if (Month.CoveredDays > 0m)
+            {
+                <span>Ya planificados <strong>@VacationUi.Days(Month.CoveredDays) d</strong></span>
+            }
+        }
+        else if (Month.ObjetivoRecomendado > 0m)
+        {
+            <span>Objetivo recomendado <strong>@VacationUi.Days(Month.ObjetivoRecomendado) d</strong></span>
+            @if (Month.CoveredDays > 0m && Month.DiasPendientesObjetivo > 0m)
+            {
+                <span>Ya planificados <strong>@VacationUi.Days(Month.CoveredDays) d</strong> · faltan <strong>@VacationUi.Days(Month.DiasPendientesObjetivo) d</strong></span>
+            }
+        }
+        else if (Month.Zona is "Libre" or "UltimoMesLibre" or "Reduccion" or "Inviable")
+        {
+            <span>Puedes planificar menos</span>
+        }
+    </div>
+
+    @if (!EsAdelantoPeriodo && (Month.IsMonthCovered || Month.Zona == MotorRitmoForma.ModoObligatoria))
+    {
+        <div class="pmc__progress" aria-hidden="true">
+            <span style="width:@ProgressPercent%"></span>
+        </div>
+    }
+
+    @if (PuedeSeleccionar && Blocks.Count > 0)
+    {
+        <div class="pmc__blocks">
+            @foreach (var block in VisibleBlocks)
+            {
+                <button type="button" class="pmc__pill pmc__pill--@KindClass(block.Kind) pmc__pill--@OriginClass(block)"
+                        title="@($"{block.Label} · {VacationUi.Date(block.StartDate)} - {VacationUi.Date(block.EndDate)}")"
+                        @onclick:stopPropagation="true"
+                        @onkeydown:stopPropagation="true"
+                        @onclick="() => OnSelectBlock.InvokeAsync(block)">
+                    <RadzenIcon Icon="@IconFor(block.Kind)" />
+                    <span class="pmc__pill-kind">@block.Label</span>
+                    <span class="pmc__pill-origin">@OriginLabel(block)</span>
+                    <span class="pmc__pill-dates">@block.StartDate.ToString("dd/MM", EsPe)-@block.EndDate.ToString("dd/MM", EsPe)</span>
+                    <span class="pmc__pill-days">(@VacationUi.Days(block.Days) d)</span>
+                </button>
+            }
+            @if (MoreCount > 0)
+            {
+                <button type="button" class="pmc__more" @onclick:stopPropagation="true"
+                        @onclick="() => OnSelect.InvokeAsync(Month)">
+                    +@MoreCount más
+                </button>
+            }
+        </div>
+    }
+
+    @if (PuedeSeleccionar && (Blocks.Count > 0 || PuedePlanificar))
+    {
+        <div class="pmc__footer">
+            <span>@(Blocks.Count > 0 ? "Ver plan" : "Planificar")</span>
+            <RadzenIcon Icon="arrow_forward" />
+        </div>
+    }
+</div>
+
+@code {
+    private const int MaxVisibleBlocks = 3;
+    private static readonly CultureInfo EsPe = new("es-PE");
+
+    [Parameter, EditorRequired] public MesPlanVm Month { get; set; } = null!;
+    [Parameter] public IReadOnlyList<BloquePlanVm> Blocks { get; set; } = [];
+    [Parameter] public VisibilidadMesVm Visibilidad { get; set; } = new(TipoVisibilidadMes.Normal);
+    [Parameter] public bool PuedePlanificar { get; set; } = true;
+    [Parameter] public bool EsAdelantoPeriodo { get; set; }
+    private bool PuedeSeleccionar => EsAdelantoPeriodo ? PuedePlanificar : Month.Habilitado;
+    [Parameter] public bool IsSelected { get; set; }
+    [Parameter] public EventCallback<MesPlanVm> OnSelect { get; set; }
+    [Parameter] public EventCallback<BloquePlanVm> OnSelectBlock { get; set; }
+
+    private IReadOnlyList<BloquePlanVm> VisibleBlocks => Blocks.Take(MaxVisibleBlocks).ToList();
+    private int MoreCount => Math.Max(0, Blocks.Count - MaxVisibleBlocks);
+
+    private int ProgressPercent
+    {
+        get
+        {
+            if (Month.IsMonthCovered) return 100;
+            if (Month.MinimoEsteMes <= 0m) return 0;
+            return (int)Math.Round(Math.Clamp(Month.CoveredDays / Month.MinimoEsteMes * 100m, 0m, 100m));
+        }
+    }
+
+    private string Label
+    {
+        get
+        {
+            var name = EsPe.DateTimeFormat.GetMonthName(Month.Month);
+            return $"{char.ToUpper(name[0], EsPe)}{name[1..]} {Month.Year}";
+        }
+    }
+
+    private static string KindClass(string kind) => kind switch
+    {
+        "buk" => "ejecutado",
+        "confirmado" => "consolidado",
+        "gozado" => "gozado",
+        _ => "plan"
+    };
+
+    private static string OriginClass(BloquePlanVm block) =>
+        block.IsAdelanto || block.Bags.Any(bag => bag.Contains("Adelant", StringComparison.OrdinalIgnoreCase))
+            ? "advance"
+            : "earned";
+
+    private static string OriginLabel(BloquePlanVm block) => OriginClass(block) == "advance" ? "Adelanto" : "Ganada";
+    private static string IconFor(string kind) => kind switch
+    {
+        "buk" => "pending",
+        "confirmado" => "verified",
+        "gozado" => "beach_access",
+        _ => "edit_calendar"
+    };
+
+    private Task HandleSelect() =>
+        PuedeSeleccionar ? OnSelect.InvokeAsync(Month) : Task.CompletedTask;
+
+    private Task OnKeyDown(KeyboardEventArgs args)
+    {
+        if (PuedeSeleccionar && args.Key is ("Enter" or " "))
+        {
+            return OnSelect.InvokeAsync(Month);
+        }
+
+        return Task.CompletedTask;
+    }
+}

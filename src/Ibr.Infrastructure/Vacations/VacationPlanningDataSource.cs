@@ -1,8 +1,10 @@
-using Ibr.Application.Vacations;
+﻿using Ibr.Application.Vacations;
 using Ibr.Application.Vacations.Planning;
 using Ibr.Domain.Entities;
 using Ibr.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging;
 
 namespace Ibr.Infrastructure.Vacations;
 
@@ -18,8 +20,12 @@ public sealed record LedgerBalanceRow(
 /// </summary>
 public sealed class VacationPlanningDataSource(
     IDbContextFactory<IbrDbContext> dbContextFactory,
-    IVacationTeamService team) : IVacationPlanningDataSource
+    IVacationTeamService team,
+    ILogger<VacationPlanningDataSource>? logger = null,
+    IConfiguration? configuration = null) : IVacationPlanningDataSource
 {
+    private bool DiagnosticoMpav => configuration?.GetValue<bool>("DiagnosticoMpav") == true;
+
     private static readonly PlanningPolicy GlobalPolicy = new(
         Id: "mpav-global-carry",
         Scope: PolicyScope.Global,
@@ -102,66 +108,54 @@ public sealed class VacationPlanningDataSource(
             policy);
     }
 
-    public async Task<PostponementInput?> GetPostponementAsync(
+    public async Task<RitmoInput?> GetRitmoInputAsync(
         int bossEmployeeId,
         int employeeId,
         bool unrestricted,
         DateOnly asOf,
         int horizonMonths,
+        RitmoPeriodInput? period = null,
+        int? excludePlanId = null,
         CancellationToken cancellationToken = default)
     {
         var availability = await GetAvailabilityAsync(
             bossEmployeeId, employeeId, unrestricted, asOf, cancellationToken);
         if (availability is null) return null;
 
-        var matrix = await team.GetMatrizAsync(bossEmployeeId, unrestricted, cancellationToken);
+        var matrix = await team.GetMatrizAsync(bossEmployeeId, unrestricted, horizonMonths, cancellationToken);
         var row = matrix.Rows.FirstOrDefault(candidate => candidate.EmployeeId == employeeId);
         if (row is null) return null;
 
-        var usableNow = AvailabilityCalculator.Calculate(availability).UsableCents;
-        var riskNow = PlanningCents.FromDays(row.DiasEnRiesgo);
-        var maxGoce = row.LimitExpiration ?? row.NextExpiration ?? asOf.AddMonths(12);
-        var accrual = matrix.DevengoRows.FirstOrDefault(candidate => candidate.EmployeeId == employeeId);
-        var monthCount = Math.Max(1, horizonMonths);
-        var later = new List<PostponementMonthInput>();
-
-        foreach (var (month, index) in matrix.Months
-                     .Skip(1)
-                     .Take(Math.Max(0, monthCount - 1))
-                     .Select((month, index) => (month, index)))
+        var availableCents = AvailabilityCalculator.Calculate(availability).UsableCents;
+        var usableNow = availableCents;
+        if (DiagnosticoMpav)
         {
-            var cell = accrual?.Months.FirstOrDefault(candidate =>
-                candidate.Year == month.Year && candidate.Month == month.Month);
-            var risk = row.MonthlyRisks.FirstOrDefault(candidate =>
-                candidate.Year == month.Year && candidate.Month == month.Month);
-            var usable = cell is null
-                ? usableNow
-                : PlanningCents.FromDays(Math.Max(0m,
-                    cell.ProjectedBalance
-                    + row.DiasPrioritarios
-                    + row.DiasAcumulados
-                    + row.DiasTruncas));
-
-            later.Add(new PostponementMonthInput(
-                index + 1,
-                new DateOnly(month.Year, month.Month, 1),
-                usable,
-                PlanningCents.FromDays(risk?.RemainingDays ?? 0m)));
+            logger?.LogInformation("[DIAG-MPAV] RitmoInput empleado={EmployeeId} asOf={AsOf} usable={Usable}", employeeId, asOf, PlanningCents.ToDays(usableNow));
         }
 
-        return new PostponementInput(
-            usableNow,
-            riskNow,
+        await using var snapshotDb = await dbContextFactory.CreateDbContextAsync(cancellationToken);
+        var snapshot = await VacationRitmoSnapshotLoader.LoadAsync(
+            snapshotDb, row, asOf, excludePlanId, cancellationToken);
+        var maxGoce = row.LimitExpiration ?? row.NextExpiration ?? asOf.AddMonths(12);
+
+        if (period is not null)
+        {
+            maxGoce = period.Limit;
+            usableNow = period.EsTrunco
+                ? PlanningCents.FromDays(Math.Max(0m, row.DiasTruncas > 0m ? row.DiasTruncas : period.Saldo))
+                : Math.Min(availableCents, PlanningCents.FromDays(Math.Max(0m, period.Saldo)));
+        }
+
+        return new RitmoInput(
             asOf,
             maxGoce,
-            GlobalPolicy.BloqueA * 100,
-            GlobalPolicy.MaxConsecutivos,
+            snapshot.SBrutoCents,
+            usableNow,
+            snapshot.Existentes,
+            "operativo",
             GlobalPolicy.SeparacionMinimaDias,
-            GlobalPolicy.MargenBukDias,
-            GlobalPolicy.MaxDiasEleccion,
-            later);
+            GlobalPolicy.MaxDiasEleccion);
     }
-
     private async Task<bool> IsInScopeAsync(
         int bossEmployeeId,
         int employeeId,

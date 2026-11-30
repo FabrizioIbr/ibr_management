@@ -1,4 +1,4 @@
-#pragma warning disable CS8600, CS8602, CS8629, CS8632
+﻿#pragma warning disable CS8600, CS8602, CS8629, CS8632
 using System;
 using System.Collections.Generic;
 using System.Globalization;
@@ -9,6 +9,8 @@ using Ibr.Application.Auth;
 using Ibr.Application.Time;
 using Ibr.Application.Vacations;
 using Ibr.Application.Vacations.Indicators;
+using Ibr.Application.Vacations.Planning;
+using Ibr.Application.Vacations.Planning.Contratos;
 using Ibr.Domain.Entities;
 using Ibr.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
@@ -654,6 +656,33 @@ public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContex
 		return result;
 	}
 
+	public async Task<IReadOnlyList<VacationLedgerRowDto>> GetLedgerSaldoPeriodosAsync(int bossEmployeeId, int targetEmployeeId, bool unrestricted, CancellationToken cancellationToken = default(CancellationToken))
+	{
+		if (targetEmployeeId <= 0) return Array.Empty<VacationLedgerRowDto>();
+		await using IbrDbContext db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
+		if (!unrestricted && !(await GetTeamEmployeeIdsAsync(db, bossEmployeeId, cancellationToken)).Contains(targetEmployeeId))
+		{
+			return Array.Empty<VacationLedgerRowDto>();
+		}
+
+		return await (from row in db.LedgerFinales.AsNoTracking()
+			where row.EmployeeId == targetEmployeeId && row.IsCurrent && row.PendingBalance != 0m
+			orderby row.PeriodStartDate
+			select new VacationLedgerRowDto(
+				row.Id,
+				row.Period,
+				row.BagType,
+				row.EarnedDays,
+				row.TakenDays,
+				row.ExpiredDays,
+				row.TruncatedDays,
+				row.AccumulatedDays,
+				row.PendingBalance,
+				row.MaxUseDate,
+				row.PeriodStartDate,
+				row.PeriodEndDate)).ToListAsync(cancellationToken);
+	}
+
 	private static async Task<IReadOnlyList<VacationLedgerRowDto>> GetLedgerAuditRowsAsync(IbrDbContext db, int employeeId, CancellationToken cancellationToken)
 	{
 		var raw = await (from row in db.LedgerFinales.AsNoTracking()
@@ -746,6 +775,17 @@ public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContex
 						}
 						else
 						{
+							string? pisoError = await ValidarPisoAsync(
+								db, bossEmployeeId, targetEmployeeId, unrestricted, clock.PeruToday(),
+								[new BloqueSimulacion(start, end)], Array.Empty<int>(), cancellationToken);
+							if (pisoError is not null)
+							{
+								result = new VacationPlanResult(false, null, pisoError);
+								return result;
+							}
+
+							SimulacionPlanInterna simulacion = await SimularPlanAsync(
+								bossEmployeeId, targetEmployeeId, unrestricted, start, end, null, db, cancellationToken);
 							DateTime now = clock.UtcStamp();
 							int dias = end.DayNumber - start.DayNumber + 1;
 							VacationPlan plan = new VacationPlan
@@ -765,7 +805,7 @@ public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContex
 							db.VacationPlans.Add(plan);
 							await db.SaveChangesAsync(cancellationToken);
 							RefrescarSnapshotEnSegundoPlano(targetEmployeeId, start, end);
-							result = new VacationPlanResult(true, plan.Id);
+							result = ExitoPlan(plan.Id, simulacion);
 						}
 					}
 				}
@@ -839,6 +879,17 @@ public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContex
 						}
 						else
 						{
+							string? pisoError = await ValidarPisoAsync(
+								db, bossEmployeeId, plan.EmployeeId, unrestricted, clock.PeruToday(),
+								[new BloqueSimulacion(start, end)], [plan.Id], cancellationToken);
+							if (pisoError is not null)
+							{
+								result = new VacationPlanResult(false, null, pisoError);
+								return result;
+							}
+
+							SimulacionPlanInterna simulacion = await SimularPlanAsync(
+								bossEmployeeId, plan.EmployeeId, unrestricted, start, end, plan.Id, db, cancellationToken);
 							DateOnly oldStart = plan.FechaInicioPropuesta;
 							DateOnly oldEnd = plan.FechaFinPropuesta;
 							DateTime now = clock.UtcStamp();
@@ -852,13 +903,315 @@ public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContex
 							await db.SaveChangesAsync(cancellationToken);
 							RefrescarSnapshotEnSegundoPlano(plan.EmployeeId, oldStart, oldEnd);
 							RefrescarSnapshotEnSegundoPlano(plan.EmployeeId, start, end);
-							result = new VacationPlanResult(true, plan.Id);
+							result = ExitoPlan(plan.Id, simulacion);
 						}
 					}
 				}
 			}
 		}
 		return result;
+	}
+
+	public async Task<VacationPlanResult> PlanificarConjuntoAsync(
+		int bossEmployeeId, int targetEmployeeId,
+		DateOnly start1, DateOnly end1, DateOnly start2, DateOnly end2,
+		bool unrestricted, string? observaciones = null, string? createdByEmail = null,
+		CancellationToken cancellationToken = default)
+	{
+		if (writeGuard != null) await writeGuard.EnsureCanWriteAsync(cancellationToken);
+		if (targetEmployeeId <= 0) return new VacationPlanResult(false, null, "Colaborador no válido.");
+
+		await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
+		if (!unrestricted && !(await GetTeamEmployeeIdsAsync(db, bossEmployeeId, cancellationToken)).Contains(targetEmployeeId))
+			return new VacationPlanResult(false, null, "El colaborador no está en tu equipo.");
+
+		DateOnly today = clock.PeruToday();
+		if (start1 < today || start2 < today) return new VacationPlanResult(false, null, "La fecha de inicio no puede ser anterior a hoy.");
+		if (end1 < start1 || end2 < start2) return new VacationPlanResult(false, null, "La fecha de fin no puede ser anterior al inicio.");
+		if (!await db.Employees.AsNoTracking().AnyAsync(e => e.EmployeeId == targetEmployeeId && e.CompanyId == 2 && e.Status == "activo", cancellationToken))
+			return new VacationPlanResult(false, null, "El colaborador no existe o no está activo en IBR Perú.");
+
+		DateOnly? limite = await PlanningLimitAsync(targetEmployeeId, cancellationToken);
+		if (limite is { } fechaLimite && (end1 > fechaLimite || end2 > fechaLimite))
+			return new VacationPlanResult(false, null, $"No puedes planificar vacaciones después del {fechaLimite:dd/MM/yyyy} para este periodo.");
+
+		if (await db.VacationRequests.AnyAsync(r => r.EmployeeId == targetEmployeeId && r.Status != "rejected" && r.RequiereAuditoria != true
+			&& ((r.StartDate <= end1 && r.EndDate >= start1) || (r.StartDate <= end2 && r.EndDate >= start2)), cancellationToken))
+			return new VacationPlanResult(false, null, "El colaborador ya tiene una solicitud en Buk que cruza esas fechas.");
+		if (await db.VacationPlans.AnyAsync(p => p.EmployeeId == targetEmployeeId
+			&& ((p.FechaInicioPropuesta <= end1 && p.FechaFinPropuesta >= start1) || (p.FechaInicioPropuesta <= end2 && p.FechaFinPropuesta >= start2)), cancellationToken))
+			return new VacationPlanResult(false, null, "El colaborador ya tiene un plan que cruza esas fechas.");
+
+		string? notes = string.IsNullOrWhiteSpace(observaciones) ? null : observaciones.Trim();
+		if (notes?.Length > 500) return new VacationPlanResult(false, null, "Las observaciones no pueden superar 500 caracteres.");
+
+		var nuevos = new[] { new BloqueSimulacion(start1, end1), new BloqueSimulacion(start2, end2) };
+		string? pisoError = await ValidarPisoAsync(db, bossEmployeeId, targetEmployeeId, unrestricted, today, nuevos, Array.Empty<int>(), cancellationToken);
+		if (pisoError is not null) return new VacationPlanResult(false, null, pisoError);
+
+		await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
+		string connectId = Guid.NewGuid().ToString("N");
+		DateTime now = clock.UtcStamp();
+		var plans = new List<VacationPlan>();
+		foreach (var (start, end) in new[] { (start1, end1), (start2, end2) })
+		{
+			int dias = end.DayNumber - start.DayNumber + 1;
+			var plan = new VacationPlan
+			{
+				EmployeeId = targetEmployeeId,
+				FechaInicioPropuesta = start,
+				FechaFinPropuesta = end,
+				DiasPropuestos = dias,
+				Estado = "Pendiente",
+				ConnectId = connectId,
+				Observaciones = notes,
+				CreatedAt = now,
+				UpdatedAt = now,
+				CreatedByEmail = string.IsNullOrWhiteSpace(createdByEmail) ? null : createdByEmail.Trim(),
+				CreatedByEmployeeId = bossEmployeeId > 0 ? bossEmployeeId : null
+			};
+			db.VacationPlans.Add(plan);
+			await db.SaveChangesAsync(cancellationToken);
+			plan.DesgloseBolsas = await DesgloseBolsasAsync(db, targetEmployeeId, start, dias, plan.Id, cancellationToken);
+			await db.SaveChangesAsync(cancellationToken);
+			plans.Add(plan);
+		}
+		await tx.CommitAsync(cancellationToken);
+		foreach (var plan in plans) RefrescarSnapshotEnSegundoPlano(targetEmployeeId, plan.FechaInicioPropuesta, plan.FechaFinPropuesta);
+		return new VacationPlanResult(true, plans[0].Id);
+	}
+
+	public async Task<VacationPlanResult> ActualizarConjuntoAsync(
+		int bossEmployeeId, int planId,
+		DateOnly start1, DateOnly end1, DateOnly start2, DateOnly end2,
+		bool unrestricted, string? observaciones = null,
+		CancellationToken cancellationToken = default)
+	{
+		if (writeGuard != null) await writeGuard.EnsureCanWriteAsync(cancellationToken);
+		await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
+		var plan = await db.VacationPlans.FirstOrDefaultAsync(p => p.Id == planId, cancellationToken);
+		if (plan is null) return new VacationPlanResult(false, null, "El plan ya no existe.");
+		if (string.IsNullOrWhiteSpace(plan.ConnectId)) return new VacationPlanResult(false, null, "El plan no pertenece a un Plan de Pares.");
+		if (!unrestricted && !(await GetTeamEmployeeIdsAsync(db, bossEmployeeId, cancellationToken)).Contains(plan.EmployeeId))
+			return new VacationPlanResult(false, null, "El colaborador no está en tu equipo.");
+
+		var group = await db.VacationPlans.Where(p => p.EmployeeId == plan.EmployeeId && p.ConnectId == plan.ConnectId).OrderBy(p => p.Id).ToListAsync(cancellationToken);
+		if (group.Count != 2) return new VacationPlanResult(false, null, "El Plan de Pares no tiene exactamente dos tramos.");
+		if (group.Any(p => p.Estado == "Confirmado")) return new VacationPlanResult(false, null, "El plan ya está confirmado en Buk; no se puede editar desde el portal.");
+
+		DateOnly today = clock.PeruToday();
+		if (start1 < today || start2 < today) return new VacationPlanResult(false, null, "La fecha de inicio no puede ser anterior a hoy.");
+		if (end1 < start1 || end2 < start2) return new VacationPlanResult(false, null, "La fecha de fin no puede ser anterior al inicio.");
+		DateOnly? limite = await PlanningLimitAsync(plan.EmployeeId, cancellationToken);
+		if (limite is { } fechaLimite && (end1 > fechaLimite || end2 > fechaLimite))
+			return new VacationPlanResult(false, null, $"No puedes planificar vacaciones después del {fechaLimite:dd/MM/yyyy} para este periodo.");
+		if (await db.VacationRequests.AnyAsync(r => r.EmployeeId == plan.EmployeeId && r.Status != "rejected" && r.RequiereAuditoria != true
+			&& ((r.StartDate <= end1 && r.EndDate >= start1) || (r.StartDate <= end2 && r.EndDate >= start2)), cancellationToken))
+			return new VacationPlanResult(false, null, "El colaborador ya tiene una solicitud en Buk que cruza esas fechas.");
+
+		var groupIds = group.Select(p => p.Id).ToArray();
+		if (await db.VacationPlans.AnyAsync(p => p.EmployeeId == plan.EmployeeId && !groupIds.Contains(p.Id)
+			&& ((p.FechaInicioPropuesta <= end1 && p.FechaFinPropuesta >= start1) || (p.FechaInicioPropuesta <= end2 && p.FechaFinPropuesta >= start2)), cancellationToken))
+			return new VacationPlanResult(false, null, "El colaborador ya tiene otro plan que cruza esas fechas.");
+
+		string? notes = string.IsNullOrWhiteSpace(observaciones) ? null : observaciones.Trim();
+		if (notes?.Length > 500) return new VacationPlanResult(false, null, "Las observaciones no pueden superar 500 caracteres.");
+		var nuevos = new[] { new BloqueSimulacion(start1, end1), new BloqueSimulacion(start2, end2) };
+		string? pisoError = await ValidarPisoAsync(db, bossEmployeeId, plan.EmployeeId, unrestricted, today, nuevos, groupIds, cancellationToken);
+		if (pisoError is not null) return new VacationPlanResult(false, null, pisoError);
+
+		await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
+		var ranges = new[] { (start1, end1), (start2, end2) };
+		for (int i = 0; i < group.Count; i++)
+		{
+			group[i].FechaInicioPropuesta = ranges[i].Item1;
+			group[i].FechaFinPropuesta = ranges[i].Item2;
+			group[i].DiasPropuestos = ranges[i].Item2.DayNumber - ranges[i].Item1.DayNumber + 1;
+			group[i].Observaciones = notes;
+			group[i].UpdatedAt = clock.UtcStamp();
+			group[i].DesgloseBolsas = await DesgloseBolsasAsync(db, plan.EmployeeId, ranges[i].Item1, group[i].DiasPropuestos, group[i].Id, cancellationToken);
+			await db.SaveChangesAsync(cancellationToken);
+			RefrescarSnapshotEnSegundoPlano(plan.EmployeeId, ranges[i].Item1, ranges[i].Item2);
+		}
+		await tx.CommitAsync(cancellationToken);
+		return new VacationPlanResult(true, group[0].Id);
+	}
+
+	/// <summary>
+	/// Simulación única para crear y editar: usa S bruto del periodo y descuenta los
+	/// bloques existentes. No escribe ni bloquea por sí sola.
+	/// </summary>
+	private async Task<SimulacionPlanInterna> SimularPlanAsync(
+		int bossEmployeeId,
+		int employeeId,
+		bool unrestricted,
+		DateOnly start,
+		DateOnly end,
+		int? excludePlanId,
+		IbrDbContext db,
+		CancellationToken cancellationToken)
+	{
+		try
+		{
+			DateOnly today = clock.PeruToday();
+			VacationMatrizDto matriz = await GetMatrizAsync(bossEmployeeId, unrestricted, 12, cancellationToken);
+			VacationMatrizRowDto? row = matriz.Rows.FirstOrDefault(candidate => candidate.EmployeeId == employeeId);
+			if (row is null) return new SimulacionPlanInterna(null, null, Falla: true);
+
+			RitmoSnapshot snapshot = await VacationRitmoSnapshotLoader.LoadAsync(
+				db, row, today, excludePlanId, cancellationToken);
+
+			var ledgerRows = await db.LedgerFinales
+				.AsNoTracking()
+				.Where(candidate => candidate.EmployeeId == employeeId && candidate.IsCurrent)
+				.Select(candidate => new LedgerBalanceRow(
+					candidate.BagType,
+					candidate.PendingBalance,
+					candidate.TruncatedDays,
+					candidate.AccumulatedDays))
+				.ToListAsync(cancellationToken);
+			var buckets = VacationPlanningDataSource.Classify(ledgerRows, ExpiredDaysPolicy.Carry);
+			decimal saldoUsable = PlanningCents.ToDays(AvailabilityCalculator.Calculate(buckets).UsableCents);
+
+			DateOnly limite = await PlanningLimitAsync(employeeId, cancellationToken) ?? today.AddMonths(12);
+			var existentes = snapshot.Existentes
+				.Select(item => new BloqueSimulacion(item.Inicio, item.Fin, item.Id))
+				.ToList();
+			var entrada = new EntradaRitmo(today, limite, PlanningCents.ToDays(snapshot.SBrutoCents), saldoUsable, Nivel: "operativo");
+			var impacto = MotorRitmoForma.SimularPlan(new EntradaSimulacion(
+				entrada,
+				[new BloqueSimulacion(start, end, excludePlanId)],
+				existentes));
+			return new SimulacionPlanInterna(impacto, snapshot, Falla: false);
+		}
+		catch (Exception exception) when (exception is not OperationCanceledException)
+		{
+			logger.LogWarning(exception, "No se pudo simular el plan del empleado {EmployeeId}; se conserva la validación básica.", employeeId);
+			return new SimulacionPlanInterna(null, null, Falla: true);
+		}
+	}
+
+	private static VacationPlanResult ExitoPlan(int planId, SimulacionPlanInterna simulacion)
+	{
+		var advertencias = new List<AdvertenciaRitmo>();
+		if (simulacion.Falla)
+		{
+			advertencias.Add(new AdvertenciaRitmo(
+				"Advertir",
+				"SIMULACION_NO_DISPONIBLE",
+				RequiereJustificacion: false,
+				new Dictionary<string, string>()));
+		}
+		if (simulacion.Impacto is { } impacto)
+		{
+			advertencias.AddRange(impacto.Advertencias);
+		}
+
+		return new VacationPlanResult(
+			true,
+			planId,
+			Impacto: simulacion.Impacto,
+			Advertencias: advertencias,
+			SBrutoCents: simulacion.Snapshot?.SBrutoCents,
+			Existentes: simulacion.Snapshot?.Existentes);
+	}
+
+	private sealed record SimulacionPlanInterna(ImpactoPlan? Impacto, RitmoSnapshot? Snapshot, bool Falla);
+
+	/// <summary>
+	/// Regla de piso: por cada mes debe existir al menos un plan lógico
+	/// (individual o par con el mismo ConnectId) que alcance el piso.
+	/// Los planes adicionales son libres si otro ya cubrió ese mes.
+	/// </summary>
+	private async Task<string?> ValidarPisoAsync(
+		IbrDbContext db,
+		int bossEmployeeId,
+		int employeeId,
+		bool unrestricted,
+		DateOnly today,
+		IReadOnlyList<BloqueSimulacion> nuevos,
+		IReadOnlyCollection<int> excludePlanIds,
+		CancellationToken cancellationToken)
+	{
+		if (nuevos.Count == 0) return null;
+
+		var matriz = await GetMatrizAsync(bossEmployeeId, unrestricted, 24, cancellationToken);
+		var row = matriz.Rows.FirstOrDefault(candidate => candidate.EmployeeId == employeeId);
+		if (row is null) return "No se encontró el colaborador en la matriz.";
+
+		var limite = await PlanningLimitAsync(employeeId, cancellationToken) ?? today.AddMonths(12);
+		var existentesDb = await db.VacationPlans
+			.AsNoTracking()
+			.Where(plan => plan.EmployeeId == employeeId && !excludePlanIds.Contains(plan.Id))
+			.Select(plan => new { plan.Id, plan.ConnectId, plan.FechaInicioPropuesta, plan.FechaFinPropuesta })
+			.ToListAsync(cancellationToken);
+
+		var entrada = new EntradaRitmo(
+			today,
+			limite,
+			row.DiasEnRiesgo,
+			row.SaldoDevengado,
+			Nivel: "operativo");
+		var existentes = existentesDb
+			.Select(plan => new BloqueSimulacion(plan.FechaInicioPropuesta, plan.FechaFinPropuesta, plan.Id))
+			.ToList();
+		var impacto = MotorRitmoForma.SimularPlan(new EntradaSimulacion(entrada, nuevos.ToList(), existentes));
+		if (impacto.Meses.Count == 0) return null;
+
+		var grupos = existentesDb
+			.GroupBy(plan => plan.ConnectId ?? $"plan:{plan.Id}")
+			.Select(group => new
+			{
+				Key = group.Key,
+				DaysByMonth = group
+					.SelectMany(plan => DiasPorMes(plan.FechaInicioPropuesta, plan.FechaFinPropuesta))
+					.GroupBy(item => item.Mes)
+					.ToDictionary(item => item.Key, item => item.Sum(x => x.Dias))
+			})
+			.ToList();
+
+		foreach (var month in impacto.Meses)
+		{
+			if (month.Piso <= 0m || month.Zona != MotorRitmoForma.ModoObligatoria) continue;
+
+			int diasNuevos = nuevos
+				.SelectMany(block => DiasPorMes(block.Inicio, block.Fin))
+				.Where(item => item.Mes == month.Mes)
+				.Sum(item => item.Dias);
+			logger.LogInformation(
+				"[DIAG-MPAV][SERVER] empleado={EmployeeId} mes={Mes} piso={Piso} zona={Zona} nuevos={Nuevos}",
+				employeeId, month.Mes, month.Piso, month.Zona, diasNuevos);
+			if (diasNuevos <= 0) continue;
+
+			bool cubiertoPorOtro = grupos.Any(group =>
+				group.DaysByMonth.TryGetValue(month.Mes, out int dias)
+				&& dias >= month.Piso);
+			if (cubiertoPorOtro || diasNuevos >= month.Piso) continue;
+
+			string falta = (month.Piso - diasNuevos).ToString("0.##");
+			if (nuevos.Count == 1
+				&& nuevos[0].Inicio.Month != nuevos[0].Fin.Month)
+			{
+				return $"El Plan Individual no alcanza el piso de {month.Piso:0.##} d en {month.Mes:MM/yyyy}. Faltan {falta} d. Usa un Plan de Pares para cubrir ese mes.";
+			}
+
+			return $"El plan no alcanza el piso de {month.Piso:0.##} d en {month.Mes:MM/yyyy}. Faltan {falta} d.";
+		}
+
+		return null;
+	}
+
+	private static IEnumerable<(DateOnly Mes, int Dias)> DiasPorMes(DateOnly inicio, DateOnly fin)
+	{
+		var cursor = inicio;
+		while (cursor <= fin)
+		{
+			var mes = new DateOnly(cursor.Year, cursor.Month, 1);
+			var finMes = new DateOnly(mes.Year, mes.Month, DateTime.DaysInMonth(mes.Year, mes.Month));
+			var finTramo = finMes < fin ? finMes : fin;
+			yield return (mes, finTramo.DayNumber - cursor.DayNumber + 1);
+			cursor = finTramo.AddDays(1);
+		}
 	}
 
 	private static async Task<string> DesgloseBolsasAsync(IbrDbContext db, int employeeId, DateOnly start, decimal dias, int? excludePlanId, CancellationToken cancellationToken)
@@ -1091,14 +1444,15 @@ public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContex
 		return result;
 	}
 
-	public async Task<VacationMatrizDto> GetMatrizAsync(int bossEmployeeId, bool unrestricted, CancellationToken cancellationToken = default(CancellationToken))
+	public async Task<VacationMatrizDto> GetMatrizAsync(int bossEmployeeId, bool unrestricted, int horizonMonths = 4, CancellationToken cancellationToken = default(CancellationToken))
 	{
 		IReadOnlyList<VacationBalanceDto> balances = await GetBalancesAsync(bossEmployeeId, unrestricted, cancellationToken);
 		DateOnly now = clock.PeruToday();
 		DateOnly firstMonth = new DateOnly(now.Year, now.Month, 1);
-		DateOnly windowEnd = firstMonth.AddMonths(4).AddDays(-1);
+		int horizon = Math.Max(1, horizonMonths);
+		DateOnly windowEnd = firstMonth.AddMonths(horizon).AddDays(-1);
 		CultureInfo culture = CultureInfo.GetCultureInfo("es-PE");
-		List<VacationMatrizMonthDto> months = Enumerable.Range(0, 4).Select((int offset) =>
+		List<VacationMatrizMonthDto> months = Enumerable.Range(0, horizon).Select((int offset) =>
 		{
 			DateOnly dateOnly2 = firstMonth.AddMonths(offset);
 			string monthName = culture.DateTimeFormat.GetMonthName(dateOnly2.Month);
@@ -1156,6 +1510,23 @@ public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContex
 				group row by row.EmployeeId).ToDictionary(group => group.Key, group => (from row in @group
 				orderby row.MaxUseDate
 				select (Expiration: row.MaxUseDate.Value, Days: row.PendingBalance, Level: (row.MaxUseDate.Value < criticalLimit) ? "critico" : "alerta")).ToList());
+			var ledgerPeriodRows = await (from row in db.LedgerFinales.AsNoTracking()
+				where employeeIds.Contains(row.EmployeeId) && row.IsCurrent
+				select new
+				{
+					row.EmployeeId,
+					row.Period,
+					row.PeriodStartDate,
+					row.PeriodEndDate,
+					row.MaxUseDate,
+					row.PendingBalance,
+					row.TruncatedDays
+				}).ToListAsync(cancellationToken);
+			Dictionary<int, List<(string Period, DateOnly? Start, DateOnly? End, DateOnly? MaxUse, decimal Saldo, decimal Truncas)>> periodsByEmployee =
+				(from row in ledgerPeriodRows
+				 group row by row.EmployeeId).ToDictionary(
+					group => group.Key,
+					group => group.Select(row => (row.Period, row.PeriodStartDate, row.PeriodEndDate, row.MaxUseDate, row.PendingBalance, row.TruncatedDays)).ToList());
 			List<VacationMatrizRowDto> rows = new List<VacationMatrizRowDto>();
 			foreach (VacationBalanceDto balance in balances)
 			{
@@ -1179,6 +1550,8 @@ public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContex
 				} : block).ToList();
 				List<(DateOnly End, decimal Days)> bukItems = bukPlanItems.GetValueOrDefault(balance.EmployeeId, new List<(DateOnly, decimal)>());
 				List<(DateOnly End, decimal Days)> localItems = localPlanItems.GetValueOrDefault(balance.EmployeeId, new List<(DateOnly, decimal)>());
+				List<(DateOnly End, decimal Days)> bukPeriodItems = bukItems.ToList();
+				List<(DateOnly End, decimal Days)> localPeriodItems = localItems.ToList();
 				decimal overdueDays = balance.DaysVencido + balance.DiasAcumulados;
 				List<(DateOnly Expiration, decimal Days, string Level)> riskTranches = new List<(DateOnly, decimal, string)>();
 				if (overdueDays > 0m)
@@ -1224,7 +1597,16 @@ public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContex
 				}
 				decimal alertPlanned = alertaByMonth.Values.Sum(((decimal Expiring, decimal Covered, decimal Buk, decimal Remaining) entry) => entry.Covered);
 				decimal coberturaMeta = coveredByMonth.Values.Sum();
-				rows.Add(new VacationMatrizRowDto(DaysPlanned: Math.Max(0m, coberturaMeta - alertPlanned), CoberturaMeta: coberturaMeta, Risks: months.Select((VacationMatrizMonthDto month) =>
+				decimal bukCoveredTotal = bukCoveredByMonth.Values.Sum();
+				decimal planCoveredTotal = Math.Max(0m, coberturaMeta - bukCoveredTotal);
+				decimal riskTotal = balance.DaysVencido + balance.DiasAcumulados + balance.DaysCritico + balance.DaysAlerta;
+				decimal remainingCoverage = Math.Max(0m, riskTotal - coberturaMeta);
+				IReadOnlyList<VacationPeriodCoverageDto> periodCoverage = BuildPeriodCoverage(
+					periodsByEmployee.GetValueOrDefault(balance.EmployeeId) ?? [],
+					bukPeriodItems,
+					localPeriodItems,
+					now);
+				rows.Add(new VacationMatrizRowDto(DaysPlanned: Math.Max(0m, coberturaMeta - alertPlanned), CoberturaMeta: coberturaMeta, PlanCoveredDays: planCoveredTotal, BukCoveredDays: bukCoveredTotal, RemainingDays: remainingCoverage, PeriodCoverage: periodCoverage, Risks: months.Select((VacationMatrizMonthDto month) =>
 				{
 					(int, int) key2 = (month.Year, month.Month);
 					List<VacationMatrizRiskExpirationDto> list3 = tranchesByMonth.GetValueOrDefault(key2) ?? new List<VacationMatrizRiskExpirationDto>();
@@ -1283,6 +1665,71 @@ public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContex
 		return num;
 	}
 
+	private static IReadOnlyList<VacationPeriodCoverageDto> BuildPeriodCoverage(
+		IReadOnlyList<(string Period, DateOnly? Start, DateOnly? End, DateOnly? MaxUse, decimal Saldo, decimal Truncas)> ledger,
+		List<(DateOnly End, decimal Days)> bukItems,
+		List<(DateOnly End, decimal Days)> localItems,
+		DateOnly today)
+	{
+		if (ledger.Count == 0)
+		{
+			return Array.Empty<VacationPeriodCoverageDto>();
+		}
+
+		var groups = (from row in ledger
+			group row by row.Period into grouped
+			select new
+			{
+				Label = grouped.Key,
+				Starts = grouped.Where(row => row.Start is not null).Select(row => row.Start!.Value).ToList(),
+				Ends = grouped.Where(row => row.End is not null).Select(row => row.End!.Value).ToList(),
+				MaxUses = grouped.Where(row => row.MaxUse is not null).Select(row => row.MaxUse!.Value).ToList(),
+				Saldo = grouped.Sum(row => row.Saldo),
+				EsTrunco = grouped.Any(row => row.Truncas > 0m)
+			}).Select(item => new
+			{
+				item.Label,
+				Start = item.Starts.Count > 0 ? item.Starts.Min() : today,
+				Limit = item.MaxUses.Count > 0
+					? item.MaxUses.Min()
+					: item.Ends.Count > 0 ? item.Ends.Max() : today.AddYears(1),
+				item.Saldo,
+				item.EsTrunco
+			}).OrderBy(item => item.Limit).ThenBy(item => item.Label, StringComparer.OrdinalIgnoreCase).ToList();
+
+		string? currentLabel = (from item in groups
+			where !item.EsTrunco && item.Limit >= today
+			orderby item.Limit
+			select item.Label).FirstOrDefault() ?? groups.FirstOrDefault()?.Label;
+
+		var result = new List<VacationPeriodCoverageDto>(groups.Count);
+		int bukCursor = 0;
+		int localCursor = 0;
+		foreach (var group in groups)
+		{
+			if (group.Saldo == 0m && !string.Equals(group.Label, currentLabel, StringComparison.OrdinalIgnoreCase))
+			{
+				continue;
+			}
+
+			decimal want = Math.Max(0m, group.Saldo);
+			decimal bukCovered = TakeCoverage(bukItems, ref bukCursor, group.Limit, want);
+			decimal planCovered = TakeCoverage(localItems, ref localCursor, group.Limit, want - bukCovered);
+			result.Add(new VacationPeriodCoverageDto(
+				group.Label,
+				today,
+				group.Limit,
+				group.Saldo,
+				planCovered,
+				bukCovered,
+				Math.Max(0m, group.Saldo - planCovered - bukCovered),
+				group.EsTrunco,
+				string.Equals(group.Label, currentLabel, StringComparison.OrdinalIgnoreCase)));
+		}
+
+		return result;
+	}
+
 	public async Task<VacationPlanFifoBreakdownDto> GetPlanFifoBreakdownAsync(int employeeId, decimal dias, CancellationToken cancellationToken = default(CancellationToken))
 	{
 		DateOnly today = clock.PeruToday();
@@ -1336,7 +1783,7 @@ public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContex
 
 	public async Task<VacationPlanContextDto?> GetPlanContextAsync(int bossEmployeeId, int targetEmployeeId, bool unrestricted, CancellationToken cancellationToken = default(CancellationToken))
 	{
-		VacationMatrizRowDto row = (await GetMatrizAsync(bossEmployeeId, unrestricted, cancellationToken)).Rows.FirstOrDefault((VacationMatrizRowDto candidate) => candidate.EmployeeId == targetEmployeeId);
+		VacationMatrizRowDto row = (await GetMatrizAsync(bossEmployeeId, unrestricted, cancellationToken: cancellationToken)).Rows.FirstOrDefault((VacationMatrizRowDto candidate) => candidate.EmployeeId == targetEmployeeId);
 		if ((object)row == null)
 		{
 			return null;
@@ -1749,7 +2196,7 @@ public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContex
 	private static VacationMatrizBlockDto PlanBlock(string kind, VacationPlan plan, VacationRequest? source, VacationRequest? match)
 	{
 		int num = plan.FechaFinPropuesta.DayNumber - plan.FechaInicioPropuesta.DayNumber + 1;
-		return new VacationMatrizBlockDto(kind, plan.FechaInicioPropuesta, plan.FechaFinPropuesta, source?.CalendarDays ?? ((decimal)num), source?.CalendarDays ?? ((decimal)num), source?.VacationId, source?.Status, source?.RequestedAt, source?.ApprovedAt, RequiresAudit: false, plan.Id, plan.Estado, plan.Observaciones, plan.CreatedByEmployee?.FullName ?? plan.CreatedByEmail, (source == null) ? null : "exacto", match?.VacationId, match?.StartDate, match?.EndDate);
+		return new VacationMatrizBlockDto(kind, plan.FechaInicioPropuesta, plan.FechaFinPropuesta, source?.CalendarDays ?? ((decimal)num), source?.CalendarDays ?? ((decimal)num), source?.VacationId, source?.Status, source?.RequestedAt, source?.ApprovedAt, RequiresAudit: false, plan.Id, plan.Estado, plan.Observaciones, plan.CreatedByEmployee?.FullName ?? plan.CreatedByEmail, (source == null) ? null : "exacto", match?.VacationId, match?.StartDate, match?.EndDate, ConnectId: plan.ConnectId, SolicitudId: plan.SolicitudId);
 	}
 
 	private async Task<List<Employee>> GetTeamEmployeesAsync(IbrDbContext db, int bossEmployeeId, bool unrestricted, CancellationToken cancellationToken)
@@ -2145,3 +2592,4 @@ public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContex
 		return Math.Max(0, num);
 	}
 }
+

@@ -1,4 +1,4 @@
-
+﻿
 using Ibr.Domain.Entities;
 using Microsoft.EntityFrameworkCore;
 
@@ -36,6 +36,7 @@ public class IbrDbContext(DbContextOptions<IbrDbContext> options) : DbContext(op
     public DbSet<VacationAssignmentDraft> VacationAssignmentDrafts => Set<VacationAssignmentDraft>();
     public DbSet<VacationClosure> VacationClosures => Set<VacationClosure>();
     public DbSet<VacationPlan> VacationPlans => Set<VacationPlan>();
+    public DbSet<PlanificacionConciliacionLog> PlanificacionConciliacionLogs => Set<PlanificacionConciliacionLog>();
     public DbSet<VacationAlert> VacationAlerts => Set<VacationAlert>();
     public DbSet<VacationAlertDetail> VacationAlertDetails => Set<VacationAlertDetail>();
     public DbSet<VacationAlertNotification> VacationAlertNotifications => Set<VacationAlertNotification>();
