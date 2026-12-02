@@ -1,0 +1,186 @@
+@using Ibr.Application.Auth
+@using Ibr.Application.Integrations
+@using Ibr.Application.Time
+@using Ibr.Application.Vacations.Alerts
+@using Ibr.Domain.Entities
+@inject IAutomationAdminService Admin
+@inject IVacationAlertNotificationDispatcher AlertDispatcher
+@inject IVacationAlertGenerationService AlertGenerator
+@inject IServiceScopeFactory ScopeFactory
+@inject TimeProvider Clock
+@inject DialogService DialogService
+@inject NotificationService NotificationService
+
+<div class="auto-dialog">
+    <div class="auto-run-head">
+        <span class="auto-run-head__icon"><RadzenIcon Icon="@Info.Icon" /></span>
+        <div>
+            <h3>@Info.Name</h3>
+            <code>@Process.Code</code>
+        </div>
+    </div>
+
+    <dl class="auto-run-facts">
+        <div><dt>Qué hará</dt><dd>@Info.Description</dd></div>
+        <div><dt>Sistema de origen</dt><dd>@Info.Source</dd></div>
+        <div><dt>Impacto operativo</dt><dd>@Info.Impact</dd></div>
+        <div><dt>Genera alertas</dt><dd>@(Info.GeneratesAlerts ? "Sí" : "No")</dd></div>
+        <div><dt>Envía correos</dt><dd>@(Info.SendsEmail ? "Sí" : "No")</dd></div>
+        @if (!string.IsNullOrWhiteSpace(Info.ApproxDuration))
+        {
+            <div><dt>Duración aproximada</dt><dd>@Info.ApproxDuration</dd></div>
+        }
+    </dl>
+
+    @if (loadingPreview)
+    {
+        <div class="auto-run-preview">Preparando la vista previa…</div>
+    }
+    else if (!string.IsNullOrWhiteSpace(previewNote) || candidates.Count > 0)
+    {
+        <div class="auto-run-preview">
+            <strong>Vista previa</strong>
+            @if (!string.IsNullOrWhiteSpace(previewNote))
+            {
+                <p>@previewNote</p>
+            }
+            @if (candidates.Count > 0)
+            {
+                <ul>
+                    @foreach (var candidate in candidates.Take(10))
+                    {
+                        <li>@candidate.Destinatario — @candidate.Asunto</li>
+                    }
+                </ul>
+                @if (candidates.Count > 10)
+                {
+                    <p class="auto-run-preview__more">y @(candidates.Count - 10) destinatarios más.</p>
+                }
+            }
+        </div>
+    }
+
+    @if (requiresConfirmation)
+    {
+        <label class="auto-run-confirm">
+            <RadzenCheckBox TValue="bool" Value="@confirmed" ValueChanged="@(value => confirmed = value)" />
+            <span>Entiendo que esta ejecución puede enviar correos reales y quiero continuar.</span>
+        </label>
+    }
+
+    @if (!Process.IsEnabled)
+    {
+        <p class="auto-run-warning">El proceso está deshabilitado. Habilítalo antes de ejecutarlo.</p>
+    }
+    else if (!Process.AllowManualRun)
+    {
+        <p class="auto-run-warning">La ejecución manual está deshabilitada para este proceso.</p>
+    }
+    else if (string.Equals(Process.EffectiveState, AutomationEffectiveState.ConnectionDisabled, StringComparison.Ordinal))
+    {
+        <p class="auto-run-warning">La conexión del proceso está deshabilitada.</p>
+    }
+    else if (requiresConfirmation && !confirmed)
+    {
+        <p class="auto-run-warning">Confirma la vista previa para habilitar la ejecución.</p>
+    }
+
+    <div class="auto-dialog__actions">
+        <RadzenButton Text="Cancelar" ButtonStyle="ButtonStyle.Base" Variant="Variant.Text" Click="@(() => DialogService.Close(false))" />
+        <RadzenButton Text="Ejecutar" Icon="play_arrow" ButtonStyle="ButtonStyle.Primary"
+                      Click="@RunAsync" IsBusy="@running" BusyText="Ejecutando…"
+                      Disabled="@(!CanExecute)" />
+    </div>
+</div>
+
+@code {
+    [CascadingParameter] private Task<AuthenticationState>? AuthState { get; set; }
+
+    [Parameter, EditorRequired] public AutomationProcessDto Process { get; set; } = null!;
+
+    private IReadOnlyList<VacationAlertDispatchCandidate> candidates = [];
+    private string? previewNote;
+    private bool loadingPreview;
+    private bool running;
+    private bool confirmed;
+
+    private AutomationProcessCatalog.ProcessInfo Info =>
+        AutomationProcessCatalog.For(Process.Code, Process.Provider);
+
+    private bool requiresConfirmation =>
+        Info.SendsEmail || string.Equals(Process.Code, "vacation-alerts-send", StringComparison.OrdinalIgnoreCase);
+
+    private bool CanExecute =>
+        Process.IsEnabled
+        && Process.AllowManualRun
+        && !running
+        && !string.Equals(Process.EffectiveState, AutomationEffectiveState.ConnectionDisabled, StringComparison.Ordinal)
+        && (!requiresConfirmation || confirmed);
+
+    protected override async Task OnInitializedAsync()
+    {
+        loadingPreview = true;
+        try
+        {
+            if (string.Equals(Process.Code, "vacation-alerts-send", StringComparison.OrdinalIgnoreCase))
+            {
+                var preview = await AlertDispatcher.DispatchAsync(new VacationAlertDispatchRequest(DryRun: true));
+                candidates = preview.Candidates;
+                previewNote = preview.Eligible == 0
+                    ? "No hay notificaciones pendientes que cumplan las reglas de vigencia."
+                    : $"{preview.Eligible} correo(s) pendientes. Solo se enviarán los que sigan vigentes y no hayan sido enviados.";
+            }
+            else if (string.Equals(Process.Code, "vacation-alerts-generate", StringComparison.OrdinalIgnoreCase))
+            {
+                var today = Clock.PeruToday();
+                var preview = await AlertGenerator.GenerateAsync(
+                    new VacationAlertGenerationRequest(new DateOnly(today.Year, today.Month, 1), DryRun: true));
+                previewNote = $"{preview.AlertasCreadas} alerta(s) nuevas, {preview.AlertasExistentes} ya existentes y " +
+                              $"{preview.SinAprobador.Count} colaborador(es) sin aprobador válido. No se enviará ningún correo.";
+            }
+        }
+        catch (Exception exception)
+        {
+            previewNote = "No se pudo preparar la vista previa: " + exception.Message;
+        }
+        finally
+        {
+            loadingPreview = false;
+        }
+    }
+
+    private async Task RunAsync()
+    {
+        running = true;
+        try
+        {
+            var userId = AuthState is null ? (int?)null : (await AuthState).User.GetUserId();
+            using var scope = ScopeFactory.CreateScope();
+            var runner = scope.ServiceProvider.GetRequiredService<IIntegrationRunner>();
+            var summary = await runner.RunAsync(Process.EndpointId, IntegrationTrigger.Manual, userId > 0 ? userId : null);
+
+            var severity = summary.Status switch
+            {
+                IntegrationRunStatus.Success => NotificationSeverity.Success,
+                IntegrationRunStatus.PartialSuccess => NotificationSeverity.Warning,
+                _ => NotificationSeverity.Error
+            };
+
+            NotificationService.Notify(severity, $"«{Info.Name}» ejecutado",
+                $"Estado: {AutomationUi.RunStatus(summary.Status).Label}. " +
+                $"{summary.Counts.Fetched} leídos, {summary.Counts.Inserted} nuevos, " +
+                $"{summary.Counts.Updated} actualizados, {summary.Counts.Failed} fallidos (corrida #{summary.RunId}).",
+                duration: 10000);
+
+            DialogService.Close(true);
+        }
+        catch (Exception exception)
+        {
+            NotificationService.Notify(NotificationSeverity.Error, "No se pudo ejecutar", exception.Message, duration: 10000);
+        }
+        finally
+        {
+            running = false;
+        }
+    }
+}

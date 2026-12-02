@@ -1,4 +1,4 @@
-namespace Ibr.Domain.Entities;
+﻿namespace Ibr.Domain.Entities;
 
 /// <summary>
 /// Foto mensual del embudo de planificación de un colaborador (tabla <c>Indicadores_Snapshot_Mensual</c>).
@@ -25,14 +25,29 @@ public class IndicatorSnapshot
     /// <summary>Necesidad de días por vencer (Riesgo).</summary>
     public decimal DiasNecesarios { get; set; }
 
-    /// <summary>Necesidad de excedente sobre el tope (Devengo).</summary>
+    /// <summary>
+    /// Necesidad de días ganados: saldo elegible de apertura (sin truncos ni vencidos
+    /// congelados). La columna física histórica conserva el nombre Devengo.
+    /// </summary>
     public decimal DiasNecesariosDevengo { get; set; }
 
     /// <summary>Saldo pendiente de riesgo al momento del cálculo.</summary>
     public decimal DiasSaldoRiesgo { get; set; }
 
-    /// <summary>Saldo total devengado al momento del cálculo.</summary>
+    /// <summary>
+    /// Saldo elegible de días ganados al momento del cálculo: excluye truncos y vencidos
+    /// congelados por política. La columna física histórica conserva el nombre Devengo.
+    /// </summary>
     public decimal DiasSaldoDevengo { get; set; }
+
+    /// <summary>Política mensual aplicada: <c>C</c> (Carry) o <c>F</c> (Freeze).</summary>
+    public string? PoliticaVencidos { get; set; }
+
+    /// <summary>Vencidos legales excluidos por Freeze (auditoría interna, no se muestra).</summary>
+    public decimal DiasExcluidosPolitica { get; set; }
+
+    /// <summary>Truncos excluidos de la necesidad y del saldo de indicadores (auditoría interna).</summary>
+    public decimal DiasTruncosExcluidos { get; set; }
 
     /// <summary>Días con plan local que vencen en el mes (dimensión de riesgo).</summary>
     public decimal DiasPlanificados { get; set; }
@@ -64,7 +79,10 @@ public class IndicatorSnapshot
     /// </summary>
     public decimal DiasSinVencimiento { get; set; }
 
-    /// <summary>Riesgo remanente del mes: vence y todavía no tiene plan (Necesario − Planificado).</summary>
+    /// <summary>
+    /// Riesgo remanente: días que vencen y no tienen cobertura única (plan local + BUK conciliado).
+    /// Cobertura exacta = DiasNecesarios − SaldoDisponible.
+    /// </summary>
     public decimal SaldoDisponible { get; set; }
 
     public int PlanesTotal { get; set; }

@@ -1,4 +1,4 @@
-namespace Ibr.Application.Maestros;
+﻿namespace Ibr.Application.Maestros;
 
 /// <summary>Tipo de control que la UI usa para un campo.</summary>
 public enum FieldKind
@@ -99,7 +99,13 @@ public sealed record CatalogSchema(
     /// </summary>
     string? SearchField = null,
     /// <summary>Pinta cada <see cref="FieldSchema.Section"/> como una pestaña dentro del formulario popup.</summary>
-    bool TabbedForm = false)
+    bool TabbedForm = false,
+    /// <summary>
+    /// Catálogo cuyo origen de verdad es un sistema externo (Buk). La UI oculta alta/edición/borrado
+    /// y <c>IMaestrosService</c> rechaza escrituras administrativas; las integraciones siguen escribiendo
+    /// directamente por el DbContext.
+    /// </summary>
+    bool SyncedFromBuk = false)
 {
     /// <summary>Clave del texto principal (nombre legible) de cada registro.</summary>
     public const string TitleKey = "__title";
@@ -113,7 +119,8 @@ public sealed record CatalogSchema(
     public string CreatedText => $"{char.ToUpperInvariant(Singular[0])}{Singular[1..]} {(Feminine ? "creada" : "creado")}";
 }
 
-public sealed record LookupOption(object Value, string Text);
+/// <summary>Opción de un Lookup/MultiLookup. <paramref name="Secondary"/> permite mostrar un dato de apoyo (ej. correo corporativo).</summary>
+public sealed record LookupOption(object Value, string Text, string? Secondary = null);
 
 public sealed record SaveResult(bool Succeeded, string? Error = null)
 {

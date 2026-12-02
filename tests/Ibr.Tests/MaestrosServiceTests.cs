@@ -88,6 +88,28 @@ public sealed class MaestrosServiceTests : IAsyncLifetime
         Assert.Equal(catalogs.Count, catalogs.Select(catalog => catalog.Slug).Distinct().Count());
     }
 
+    [Theory]
+    [InlineData("empresas")]
+    [InlineData("areas")]
+    [InlineData("cargos")]
+    [InlineData("empleados")]
+    public void Buk_catalogs_are_marked_as_read_only(string slug)
+    {
+        Assert.True(_service.FindCatalog(slug)!.SyncedFromBuk);
+    }
+
+    [Theory]
+    [InlineData("empresas")]
+    [InlineData("areas")]
+    [InlineData("cargos")]
+    public async Task Save_rejects_manual_writes_to_buk_catalogs(string slug)
+    {
+        var result = await _service.SaveAsync(slug, new Dictionary<string, object?>());
+
+        Assert.False(result.Succeeded);
+        Assert.Contains("Buk", result.Error);
+    }
+
     [Fact]
     public async Task GetRecords_skips_soft_deleted_and_resolves_relation_texts()
     {

@@ -7,4 +7,8 @@
     <Project Path="src/Ibr.Web/Ibr.Web.csproj" />
     <Project Path="tests/Ibr.Tests/Ibr.Tests.csproj" />
   </Folder>
+  <Folder Name="/tools/">
+    <Project Path="tools/Ibr.MailTest/Ibr.MailTest.csproj" />
+    <Project Path="tools/Ibr.ZohoDiscovery/Ibr.ZohoDiscovery.csproj" />
+  </Folder>
 </Solution>

@@ -1,4 +1,4 @@
-namespace Ibr.Domain.Entities;
+﻿namespace Ibr.Domain.Entities;
 
 /// <summary>
 /// Borrador de asignación de una solicitud a un periodo/bolsa. Se persiste para retomar el trabajo,

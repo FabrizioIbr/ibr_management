@@ -1,4 +1,4 @@
-namespace Ibr.Application.Mail;
+﻿namespace Ibr.Application.Mail;
 
 /// <summary>
 /// Correo a enviar. <see cref="To"/> exige al menos un destinatario; CC, BCC y adjuntos son

@@ -1,8 +1,7 @@
-@using System.Collections.ObjectModel
+﻿@using System.Collections.ObjectModel
 @using System.Globalization
 @using Ibr.Application.Vacations
 @inject IVacationTeamService TeamService
-@inject DialogService DialogService
 
 <div class="ibr-detail">
     @if (loading)
@@ -101,10 +100,6 @@
                         <span>
                             Al tomar vacaciones, se descontarán automáticamente los días más antiguos primero.
                         </span>
-                    </div>
-                    <div class="ibr-detail__plan">
-                        <RadzenButton Text="Planificar vacaciones" Icon="event_available" Size="ButtonSize.Large" ButtonStyle="ButtonStyle.Primary"
-                                      Click="OpenPlanAsync" />
                     </div>
                 </RadzenTabsItem>
                 <RadzenTabsItem Text="Solicitudes">
@@ -316,27 +311,6 @@
         finally
         {
             loading = false;
-        }
-    }
-
-    private async Task OpenPlanAsync()
-    {
-        if (resumen is null) return;
-
-        var saved = await DialogService.OpenAsync<VacationPlanDialog>(            $"Planificar vacaciones · {resumen.Nombre}",
-            new Dictionary<string, object?>
-            {
-                [nameof(VacationPlanDialog.EmployeeId)] = resumen.EmployeeId,
-                [nameof(VacationPlanDialog.EmployeeName)] = resumen.Nombre,
-                [nameof(VacationPlanDialog.BossEmployeeId)] = BossEmployeeId,
-                [nameof(VacationPlanDialog.Unrestricted)] = Unrestricted
-            },
-            new DialogOptions { Width = "min(460px, 94vw)", ShowClose = true, Draggable = true, CssClass = "ibr-dialog" });
-
-        if (saved is true)
-        {
-            await LoadAsync();
-            if (OnChanged.HasDelegate) await OnChanged.InvokeAsync();
         }
     }
 

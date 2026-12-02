@@ -1,4 +1,4 @@
-namespace Ibr.Application.Vacations.Mpav;
+﻿namespace Ibr.Application.Vacations.Mpav;
 
 /// <summary>Estados explícitos de un bloque MPAV.</summary>
 public static class MpavBlockState

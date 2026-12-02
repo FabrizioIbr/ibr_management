@@ -1,4 +1,4 @@
-using Ibr.Application.Auth;
+﻿using Ibr.Application.Auth;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authorization;

@@ -422,3 +422,12 @@ h1:focus {
 }
 
 .planner-scroll-lock { overflow: hidden; }
+
+.rz-tabview.cses-detail-tabs > .rz-tabview-nav,
+.cses-detail-tabs .rz-tabview-nav-wrapper,
+.cses-detail-tabs .rz-tabview-nav,
+.cses-detail-tabs-host .rz-tabview-nav,
+.cses-detail-tabs-host .rz-tabview-nav-wrapper {
+    display: none !important;
+}
+

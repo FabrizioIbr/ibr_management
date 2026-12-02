@@ -1,4 +1,4 @@
-namespace Ibr.Application.Maestros;
+﻿namespace Ibr.Application.Maestros;
 
 /// <summary>
 /// CRUD genérico de catálogos maestros. Los registros viajan como diccionarios

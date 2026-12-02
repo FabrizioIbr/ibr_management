@@ -1,0 +1,1239 @@
+@page "/ceses/registrar"
+@layout PortalLayout
+@attribute [Authorize(Policy = PortalPolicies.RemuneracionesWrite)]
+@using Ibr.Application.Ceses
+@using Ibr.Application.Time
+@using Ibr.Domain.Entities
+@using Ibr.Web.Components.Portals.CesesLiquidaciones
+@using Microsoft.AspNetCore.Components.Routing
+@inject ICesadoService Cesados
+@inject IBukEmployeeIndividualService Buk
+@inject IImpersonationWriteGuard WriteGuard
+@inject NavigationManager Navigation
+@inject DialogService DialogService
+@inject NotificationService NotificationService
+@inject AuthenticationStateProvider AuthState
+@inject TimeProvider Clock
+@inject ILogger<RegistrarCese> Logger
+@implements IDisposable
+
+<PageTitle>Registrar cese</PageTitle>
+
+<div class="cses-reg-shell">
+<nav class="ibr-breadcrumb" aria-label="Ruta">
+    <a href="/dashboard">Portales</a><RadzenIcon Icon="chevron_right" /><span>Ceses y liquidaciones</span><RadzenIcon Icon="chevron_right" /><a href="/ceses/expedientes">Expedientes</a><RadzenIcon Icon="chevron_right" /><span>Registrar cese</span>
+</nav>
+
+<PageHeader Eyebrow="Gestión de ceses" Title="Registrar cese"
+            Subtitle="Crea un expediente para una relación laboral cesada y verificada en BUK." />
+
+@if (writeDenied)
+{
+    <RadzenAlert AlertStyle="AlertStyle.Warning" AllowClose="false" Style="margin-bottom:1rem">
+        <strong>Modo lectura.</strong> La suplantación está activa o tu usuario no tiene permiso de escritura. No puedes crear expedientes.
+    </RadzenAlert>
+}
+
+<CesesStepper ActiveStep="@step" MaxReached="@maxReached" OnStepSelected="@SetStep" />
+
+@if (pageError is not null)
+{
+    <RadzenAlert AlertStyle="AlertStyle.Warning" AllowClose="false" Style="margin-bottom:1rem">
+        <span>@pageError</span>
+        <RadzenButton Text="Reintentar" Icon="refresh" ButtonStyle="ButtonStyle.Base"
+                      Variant="Variant.Text" Click="@InitializeAsync" />
+    </RadzenAlert>
+}
+
+@if (step == 0)
+{
+    <section class="ibr-card cses-reg-card cses-reg-step1">
+        <div class="cses-reg-card-head">
+            <div>
+                <h2>Buscar colaborador</h2>
+                <p class="cses-reg-note">Selecciona al extrabajador para iniciar el registro de su cese.</p>
+            </div>
+        </div>
+
+        <div class="cses-reg-search">
+            <SearchBox Value="@localTerm" ValueChanged="@OnLocalTermChanged"
+                       Placeholder="Nombre completo o número de documento."
+                       AriaLabel="Buscar colaborador" />
+            <RadzenButton Text="Buscar" Icon="search" ButtonStyle="ButtonStyle.Base"
+                          Variant="Variant.Outlined" Click="@SearchLocalByTermAsync" Disabled="@searchingLocal" />
+        </div>
+
+        @if (localError is not null)
+        {
+            <RadzenAlert AlertStyle="AlertStyle.Warning" AllowClose="false" Style="margin-top:.75rem">@localError</RadzenAlert>
+        }
+
+        @if (searchingLocal)
+        {
+            <div class="cses-reg-loading"><RadzenProgressBarCircular ShowValue="false" Mode="ProgressBarMode.Indeterminate" Size="ProgressBarCircularSize.Small" /> Buscando colaboradores…</div>
+        }
+        else if (localResults.Count > 0)
+        {
+            <div class="cses-reg-results" role="listbox" aria-label="Colaboradores encontrados">
+                @foreach (var item in localResults)
+                {
+                    var isSelected = selectedLocal?.EmployeeID == item.EmployeeID;
+                    <button type="button" class="cses-reg-person @(isSelected ? "is-selected" : null)"
+                            role="option" aria-selected="@isSelected"
+                            @onclick="() => SelectLocalAsync(item)">
+                        <div class="cses-reg-person__head">
+                            <strong>@(item.Nombre ?? "Sin nombre")</strong>
+                            @if (isSelected)
+                            {
+                                <span class="cses-reg-person__badge">Seleccionado</span>
+                            }
+                        </div>
+                        <dl class="cses-reg-person__facts">
+                            <div><dt>Documento</dt><dd>@CesesUi.DocumentTypeLabel(item.TipoDocumento) @(item.Documento ?? "—")</dd></div>
+                            <div><dt>Empresa</dt><dd>@(item.CompanyName ?? "Empresa no informada")</dd></div>
+                            <div><dt>Cargo</dt><dd>@(item.Cargo ?? "Cargo no informado")</dd></div>
+                            <div><dt>Situación laboral</dt><dd>@CesesUi.SituationLabel(item.Status)</dd></div>
+                            <div><dt>Fecha de ingreso</dt><dd>@CesesUi.Date(item.HireDate)</dd></div>
+                            <div><dt>Fecha de cese</dt><dd>@CesesUi.Date(item.FechaCese)</dd></div>
+                        </dl>
+                        <span class="cses-reg-person__select">@(isSelected ? "Colaborador seleccionado" : "Seleccionar colaborador")</span>
+                    </button>
+                }
+            </div>
+        }
+        else if (!string.IsNullOrWhiteSpace(localTerm))
+        {
+            <div class="cses-reg-empty">No se encontraron colaboradores. Puedes consultar colaboradores antiguos directamente en BUK.</div>
+        }
+
+        @if (selectedLocal is not null)
+        {
+            <div class="cses-reg-selected" aria-live="polite">
+                <RadzenIcon Icon="check_circle" />
+                <div>
+                    <span>Colaborador seleccionado</span>
+                    <strong>@(selectedLocal.Nombre ?? "Sin nombre")</strong>
+                    <span class="cses-reg-selected__meta">@CesesUi.DocumentTypeLabel(selectedLocal.TipoDocumento) @(selectedLocal.Documento ?? "—") · @(selectedLocal.CompanyName ?? "Empresa no informada")</span>
+                </div>
+            </div>
+        }
+
+        @if (bukError is not null)
+        {
+            <RadzenAlert AlertStyle="AlertStyle.Warning" AllowClose="false" Style="margin-top:.75rem">@bukError</RadzenAlert>
+        }
+
+        <details class="cses-reg-alt">
+            <summary>Consultar colaborador en BUK</summary>
+            <p class="cses-reg-note">Busca colaboradores que no figuran en el sistema o actualiza su información laboral con los registros de BUK.</p>
+
+            @if (loadingConnections)
+            {
+                <div class="cses-reg-loading"><RadzenProgressBarCircular ShowValue="false" Mode="ProgressBarMode.Indeterminate" Size="ProgressBarCircularSize.Small" /> Cargando conexiones…</div>
+            }
+            else if (connectionsError is not null)
+            {
+                <RadzenAlert AlertStyle="AlertStyle.Warning" AllowClose="false">@connectionsError</RadzenAlert>
+            }
+            else if (connections.Count == 0)
+            {
+                <RadzenAlert AlertStyle="AlertStyle.Warning" AllowClose="false">
+                    No hay una conexión BUK habilitada para IBR. Configura la integración antes de registrar ceses.
+                </RadzenAlert>
+            }
+            else
+            {
+                @if (connections.Count > 1)
+                {
+                    <div class="cses-reg-field">
+                        <label for="buk-connection">Conexión BUK</label>
+                        <RadzenDropDown TValue="int?" id="buk-connection" Data="@connections"
+                                        TextProperty="ConnectionName" ValueProperty="ConnectionId"
+                                        Value="@selectedConnectionId" ValueChanged="@OnConnectionChanged"
+                                        AllowClear="false" style="width:100%" />
+                    </div>
+                }
+
+                <div class="cses-reg-inline">
+                    <div class="cses-reg-field">
+                        <label for="buk-doc-type">Tipo de documento</label>
+                        <RadzenDropDown TValue="string" id="buk-doc-type" Data="@CesesUi.DocumentTypes"
+                                        TextProperty="Text" ValueProperty="Value"
+                                        Value="@altDocType" ValueChanged="@OnAltDocTypeChanged"
+                                        AllowClear="false" style="width:100%" />
+                    </div>
+                    <div class="cses-reg-field">
+                        <label for="buk-doc-number">Número de documento</label>
+                        <RadzenTextBox id="buk-doc-number" @bind-Value="altDocNumber" @bind-Value:after="ValidateAltDocument" MaxLength="20"
+                                       Placeholder="Número exacto, preservando ceros" />
+                    </div>
+                    <RadzenButton Text="@(searchingBuk ? "Consultando…" : "Consultar en BUK")" Icon="cloud_download"
+                                  ButtonStyle="ButtonStyle.Base" Variant="Variant.Outlined" Click="@ConsultarBukAltAsync"
+                                  Disabled="@(searchingBuk || !CanConsultBuk)" />
+                </div>
+
+                @if (!string.IsNullOrWhiteSpace(altDocumentError))
+                {
+                    <p class="cses-reg-validation">@altDocumentError</p>
+                }
+
+                @if (bukFoundError is not null)
+                {
+                    <RadzenAlert AlertStyle="AlertStyle.Warning" AllowClose="false" Style="margin-top:.75rem">@bukFoundError</RadzenAlert>
+                }
+
+                @if (searchingBuk)
+                {
+                    <div class="cses-reg-loading"><RadzenProgressBarCircular ShowValue="false" Mode="ProgressBarMode.Indeterminate" Size="ProgressBarCircularSize.Small" /> Consultando BUK…</div>
+                }
+                else if (bukFoundConsulted && bukFoundLinks.Count == 0)
+                {
+                    <div class="cses-reg-empty">BUK no devolvió vínculos para ese documento y tipo.</div>
+                }
+
+                @if (bukFoundLinks.Count > 0)
+                {
+                    <div class="cses-reg-found">
+                        <div class="cses-reg-found__head">
+                            <h3>Coincidencia encontrada en BUK</h3>
+                            <span>Revisa las diferencias antes de actualizar o incorporar al colaborador.</span>
+                        </div>
+                        @if (incorporating)
+                        {
+                            <div class="cses-reg-loading"><RadzenProgressBarCircular ShowValue="false" Mode="ProgressBarMode.Indeterminate" Size="ProgressBarCircularSize.Small" /> Actualizando información desde BUK…</div>
+                        }
+                        @foreach (var link in bukFoundLinks)
+                        {
+                            var local = bukFoundLocals.GetValueOrDefault(link.EmployeeID);
+                            var differences = DifferencesFor(link, local);
+                            <div class="cses-reg-found__card">
+                                <div class="cses-reg-found__title">
+                                    <strong>@(link.Nombre ?? "Sin nombre")</strong>
+                                    <CesesBadge Label="@(link.Activo ? "Activo en BUK" : link.Cesado ? "Cesado en BUK" : "Estado no confirmado")"
+                                                Tone="@(link.Activo ? "warning" : link.Cesado ? "success" : "danger")" />
+                                </div>
+                                <dl class="cses-reg-person__facts">
+                                    <div><dt>Documento</dt><dd>@CesesUi.DocumentTypeLabel(link.TipoDocumento) @(link.Documento ?? "—")</dd></div>
+                                    <div><dt>Empresa</dt><dd>@(link.CompanyName ?? "Empresa no informada")</dd></div>
+                                    <div><dt>Situación laboral</dt><dd>@CesesUi.SituationLabel(link.Status)</dd></div>
+                                    <div><dt>Fecha de ingreso</dt><dd>@CesesUi.Date(link.FechaIngreso)</dd></div>
+                                    <div><dt>Fecha de cese</dt><dd>@CesesUi.Date(link.FechaCese)</dd></div>
+                                </dl>
+
+                                @if (link.Activo)
+                                {
+                                    <p class="cses-reg-validation">BUK confirma que el vínculo continúa activo. No se puede registrar un cese efectivo.</p>
+                                    <RadzenButton Text="No se puede continuar" Icon="block" ButtonStyle="ButtonStyle.Base" Variant="Variant.Text" Disabled="true" />
+                                }
+                                else if (local is null)
+                                {
+                                    <p class="cses-reg-note">No existe en la base local. Se incorporará con el EmployeeID de BUK, sin crear el expediente automáticamente.</p>
+                                    <RadzenButton Text="@(incorporatingEmployeeId == link.EmployeeID ? "Incorporando…" : "Incorporar colaborador")"
+                                                  Icon="person_add" ButtonStyle="ButtonStyle.Primary"
+                                                  Click="@(() => IncorporateAsync(link))" Disabled="@(incorporating || writeDenied)" />
+                                }
+                                else if (differences.Count == 0)
+                                {
+                                    <p class="cses-reg-note">Sin diferencias relevantes frente a la información local.</p>
+                                    <RadzenButton Text="Usar datos locales y continuar" Icon="check" ButtonStyle="ButtonStyle.Base" Variant="Variant.Outlined"
+                                                  Click="@(() => SelectFoundLocalAsync(link))" Disabled="@incorporating" />
+                                }
+                                else
+                                {
+                                    <div class="cses-reg-diff">
+                                        <strong>Diferencias relevantes</strong>
+                                        <ul>
+                                            @foreach (var difference in differences)
+                                            {
+                                                <li>@difference</li>
+                                            }
+                                        </ul>
+                                    </div>
+                                    <RadzenButton Text="@(incorporatingEmployeeId == link.EmployeeID ? "Actualizando…" : "Actualizar desde BUK y continuar")"
+                                                  Icon="sync" ButtonStyle="ButtonStyle.Primary"
+                                                  Click="@(() => IncorporateAsync(link))" Disabled="@(incorporating || writeDenied)" />
+                                }
+                            </div>
+                        }
+                    </div>
+                }
+
+                @if (incorporateError is not null)
+                {
+                    <RadzenAlert AlertStyle="AlertStyle.Warning" AllowClose="false" Style="margin-top:.75rem">@incorporateError</RadzenAlert>
+                }
+            }
+        </details>
+
+        <div class="cses-reg-actions">
+            <RadzenButton Text="@(consultingBuk ? "Validando vínculo laboral…" : "Continuar")" Icon="arrow_forward" ButtonStyle="ButtonStyle.Primary"
+                          Click="@GoToStep1Async" Disabled="@(!CanContinueStep0)" />
+        </div>
+    </section>
+}
+
+else if (step == 1)
+{
+    <section class="ibr-card cses-reg-card">
+        <div class="cses-reg-card-head">
+            <div>
+                <h2>Vínculo laboral</h2>
+                <p class="cses-reg-note">Selecciona la relación laboral que deseas gestionar.</p>
+            </div>
+        </div>
+
+        <div class="cses-reg-links">
+            @foreach (var link in bukLinks)
+            {
+                var duplicateForLink = DuplicateFor(link);
+                var selectable = IsSelectable(link);
+                var isSelected = selectedLink?.EmployeeID == link.EmployeeID
+                                 && selectedLink.FechaIngreso == link.FechaIngreso
+                                 && selectedLink.FechaCese == link.FechaCese;
+                <button type="button"
+                        class="cses-reg-link @(isSelected ? "is-selected" : null) @(!selectable ? "is-disabled" : null)"
+                        disabled="@(!selectable)"
+                        @onclick="() => SelectLinkAsync(link)">
+                    <div class="cses-reg-link__head">
+                        <div class="cses-reg-link__title">
+                            <strong>@(selectedLocal?.Nombre ?? link.Nombre ?? "Sin nombre")</strong>
+                            <span>@(link.CompanyName ?? $"Empresa {link.CompanyID}")</span>
+                        </div>
+                        <CesesBadge Label="@(link.Activo ? "Activo en BUK" : link.Cesado ? "Cese verificado" : "Estado no confirmado")"
+                                    Tone="@(link.Activo ? "warning" : link.Cesado ? "success" : "danger")" />
+                    </div>
+                    <dl class="cses-reg-link__facts">
+                        <div><dt>Ingreso</dt><dd>@CesesUi.Date(link.FechaIngreso)</dd></div>
+                        <div><dt>Cese</dt><dd>@CesesUi.Date(link.FechaCese)</dd></div>
+                        <div><dt>Motivo</dt><dd>@(link.MotivoCese ?? "—")</dd></div>
+                    </dl>
+                    @if (!selectable)
+                    {
+                        <p class="cses-reg-validation">
+                            @if (link.Activo) { <text>El vínculo continúa activo en BUK. No se puede crear un expediente de cese.</text> }
+                            else if (link.FechaIngreso is null || link.FechaCese is null) { <text>Faltan fechas para identificar el vínculo.</text> }
+                            else { <text>El vínculo no pertenece a la empresa IBR o no está cesado.</text> }
+                        </p>
+                    }
+                    @if (duplicateForLink?.ExisteExacto == true)
+                    {
+                        <p class="cses-reg-warning">Ya existe el expediente #@duplicateForLink.CesadoProcesoID para este vínculo.</p>
+                        <a class="cses-reg-link-action" href="/ceses/expedientes/@duplicateForLink.CesadoProcesoID">Consultar expediente existente</a>
+                    }
+                    else if (duplicateForLink?.ExistePotencial == true)
+                    {
+                        <p class="cses-reg-warning">Hay un expediente con fechas superpuestas (#@duplicateForLink.CesadoProcesoID). Requiere revisión antes de crear otro.</p>
+                        <a class="cses-reg-link-action" href="/ceses/expedientes/@duplicateForLink.CesadoProcesoID">Revisar expediente</a>
+                    }
+                </button>
+            }
+        </div>
+
+        @if (linkSelectionError is not null)
+        {
+            <RadzenAlert AlertStyle="AlertStyle.Warning" AllowClose="false" Style="margin-top:.75rem">@linkSelectionError</RadzenAlert>
+        }
+
+        <div class="cses-reg-actions cses-reg-actions--split">
+            <RadzenButton Text="Volver" Icon="arrow_back" ButtonStyle="ButtonStyle.Base"
+                          Variant="Variant.Outlined" Click="@GoBack" />
+            <RadzenButton Text="Continuar" Icon="arrow_forward" ButtonStyle="ButtonStyle.Primary"
+                          Click="@GoToStep2" Disabled="@(!CanContinueFromLinkStep)" />
+        </div>
+    </section>
+}
+
+else if (step == 2)
+{
+    <section class="ibr-card cses-reg-card">
+        <div class="cses-reg-card-head">
+            <div>
+                <h2>Información inicial</h2>
+                <p class="cses-reg-note">Completa los datos administrativos del expediente.</p>
+            </div>
+        </div>
+
+        <div class="cses-reg-summary">
+            <div class="cses-reg-summary__name">
+                <span>Colaborador</span>
+                <strong>@(selectedLink?.Nombre ?? "—")</strong>
+            </div>
+            <dl class="cses-reg-summary__facts">
+                <div><dt>Empresa</dt><dd>@(selectedLink?.CompanyName ?? "—")</dd></div>
+                <div><dt>Ingreso</dt><dd>@CesesUi.Date(selectedLink?.FechaIngreso)</dd></div>
+                <div><dt>Cese</dt><dd>@CesesUi.Date(selectedLink?.FechaCese)</dd></div>
+                <div><dt>Motivo</dt><dd>@(selectedLink?.MotivoCese ?? "—")</dd></div>
+            </dl>
+        </div>
+
+        <div class="cses-reg-admin-grid">
+            <div class="cses-reg-field">
+                <label for="reg-periodo">Periodo</label>
+                <CesesPeriodoSelect Id="reg-periodo" Value="@periodo" ValueChanged="@OnPeriodoChanged" IncludeAll="false" />
+                <span class="cses-reg-help">Periodo administrativo de gestión. Puede ser anterior al mes de cese.</span>
+            </div>
+
+            <div class="cses-reg-field">
+                <label id="reg-liquidacion-label">Liquidación</label>
+                <div class="cses-reg-radio-row" role="radiogroup" aria-labelledby="reg-liquidacion-label">
+                    <label class="cses-reg-radio">
+                        <input type="radio" name="liquidacion" checked="@(liquidacionValue.Length == 0)"
+                               @onchange="@(() => SetLiquidacion(string.Empty))" />
+                        Por determinar
+                    </label>
+                    <label class="cses-reg-radio">
+                        <input type="radio" name="liquidacion" checked="@(liquidacionValue == "si")"
+                               @onchange="@(() => SetLiquidacion("si"))" />
+                        Sí
+                    </label>
+                    <label class="cses-reg-radio">
+                        <input type="radio" name="liquidacion" checked="@(liquidacionValue == "no")"
+                               @onchange="@(() => SetLiquidacion("no"))" />
+                        No
+                    </label>
+                </div>
+            </div>
+
+            <div class="cses-reg-field cses-reg-field--full">
+                <label>¿Tiene activos de la empresa?</label>
+                <div class="cses-reg-radio-row">
+                    <label class="cses-reg-radio">
+                        <input type="radio" name="activos-declaration" checked="@(activosDeclaration == true)"
+                               @onchange="() => SetActivosDeclaration(true)" />
+                        Sí
+                    </label>
+                    <label class="cses-reg-radio">
+                        <input type="radio" name="activos-declaration" checked="@(activosDeclaration == false)"
+                               @onchange="() => SetActivosDeclaration(false)" />
+                        No
+                    </label>
+                </div>
+                <span class="cses-reg-help">La información será verificada posteriormente en Zoho.</span>
+            </div>
+
+            <div class="cses-reg-field cses-reg-field--full">
+                <label for="reg-comments">Comentarios (opcional)</label>
+                <RadzenTextArea id="reg-comments" @bind-Value="comentarios" MaxLength="1000" Rows="3"
+                                Placeholder="Escribe una observación interna..." />
+                <span class="cses-reg-help">No se publicará en el portal externo. @comentarios.Length / 1000 caracteres.</span>
+            </div>
+        </div>
+
+        @if (formError is not null)
+        {
+            <RadzenAlert AlertStyle="AlertStyle.Warning" AllowClose="false" Style="margin-top:.75rem">@formError</RadzenAlert>
+        }
+
+        <div class="cses-reg-actions cses-reg-actions--split">
+            <RadzenButton Text="Volver" Icon="arrow_back" ButtonStyle="ButtonStyle.Base"
+                          Variant="Variant.Outlined" Click="@GoBack" />
+            <RadzenButton Text="Continuar" Icon="arrow_forward" ButtonStyle="ButtonStyle.Primary"
+                          Click="@GoToStep3" Disabled="@(!CanContinueFromInfoStep)" />
+        </div>
+    </section>
+}
+
+else
+{
+    <section class="ibr-card cses-reg-card">
+        <div class="cses-reg-card-head">
+            <div>
+                <h2>Confirmación</h2>
+                <p class="cses-reg-note">Revisa la información antes de crear el expediente.</p>
+            </div>
+        </div>
+
+        <div class="cses-reg-confirm-grid">
+            <section class="cses-reg-confirm-block">
+                <h3>Colaborador</h3>
+                <dl>
+                    <div><dt>Nombre</dt><dd>@selectedLink?.Nombre</dd></div>
+                    <div><dt>Documento</dt><dd>@CesesUi.DocumentTypeLabel(selectedLink?.TipoDocumento) @selectedLink?.Documento</dd></div>
+                    <div><dt>Empresa</dt><dd>@(selectedLink?.CompanyName ?? "—")</dd></div>
+                    <div><dt>Cargo</dt><dd>@(selectedLocal?.Cargo ?? "No disponible")</dd></div>
+                </dl>
+            </section>
+
+            <section class="cses-reg-confirm-block">
+                <div class="cses-reg-confirm-head">
+                    <h3>Relación laboral</h3>
+                    @if (selectedLink?.Cesado == true)
+                    {
+                        <CesesBadge Label="Cese verificado" Tone="success" />
+                    }
+                </div>
+                <dl>
+                    <div><dt>Ingreso</dt><dd>@CesesUi.Date(selectedLink?.FechaIngreso)</dd></div>
+                    <div><dt>Cese</dt><dd>@CesesUi.Date(selectedLink?.FechaCese)</dd></div>
+                    <div><dt>Motivo</dt><dd>@(selectedLink?.MotivoCese ?? "—")</dd></div>
+                    <div><dt>Situación BUK</dt><dd>@(selectedLink?.Cesado == true ? "Cesado confirmado" : "No confirmado")</dd></div>
+                    <div><dt>Consultado</dt><dd>@CesesUi.DateTime(BukConsultedAt)</dd></div>
+                </dl>
+            </section>
+
+            <section class="cses-reg-confirm-block">
+                <h3>Información administrativa</h3>
+                <dl>
+                    <div><dt>Periodo</dt><dd>@CesesUi.PeriodLabel(periodo)</dd></div>
+                    <div>
+                        <dt>Liquidación</dt>
+                        <dd>
+                            @if (liquidacionValue.Length == 0)
+                            {
+                                <CesesBadge Label="Por determinar" Tone="neutral" />
+                            }
+                            else
+                            {
+                                @LiquidacionLabel
+                            }
+                        </dd>
+                    </div>
+                    <div>
+                        <dt>Declaración de activos</dt>
+                        <dd>
+                            @(activosDeclaration == true ? "Sí tiene activos" : "No tiene activos")
+                            <CesesBadge Label="Sin verificar" Tone="neutral" />
+                        </dd>
+                    </div>
+                    <div><dt>Verificación de activos</dt><dd><CesesBadge Label="Pendiente" Tone="warning" /></dd></div>
+                    <div><dt>Comentarios</dt><dd>@(string.IsNullOrWhiteSpace(comentarios) ? "Sin comentarios" : comentarios)</dd></div>
+                    <div><dt>Seguimiento</dt><dd><CesesBadge Label="Activo" Tone="info" /></dd></div>
+                </dl>
+            </section>
+        </div>
+
+        @if (duplicate?.ExisteExacto == true)
+        {
+            <RadzenAlert AlertStyle="AlertStyle.Warning" AllowClose="false">
+                Ya existe el expediente #@duplicate.CesadoProcesoID para este vínculo.
+                <a href="/ceses/expedientes/@duplicate.CesadoProcesoID">Consultar expediente</a>
+            </RadzenAlert>
+        }
+        else if (duplicate?.ExistePotencial == true)
+        {
+            <RadzenAlert AlertStyle="AlertStyle.Warning" AllowClose="false">
+                Existe un expediente con fechas superpuestas (#@duplicate.CesadoProcesoID). Revisa antes de crear otro.
+                <a href="/ceses/expedientes/@duplicate.CesadoProcesoID">Revisar expediente</a>
+            </RadzenAlert>
+        }
+
+        @if (formError is not null)
+        {
+            <RadzenAlert AlertStyle="AlertStyle.Warning" AllowClose="false" Style="margin-top:.75rem">@formError</RadzenAlert>
+        }
+
+        @if (processing)
+        {
+            <div class="cses-reg-processing" aria-live="polite">
+                <RadzenProgressBarCircular ShowValue="false" Mode="ProgressBarMode.Indeterminate" Size="ProgressBarCircularSize.Small" />
+                Creando expediente y validando BUK…
+            </div>
+        }
+
+        <p class="cses-reg-note cses-reg-note--info">Podrás verificar los activos desde el expediente después de crearlo.</p>
+
+        <div class="cses-reg-actions cses-reg-actions--split">
+            <RadzenButton Text="Volver" Icon="arrow_back" ButtonStyle="ButtonStyle.Base"
+                          Variant="Variant.Outlined" Click="@GoBack" Disabled="@processing" />
+            <RadzenButton Text="Crear expediente" Icon="save" ButtonStyle="ButtonStyle.Primary"
+                          Click="@CreateExpedienteAsync" Disabled="@(!CanCreate || processing)" />
+        </div>
+    </section>
+}
+
+</div>
+
+@code {
+    private readonly List<BukConnectionDto> connections = [];
+    private readonly List<BukEmpleadoLocalDto> localResults = [];
+    private readonly List<BukVinculoDto> bukLinks = [];
+    private readonly List<BukVinculoDto> bukFoundLinks = [];
+    private readonly Dictionary<int, BukEmpleadoLocalDto> bukFoundLocals = [];
+    private readonly Dictionary<string, CesadoDuplicadoDto> linkDuplicates = [];
+    private CancellationTokenSource? searchCts;
+    private IDisposable? navigationRegistration;
+    private int step;
+    private int maxReached;
+    private bool loadingConnections;
+    private bool searchingLocal;
+    private bool searchingBuk;
+    private bool consultingBuk;
+    private bool incorporating;
+    private bool processing;
+    private bool writeDenied;
+    private bool bukConsulted;
+    private bool bukFoundConsulted;
+    private bool allowNavigation;
+    private int? selectedConnectionId;
+    private int? incorporatingEmployeeId;
+    private string? connectionsError;
+    private string? pageError;
+    private string? localError;
+    private string? bukError;
+    private string? bukFoundError;
+    private string? incorporateError;
+    private string? linkSelectionError;
+    private string? formError;
+    private string? documentValidationError;
+    private string? altDocumentError;
+    private string localTerm = string.Empty;
+    private string altDocType = "dni";
+    private string altDocNumber = string.Empty;
+    private string bukDocType = "dni";
+    private string bukDocNumber = string.Empty;
+    private string periodo = string.Empty;
+    private string liquidacionValue = string.Empty;
+    private string comentarios = string.Empty;
+    private bool? activosDeclaration;
+    private BukEmpleadoLocalDto? selectedLocal;
+    private BukVinculoDto? selectedLink;
+    private CesadoDuplicadoDto? duplicate;
+    private DateTime? bukConsultedAt;
+    private DateTime? BukConsultedAt => bukConsultedAt;
+
+    private string LiquidacionLabel => liquidacionValue switch
+    {
+        "si" => "Sí",
+        "no" => "No",
+        _ => "Pendiente de evaluación"
+    };
+
+    private bool CanConsultBuk =>
+        selectedConnectionId is > 0
+        && !string.IsNullOrWhiteSpace(altDocNumber)
+        && altDocumentError is null
+        && !searchingBuk
+        && !incorporating;
+
+    private bool CanContinueStep0 =>
+        selectedLocal is not null
+        && !searchingLocal
+        && !consultingBuk
+        && !incorporating;
+
+    private bool CanContinueFromLinkStep =>
+        selectedLink is not null
+        && IsSelectable(selectedLink)
+        && duplicate?.ExisteExacto != true
+        && duplicate?.ExistePotencial != true;
+
+    private bool CanContinueFromInfoStep =>
+        CanContinueFromLinkStep
+        && CesesUi.IsValidPeriod(periodo)
+        && activosDeclaration is not null
+        && comentarios.Length <= 1000;
+
+    private bool CanCreate =>
+        CanContinueFromInfoStep
+        && step == 3
+        && !writeDenied
+        && selectedConnectionId is > 0
+        && duplicate?.ExisteExacto != true
+        && duplicate?.ExistePotencial != true;
+
+    private bool HasUnsavedData =>
+        step > 0
+        || selectedLocal is not null
+        || selectedLink is not null
+        || bukLinks.Count > 0
+        || !string.IsNullOrWhiteSpace(comentarios)
+        || activosDeclaration is not null
+        || liquidacionValue.Length > 0;
+
+    protected override async Task OnInitializedAsync()
+    {
+        periodo = CesesUi.CurrentPeriod(Clock.PeruToday());
+        navigationRegistration = Navigation.RegisterLocationChangingHandler(OnLocationChanging);
+        await InitializeAsync();
+    }
+
+    private async ValueTask OnLocationChanging(LocationChangingContext context)
+    {
+        if (allowNavigation) return;
+        if (processing)
+        {
+            context.PreventNavigation();
+            return;
+        }
+        if (!HasUnsavedData) return;
+
+        var confirmed = await DialogService.Confirm(
+            "Si sales ahora se perderán los datos ingresados sin guardar.",
+            "Salir del registro",
+            new ConfirmOptions { OkButtonText = "Salir", CancelButtonText = "Seguir editando", CssClass = "ibr-dialog" });
+        if (confirmed != true) context.PreventNavigation();
+    }
+
+    private async Task InitializeAsync()
+    {
+        pageError = null;
+        loadingConnections = true;
+        try
+        {
+            writeDenied = !await WriteGuard.CanWriteAsync();
+            var loaded = await Buk.ListBukConnectionsAsync();
+            connections.Clear();
+            connections.AddRange(loaded);
+            selectedConnectionId = connections.Count == 1 ? connections[0].ConnectionId : null;
+            if (connections.Count == 0)
+            {
+                connectionsError = "No hay una conexión BUK habilitada para IBR. Configura la integración antes de registrar ceses.";
+            }
+        }
+        catch (Exception exception)
+        {
+            connectionsError = $"No se pudieron cargar las conexiones BUK: {exception.Message}";
+        }
+        finally
+        {
+            loadingConnections = false;
+        }
+    }
+
+    private async Task OnLocalTermChanged(string value)
+    {
+        localTerm = value;
+        searchCts?.Cancel();
+        searchCts?.Dispose();
+        searchCts = new CancellationTokenSource();
+        var token = searchCts.Token;
+        try
+        {
+            await Task.Delay(250, token);
+            await SearchLocalByTermAsync();
+        }
+        catch (OperationCanceledException)
+        {
+        }
+    }
+
+    private async Task SearchLocalByTermAsync()
+    {
+        if (string.IsNullOrWhiteSpace(localTerm))
+        {
+            localResults.Clear();
+            return;
+        }
+
+        searchingLocal = true;
+        localError = null;
+        try
+        {
+            var result = await Buk.SearchLocalAsync(localTerm.Trim(), null, null);
+            localResults.Clear();
+            localResults.AddRange(result);
+        }
+        catch (Exception exception)
+        {
+            localError = $"No se pudo buscar en la base local: {exception.Message}";
+        }
+        finally
+        {
+            searchingLocal = false;
+        }
+    }
+
+    private Task SelectLocalAsync(BukEmpleadoLocalDto item)
+    {
+        selectedLocal = item;
+        bukDocType = string.IsNullOrWhiteSpace(item.TipoDocumento) ? "dni" : item.TipoDocumento!;
+        bukDocNumber = item.Documento ?? string.Empty;
+        ValidateBukDocument();
+        ResetBukResults();
+        ClearBukFound();
+        localError = null;
+        return Task.CompletedTask;
+    }
+
+    private void ClearBukFound()
+    {
+        bukFoundLinks.Clear();
+        bukFoundLocals.Clear();
+        bukFoundConsulted = false;
+        bukFoundError = null;
+        incorporateError = null;
+        incorporatingEmployeeId = null;
+    }
+
+    private void OnAltDocTypeChanged(string value)
+    {
+        altDocType = string.IsNullOrWhiteSpace(value) ? "dni" : value;
+        ClearBukFound();
+        ValidateAltDocument();
+    }
+
+    private void ValidateAltDocument()
+    {
+        altDocumentError = string.IsNullOrWhiteSpace(altDocNumber)
+            ? null
+            : CesesUi.IsValidDocumentNumber(altDocType, altDocNumber)
+                ? null
+                : $"El número no es válido para {CesesUi.DocumentTypeLabel(altDocType)}.";
+        if (bukFoundConsulted) ClearBukFound();
+    }
+
+    private void OnPeriodoChanged(string? value)
+    {
+        periodo = value ?? string.Empty;
+    }
+
+    private void SetLiquidacion(string value)
+    {
+        liquidacionValue = value;
+    }
+
+    private void SetActivosDeclaration(bool value)
+    {
+        activosDeclaration = value;
+    }
+
+    private void OnConnectionChanged(int? value)
+    {
+        selectedConnectionId = value;
+        documentValidationError = null;
+        ResetBukResults();
+        ClearBukFound();
+    }
+
+    private void OnBukDocTypeChanged(string value)
+    {
+        bukDocType = string.IsNullOrWhiteSpace(value) ? "dni" : value;
+        ValidateBukDocument();
+    }
+
+    private void ValidateBukDocument()
+    {
+        documentValidationError = string.IsNullOrWhiteSpace(bukDocNumber)
+            ? null
+            : CesesUi.IsValidDocumentNumber(bukDocType, bukDocNumber)
+                ? null
+                : $"El número no es válido para {CesesUi.DocumentTypeLabel(bukDocType)}.";
+        if (bukConsulted) ResetBukResults();
+    }
+
+    private async Task<bool> ConsultarBukCoreAsync()
+    {
+        if (selectedConnectionId is not > 0)
+        {
+            bukError = "No hay una conexión BUK habilitada para validar el vínculo laboral.";
+            return false;
+        }
+
+        if (!CesesUi.IsValidDocumentNumber(bukDocType, bukDocNumber))
+        {
+            bukError = $"El documento del colaborador no es válido para {CesesUi.DocumentTypeLabel(bukDocType)}.";
+            return false;
+        }
+
+        consultingBuk = true;
+        ResetBukResults();
+        try
+        {
+            var links = await Buk.FindLinksAsync(selectedConnectionId.Value, bukDocType, bukDocNumber.Trim());
+            bukLinks.AddRange(links.Where(link => link.CompanyID == CesesUi.IbrCompanyId));
+            bukConsulted = true;
+            bukConsultedAt = Clock.UtcStamp();
+            if (bukLinks.Count == 0)
+            {
+                bukError = links.Count == 0
+                    ? "BUK no devolvió vínculos para ese documento y tipo."
+                    : "BUK devolvió vínculos, pero ninguno pertenece a la empresa IBR.";
+                return false;
+            }
+
+            foreach (var link in bukLinks.Where(IsSelectable))
+            {
+                var check = await Cesados.CheckDuplicateAsync(
+                    link.EmployeeID, link.FechaIngreso!.Value, link.FechaCese!.Value, link.CompanyID);
+                linkDuplicates[LinkKey(link)] = check;
+            }
+
+            if (bukLinks.Count > 1)
+            {
+                linkSelectionError = "BUK devolvió múltiples vínculos. Selecciona expresamente la relación que deseas gestionar.";
+            }
+            return true;
+        }
+        catch (Exception exception)
+        {
+            bukError = $"No se pudo consultar BUK: {exception.Message}";
+            return false;
+        }
+        finally
+        {
+            consultingBuk = false;
+        }
+    }
+
+    private async Task ConsultarBukAltAsync()
+    {
+        if (selectedConnectionId is not > 0)
+        {
+            bukFoundError = "No hay una conexión BUK habilitada para consultar.";
+            return;
+        }
+
+        if (!CesesUi.IsValidDocumentNumber(altDocType, altDocNumber))
+        {
+            altDocumentError = $"El número no es válido para {CesesUi.DocumentTypeLabel(altDocType)}.";
+            return;
+        }
+
+        searchingBuk = true;
+        bukFoundError = null;
+        incorporateError = null;
+        bukFoundConsulted = false;
+        bukFoundLinks.Clear();
+        bukFoundLocals.Clear();
+        try
+        {
+            var links = await Buk.FindLinksAsync(selectedConnectionId.Value, altDocType, altDocNumber.Trim());
+            bukFoundLinks.AddRange(links.Where(link => link.CompanyID == CesesUi.IbrCompanyId));
+            bukFoundConsulted = true;
+            if (bukFoundLinks.Count == 0)
+            {
+                bukFoundError = links.Count == 0
+                    ? "BUK no devolvió vínculos para ese documento y tipo."
+                    : "BUK devolvió vínculos, pero ninguno pertenece a la empresa IBR.";
+                return;
+            }
+
+            foreach (var link in bukFoundLinks)
+            {
+                var locals = await Buk.SearchLocalAsync(null, link.TipoDocumento ?? altDocType, link.Documento ?? altDocNumber.Trim());
+                var local = locals.FirstOrDefault(item => item.EmployeeID == link.EmployeeID);
+                if (local is not null) bukFoundLocals[link.EmployeeID] = local;
+            }
+        }
+        catch (Exception exception)
+        {
+            bukFoundError = $"No se pudo consultar BUK: {exception.Message}";
+        }
+        finally
+        {
+            searchingBuk = false;
+        }
+    }
+
+    private static List<string> DifferencesFor(BukVinculoDto link, BukEmpleadoLocalDto? local)
+    {
+        var differences = new List<string>();
+        if (local is null) return differences;
+
+        AddIfDifferent("Nombre", link.Nombre, local.Nombre, differences);
+        AddIfDifferent("Empresa", link.CompanyName, local.CompanyName, differences);
+        AddIfDifferent("Situación laboral", CesesUi.SituationLabel(link.Status), CesesUi.SituationLabel(local.Status), differences);
+        AddIfDifferent("Fecha de ingreso", CesesUi.Date(link.FechaIngreso), CesesUi.Date(local.HireDate), differences);
+        AddIfDifferent("Fecha de cese", CesesUi.Date(link.FechaCese), CesesUi.Date(local.FechaCese), differences);
+        return differences;
+    }
+
+    private static void AddIfDifferent(string label, string? bukValue, string? localValue, ICollection<string> differences)
+    {
+        if (!string.Equals((bukValue ?? string.Empty).Trim(), (localValue ?? string.Empty).Trim(), StringComparison.OrdinalIgnoreCase))
+        {
+            differences.Add($"{label}: BUK {bukValue ?? "—"} / local {localValue ?? "—"}");
+        }
+    }
+
+    private async Task SelectFoundLocalAsync(BukVinculoDto link)
+    {
+        var docType = string.IsNullOrWhiteSpace(link.TipoDocumento) ? altDocType : link.TipoDocumento!;
+        var docNumber = link.Documento ?? altDocNumber.Trim();
+        try
+        {
+            var locals = await Buk.SearchLocalAsync(null, docType, docNumber);
+            var local = locals.FirstOrDefault(item => item.EmployeeID == link.EmployeeID)
+                        ?? locals.FirstOrDefault(item => string.Equals(item.Documento, docNumber, StringComparison.OrdinalIgnoreCase));
+            if (local is null)
+            {
+                bukFoundError = "No se pudo cargar el colaborador desde la base local. Vuelve a buscarlo por documento.";
+                return;
+            }
+
+            localTerm = local.Documento ?? local.Nombre ?? localTerm;
+            localResults.Clear();
+            localResults.AddRange(locals);
+            await SelectLocalAsync(local);
+        }
+        catch (Exception exception)
+        {
+            bukFoundError = $"No se pudo cargar el colaborador local: {exception.Message}";
+        }
+    }
+
+    private async Task IncorporateAsync(BukVinculoDto link)
+    {
+        if (incorporating || selectedConnectionId is not > 0) return;
+
+        incorporating = true;
+        incorporatingEmployeeId = link.EmployeeID;
+        incorporateError = null;
+        bukFoundError = null;
+        try
+        {
+            if (!await WriteGuard.CanWriteAsync())
+            {
+                incorporateError = "Modo lectura: no se puede incorporar al colaborador durante la suplantación.";
+                return;
+            }
+
+            var result = await Buk.RefreshAsync(selectedConnectionId.Value, link.EmployeeID);
+            if (!result.Encontrado)
+            {
+                incorporateError = "BUK no devolvió el colaborador al incorporarlo. No se realizaron cambios.";
+                return;
+            }
+
+            if (result.ContinuabaActivo)
+            {
+                incorporateError = "BUK confirma que el vínculo continúa activo. No se puede registrar un cese.";
+                return;
+            }
+
+            var docType = string.IsNullOrWhiteSpace(link.TipoDocumento) ? altDocType : link.TipoDocumento!;
+            var docNumber = link.Documento ?? altDocNumber.Trim();
+            var locals = await Buk.SearchLocalAsync(null, docType, docNumber);
+            var local = locals.FirstOrDefault(item => item.EmployeeID == link.EmployeeID)
+                        ?? locals.FirstOrDefault(item => string.Equals(item.Documento, docNumber, StringComparison.OrdinalIgnoreCase));
+            if (local is null)
+            {
+                incorporateError = "El colaborador se actualizó en BUK, pero aún no aparece en la base local. Actualiza la búsqueda por documento.";
+                return;
+            }
+
+            localTerm = local.Documento ?? local.Nombre ?? localTerm;
+            localResults.Clear();
+            localResults.AddRange(locals);
+            await SelectLocalAsync(local);
+            NotificationService.Notify(NotificationSeverity.Success, "Colaborador incorporado",
+                "El colaborador ya está disponible en la base local y puede continuar con el registro.");
+        }
+        catch (Exception exception)
+        {
+            incorporateError = $"No se pudo incorporar al colaborador: {exception.Message}";
+        }
+        finally
+        {
+            incorporating = false;
+            incorporatingEmployeeId = null;
+        }
+    }
+
+    private void ResetBukResults()
+    {
+        step = 0;
+        bukLinks.Clear();
+        linkDuplicates.Clear();
+        selectedLink = null;
+        duplicate = null;
+        bukConsulted = false;
+        bukConsultedAt = null;
+        bukError = null;
+        linkSelectionError = null;
+        formError = null;
+        maxReached = 0;
+    }
+
+    private static string LinkKey(BukVinculoDto link) =>
+        $"{link.EmployeeID}|{link.FechaIngreso:yyyyMMdd}|{link.FechaCese:yyyyMMdd}|{link.CompanyID}";
+
+    private CesadoDuplicadoDto? DuplicateFor(BukVinculoDto link) =>
+        linkDuplicates.TryGetValue(LinkKey(link), out var found) ? found : null;
+
+    private static bool IsSelectable(BukVinculoDto link) =>
+        link.CompanyID == CesesUi.IbrCompanyId
+        && link.Cesado
+        && !link.Activo
+        && link.FechaIngreso is not null
+        && link.FechaCese is not null;
+
+    private async Task SelectLinkAsync(BukVinculoDto link)
+    {
+        if (!IsSelectable(link))
+        {
+            linkSelectionError = "Selecciona un vínculo cesado, con fechas completas y empresa IBR.";
+            return;
+        }
+
+        var changed = selectedLink is null
+                      || selectedLink.EmployeeID != link.EmployeeID
+                      || selectedLink.FechaIngreso != link.FechaIngreso
+                      || selectedLink.FechaCese != link.FechaCese;
+        selectedLink = link;
+        duplicate = DuplicateFor(link);
+        linkSelectionError = null;
+        formError = null;
+        if (changed)
+        {
+            periodo = CesesUi.CurrentPeriod(Clock.PeruToday());
+            liquidacionValue = string.Empty;
+            activosDeclaration = null;
+            comentarios = string.Empty;
+            maxReached = 1;
+        }
+        await Task.CompletedTask;
+    }
+
+    private void SetStep(int value)
+    {
+        if (value < 0 || value > maxReached) return;
+        step = value;
+    }
+
+    private void GoBack()
+    {
+        if (step > 0) step--;
+    }
+
+    private async Task GoToStep1Async()
+    {
+        if (!CanContinueStep0 || selectedLocal is null) return;
+
+        if (bukLinks.Count == 0)
+        {
+            bukDocType = string.IsNullOrWhiteSpace(selectedLocal.TipoDocumento) ? "dni" : selectedLocal.TipoDocumento!;
+            bukDocNumber = selectedLocal.Documento ?? string.Empty;
+            ValidateBukDocument();
+            if (!await ConsultarBukCoreAsync()) return;
+        }
+
+        step = 1;
+        maxReached = Math.Max(maxReached, 1);
+    }
+
+    private void GoToStep2()
+    {
+        if (!CanContinueFromLinkStep) return;
+        step = 2;
+        maxReached = Math.Max(maxReached, 2);
+    }
+
+    private void GoToStep3()
+    {
+        if (!CanContinueFromInfoStep) return;
+        step = 3;
+        maxReached = 3;
+    }
+
+    private async Task CreateExpedienteAsync()
+    {
+        if (processing || !CanCreate || selectedLink is null || selectedConnectionId is not > 0)
+        {
+            return;
+        }
+
+        processing = true;
+        formError = null;
+        await InvokeAsync(StateHasChanged);
+        try
+        {
+            if (!await WriteGuard.CanWriteAsync())
+            {
+                throw new InvalidOperationException("Modo lectura: no se permiten cambios durante la suplantación.");
+            }
+
+            var actor = (await AuthState.GetAuthenticationStateAsync()).User.Identity?.Name;
+            var created = await Cesados.CreateFromBukAsync(new CrearCesadoDesdeBukRequest
+            {
+                ConnectionId = selectedConnectionId.Value,
+                EmployeeID = selectedLink.EmployeeID,
+                CompanyID = selectedLink.CompanyID,
+                TipoDocumento = bukDocType,
+                Documento = bukDocNumber.Trim(),
+                FechaIngreso = selectedLink.FechaIngreso!.Value,
+                FechaCese = selectedLink.FechaCese!.Value,
+                MotivoCese = selectedLink.MotivoCese,
+                Periodo = periodo.Trim(),
+                Liquidacion = liquidacionValue switch
+                {
+                    "si" => true,
+                    "no" => false,
+                    _ => null
+                },
+                TieneActivoEmpresa = activosDeclaration == true,
+                ComentariosRemuneraciones = string.IsNullOrWhiteSpace(comentarios) ? null : comentarios.Trim(),
+                Actor = actor
+            });
+
+            NotificationService.Notify(NotificationSeverity.Success, "Expediente creado",
+                "El expediente quedó listo para la verificación posterior de activos.");
+            allowNavigation = true;
+            Navigation.NavigateTo($"/ceses/expedientes/{created.CesadoProcesoID}");
+        }
+        catch (InvalidOperationException exception)
+        {
+            formError = exception.Message;
+            await TryRefreshDuplicateAsync();
+        }
+        catch (Exception exception)
+        {
+            Logger.LogError(exception,
+                "No se pudo registrar el expediente para el colaborador {EmployeeID}.",
+                selectedLink?.EmployeeID);
+            if (await TryRecoverPersistedExpedienteAsync()) return;
+
+            formError = "No pudimos completar el registro del expediente. Tu información se conserva. Inténtalo nuevamente.";
+            await TryRefreshDuplicateAsync();
+        }
+        finally
+        {
+            processing = false;
+            await InvokeAsync(StateHasChanged);
+        }
+    }
+
+    private async Task<bool> TryRecoverPersistedExpedienteAsync()
+    {
+        if (selectedLink?.FechaIngreso is null || selectedLink.FechaCese is null) return false;
+        try
+        {
+            var check = await Cesados.CheckDuplicateAsync(
+                selectedLink.EmployeeID,
+                selectedLink.FechaIngreso.Value,
+                selectedLink.FechaCese.Value,
+                selectedLink.CompanyID);
+            duplicate = check;
+            if (check.ExisteExacto && check.CesadoProcesoID is int existingId)
+            {
+                allowNavigation = true;
+                NotificationService.Notify(NotificationSeverity.Success, "Expediente registrado",
+                    "El expediente se creó correctamente. Puedes continuar desde su detalle.");
+                Navigation.NavigateTo($"/ceses/expedientes/{existingId}");
+                return true;
+            }
+        }
+        catch (Exception checkException)
+        {
+            Logger.LogError(checkException,
+                "No se pudo verificar la persistencia del expediente para el colaborador {EmployeeID}.",
+                selectedLink?.EmployeeID);
+        }
+
+        return false;
+    }
+
+    private async Task TryRefreshDuplicateAsync()
+    {
+        if (selectedLink?.FechaIngreso is null || selectedLink.FechaCese is null) return;
+        try
+        {
+            duplicate = await Cesados.CheckDuplicateAsync(
+                selectedLink.EmployeeID, selectedLink.FechaIngreso.Value, selectedLink.FechaCese.Value, selectedLink.CompanyID);
+            if (duplicate.ExisteExacto && duplicate.CesadoProcesoID is { } existingId)
+            {
+                formError = $"El expediente #{existingId} ya existe. Puedes consultarlo.";
+            }
+        }
+        catch
+        {
+        }
+    }
+
+    public void Dispose()
+    {
+        searchCts?.Cancel();
+        searchCts?.Dispose();
+        navigationRegistration?.Dispose();
+    }
+}

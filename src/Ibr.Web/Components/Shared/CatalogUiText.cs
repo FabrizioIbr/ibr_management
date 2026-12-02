@@ -1,4 +1,4 @@
-namespace Ibr.Web.Components.Shared;
+﻿namespace Ibr.Web.Components.Shared;
 
 using System.Globalization;
 using System.Text;

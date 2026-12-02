@@ -1,4 +1,4 @@
-namespace Ibr.Application.Vacations;
+﻿namespace Ibr.Application.Vacations;
 
 /// <summary>
 /// Acciones en lenguaje natural que generan movimientos en el libro de vacaciones. Cada acción

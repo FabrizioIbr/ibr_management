@@ -69,8 +69,8 @@ public sealed class PlanificacionEnvioService(
         var sends = await LoadSendDetailsAsync(db, employeeId, cancellationToken);
         var coverage = BuildCoverage(employeeId, today, plans, requests);
         var items = BuildItems(plans, requests, periods, sends, coverage);
-        var email = NormalizeEmail(employee.Email);
-        var (emailAuthorized, emailWarning) = ValidateEmployeeEmail(email);
+        var email = NormalizeEmail(await LoadCorporateEmailAsync(db, employeeId, cancellationToken));
+        var (emailAuthorized, emailWarning) = ValidateCorporateEmail(email);
 
         var summary = new PlanificacionEnvioSummaryDto(
             items.Count,
@@ -80,7 +80,7 @@ public sealed class PlanificacionEnvioService(
         return new PlanificacionEnvioPageDto(
             employee.EmployeeId,
             employee.FullName,
-            string.IsNullOrWhiteSpace(employee.Email) ? null : employee.Email.Trim(),
+            string.IsNullOrWhiteSpace(email) ? null : email,
             emailAuthorized,
             emailWarning,
             items,
@@ -147,8 +147,8 @@ public sealed class PlanificacionEnvioService(
             .ToList();
 
         var signature = Signature(snapshots);
-        var email = NormalizeEmail(employee.Email);
-        var (authorized, _) = ValidateEmployeeEmail(email);
+        var email = NormalizeEmail(await LoadCorporateEmailAsync(db, employeeId, cancellationToken));
+        var (authorized, _) = ValidateCorporateEmail(email);
         var manager = ManagerName(employee, plans);
         var emissionDate = today;
         var subject = PlanificacionEnvioDocumentBuilder.Asunto;
@@ -625,10 +625,34 @@ public sealed class PlanificacionEnvioService(
                                && envio.Resultado == PlanificacionEnvioResultado.Aceptado,
                 cancellationToken);
 
-    private (bool Authorized, string? Warning) ValidateEmployeeEmail(string? email)
+    /// <summary>
+    /// Correo corporativo de la cuenta de usuario vinculada al colaborador. Es la fuente del
+    /// destinatario en el envío de planificación; no se toma el correo del maestro de empleados.
+    /// </summary>
+    private static async Task<string?> LoadCorporateEmailAsync(
+        IbrDbContext db,
+        int employeeId,
+        CancellationToken cancellationToken)
+    {
+        var emails = await db.AppUsers
+            .AsNoTracking()
+            .Where(user => user.EmployeeId == employeeId
+                           && user.EmailCorporativo != null
+                           && user.EmailCorporativo != "")
+            .OrderByDescending(user => user.IsActive == true)
+            .ThenBy(user => user.UserId)
+            .Select(user => user.EmailCorporativo)
+            .ToListAsync(cancellationToken);
+
+        return emails
+            .Select(value => value?.Trim())
+            .FirstOrDefault(value => !string.IsNullOrWhiteSpace(value));
+    }
+
+    private (bool Authorized, string? Warning) ValidateCorporateEmail(string? email)
     {
         if (string.IsNullOrWhiteSpace(email))
-            return (false, "El colaborador no tiene correo registrado. Ingresa un destinatario corporativo antes de enviar.");
+            return (false, "El usuario no tiene correo corporativo registrado. Ingresa un destinatario corporativo antes de enviar.");
         if (!IsAuthorizedEmail(email, out var error))
             return (false, error);
         return (true, null);

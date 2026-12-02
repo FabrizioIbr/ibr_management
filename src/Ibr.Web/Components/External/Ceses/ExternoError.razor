@@ -1,0 +1,53 @@
+@page "/externo/ceses/acceso-invalido"
+@page "/externo/ceses/acceso-vencido"
+@page "/externo/ceses/acceso-revocado"
+@page "/externo/ceses/no-autorizado"
+@page "/externo/ceses/verificacion-requerida"
+@page "/externo/ceses/informacion-no-disponible"
+@page "/externo/ceses/no-encontrado"
+@page "/externo/ceses/error"
+@page "/externo/ceses/sesion-finalizada"
+@page "/externo/ceses/{*rest}"
+@layout ExternalPortalLayout
+@attribute [AllowAnonymous]
+@inject NavigationManager Navigation
+
+<PageTitle>@Titulo</PageTitle>
+
+<section class="ext-access">
+    <span class="ext-eyebrow">Seguimiento de tu cese</span>
+    <h1>@Titulo</h1>
+    <p>@Mensaje</p>
+    <a class="ext-secondary" href="/externo/ceses">Volver al inicio</a>
+</section>
+
+@code {
+    [Parameter] public string? Rest { get; set; }
+
+    private string Path => "/" + Navigation.ToBaseRelativePath(Navigation.Uri).TrimStart('/');
+
+    private string Titulo => Path switch
+    {
+        "externo/ceses/acceso-invalido" => "El enlace de acceso no es válido",
+        "externo/ceses/acceso-vencido" => "El enlace de acceso venció",
+        "externo/ceses/acceso-revocado" => "El acceso fue revocado",
+        "externo/ceses/no-autorizado" => "No tienes autorización para este acceso",
+        "externo/ceses/verificacion-requerida" => "Necesitamos verificar tu identidad",
+        "externo/ceses/no-encontrado" => "No encontramos esta página",
+        "externo/ceses/sesion-finalizada" => "Tu sesión finalizó",
+        _ => "No encontramos esta página"
+    };
+
+    private string Mensaje => Path switch
+    {
+        "externo/ceses/acceso-invalido" => "Revisa el enlace proporcionado por Remuneraciones o solicita uno nuevo.",
+        "externo/ceses/acceso-vencido" => "Por seguridad, el enlace tiene vigencia limitada. Solicita un nuevo acceso a Remuneraciones.",
+        "externo/ceses/acceso-revocado" => "El acceso ya no está disponible. Si necesitas consultar tu proceso, comunícate con Remuneraciones.",
+        "externo/ceses/no-autorizado" => "Este acceso no corresponde a tu identidad o ya no está habilitado.",
+        "externo/ceses/verificacion-requerida" => "Completa la validación de identidad para continuar.",
+        "externo/ceses/no-encontrado" => "La dirección que intentaste abrir no existe en este portal.",
+        "externo/ceses/sesion-finalizada" => "Por seguridad, tu sesión externa se cerró. Puedes volver a ingresar con tu enlace.",
+        "externo/ceses/informacion-no-disponible" => "Estamos revisando la información. Vuelve a intentarlo más tarde. Esta situación no significa que no tengas activos o pagos registrados.",
+        _ => "La dirección que intentaste abrir no existe en este portal."
+    };
+}

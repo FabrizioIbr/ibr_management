@@ -1,4 +1,4 @@
-namespace Ibr.Application.Vacations.Alerts;
+﻿namespace Ibr.Application.Vacations.Alerts;
 
 /// <summary>Filtro de la vista de alertas. Sin período se usa el más reciente con datos.</summary>
 public sealed record VacationAlertsQuery(DateOnly? Periodo = null);

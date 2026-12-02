@@ -1,4 +1,4 @@
-namespace Ibr.Application.Buk;
+﻿namespace Ibr.Application.Buk;
 
 public sealed record BukSyncResult(
     int Areas,

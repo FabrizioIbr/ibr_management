@@ -1,4 +1,4 @@
-namespace Ibr.Application.Vacations.Indicators;
+﻿namespace Ibr.Application.Vacations.Indicators;
 
 /// <summary>
 /// Saldo FIFO mutable: consume los días que vencen primero y deja al final los que no vencen.
@@ -7,10 +7,12 @@ namespace Ibr.Application.Vacations.Indicators;
 /// </summary>
 public sealed class FifoPool
 {
-    private sealed class Slot(decimal days, DateOnly? expiration)
+    private sealed class Slot(decimal days, DateOnly? expiration, DateOnly? cutoff)
     {
         public decimal Days { get; set; } = days;
         public DateOnly? Expiration { get; } = expiration;
+        /// <summary>Fecha que limita el consumo; null = el tramo no caduca para el FIFO.</summary>
+        public DateOnly? Cutoff { get; } = cutoff;
     }
 
     private readonly List<Slot> _slots;
@@ -22,7 +24,10 @@ public sealed class FifoPool
         new([.. slices
             .Where(slice => slice.Days > 0)
             .OrderBy(slice => slice.Expiration ?? DateOnly.MaxValue)
-            .Select(slice => new Slot(slice.Days, slice.Expiration))]);
+            .Select(slice => new Slot(
+                slice.Days,
+                slice.Expiration,
+                slice.IgnoreExpirationCutoff ? null : slice.Expiration))]);
 
     /// <summary>Días disponibles que vencen en algún momento (excluye los que no vencen).</summary>
     public decimal RemainingExpiring => _slots.Where(slot => slot.Expiration is not null).Sum(slot => slot.Days);
@@ -50,8 +55,9 @@ public sealed class FifoPool
 
         for (var day = start; day <= end; day = day.AddDays(1))
         {
-            // El saldo cuyo vencimiento ya pasó no puede cubrir este día: se descarta.
-            while (_slots.Count > 0 && _slots[0].Expiration is { } expiration && expiration < day)
+            // El saldo cuyo corte de consumo ya pasó no puede cubrir este día. Los vencidos
+            // gestionables (Carry) y los acumulados por convenio usan Cutoff null: se consumen.
+            while (_slots.Count > 0 && _slots[0].Cutoff is { } cutoffDay && cutoffDay < day)
             {
                 _slots.RemoveAt(0);
             }

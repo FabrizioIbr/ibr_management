@@ -1,4 +1,4 @@
-namespace Ibr.Domain.Entities;
+﻿namespace Ibr.Domain.Entities;
 
 /// <summary>
 /// Cabecera de una importación de la Base Maestra (tabla <c>Vacaciones_MasterSnapshot</c>).

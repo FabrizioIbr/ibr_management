@@ -1,4 +1,4 @@
-namespace Ibr.Application.Vacations;
+﻿namespace Ibr.Application.Vacations;
 
 /// <summary>
 /// Matriz de saldos de un empleado, calculada en SOLO LECTURA desde <c>Vacaciones_Movimientos</c> y

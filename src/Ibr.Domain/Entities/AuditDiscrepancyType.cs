@@ -1,4 +1,4 @@
-namespace Ibr.Domain.Entities;
+﻿namespace Ibr.Domain.Entities;
 
 /// <summary>Tipos de error que se guardan en <c>Auditoria_Discrepancias.TipoError</c>.</summary>
 public static class AuditDiscrepancyType

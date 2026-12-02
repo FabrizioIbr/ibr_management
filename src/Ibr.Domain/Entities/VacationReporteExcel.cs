@@ -1,4 +1,4 @@
-namespace Ibr.Domain.Entities;
+﻿namespace Ibr.Domain.Entities;
 
 /// <summary>
 /// Capa 1 (Excel): fila CRUDO del reporte maestro de Buk. No se transforma ni se fusiona:

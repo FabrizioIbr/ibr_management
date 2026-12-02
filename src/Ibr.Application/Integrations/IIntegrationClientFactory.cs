@@ -1,4 +1,4 @@
-namespace Ibr.Application.Integrations;
+﻿namespace Ibr.Application.Integrations;
 
 /// <summary>
 /// Crea un <see cref="HttpClient"/> por conexión, con la <c>BaseUrl</c> y la autenticación de

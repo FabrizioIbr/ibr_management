@@ -1,4 +1,4 @@
-namespace Ibr.Application.Auth;
+﻿namespace Ibr.Application.Auth;
 
 /// <summary>Nombres de los esquemas de autenticación que usa la aplicación.</summary>
 public static class AuthSchemes

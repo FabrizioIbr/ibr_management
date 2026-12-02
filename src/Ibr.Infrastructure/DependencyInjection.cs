@@ -1,5 +1,6 @@
-﻿using Ibr.Application.Auth;
+using Ibr.Application.Auth;
 using Ibr.Application.Buk;
+using Ibr.Application.External;
 using Ibr.Application.Integrations;
 using Ibr.Infrastructure.Integrations;
 using Ibr.Application.Maestros;
@@ -29,6 +30,10 @@ using Ibr.Infrastructure.Maestros;
 using Ibr.Infrastructure.Mail;
 using Ibr.Infrastructure.MasterData;
 using Ibr.Infrastructure.Zoho;
+using Ibr.Infrastructure.Ceses;
+using Ibr.Infrastructure.External.Ceses;
+using Ibr.Application.External.Ceses;
+using Ibr.Application.Ceses;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
@@ -46,7 +51,8 @@ public static class DependencyInjection
     public static IServiceCollection AddInfrastructure(
         this IServiceCollection services,
         IConfiguration configuration,
-        string? contentRootPath = null)
+        string? contentRootPath = null,
+        bool useAzureCliAccessToken = false)
     {
         // La cadena de conexión real (servidor, base y credenciales) vive en User Secrets o Key Vault.
         // Aquí solo se aplican encima los parámetros de resiliencia declarados en appsettings:
@@ -72,21 +78,44 @@ public static class DependencyInjection
             MinPoolSize = Math.Max(0, database.MinPoolSize)
         };
 
-        // La fábrica da DbContexts independientes (PortalService y los servicios de UI, que crean
-        // un contexto por operación para que dos esperas de Blazor Server nunca compartan instancia);
+        var useAzureCli = useAzureCliAccessToken
+            && sqlConnection.Authentication == Microsoft.Data.SqlClient.SqlAuthenticationMethod.ActiveDirectoryDefault
+            && sqlConnection.DataSource.Contains(".database.windows.net", StringComparison.OrdinalIgnoreCase);
+
+        if (useAzureCli)
+        {
+            // AccessTokenCallback es incompatible con Authentication e Integrated Security.
+            // Se conserva el resto de la cadena (servidor, base, cifrado, pool y timeouts).
+            sqlConnection.Remove("Authentication");
+            sqlConnection.Remove("User ID");
+            sqlConnection.Remove("Password");
+            sqlConnection.Remove("Integrated Security");
+            services.AddSingleton<AzureCliSqlAccessTokenProvider>();
+            services.AddSingleton<AzureCliSqlAccessTokenInterceptor>();
+        }
+
+        // La fǭbrica da DbContexts independientes (PortalService y los servicios de UI, que crean
+        // un contexto por operaci��n para que dos esperas de Blazor Server nunca compartan instancia);
         // el DbContext scoped sigue disponible para los controladores HTTP (un contexto por request).
         // EnableRetryOnFailure cubre los fallos transitorios de SQL Server; las transacciones
-        // explícitas del dominio se ejecutan dentro de Database.CreateExecutionStrategy().
-        services.AddDbContextFactory<IbrDbContext>(options =>
+        // expl��citas del dominio se ejecutan dentro de Database.CreateExecutionStrategy().
+        services.AddDbContextFactory<IbrDbContext>((provider, options) =>
+        {
             options.UseSqlServer(sqlConnection.ConnectionString, sql =>
             {
                 sql.CommandTimeout(Math.Max(1, database.CommandTimeoutSeconds));
                 sql.EnableRetryOnFailure(maxRetryCount: 3);
-            }));
+            });
+            if (useAzureCli)
+            {
+                options.AddInterceptors(provider.GetRequiredService<AzureCliSqlAccessTokenInterceptor>());
+            }
+        });
         services.AddScoped(provider => provider.GetRequiredService<IDbContextFactory<IbrDbContext>>().CreateDbContext());
 
         // Reloj único: "hoy" de negocio en Lima y marcas de auditoría en UTC (ver PeruTime).
         services.AddSingleton(TimeProvider.System);
+        services.AddSingleton<IExpiredDaysPolicyService, ExpiredDaysPolicyService>();
 
         services.Configure<SecurityOptions>(configuration.GetSection(SecurityOptions.SectionName));
 
@@ -160,6 +189,24 @@ public static class DependencyInjection
         // ---- Zoho CRM (OAuth refresh token, solo lectura por ahora) ----
         services.AddZohoInfrastructure(configuration);
 
+        // ---- Ceses y liquidaciones (backend Fase 3) ----
+        services.AddScoped<IZohoKardexReader, ZohoKardexReader>();
+        services.AddScoped<IZohoKardexSyncService, ZohoKardexSyncService>();
+        services.AddScoped<IZohoTrasladoSyncService, ZohoTrasladoSyncService>();
+        services.AddScoped<IActivoVerificacionService, ActivoVerificacionService>();
+        services.AddScoped<ILiberacionService, LiberacionService>();
+        services.AddScoped<ICesadoService, CesadoService>();
+        services.AddScoped<ICesesDiagnosticoService, CesesDiagnosticoService>();
+        services.AddScoped<IBukEmployeeIndividualService, BukEmployeeIndividualService>();
+        services.Configure<CesesAutoSyncOptions>(configuration.GetSection(CesesAutoSyncOptions.SectionName));
+        services.Configure<CesesNotificacionesOptions>(configuration.GetSection(CesesNotificacionesOptions.SectionName));
+        services.AddScoped<ICesesAutoSyncService, CesesAutoSyncService>();
+        services.AddScoped<ICesesConfiguracionService, CesesConfiguracionService>();
+        services.Configure<ExternalCesesOptions>(configuration.GetSection(ExternalCesesOptions.SectionName));
+        services.Configure<PublicPortalOptions>(options =>
+            options.BaseUrl = configuration["PublicBaseUrl"] ?? string.Empty);
+        services.AddScoped<IExternalCesesAccessService, ExternalCesesAccessService>();
+
         services.AddScoped<IConnectionSecretResolver, ConnectionSecretResolver>();
         services.AddScoped<IIntegrationConnectionHooks, IntegrationConnectionHooks>();
         services.AddScoped<IIntegrationClientFactory, IntegrationClientFactory>();
@@ -204,8 +251,13 @@ public static class DependencyInjection
         // Snapshot mensual del embudo: lo dispara el cron (barrido diario) y el endpoint interno.
         services.AddScoped<IIndicatorSnapshotService, IndicatorSnapshotService>();
         services.AddScoped<IIntegrationJob, IndicatorsSnapshotJob>();
+        services.Configure<VacationAlertsOptions>(configuration.GetSection(VacationAlertsOptions.SectionName));
         services.AddScoped<IVacationAlertGenerationService, VacationAlertGenerationService>();
         services.AddScoped<IVacationAlertQueryService, VacationAlertQueryService>();
+        services.AddScoped<IVacationAlertNotificationDispatcher, VacationAlertNotificationDispatcher>();
+        services.AddScoped<IIntegrationJob, VacationAlertsGenerateJob>();
+        services.AddScoped<IIntegrationJob, VacationAlertsSendJob>();
+        services.AddScoped<IIntegrationJob, CesesAutoSyncJob>();
         services.AddSingleton<IVacationSettingsService>(new VacationSettingsService(contentRootPath));
 
         // Flag global de regularización: por defecto activo. Se apaga con "Vacations:EnableRegularizacion" = 0/false
@@ -225,7 +277,10 @@ public static class DependencyInjection
                 provider.GetRequiredService<Microsoft.Extensions.Caching.Memory.IMemoryCache>(),
                 provider.GetRequiredService<IServiceScopeFactory>(),
                 provider.GetRequiredService<Microsoft.Extensions.Logging.ILogger<VacationTeamService>>(),
-                regularizacionActiva);
+                regularizacionActiva,
+                provider.GetService<IImpersonationWriteGuard>(),
+                provider.GetService<IOptions<PlanificacionControlOptions>>(),
+                provider.GetService<IExpiredDaysPolicyService>());
         });
 
         // Motor MPAV: planificación adaptativa con bloques, secuencia y auditoría.
@@ -241,7 +296,8 @@ public static class DependencyInjection
             provider.GetRequiredService<IMailService>(),
             provider.GetRequiredService<TimeProvider>(),
             provider.GetRequiredService<IOptions<PlanificacionEnvioOptions>>(),
-            contentRootPath));
+            contentRootPath,
+            provider.GetService<IOptions<PlanificacionControlOptions>>()));
         services.AddScoped<IVacationConciliationService, VacationConciliationService>();
 
         services.AddScoped<IVacationPlanningDataSource, VacationPlanningDataSource>();

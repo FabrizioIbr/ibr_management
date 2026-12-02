@@ -1,4 +1,4 @@
-using System.Globalization;
+﻿using System.Globalization;
 using System.Reflection;
 using Ibr.Application.Auth;
 using Ibr.Application.Maestros;
@@ -26,7 +26,19 @@ internal abstract class CatalogDefinition
     /// <summary>Género gramatical de <see cref="Singular"/> ("Nueva posición").</summary>
     public bool Feminine { get; init; }
 
+    /// <summary>Los datos provienen de Buk: solo lectura para la administración.</summary>
+    public bool SyncedFromBuk { get; init; }
+
+    /// <summary>
+    /// Campos internos que la administración puede seguir editando aunque el catálogo se sincronice
+    /// desde Buk (ej. el jefe interno <c>BossIdMap</c> de Empleados). El resto de campos queda intacto.
+    /// </summary>
+    public IReadOnlyList<string>? AdminEditableFields { get; init; }
+
     public abstract Type EntityType { get; }
+
+    /// <summary>Texto legible de una instancia del catálogo (para reutilizar relaciones ya incluidas).</summary>
+    public abstract string DisplayOf(object entity);
 
     public abstract CatalogSchema GetSchema(IModel model);
 
@@ -53,6 +65,12 @@ internal sealed class CatalogDefinition<TEntity> : CatalogDefinition where TEnti
 
     /// <summary>Texto legible del registro (columna principal del grid y texto en lookups).</summary>
     public required Func<TEntity, string> Display { get; init; }
+
+    /// <summary>Dato secundario de la opción (ej. correo corporativo bajo el nombre completo).</summary>
+    public Func<TEntity, string?>? DisplaySecondary { get; init; }
+
+    /// <summary>Navegaciones que se incluyen al leer registros y opciones (ej. el empleado de un usuario).</summary>
+    public IReadOnlyList<string> ReadIncludes { get; init; } = [];
 
     /// <summary>Encabezado de la columna principal.</summary>
     public string TitleLabel { get; init; } = "Nombre";
@@ -127,17 +145,31 @@ internal sealed class CatalogDefinition<TEntity> : CatalogDefinition where TEnti
         var keyProperty = KeyProperty(entityType);
 
         var query = Query(context.Db).AsNoTracking();
+        var includes = 0;
+        foreach (var include in ReadIncludes)
+        {
+            query = query.Include(include);
+            includes++;
+        }
+
         foreach (var many in _fields.Where(field => field.IsMany))
         {
             query = query.Include(many.Name);
+            includes++;
         }
+
+        // Varias colecciones incluidas generan un producto cartesiano enorme (Cargos × Áreas):
+        // AsSplitQuery separa cada JOIN y evita duplicar filas antes de materializar.
+        if (includes > 0) query = query.AsSplitQuery();
 
         var entities = await query.ToListAsync(cancellationToken);
 
         var texts = new Dictionary<string, IReadOnlyDictionary<object, string>>();
-        foreach (var field in schema.Fields.Where(field => field.Kind is FieldKind.Lookup or FieldKind.MultiLookup))
+        var targets = new Dictionary<string, CatalogDefinition>();
+        foreach (var field in schema.Fields.Where(field => field.Kind == FieldKind.Lookup))
         {
             var target = TargetCatalog(entityType, field);
+            targets[field.Name] = target;
             // Lookup sobre la propia entidad (p. ej. Jefe en Empleados): se reutilizan los
             // registros ya cargados en vez de volver a consultar la tabla completa.
             var options = target.EntityType == EntityType
@@ -147,6 +179,11 @@ internal sealed class CatalogDefinition<TEntity> : CatalogDefinition where TEnti
                     .ToList()
                 : await target.GetOptionsAsync(context, cancellationToken);
             texts[field.Name] = options.ToDictionary(option => option.Value, option => option.Text);
+        }
+
+        foreach (var field in schema.Fields.Where(field => field.Kind == FieldKind.MultiLookup))
+        {
+            targets[field.Name] = TargetCatalog(entityType, field);
         }
 
         return entities.Select(entity =>
@@ -163,10 +200,14 @@ internal sealed class CatalogDefinition<TEntity> : CatalogDefinition where TEnti
                 {
                     var skip = entityType.FindSkipNavigation(field.Name)!;
                     var targetKey = KeyProperty(skip.TargetEntityType).PropertyInfo!;
-                    var ids = ((System.Collections.IEnumerable)skip.PropertyInfo!.GetValue(entity)!)
-                        .Cast<object>().Select(target => targetKey.GetValue(target)!).ToList();
-                    row[field.Name] = ids;
-                    row[field.DisplayKey] = string.Join(", ", ids.Select(id => texts[field.Name].GetValueOrDefault(id, id.ToString()!)).Order());
+                    var related = ((System.Collections.IEnumerable)skip.PropertyInfo!.GetValue(entity)!)
+                        .Cast<object>().ToList();
+                    row[field.Name] = related.Select(target => targetKey.GetValue(target)!).ToList();
+
+                    // La colección ya vino con el Include: se usa su texto sin cargar la tabla
+                    // completa del catálogo destino (antes se pedían TODAS sus opciones).
+                    var target = targets[field.Name];
+                    row[field.DisplayKey] = string.Join(", ", related.Select(target.DisplayOf).Order());
                     continue;
                 }
 
@@ -182,6 +223,8 @@ internal sealed class CatalogDefinition<TEntity> : CatalogDefinition where TEnti
         }).OrderBy(row => (string?)row[CatalogSchema.TitleKey]).ToList();
     }
 
+    public override string DisplayOf(object entity) => Display((TEntity)entity);
+
     public override async Task<IReadOnlyList<LookupOption>> GetOptionsAsync(CatalogContext context, CancellationToken cancellationToken)
     {
         // Las opciones de un catálogo se repiten en cada carga de registros y de lookups del
@@ -193,9 +236,15 @@ internal sealed class CatalogDefinition<TEntity> : CatalogDefinition where TEnti
         }
 
         var keyProperty = KeyProperty(EntityMetadata(context.Db.Model)).PropertyInfo!;
-        var entities = await Query(context.Db).AsNoTracking().ToListAsync(cancellationToken);
+        var query = Query(context.Db).AsNoTracking();
+        foreach (var include in ReadIncludes)
+        {
+            query = query.Include(include);
+        }
+
+        var entities = await query.ToListAsync(cancellationToken);
         var options = entities
-            .Select(entity => new LookupOption(keyProperty.GetValue(entity)!, Display(entity)))
+            .Select(entity => new LookupOption(keyProperty.GetValue(entity)!, Display(entity), DisplaySecondary?.Invoke(entity)))
             .OrderBy(option => option.Text)
             .ToList();
 
@@ -224,6 +273,11 @@ internal sealed class CatalogDefinition<TEntity> : CatalogDefinition where TEnti
         }
 
         var isNew = entity is null;
+        if (isNew && SyncedFromBuk)
+        {
+            return SaveResult.Fail("La información proviene de Buk y no se puede crear manualmente desde Gestión Maestros.");
+        }
+
         if (isNew && !keyGenerated && !hasKey)
         {
             return SaveResult.Fail($"{schema.Fields.First(field => field.IsKey).Label} es obligatorio.");
@@ -243,6 +297,13 @@ internal sealed class CatalogDefinition<TEntity> : CatalogDefinition where TEnti
 
         foreach (var field in schema.Fields.Where(field => field.ShowInForm && !field.IsKey))
         {
+            // En catálogos sincronizados solo se aplican los campos internos declarados; el resto
+            // de valores se ignora para que una llamada directa no altere los datos de Buk.
+            if (SyncedFromBuk && !(AdminEditableFields?.Contains(field.Name, StringComparer.Ordinal) ?? false))
+            {
+                continue;
+            }
+
             values.TryGetValue(field.Name, out var raw);
             switch (field.Kind)
             {
@@ -405,7 +466,8 @@ internal sealed class CatalogDefinition<TEntity> : CatalogDefinition where TEnti
         }
 
         return new CatalogSchema(Slug, Label, Singular, Icon, Group, Description, keyProperty.Name, TitleLabel, StatusField, fields, Feminine, CanDelete,
-            GroupField, GroupOrder, GroupEmptyLabel, RowLinkText, RowLinkIcon, RowLinkHref, SubtitleField, RowActionText, SearchField, TabbedForm);
+            GroupField, GroupOrder, GroupEmptyLabel, RowLinkText, RowLinkIcon, RowLinkHref, SubtitleField, RowActionText, SearchField, TabbedForm,
+            SyncedFromBuk);
     }
 
     private static string? Validate(CatalogSchema schema, IDictionary<string, object?> values, bool isNew)

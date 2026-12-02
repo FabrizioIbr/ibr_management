@@ -62,6 +62,14 @@ public sealed class PlanificacionCommunicationTests : IAsyncLifetime
                 BossId = 1,
                 HireDate = new DateOnly(2020, 1, 1)
             });
+        _db.AppUsers.Add(new AppUser
+        {
+            UserId = 10,
+            EmployeeId = 10,
+            EmailCorporativo = "colaborador@ibr.com.pe",
+            IsActive = true,
+            AuthenticationSource = AppUserAuthentication.EntraId
+        });
         _db.LedgerFinales.Add(new VacationLedgerFinal
         {
             EmployeeId = 10,
@@ -332,10 +340,27 @@ public sealed class PlanificacionCommunicationTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Correo_personal_no_autorizado_bloquea_el_envio()
+    public async Task Correo_corporativo_del_usuario_es_el_destinatario_sugerido()
     {
         var employee = await _db.Employees.SingleAsync(row => row.EmployeeId == 10);
-        employee.Email = "colaborador@gmail.com";
+        employee.Email = "correo.buk@gmail.com";
+        await _db.SaveChangesAsync();
+        var plan = await AddPlan(10, D(12, 15), D(12, 18));
+
+        var page = await _envio.GetAsync(1, 10, false);
+        var preview = await _envio.PrepareAsync(1, 10, false, [plan]);
+
+        Assert.Equal("colaborador@ibr.com.pe", page!.EmployeeEmail);
+        Assert.True(page.EmailAutorizado);
+        Assert.Equal("colaborador@ibr.com.pe", preview.DestinatarioSugerido);
+        Assert.True(preview.EmailAutorizado);
+    }
+
+    [Fact]
+    public async Task Correo_corporativo_no_autorizado_bloquea_el_envio()
+    {
+        var user = await _db.AppUsers.SingleAsync(row => row.UserId == 10);
+        user.EmailCorporativo = "colaborador@gmail.com";
         await _db.SaveChangesAsync();
         var plan = await AddPlan(10, D(12, 15), D(12, 18));
         var preview = await _envio.PrepareAsync(1, 10, false, [plan]);
@@ -469,6 +494,96 @@ public sealed class PlanificacionCommunicationTests : IAsyncLifetime
         Assert.Equal(VacationPlanOrigin.BukIncorporado, plan.Origen);
         Assert.Contains(VacationPlanOrigin.IncorporadoPrefix, plan.Observaciones);
         Assert.Equal(PlanificacionConciliacionDecision.Incorporar, (await _db.PlanificacionConciliacionLogs.SingleAsync()).Accion);
+    }
+
+    [Fact]
+    public async Task Regularizacion_historica_incorpora_espejo_audita_y_es_idempotente()
+    {
+        await AddRequest(6100, 10, D(11, 4), D(11, 10), "approved");
+        var plan = new VacationPlan
+        {
+            EmployeeId = 10,
+            FechaInicioPropuesta = D(11, 4),
+            FechaFinPropuesta = D(11, 10),
+            DiasPropuestos = 7m,
+            Estado = VacationPlanStatus.Confirmado,
+            Origen = VacationPlanOrigin.BukEspejo,
+            SolicitudId = 6100,
+            DesgloseBolsas = "[{\"Tipo\":\"Disponible\",\"Dias\":7}]",
+            CreatedAt = Now.UtcDateTime,
+            UpdatedAt = Now.UtcDateTime
+        };
+        _db.VacationPlans.Add(plan);
+        await _db.SaveChangesAsync();
+        _db.ChangeTracker.Clear();
+
+        var first = await _conciliacion.RegularizarHistoricosAsync(new(
+            [plan.Id], D(11, 1), D(11, 30), "Regularización de prueba.", ActorEmployeeId: 1));
+
+        Assert.True(first.Succeeded, first.Error);
+        Assert.Equal(1, first.Regularizados);
+        Assert.Equal([10], first.EmpleadosAfectados);
+        _db.ChangeTracker.Clear();
+        var stored = await _db.VacationPlans.SingleAsync(row => row.Id == plan.Id);
+        Assert.Equal(VacationPlanOrigin.BukIncorporado, stored.Origen);
+        Assert.Equal(6100, stored.SolicitudId);
+        Assert.Equal(D(11, 4), stored.FechaInicioPropuesta);
+        Assert.Equal(D(11, 10), stored.FechaFinPropuesta);
+        Assert.Equal(7m, stored.DiasPropuestos);
+        Assert.Equal("[{\"Tipo\":\"Disponible\",\"Dias\":7}]", stored.DesgloseBolsas);
+        var log = await _db.PlanificacionConciliacionLogs.SingleAsync();
+        Assert.Equal(PlanificacionConciliacionDecision.Incorporar, log.Accion);
+
+        var second = await _conciliacion.RegularizarHistoricosAsync(new(
+            [plan.Id], D(11, 1), D(11, 30), "Regularización de prueba.", ActorEmployeeId: 1));
+
+        Assert.True(second.Succeeded, second.Error);
+        Assert.Equal(0, second.Regularizados);
+        Assert.Equal(1, second.Omitidos);
+        Assert.Equal(1, await _db.PlanificacionConciliacionLogs.CountAsync());
+    }
+
+    [Fact]
+    public async Task Regularizacion_historica_aborta_sin_escribir_si_hay_solapamiento()
+    {
+        await AddRequest(6101, 10, D(11, 4), D(11, 10), "approved");
+        var mirror = new VacationPlan
+        {
+            EmployeeId = 10,
+            FechaInicioPropuesta = D(11, 4),
+            FechaFinPropuesta = D(11, 10),
+            DiasPropuestos = 7m,
+            Estado = VacationPlanStatus.Confirmado,
+            Origen = VacationPlanOrigin.BukEspejo,
+            SolicitudId = 6101,
+            CreatedAt = Now.UtcDateTime,
+            UpdatedAt = Now.UtcDateTime
+        };
+        _db.VacationPlans.Add(mirror);
+        _db.VacationPlans.Add(new VacationPlan
+        {
+            EmployeeId = 10,
+            FechaInicioPropuesta = D(11, 5),
+            FechaFinPropuesta = D(11, 6),
+            DiasPropuestos = 2m,
+            Estado = VacationPlanStatus.Pendiente,
+            Origen = VacationPlanOrigin.Aprobador,
+            CreatedAt = Now.UtcDateTime,
+            UpdatedAt = Now.UtcDateTime
+        });
+        await _db.SaveChangesAsync();
+        _db.ChangeTracker.Clear();
+
+        var result = await _conciliacion.RegularizarHistoricosAsync(new(
+            [mirror.Id], D(11, 1), D(11, 30), "Regularización de prueba.", ActorEmployeeId: 1));
+
+        Assert.False(result.Succeeded);
+        Assert.Contains("superpone", result.Error, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(0, result.Regularizados);
+        _db.ChangeTracker.Clear();
+        Assert.Equal(VacationPlanOrigin.BukEspejo,
+            (await _db.VacationPlans.SingleAsync(row => row.Id == mirror.Id)).Origen);
+        Assert.Equal(0, await _db.PlanificacionConciliacionLogs.CountAsync());
     }
 
     [Fact]

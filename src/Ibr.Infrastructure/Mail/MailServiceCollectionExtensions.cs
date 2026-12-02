@@ -1,4 +1,4 @@
-using Ibr.Application.Integrations;
+﻿using Ibr.Application.Integrations;
 using Ibr.Application.Mail;
 using Ibr.Infrastructure.Integrations;
 using Microsoft.Extensions.Configuration;

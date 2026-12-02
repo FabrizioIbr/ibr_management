@@ -1,4 +1,4 @@
-namespace Ibr.Domain.Entities;
+﻿namespace Ibr.Domain.Entities;
 
 /// <summary>
 /// Formas de autenticarse de una cuenta (<c>Usuarios.AuthenticationSource</c>). Es una columna con

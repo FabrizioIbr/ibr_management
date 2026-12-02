@@ -1,4 +1,4 @@
-namespace Ibr.Application.Integrations;
+﻿namespace Ibr.Application.Integrations;
 
 /// <summary>
 /// Diagnóstico de una conexión. No incluye el token, ni parte de él, ni su longitud:

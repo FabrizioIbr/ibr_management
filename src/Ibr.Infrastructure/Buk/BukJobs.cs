@@ -1,4 +1,4 @@
-using Ibr.Application.Buk;
+﻿using Ibr.Application.Buk;
 using Ibr.Application.Integrations;
 using Ibr.Domain.Entities;
 using System.Text.Json;
@@ -131,6 +131,7 @@ internal sealed class BukVacationsJob(IVacationSyncService sync) : IIntegrationJ
             Fetched: result.Periods + result.Requests,
             Updated: result.Periods + result.Requests,
             Missing: result.Missing,
+            Failed: result.Failed,
             Notes: notes);
     }
 }

@@ -1,0 +1,41 @@
+@using Ibr.Application.Ceses
+@using Ibr.Web.Components.Portals.CesesLiquidaciones
+
+<article class="cses-equipo">
+    <div class="cses-equipo__head">
+        <div>
+            <strong>@(string.IsNullOrWhiteSpace(TipoActivo) ? "Activo sin tipo" : TipoActivo)</strong>
+            <span class="cses-equipo__id">@(Identificador ?? "Sin identificador")</span>
+        </div>
+        <CesesBadge Label="@EstadoZoho" Tone="@ZohoStatus.Tone" />
+    </div>
+
+    <dl class="cses-equipo__facts">
+        <div><dt>Serie</dt><dd>@(NumeroSerie ?? "—")</dd></div>
+        <div><dt>Asignación</dt><dd>@CesesUi.Date(FechaAsignacion)</dd></div>
+        <div><dt>Desasignación</dt><dd>@CesesUi.Date(FechaDesasignacion)</dd></div>
+        <div><dt>Modalidad</dt><dd>@(AsignacionEn ?? "—")</dd></div>
+        <div><dt>Origen</dt><dd>@(Origen ?? "—")</dd></div>
+        <div><dt>Verificación</dt><dd>@(EstadoVerificacion ?? "—")</dd></div>
+    </dl>
+
+    @if (!string.IsNullOrWhiteSpace(Asociacion))
+    {
+        <p class="cses-equipo__association">@Asociacion</p>
+    }
+</article>
+
+@code {
+    [Parameter] public string? TipoActivo { get; set; }
+    [Parameter] public string? Identificador { get; set; }
+    [Parameter] public string? NumeroSerie { get; set; }
+    [Parameter] public string EstadoZoho { get; set; } = "DESCONOCIDO";
+    [Parameter] public DateOnly? FechaAsignacion { get; set; }
+    [Parameter] public DateOnly? FechaDesasignacion { get; set; }
+    [Parameter] public string? AsignacionEn { get; set; }
+    [Parameter] public string? Origen { get; set; }
+    [Parameter] public string? EstadoVerificacion { get; set; }
+    [Parameter] public string? Asociacion { get; set; }
+
+    private CesesStatus ZohoStatus => CesesUi.EquipoEstado(EstadoZoho);
+}

@@ -1,4 +1,4 @@
-namespace Ibr.Application.Auth;
+﻿namespace Ibr.Application.Auth;
 
 /// <summary>
 /// Valida la URL de retorno para evitar open redirects. Se comparte entre el controlador OIDC

@@ -1,0 +1,28 @@
+@inherits LayoutComponentBase
+
+<div class="ext-shell">
+    <header class="ext-header">
+        <a class="ext-brand" href="/externo/ceses" aria-label="iBr - Seguimiento de cese">
+            <img src="/img/brand/ibr-logo.png" alt="iBr" />
+            <span>Seguimiento de cese</span>
+        </a>
+        <AuthorizeView>
+            <Authorized>
+                <form method="post" action="/externo/ceses/auth/salir" class="ext-exit">
+                    <AntiforgeryToken />
+                    <button type="submit" aria-label="Cerrar sesión externa">
+                        <RadzenIcon Icon="logout" />
+                        <span>Salir</span>
+                    </button>
+                </form>
+            </Authorized>
+        </AuthorizeView>
+    </header>
+
+    <main class="ext-main">@Body</main>
+
+    <footer class="ext-footer">
+        <span>iBr · Información institucional</span>
+        <span>Este portal no requiere una cuenta corporativa.</span>
+    </footer>
+</div>

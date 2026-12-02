@@ -1,0 +1,421 @@
+@page "/ceses/liquidaciones"
+@layout PortalLayout
+@attribute [Authorize(Policy = PortalPolicies.RemuneracionesRead)]
+@using System.Globalization
+@using Ibr.Application.Ceses
+@using Ibr.Domain.Entities
+@using Ibr.Web.Components.Portals.CesesLiquidaciones
+@inject ICesadoService Cesados
+@inject IAuthorizationService Authorization
+@inject AuthenticationStateProvider AuthState
+@inject IImpersonationWriteGuard WriteGuard
+@inject NavigationManager Navigation
+@implements IDisposable
+
+<PageTitle>Liquidaciones y pagos</PageTitle>
+
+<nav class="ibr-breadcrumb" aria-label="Ruta">
+    <a href="/dashboard">Portales</a><RadzenIcon Icon="chevron_right" /><span>Ceses y liquidaciones</span><RadzenIcon Icon="chevron_right" /><span>Liquidaciones y pagos</span>
+</nav>
+
+<PageHeader Eyebrow="Ceses y liquidaciones" Title="Liquidaciones y pagos"
+            Subtitle="Gestiona las obligaciones financieras asociadas a los expedientes de cese.">
+    <Actions>
+        <RadzenButton Text="Actualizar listado" Icon="refresh" ButtonStyle="ButtonStyle.Base"
+                      Variant="Variant.Outlined" Click="@RefreshAsync" Disabled="@loading" />
+    </Actions>
+</PageHeader>
+
+<div class="cses-f-kpis">
+    <button type="button" class="cses-f-kpi" aria-pressed="@(IsKpi(Kpi.Evaluation))" @onclick="() => ApplyKpiAsync(Kpi.Evaluation)">
+        <StatCard Label="Pendientes de evaluación" Value="@indicadores.PendientesEvaluacionLiquidacion.ToString()"
+                  Icon="help_outline" Tone="warning" Hint="Liquidación null" />
+    </button>
+    <button type="button" class="cses-f-kpi" aria-pressed="@(IsKpi(Kpi.Release))" @onclick="() => ApplyKpiAsync(Kpi.Release)">
+        <StatCard Label="Pendientes de liberación" Value="@indicadores.PendientesLiberacion.ToString()"
+                  Icon="verified_user" Tone="info" Hint="Administración pendiente" />
+    </button>
+    <button type="button" class="cses-f-kpi" aria-pressed="@(IsKpi(Kpi.Ready))" @onclick="() => ApplyKpiAsync(Kpi.Ready)">
+        <StatCard Label="Listos para gestión de pago" Value="@indicadores.ListosParaGestionPago.ToString()"
+                  Icon="account_balance_wallet" Tone="success" Hint="Sin pago registrado" />
+    </button>
+    <button type="button" class="cses-f-kpi" aria-pressed="@(IsKpi(Kpi.Paid))" @onclick="() => ApplyKpiAsync(Kpi.Paid)">
+        <StatCard Label="Pagos registrados" Value="@indicadores.ConPagoRegistrado.ToString()"
+                  Icon="payments" Tone="success" Hint="Fecha de pago informada" />
+    </button>
+</div>
+
+<section class="ibr-card cses-f-filters" aria-label="Búsqueda y filtros financieros">
+    <div class="cses-f-primary">
+        <div class="cses-f-search">
+            <SearchBox Value="@term" ValueChanged="@OnSearchChanged" Placeholder="Buscar por nombre o documento."
+                       AriaLabel="Buscar expedientes financieros" />
+        </div>
+        <div class="cses-f-field">
+            <label for="f-doc-type">Tipo de documento</label>
+            <RadzenDropDown TValue="string" id="f-doc-type" Data="@DocumentOptions" TextProperty="Text" ValueProperty="Value"
+                            Value="@docTypeFilter" ValueChanged="@(value => OnDocTypeChanged(value))" AllowClear="false" style="width:100%" />
+        </div>
+        <div class="cses-f-field">
+            <label for="f-doc-number">Número de documento</label>
+            <RadzenTextBox id="f-doc-number" @bind-Value="docNumberFilter" @bind-Value:after="RefreshAsync" MaxLength="20" />
+        </div>
+        <div class="cses-f-field">
+            <label for="f-periodo">Periodo</label>
+            <CesesPeriodoSelect Id="f-periodo" Value="@periodoFilter" ValueChanged="@OnPeriodoChanged" IncludeAll="true" />
+        </div>
+        <div class="cses-f-field">
+            <label for="f-liquidacion">Liquidación</label>
+            <RadzenDropDown TValue="string" id="f-liquidacion" Data="@LiquidacionOptions" TextProperty="Text" ValueProperty="Value"
+                            Value="@liquidacionFilter" ValueChanged="@(value => OnLiquidacionChanged(value))" AllowClear="false" style="width:100%" />
+        </div>
+    </div>
+
+    <details class="cses-f-advanced">
+        <summary><RadzenIcon Icon="tune" /> Más filtros @if (SecondaryFilters > 0) { <span class="cses-f-count">@SecondaryFilters</span> } <RadzenIcon Icon="expand_more" /></summary>
+        <div class="cses-f-grid">
+            <div class="cses-f-field">
+                <label>Fecha de cese desde</label>
+                <RadzenDatePicker TValue="DateTime?" @bind-Value="fechaCeseDesde" @bind-Value:after="RefreshAsync" DateFormat="dd/MM/yyyy" Placeholder="Desde" />
+            </div>
+            <div class="cses-f-field">
+                <label>Fecha de cese hasta</label>
+                <RadzenDatePicker TValue="DateTime?" @bind-Value="fechaCeseHasta" @bind-Value:after="RefreshAsync" DateFormat="dd/MM/yyyy" Placeholder="Hasta" />
+            </div>
+            <div class="cses-f-field">
+                <label for="f-liberacion">Liberación</label>
+                <RadzenDropDown TValue="string" id="f-liberacion" Data="@LiberacionOptions" TextProperty="Text" ValueProperty="Value"
+                                Value="@liberacionFilter" ValueChanged="@(value => OnLiberacionChanged(value))" AllowClear="false" style="width:100%" />
+            </div>
+            <div class="cses-f-field">
+                <label for="f-descuento">Descuento por equipos</label>
+                <RadzenDropDown TValue="string" id="f-descuento" Data="@BoolOptions" TextProperty="Text" ValueProperty="Value"
+                                Value="@descuentoFilter" ValueChanged="@(value => OnDescuentoChanged(value))" AllowClear="false" style="width:100%" />
+            </div>
+            <div class="cses-f-field">
+                <label for="f-macros">Macros</label>
+                <RadzenDropDown TValue="string" id="f-macros" Data="@BoolOptions" TextProperty="Text" ValueProperty="Value"
+                                Value="@macrosFilter" ValueChanged="@(value => OnMacrosChanged(value))" AllowClear="false" style="width:100%" />
+            </div>
+            <div class="cses-f-field">
+                <label for="f-pago">Pago</label>
+                <RadzenDropDown TValue="string" id="f-pago" Data="@PagoOptions" TextProperty="Text" ValueProperty="Value"
+                                Value="@pagoFilter" ValueChanged="@(value => OnPagoChanged(value))" AllowClear="false" style="width:100%" />
+            </div>
+            <div class="cses-f-field">
+                <label for="f-origen">Origen</label>
+                <RadzenDropDown TValue="string" id="f-origen" Data="@OrigenOptions" TextProperty="Text" ValueProperty="Value"
+                                Value="@origenFilter" ValueChanged="@(value => OnOrigenChanged(value))" AllowClear="false" style="width:100%" />
+            </div>
+            <div class="cses-f-field">
+                <label for="f-seguimiento">Seguimiento</label>
+                <RadzenDropDown TValue="string" id="f-seguimiento" Data="@SeguimientoOptions" TextProperty="Text" ValueProperty="Value"
+                                Value="@seguimientoFilter" ValueChanged="@(value => OnSeguimientoChanged(value))" AllowClear="false" style="width:100%" />
+            </div>
+        </div>
+    </details>
+
+    <div class="cses-f-footer">
+        <p class="cses-f-note">Información local. No consulta BUK ni Zoho al cargarse.</p>
+        <RadzenButton Text="Limpiar filtros" Icon="filter_alt_off" ButtonStyle="ButtonStyle.Base" Variant="Variant.Text"
+                      Size="ButtonSize.Small" Click="@ClearFiltersAsync" Disabled="@(loading || !HasFilters)" />
+    </div>
+</section>
+
+@if (error is not null)
+{
+    <RadzenAlert AlertStyle="AlertStyle.Warning" AllowClose="false" Style="margin-bottom:1rem">
+        <span>@error</span>
+        <RadzenButton Text="Reintentar" Icon="refresh" ButtonStyle="ButtonStyle.Base" Variant="Variant.Text" Click="@RefreshAsync" />
+    </RadzenAlert>
+}
+
+<section class="ibr-card ibr-card--flush cses-f-grid-wrap">
+    <RadzenDataGrid @ref="grid" TItem="CesadoExpedienteResumenDto" Data="@items" LoadData="@LoadDataAsync"
+                    Count="@total" PageSize="@pageSize" AllowPaging="true" AllowSorting="true" AllowFiltering="false"
+                    Density="Density.Compact" IsLoading="@loading">
+        <EmptyTemplate>
+            <div class="ibr-empty">
+                <RadzenIcon Icon="payments" />
+                <strong>No se encontraron expedientes</strong>
+                <span>@(HasFilters ? "Ningún expediente coincide con los filtros." : "Aún no hay expedientes con seguimiento activo.")</span>
+                @if (HasFilters)
+                {
+                    <RadzenButton Text="Limpiar filtros" Icon="restart_alt" ButtonStyle="ButtonStyle.Primary" Variant="Variant.Outlined"
+                                  Size="ButtonSize.Small" Click="@ClearFiltersAsync" />
+                }
+            </div>
+        </EmptyTemplate>
+        <Columns>
+            <RadzenDataGridColumn TItem="CesadoExpedienteResumenDto" Title="Colaborador" Property="@nameof(CesadoExpedienteResumenDto.EmpleadoNombre)" Width="245px">
+                <Template Context="item">
+                    <div class="cses-f-person">
+                        <Avatar Name="@item.EmpleadoNombre" />
+                        <div><strong>@(item.EmpleadoNombre ?? "Sin nombre")</strong><span>@CesesUi.DocumentTypeLabel(item.TipoDocumento) @(item.Documento ?? "—")</span></div>
+                    </div>
+                </Template>
+            </RadzenDataGridColumn>
+            <RadzenDataGridColumn TItem="CesadoExpedienteResumenDto" Title="Fecha de cese" Property="@nameof(CesadoExpedienteResumenDto.FechaCese)" Width="120px">
+                <Template Context="item"><span>@CesesUi.Date(item.FechaCese)</span></Template>
+            </RadzenDataGridColumn>
+            <RadzenDataGridColumn TItem="CesadoExpedienteResumenDto" Title="Periodo" Property="@nameof(CesadoExpedienteResumenDto.Periodo)" Width="110px">
+                <Template Context="item"><span>@CesesUi.PeriodLabel(item.Periodo)</span></Template>
+            </RadzenDataGridColumn>
+            <RadzenDataGridColumn TItem="CesadoExpedienteResumenDto" Title="Liquidación" Property="@nameof(CesadoExpedienteResumenDto.Liquidacion)" Width="160px">
+                <Template Context="item">
+                    @{ var liq = CesesUi.Liquidacion(item.Liquidacion); }
+                    <CesesBadge Label="@liq.Label" Tone="@liq.Tone" />
+                </Template>
+            </RadzenDataGridColumn>
+            <RadzenDataGridColumn TItem="CesadoExpedienteResumenDto" Title="Neto LBS" Property="@nameof(CesadoExpedienteResumenDto.NetoLbs)" Width="120px" TextAlign="TextAlign.Right">
+                <Template Context="item"><strong>@CesesUi.Neto(item.NetoLbs)</strong></Template>
+            </RadzenDataGridColumn>
+            <RadzenDataGridColumn TItem="CesadoExpedienteResumenDto" Title="Liberación" Property="@nameof(CesadoExpedienteResumenDto.FechaLiberacionAdmin)" Width="185px">
+                <Template Context="item">
+                    @{ var admin = CesesUi.Administracion(item); }
+                    <CesesBadge Label="@admin.Label" Tone="@admin.Tone" Hint="@admin.Hint" />
+                </Template>
+            </RadzenDataGridColumn>
+            <RadzenDataGridColumn TItem="CesadoExpedienteResumenDto" Title="Descuento" Property="@nameof(CesadoExpedienteResumenDto.TieneDescuentoEquipo)" Width="115px">
+                <Template Context="item"><CesesBadge Label="@(item.TieneDescuentoEquipo ? "Declarado" : "No")" Tone="@(item.TieneDescuentoEquipo ? "warning" : "neutral")" /></Template>
+            </RadzenDataGridColumn>
+            <RadzenDataGridColumn TItem="CesadoExpedienteResumenDto" Title="Macros" Property="@nameof(CesadoExpedienteResumenDto.MacrosEnviadasFinanzas)" Width="105px">
+                <Template Context="item"><CesesBadge Label="@(item.MacrosEnviadasFinanzas ? "Enviadas" : "No")" Tone="@(item.MacrosEnviadasFinanzas ? "success" : "neutral")" Hint="@(item.FechaEnvioMacrosFinanzas is null ? "Sin fecha conocida" : CesesUi.Date(item.FechaEnvioMacrosFinanzas))" /></Template>
+            </RadzenDataGridColumn>
+            <RadzenDataGridColumn TItem="CesadoExpedienteResumenDto" Title="Pago" Property="@nameof(CesadoExpedienteResumenDto.FechaPago)" Width="145px">
+                <Template Context="item">
+                    @{ var pago = CesesUi.Pago(item.FechaPago); }
+                    <CesesBadge Label="@pago.Label" Tone="@pago.Tone" Hint="@pago.Hint" />
+                </Template>
+            </RadzenDataGridColumn>
+            <RadzenDataGridColumn TItem="CesadoExpedienteResumenDto" Title="" Width="120px" TextAlign="TextAlign.Right" Sortable="false">
+                <Template Context="item">
+                    <RadzenButton Text="Gestionar" Icon="edit" ButtonStyle="ButtonStyle.Light" Size="ButtonSize.Small"
+                                  Click="@(() => OpenAsync(item))" />
+                </Template>
+            </RadzenDataGridColumn>
+        </Columns>
+    </RadzenDataGrid>
+</section>
+
+@code {
+    private enum Kpi { Evaluation, Release, Ready, Paid }
+
+    [SupplyParameterFromQuery(Name = "filtro")]
+    public string? Filtro { get; set; }
+
+    private static readonly IReadOnlyList<CesesFilterOption> DocumentOptions = [new("", "Todos"), ..CesesUi.DocumentTypes];
+    private static readonly IReadOnlyList<CesesFilterOption> LiquidacionOptions =
+        [new("", "Todas"), new("pendiente", "Pendiente"), new("si", "Sí"), new("no", "No")];
+    private static readonly IReadOnlyList<CesesFilterOption> LiberacionOptions =
+        [new("", "Todas"), new("pendiente", "Pendiente"), new("propuesta", "Propuesta"), new("confirmada", "Confirmada"), new("historica", "Histórica"), new("revision", "Revisión")];
+    private static readonly IReadOnlyList<CesesFilterOption> BoolOptions =
+        [new("", "Todos"), new("si", "Sí"), new("no", "No")];
+    private static readonly IReadOnlyList<CesesFilterOption> PagoOptions =
+        [new("", "Todos"), new("registrado", "Registrado"), new("sin_pago", "Sin pago")];
+    private static readonly IReadOnlyList<CesesFilterOption> OrigenOptions =
+        [new("", "Todos"), new("Excel", "Excel"), new("Auto", "BUK automático")];
+    private static readonly IReadOnlyList<CesesFilterOption> SeguimientoOptions =
+        [new("true", "Solo activos"), new("false", "Solo inactivos"), new("", "Todos")];
+
+    private readonly List<CesadoExpedienteResumenDto> items = [];
+    private CesadoIndicadoresDto indicadores = new();
+    private RadzenDataGrid<CesadoExpedienteResumenDto>? grid;
+    private CancellationTokenSource? loadCts;
+    private CancellationTokenSource? searchCts;
+    private bool loading;
+    private bool canWrite;
+    private bool canCorrect;
+    private bool writeDenied;
+    private string? error;
+    private int total;
+    private int pageSize = 20;
+    private string term = string.Empty;
+    private string docTypeFilter = string.Empty;
+    private string docNumberFilter = string.Empty;
+    private string periodoFilter = string.Empty;
+    private string liquidacionFilter = string.Empty;
+    private string liberacionFilter = string.Empty;
+    private string descuentoFilter = string.Empty;
+    private string macrosFilter = string.Empty;
+    private string pagoFilter = string.Empty;
+    private string origenFilter = string.Empty;
+    private string seguimientoFilter = "true";
+    private DateTime? fechaCeseDesde;
+    private DateTime? fechaCeseHasta;
+    private bool pendientesEvaluacion;
+    private bool pendientesLiberacion;
+    private bool listosPago;
+    private bool pagosRegistrados;
+
+    private bool HasFilters =>
+        !string.IsNullOrWhiteSpace(term) || !string.IsNullOrWhiteSpace(docTypeFilter) || !string.IsNullOrWhiteSpace(docNumberFilter)
+        || !string.IsNullOrWhiteSpace(periodoFilter) || !string.IsNullOrWhiteSpace(liquidacionFilter)
+        || SecondaryFilters > 0 || seguimientoFilter != "true" || fechaCeseDesde is not null || fechaCeseHasta is not null
+        || pendientesEvaluacion || pendientesLiberacion || listosPago || pagosRegistrados;
+
+    private int SecondaryFilters => new[] { liberacionFilter, descuentoFilter, macrosFilter, pagoFilter, origenFilter }
+        .Count(value => !string.IsNullOrWhiteSpace(value));
+
+    private bool IsKpi(Kpi kpi) => kpi switch
+    {
+        Kpi.Evaluation => pendientesEvaluacion,
+        Kpi.Release => pendientesLiberacion,
+        Kpi.Ready => listosPago,
+        Kpi.Paid => pagosRegistrados,
+        _ => false
+    };
+
+    protected override async Task OnInitializedAsync()
+    {
+        var auth = await AuthState.GetAuthenticationStateAsync();
+        canWrite = (await Authorization.AuthorizeAsync(auth.User, PortalPolicies.RemuneracionesWrite)).Succeeded;
+        canCorrect = (await Authorization.AuthorizeAsync(auth.User, PortalPolicies.RemuneracionesAdmin)).Succeeded;
+        writeDenied = !await WriteGuard.CanWriteAsync();
+    }
+
+    protected override void OnParametersSet()
+    {
+        if (string.IsNullOrWhiteSpace(Filtro)) return;
+        switch (Filtro.Trim().ToLowerInvariant())
+        {
+            case "sin_pago":
+                liquidacionFilter = "si";
+                pagoFilter = "sin_pago";
+                break;
+            case "pagados":
+                pagoFilter = "registrado";
+                pagosRegistrados = true;
+                break;
+            case "pendientes":
+                liquidacionFilter = "pendiente";
+                pendientesEvaluacion = true;
+                break;
+        }
+    }
+
+    private async Task LoadDataAsync(LoadDataArgs args)
+    {
+        loadCts?.Cancel(); loadCts?.Dispose(); loadCts = new CancellationTokenSource();
+        var cts = loadCts;
+        loading = true; error = null;
+        await InvokeAsync(StateHasChanged);
+        try
+        {
+            var top = args.Top is > 0 ? args.Top.Value : pageSize;
+            var page = ((args.Skip ?? 0) / Math.Max(1, top)) + 1;
+            var (sortBy, descending) = ParseSort(args.OrderBy);
+            var result = await Cesados.SearchAsync(new CesadoExpedienteQuery
+            {
+                Term = NullIfEmpty(string.IsNullOrWhiteSpace(docNumberFilter) ? term : docNumberFilter),
+                TipoDocumento = NullIfEmpty(docTypeFilter),
+                Periodo = NullIfEmpty(periodoFilter),
+                Liquidacion = NullIfEmpty(liquidacionFilter),
+                Liberacion = NullIfEmpty(liberacionFilter),
+                MacrosEnviadas = BoolFilter(macrosFilter),
+                DescuentoEquipo = BoolFilter(descuentoFilter),
+                Pago = NullIfEmpty(pagoFilter),
+                Origen = NullIfEmpty(origenFilter),
+                SeguimientoActivo = ParseSeguimiento(seguimientoFilter),
+                PendientesEvaluacionLiquidacion = pendientesEvaluacion ? true : null,
+                PendientesLiberacion = pendientesLiberacion ? true : null,
+                ListosParaGestionPago = listosPago ? true : null,
+                FechaCeseDesde = fechaCeseDesde is null ? null : DateOnly.FromDateTime(fechaCeseDesde.Value),
+                FechaCeseHasta = fechaCeseHasta is null ? null : DateOnly.FromDateTime(fechaCeseHasta.Value),
+                IncludeFinancial = true,
+                CompanyID = CesesUi.IbrCompanyId,
+                Page = page,
+                PageSize = top,
+                SortBy = sortBy,
+                SortDescending = descending
+            }, cts.Token);
+            if (cts.IsCancellationRequested) return;
+            items.Clear(); items.AddRange(result.Items);
+            total = result.Total; pageSize = result.PageSize; indicadores = result.Indicadores;
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception exception)
+        {
+            error = $"No se pudieron cargar las liquidaciones: {exception.Message}";
+            items.Clear(); total = 0;
+        }
+        finally
+        {
+            if (ReferenceEquals(loadCts, cts)) { loading = false; await InvokeAsync(StateHasChanged); }
+        }
+    }
+
+    private async Task OnSearchChanged(string value)
+    {
+        term = value; searchCts?.Cancel(); searchCts?.Dispose(); searchCts = new CancellationTokenSource();
+        try { await Task.Delay(250, searchCts.Token); await RefreshAsync(); } catch (OperationCanceledException) { }
+    }
+
+    private Task OnPeriodoChanged(string? value) { periodoFilter = value ?? string.Empty; return RefreshAsync(); }
+    private Task OnDocTypeChanged(string value) { docTypeFilter = value ?? string.Empty; return RefreshAsync(); }
+    private Task OnLiquidacionChanged(string value) { liquidacionFilter = value ?? string.Empty; pendientesEvaluacion = false; return RefreshAsync(); }
+    private Task OnLiberacionChanged(string value) { liberacionFilter = value ?? string.Empty; pendientesLiberacion = false; return RefreshAsync(); }
+    private Task OnDescuentoChanged(string value) { descuentoFilter = value ?? string.Empty; return RefreshAsync(); }
+    private Task OnMacrosChanged(string value) { macrosFilter = value ?? string.Empty; return RefreshAsync(); }
+    private Task OnPagoChanged(string value) { pagoFilter = value ?? string.Empty; pagosRegistrados = false; return RefreshAsync(); }
+    private Task OnOrigenChanged(string value) { origenFilter = value ?? string.Empty; return RefreshAsync(); }
+    private Task OnSeguimientoChanged(string value) { seguimientoFilter = value ?? "true"; return RefreshAsync(); }
+
+    private async Task ApplyKpiAsync(Kpi kpi)
+    {
+        searchCts?.Cancel();
+        term = string.Empty; docTypeFilter = string.Empty; docNumberFilter = string.Empty; periodoFilter = string.Empty;
+        liquidacionFilter = string.Empty; liberacionFilter = string.Empty; descuentoFilter = string.Empty; macrosFilter = string.Empty;
+        pagoFilter = string.Empty; origenFilter = string.Empty; seguimientoFilter = "true"; fechaCeseDesde = null; fechaCeseHasta = null;
+        pendientesEvaluacion = false; pendientesLiberacion = false; listosPago = false; pagosRegistrados = false;
+        switch (kpi)
+        {
+            case Kpi.Evaluation: pendientesEvaluacion = true; break;
+            case Kpi.Release: pendientesLiberacion = true; break;
+            case Kpi.Ready: listosPago = true; break;
+            case Kpi.Paid: pagosRegistrados = true; pagoFilter = "registrado"; break;
+        }
+        await RefreshAsync();
+    }
+
+    private async Task ClearFiltersAsync()
+    {
+        searchCts?.Cancel();
+        term = string.Empty; docTypeFilter = string.Empty; docNumberFilter = string.Empty; periodoFilter = string.Empty;
+        liquidacionFilter = string.Empty; liberacionFilter = string.Empty; descuentoFilter = string.Empty; macrosFilter = string.Empty;
+        pagoFilter = string.Empty; origenFilter = string.Empty; seguimientoFilter = "true"; fechaCeseDesde = null; fechaCeseHasta = null;
+        pendientesEvaluacion = false; pendientesLiberacion = false; listosPago = false; pagosRegistrados = false;
+        await RefreshAsync();
+    }
+
+    private async Task RefreshAsync() { if (grid is not null) await grid.Reload(); }
+
+    private Task OpenAsync(CesadoExpedienteResumenDto item)
+    {
+        Navigation.NavigateTo($"/ceses/expedientes/{item.CesadoProcesoID}?tab=liquidacion");
+        return Task.CompletedTask;
+    }
+
+    private static (string? SortBy, bool Descending) ParseSort(string? orderBy)
+    {
+        if (string.IsNullOrWhiteSpace(orderBy)) return (null, true);
+        var parts = orderBy.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        var key = parts[0] switch
+        {
+            nameof(CesadoExpedienteResumenDto.EmpleadoNombre) => "colaborador",
+            nameof(CesadoExpedienteResumenDto.FechaCese) => "fechacese",
+            nameof(CesadoExpedienteResumenDto.Liquidacion) => "liquidacion",
+            nameof(CesadoExpedienteResumenDto.NetoLbs) => "pago",
+            nameof(CesadoExpedienteResumenDto.FechaLiberacionAdmin) => "administracion",
+            nameof(CesadoExpedienteResumenDto.FechaPago) => "pago",
+            _ => null
+        };
+        return (key, parts.Length > 1 && parts[1].Equals("desc", StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static bool? BoolFilter(string value) => value switch { "si" => true, "no" => false, _ => null };
+    private static bool? ParseSeguimiento(string value) => value switch { "true" => true, "false" => false, _ => null };
+    private static string? NullIfEmpty(string value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+
+    public void Dispose() { loadCts?.Cancel(); loadCts?.Dispose(); searchCts?.Cancel(); searchCts?.Dispose(); }
+}

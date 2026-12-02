@@ -1,4 +1,4 @@
-namespace Ibr.Domain.Entities;
+﻿namespace Ibr.Domain.Entities;
 
 /// <summary>
 /// Capa 4 (Final): espejo completo del Excel maestro. Una fila por empleado × Periodo × Tipo

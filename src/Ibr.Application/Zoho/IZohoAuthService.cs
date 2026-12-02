@@ -1,4 +1,4 @@
-namespace Ibr.Application.Zoho;
+﻿namespace Ibr.Application.Zoho;
 
 /// <summary>Access token vigente, su vencimiento y los scopes que concedió Zoho.</summary>
 public sealed record ZohoAccessToken(string AccessToken, DateTimeOffset ExpiresAt, string? Scope);

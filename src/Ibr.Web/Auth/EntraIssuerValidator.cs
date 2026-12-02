@@ -1,4 +1,4 @@
-using Ibr.Application.Auth;
+﻿using Ibr.Application.Auth;
 using Microsoft.IdentityModel.Tokens;
 
 namespace Ibr.Web.Auth;

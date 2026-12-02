@@ -1,4 +1,4 @@
-using Ibr.Domain.Entities;
+﻿using Ibr.Domain.Entities;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
 

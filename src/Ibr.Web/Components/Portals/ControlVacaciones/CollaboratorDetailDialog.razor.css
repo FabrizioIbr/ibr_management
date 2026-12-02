@@ -186,12 +186,6 @@
     .ibr-detail__facts { grid-template-columns: 1fr; gap: 8px; }
 }
 
-.ibr-detail__plan {
-    display: flex;
-    justify-content: center;
-    padding: 1.25rem 0 .5rem;
-}
-
 ::deep .rz-tabs { border: 0; }
 
 ::deep .rz-tabview-nav {

@@ -1,4 +1,4 @@
-namespace Ibr.Domain.Entities;
+﻿namespace Ibr.Domain.Entities;
 
 /// <summary>
 /// Bitácora de suplantaciones (<c>Log_Impersonation</c>): quién vio el sistema como quién y desde

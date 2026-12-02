@@ -1,4 +1,4 @@
-namespace Ibr.Application.Time;
+﻿namespace Ibr.Application.Time;
 
 /// <summary>
 /// Calendario de negocio de iBr Perú. Las fechas de negocio (vacaciones, ingreso, cese) son fechas

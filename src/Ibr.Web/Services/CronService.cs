@@ -1,4 +1,4 @@
-using Cronos;
+﻿using Cronos;
 using Ibr.Application.Time;
 
 namespace Ibr.Web.Services;
@@ -80,12 +80,17 @@ public static class CronService
     /// <summary>Próximas ejecuciones (hora de Perú) para la expresión válida. Vacío o inválido = lista vacía.</summary>
     public static IReadOnlyList<DateTime> NextRuns(string? expression, int count = 5)
     {
-        if (!Validate(expression).IsValid) return [];
+        // Sin expresión no hay ocurrencias. Validate devuelve válido para null/vacío porque el
+        // editor lo interpreta como "solo manual"; por eso se corta ANTES de Parse.
+        var trimmed = expression?.Trim();
+        if (string.IsNullOrEmpty(trimmed)) return [];
+
+        if (!Validate(trimmed).IsValid) return [];
 
         CronExpression parsed;
         try
         {
-            parsed = Parse(expression!.Trim());
+            parsed = Parse(trimmed);
         }
         catch (CronFormatException)
         {
@@ -99,12 +104,90 @@ public static class CronService
         {
             var next = parsed.GetNextOccurrence(reference, PeruTime.Zone, inclusive: false);
             if (next is null) break;
-            runs.Add(next.Value.LocalDateTime);
+            // La hora de pared se calcula SIEMPRE en America/Lima; .LocalDateTime usaría la zona
+            // del servidor (en Azure normalmente UTC) y mostraba la vista previa 5 horas corrida.
+            runs.Add(TimeZoneInfo.ConvertTime(next.Value, PeruTime.Zone).DateTime);
             reference = next.Value;
         }
 
         return runs;
     }
+
+    /// <summary>Describe la programación en lenguaje natural. No promete intervalos exactos cuando el cron no lo es.</summary>
+    public static string Describe(string? expression)
+    {
+        var trimmed = expression?.Trim();
+        if (string.IsNullOrWhiteSpace(trimmed)) return "Sin programación";
+
+        var tokens = trimmed.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (tokens.Length != 5) return $"Cron personalizado: {trimmed}";
+
+        var minute = tokens[0];
+        var hour = tokens[1];
+        var dayOfMonth = tokens[2];
+        var month = tokens[3];
+        var dayOfWeek = tokens[4];
+
+        if (minute.StartsWith("*/", StringComparison.Ordinal)
+            && int.TryParse(minute[2..], out var everyMinutes)
+            && hour == "*" && dayOfMonth == "*" && month == "*" && dayOfWeek == "*")
+        {
+            return 60 % Math.Max(1, everyMinutes) == 0
+                ? $"Cada {everyMinutes} minutos"
+                : $"Cada {everyMinutes} minutos (se reinicia al inicio de cada hora)";
+        }
+
+        if (minute == "0"
+            && hour.StartsWith("*/", StringComparison.Ordinal)
+            && int.TryParse(hour[2..], out var everyHours)
+            && dayOfMonth == "*" && month == "*" && dayOfWeek == "*")
+        {
+            return everyHours == 1
+                ? "Cada hora (en punto)"
+                : $"Cada {everyHours} horas (en punto)";
+        }
+
+        if (int.TryParse(minute, out var minuteValue) && month == "*")
+        {
+            if (hour.Contains(',') && dayOfMonth == "*" && dayOfWeek == "*")
+            {
+                return $"Diariamente a las {FormatHours(hour, minuteValue)}";
+            }
+
+            if (dayOfMonth == "*" && dayOfWeek == "*" && int.TryParse(hour, out var hourValue))
+            {
+                return $"Diariamente a las {hourValue:00}:{minuteValue:00}";
+            }
+
+            if (dayOfMonth == "*" && int.TryParse(hour, out hourValue))
+            {
+                return $"Semanalmente ({DayName(dayOfWeek)}) a las {hourValue:00}:{minuteValue:00}";
+            }
+
+            if (dayOfWeek == "*" && int.TryParse(dayOfMonth, out var monthDay) && int.TryParse(hour, out hourValue))
+            {
+                return $"Mensualmente el día {monthDay} a las {hourValue:00}:{minuteValue:00}";
+            }
+        }
+
+        return $"Cron personalizado: {trimmed}";
+    }
+
+    private static string FormatHours(string hours, int minute) =>
+        string.Join(", ", hours.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Select(value => int.TryParse(value, out var hour) ? $"{hour:00}:{minute:00}" : value));
+
+    private static string DayName(string value) => value switch
+    {
+        "0" or "7" => "domingo",
+        "1" => "lunes",
+        "2" => "martes",
+        "3" => "miércoles",
+        "4" => "jueves",
+        "5" => "viernes",
+        "6" => "sábado",
+        _ => value
+    };
 
     // Mismo criterio que el planificador: 6 campos = con segundos, 5 = estándar.
     private static CronExpression Parse(string expression) =>

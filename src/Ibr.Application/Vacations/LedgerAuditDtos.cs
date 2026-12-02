@@ -1,4 +1,4 @@
-namespace Ibr.Application.Vacations;
+﻿namespace Ibr.Application.Vacations;
 
 /// <summary>Un descuadre detectado entre la Capa 1 (Excel) y la Capa 3 (API) para un empleado.</summary>
 public sealed record DescuadreRow(

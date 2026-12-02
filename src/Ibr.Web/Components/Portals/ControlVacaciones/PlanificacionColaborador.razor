@@ -627,7 +627,7 @@ else if (model is not null)
             : model.Priority switch
             {
                 "critico" => "alto",
-                "regularizacion" => "en regularización",
+                "regularizacion" => "regularización",
                 _ => "normal"
             };
     private DateOnly Today => Clock.PeruToday();
@@ -1744,18 +1744,27 @@ else if (model is not null)
             new ConfirmOptions { OkButtonText = "Eliminar", CancelButtonText = "Cancelar", CssClass = "ibr-dialog" });
         if (confirmed is not true) return;
 
-        var result = await TeamService.EliminarPlanAsync(bossEmployeeId, planId, false, "Eliminado desde el Centro MPAV");
-        if (result.Succeeded)
+        try
         {
-            NotificationService.Notify(NotificationSeverity.Success, "Bloque eliminado", "El consumo FIFO se recalculó.");
-            panelMode = "month";
-            panelBlock = null;
-            panelOpen = true;
-            await LoadAsync();
+            var result = await TeamService.EliminarPlanAsync(bossEmployeeId, planId, false, "Eliminado desde el Centro MPAV");
+            if (result.Succeeded)
+            {
+                NotificationService.Notify(NotificationSeverity.Success, "Bloque eliminado", "El consumo FIFO se recalculó.");
+                panelMode = "month";
+                panelBlock = null;
+                panelOpen = true;
+                await LoadAsync();
+            }
+            else
+            {
+                NotificationService.Notify(NotificationSeverity.Error, "No se pudo eliminar", result.Error ?? "Puedes reintentar.");
+            }
         }
-        else
+        catch (Exception exception) when (exception is not OperationCanceledException)
         {
-            NotificationService.Notify(NotificationSeverity.Error, "No se pudo eliminar", result.Error ?? "Puedes reintentar.");
+            Logger.LogError(exception, "No se pudo eliminar el plan {PlanId} del empleado {EmployeeId}.", planId, EmployeeId);
+            NotificationService.Notify(NotificationSeverity.Error, "No se pudo eliminar",
+                $"Ocurrió un error al eliminar el plan: {exception.Message}");
         }
     }
 

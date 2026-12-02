@@ -1,4 +1,4 @@
-namespace Ibr.Application.Vacations.Indicators;
+﻿namespace Ibr.Application.Vacations.Indicators;
 
 /// <summary>Cómo se calcula la foto. Un mes cerrado solo se reescribe si es explícito.</summary>
 public enum SnapshotMode
@@ -34,11 +34,17 @@ public interface IIndicatorSnapshotService
     /// <summary>
     /// Recálculo quirúrgico de UN empleado: recomputa y hace upsert de su snapshot de
     /// <paramref name="anio"/>/<paramref name="mes"/> sin tocar a los demás empleados y sin
-    /// reconciliar planes (quien modificó la planificación ya la guardó). Es la acción explícita
-    /// de un jefe sobre su propio plan, por eso puede reescribir incluso un mes cerrado.
+    /// reconciliar planes (quien modificó la planificación ya la guardó).
+    /// Por defecto preserva los meses cerrados; solo un recálculo histórico explícito puede
+    /// reescribirlos pasando <paramref name="overwriteClosed"/> = true.
     /// Devuelve false si el empleado no aplica (inactivo, fuera de empresa o mes anterior a la serie).
     /// </summary>
-    Task<bool> RecalcularEmpleadoAsync(int employeeId, int anio, int mes, CancellationToken cancellationToken = default);
+    Task<bool> RecalcularEmpleadoAsync(
+        int employeeId,
+        int anio,
+        int mes,
+        CancellationToken cancellationToken = default,
+        bool overwriteClosed = false);
 
     /// <summary>
     /// Barrido para el cron: refresca el mes en curso y rellena los meses anteriores que quedaron

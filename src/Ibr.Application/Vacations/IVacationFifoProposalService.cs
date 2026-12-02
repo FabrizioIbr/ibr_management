@@ -1,4 +1,4 @@
-namespace Ibr.Application.Vacations;
+﻿namespace Ibr.Application.Vacations;
 
 /// <summary>
 /// Propuesta FIFO de solo lectura para una solicitud aprobada sin asignar. No escribe ni llama al

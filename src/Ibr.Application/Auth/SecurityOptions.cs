@@ -1,4 +1,4 @@
-namespace Ibr.Application.Auth;
+﻿namespace Ibr.Application.Auth;
 
 /// <summary>
 /// Parámetros de seguridad de la autenticación local. Se leen de la sección <c>Auth</c> de la

@@ -1,4 +1,4 @@
-using Ibr.Application.Auth;
+﻿using Ibr.Application.Auth;
 using Ibr.Application.Vacations;
 using Ibr.Infrastructure.Persistence;
 using Microsoft.AspNetCore.Authorization;

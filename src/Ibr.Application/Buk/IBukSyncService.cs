@@ -1,5 +1,7 @@
 namespace Ibr.Application.Buk;
 
+using Ibr.Application.Ceses;
+
 /// <summary>
 /// Sincroniza desde la API de Buk las tablas locales Areas, Cargos, Cargos_Areas,
 /// Empleados y Usuarios.
@@ -29,5 +31,26 @@ public interface IBukSyncService
     Task<BukSyncResult> SyncHistoryByDocumentsAsync(
         int connectionId,
         IReadOnlyCollection<string> documentNumbers,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>Lista los vínculos que Buk devuelve para un documento (activos e históricos).</summary>
+    Task<IReadOnlyList<BukVinculoDto>> FindLinksByDocumentAsync(
+        int connectionId,
+        string documentNumber,
+        CancellationToken cancellationToken = default);
+
+    Task<IReadOnlyList<BukVinculoDto>> FindLinksByDocumentAsync(
+        int connectionId,
+        string? documentType,
+        string documentNumber,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Refresca un único vínculo por EmployeeID: upsert local y, si Buk confirma el cese,
+    /// aplica las reglas existentes (sin escribir en BUK ni marcar MissingSyncs).
+    /// </summary>
+    Task<BukRefrescoResultDto> RefreshEmployeeAsync(
+        int connectionId,
+        int employeeId,
         CancellationToken cancellationToken = default);
 }

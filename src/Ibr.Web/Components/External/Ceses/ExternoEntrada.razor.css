@@ -1,0 +1,111 @@
+.ext-hero {
+    padding: clamp(1.5rem, 5vw, 3.5rem) 0 2rem;
+    max-width: 760px;
+}
+
+.ext-eyebrow {
+    display: inline-block;
+    margin-bottom: .65rem;
+    padding: .2rem .55rem;
+    border-radius: 999px;
+    background: #ccfbf1;
+    color: #115e59;
+    font-size: .7rem;
+    font-weight: 700;
+    letter-spacing: .06em;
+    text-transform: uppercase;
+}
+
+.ext-hero h1 {
+    margin: 0;
+    color: #0f172a;
+    font-size: clamp(2rem, 5vw, 3.25rem);
+    line-height: 1.08;
+    letter-spacing: -.035em;
+}
+
+.ext-hero p {
+    margin: .85rem 0 1.25rem;
+    color: #475569;
+    font-size: clamp(.95rem, 2vw, 1.1rem);
+    line-height: 1.6;
+}
+
+.ext-primary {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 2.7rem;
+    padding: .65rem 1.1rem;
+    border-radius: .65rem;
+    background: #0F766E;
+    color: #fff;
+    font-size: .86rem;
+    font-weight: 700;
+    text-decoration: none;
+}
+
+.ext-primary:hover { background: #115e59; color: #fff; }
+
+.ext-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: .85rem;
+    margin: 1rem 0;
+}
+
+.ext-card {
+    padding: 1rem;
+    border: 1px solid #e2e8f0;
+    border-radius: .8rem;
+    background: #fff;
+}
+
+.ext-card .rz-icon { color: #0F766E; font-size: 1.35rem; }
+.ext-card h2 { margin: .55rem 0 .3rem; font-size: .9rem; }
+.ext-card p { margin: 0; color: #64748b; font-size: .8rem; line-height: 1.5; }
+
+.ext-process {
+    margin: 1.25rem 0;
+    padding: 1.1rem;
+    border: 1px solid #e2e8f0;
+    border-radius: .8rem;
+    background: #fff;
+}
+
+.ext-process h2 { margin: 0 0 .6rem; font-size: .95rem; }
+.ext-process ol { margin: 0; padding-left: 1.25rem; color: #475569; font-size: .82rem; line-height: 1.7; }
+.ext-process strong { color: #0f172a; }
+
+.ext-note {
+    display: flex;
+    align-items: flex-start;
+    gap: .6rem;
+    padding: .85rem;
+    border-radius: .7rem;
+    background: #f0fdfa;
+    color: #115e59;
+}
+
+.ext-note p { margin: 0; font-size: .8rem; line-height: 1.5; }
+
+@media (max-width: 800px) {
+    .ext-grid { grid-template-columns: minmax(0, 1fr); }
+}
+
+.ext-hero,
+.ext-grid,
+.ext-process,
+.ext-note { min-width: 0; }
+.ext-card p,
+.ext-process li,
+.ext-note p { overflow-wrap: anywhere; }
+.ext-primary { min-height: 2.75rem; }
+
+@media (max-width: 480px) {
+    .ext-hero { padding-top: 1rem; }
+    .ext-primary { width: 100%; }
+    .ext-card,
+    .ext-process { padding: .85rem; }
+    .ext-grid { gap: .6rem; }
+}

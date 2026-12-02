@@ -58,7 +58,7 @@ public sealed class IndicatorFunnelTests
             [
                 // 31776: gozada en el mes sin plan local (se registró directo en Buk) → no es conciliación exacta.
                 Request(1, new DateOnly(2026, 11, 2), new DateOnly(2026, 11, 8), matchedExact: false),
-                Request(2, new DateOnly(2026, 11, 16), new DateOnly(2026, 11, 30), "submitted", matchedPlanId: 9) // registrado 15
+                Request(2, new DateOnly(2026, 11, 16), new DateOnly(2026, 11, 30), "approved", matchedPlanId: 9) // registrado 15
             ]));
 
         Assert.Equal(17m, entry.Necesario);      // solo lo que vence en noviembre
@@ -129,25 +129,113 @@ public sealed class IndicatorFunnelTests
     }
 
     [Fact]
-    public void Solicitud_auto_planificada_cuenta_como_planificado_y_registrado()
+    public void Solicitud_auto_planificada_cuenta_como_registrada_sin_inflar_planificado()
     {
-        // La auto-conciliación crea el plan con las mismas fechas de la solicitud.
-        // El embudo debe contarla en ambas etapas, sin dejarla como "registrada sin plan".
+        // La auto-conciliación crea un plan espejo con las mismas fechas de la solicitud.
+        // El espejo no es planificación local: cubre vía "Registrado", no vía "Planificado".
         var start = new DateOnly(2026, 11, 10);
         var end = new DateOnly(2026, 11, 14);
-        var plan = new FunnelPlan(77, start, end, new DateTime(2026, 11, 1, 0, 0, 0, DateTimeKind.Utc));
+        var plan = new FunnelPlan(77, start, end, new DateTime(2026, 11, 1, 0, 0, 0, DateTimeKind.Utc), IsMirror: true);
 
         var entry = IndicatorFunnelCalculator.Compute(Input(
             Noviembre,
             new DateOnly(2026, 11, 15),
             [new FifoSlice(17, new DateOnly(2026, 11, 30))],
             plans: [plan],
-            requests: [Request(900, start, end, "submitted", matchedPlanId: 77)]));
+            requests: [Request(900, start, end, "approved", matchedPlanId: 77)]));
 
-        Assert.Equal(5m, entry.Planificado);
+        Assert.Equal(0m, entry.Planificado);
         Assert.Equal(5m, entry.Registrado);
         Assert.Equal(0m, entry.RegistradoSinPlan);
         Assert.Equal(0m, entry.PlanesPendientes);
+        Assert.Equal(12m, entry.Remanente); // cubre 5 de los 17 días en riesgo
+        Assert.Equal(29.4m, entry.PorcentajeCobertura);
+    }
+
+    [Fact]
+    public void Plan_local_sin_solicitud_buk_reporta_7_7_0_0()
+    {
+        var start = new DateOnly(2026, 11, 10);
+        var end = new DateOnly(2026, 11, 16);
+        var plan = new FunnelPlan(1, start, end, new DateTime(2026, 11, 1, 0, 0, 0, DateTimeKind.Utc));
+
+        var entry = IndicatorFunnelCalculator.Compute(Input(
+            Noviembre,
+            new DateOnly(2026, 11, 9),
+            [new FifoSlice(7, new DateOnly(2026, 11, 30))],
+            plans: [plan]));
+
+        Assert.Equal(7m, entry.Necesario);
+        Assert.Equal(7m, entry.Planificado);
+        Assert.Equal(0m, entry.Registrado);
+        Assert.Equal(0m, entry.Ejecutado);
+        Assert.Equal(0m, entry.Remanente);
+    }
+
+    [Fact]
+    public void Plan_local_registrado_en_buk_sin_gozar_reporta_7_7_7_0()
+    {
+        var start = new DateOnly(2026, 11, 10);
+        var end = new DateOnly(2026, 11, 16);
+        var plan = new FunnelPlan(1, start, end, new DateTime(2026, 11, 1, 0, 0, 0, DateTimeKind.Utc));
+
+        var entry = IndicatorFunnelCalculator.Compute(Input(
+            Noviembre,
+            new DateOnly(2026, 11, 9),
+            [new FifoSlice(7, new DateOnly(2026, 11, 30))],
+            plans: [plan],
+            requests: [Request(1, start, end, "approved", matchedPlanId: 1)]));
+
+        Assert.Equal(7m, entry.Necesario);
+        Assert.Equal(7m, entry.Planificado);
+        Assert.Equal(7m, entry.Registrado);
+        Assert.Equal(0m, entry.Ejecutado);   // aprobada pero todavía no gozada
+        Assert.Equal(0m, entry.Remanente);   // plan + registro no se duplican
+        Assert.Equal(100m, entry.PorcentajeCobertura);
+    }
+
+    [Fact]
+    public void Solicitud_cancelada_no_cuenta_como_registrada()
+    {
+        var start = new DateOnly(2026, 11, 10);
+        var end = new DateOnly(2026, 11, 16);
+        var plan = new FunnelPlan(1, start, end, new DateTime(2026, 11, 1, 0, 0, 0, DateTimeKind.Utc));
+
+        var entry = IndicatorFunnelCalculator.Compute(Input(
+            Noviembre,
+            new DateOnly(2026, 11, 20),
+            [new FifoSlice(7, new DateOnly(2026, 11, 30))],
+            plans: [plan],
+            requests:
+            [
+                Request(1, start, end, "cancelled", matchedPlanId: 1),
+                Request(2, start, end, "canceled", matchedPlanId: 1)
+            ]));
+
+        Assert.Equal(7m, entry.Planificado);
+        Assert.Equal(0m, entry.Registrado);
+        Assert.Equal(0m, entry.Remanente); // el plan local sigue cubriendo el riesgo
+    }
+
+    [Fact]
+    public void Solicitud_buk_sin_plan_local_cubre_via_registrado()
+    {
+        var start = new DateOnly(2026, 11, 10);
+        var end = new DateOnly(2026, 11, 16);
+        var mirror = new FunnelPlan(9, start, end, new DateTime(2026, 11, 1, 0, 0, 0, DateTimeKind.Utc), IsMirror: true);
+
+        var entry = IndicatorFunnelCalculator.Compute(Input(
+            Noviembre,
+            new DateOnly(2026, 11, 20),
+            [new FifoSlice(7, new DateOnly(2026, 11, 30))],
+            plans: [mirror],
+            requests: [Request(1, start, end, "approved", matchedPlanId: 9)]));
+
+        Assert.Equal(7m, entry.Necesario);
+        Assert.Equal(0m, entry.Planificado);   // no hay plan local
+        Assert.Equal(7m, entry.Registrado);    // pero la solicitud BUK sí cubre
+        Assert.Equal(0m, entry.Remanente);
+        Assert.Equal(100m, entry.PorcentajeCobertura);
     }
 
     [Fact]
@@ -164,7 +252,7 @@ public sealed class IndicatorFunnelTests
             new DateOnly(2026, 11, 9),
             [new FifoSlice(2, new DateOnly(2026, 11, 30)), new FifoSlice(25, null)],
             plans: [plan],
-            requests: [Request(1, start, end, "submitted", matchedPlanId: 1)]));
+            requests: [Request(1, start, end, "approved", matchedPlanId: 1)]));
 
         Assert.Equal(2m, entry.Necesario);
         Assert.Equal(2m, entry.Planificado);
@@ -195,9 +283,9 @@ public sealed class IndicatorFunnelTests
             plans: [insidePlan, outsidePlan, crossPlan],
             requests:
             [
-                Request(1, insideStart, insideEnd, "submitted", matchedPlanId: 1),
-                Request(2, outsideStart, outsideEnd, "submitted", matchedPlanId: 2),
-                Request(3, crossStart, crossEnd, "submitted", matchedPlanId: 3)
+                Request(1, insideStart, insideEnd, "approved", matchedPlanId: 1),
+                Request(2, outsideStart, outsideEnd, "approved", matchedPlanId: 2),
+                Request(3, crossStart, crossEnd, "approved", matchedPlanId: 3)
             ]));
 
         // El plan/solicitud que cruza se reparte: 28–30/11 a noviembre y 01–04/12 a diciembre.
@@ -303,7 +391,7 @@ public sealed class IndicatorFunnelTests
         var entry = IndicatorFunnelCalculator.Compute(Input(
             Noviembre,
             new DateOnly(2026, 11, 15),
-            [new FifoSlice(4, new DateOnly(2026, 11, 30))],
+            [new FifoSlice(4, new DateOnly(2026, 11, 30)), new FifoSlice(25, null)],
             plans: [new FunnelPlan(1, new DateOnly(2026, 11, 2), new DateOnly(2026, 11, 13), new DateTime(2026, 10, 1, 0, 0, 0, DateTimeKind.Utc))]));
 
         Assert.Equal(4m, entry.Necesario);
@@ -333,7 +421,7 @@ public sealed class IndicatorFunnelTests
             Noviembre,
             new DateOnly(2026, 11, 9),
             [new FifoSlice(17, new DateOnly(2026, 11, 30))],
-            requests: [Request(1, new DateOnly(2026, 11, 23), new DateOnly(2026, 11, 30), "submitted")]));
+            requests: [Request(1, new DateOnly(2026, 11, 23), new DateOnly(2026, 11, 30), "approved")]));
 
         Assert.Equal(0m, entry.Ejecutado);
         Assert.Equal(8m, entry.Registrado);
@@ -348,12 +436,95 @@ public sealed class IndicatorFunnelTests
             [new FifoSlice(17, new DateOnly(2026, 11, 30))],
             requests:
             [
-                Request(1, new DateOnly(2026, 11, 2), new DateOnly(2026, 11, 6), "submitted", matchedExact: false),
-                Request(2, new DateOnly(2026, 11, 10), new DateOnly(2026, 11, 14), "submitted", matchedExact: true, matchedPlanId: 9)
+                Request(1, new DateOnly(2026, 11, 2), new DateOnly(2026, 11, 6), "approved", matchedExact: false),
+                Request(2, new DateOnly(2026, 11, 10), new DateOnly(2026, 11, 14), "approved", matchedExact: true, matchedPlanId: 9)
             ]));
 
         Assert.Equal(5m, entry.Registrado);
         Assert.Equal(5m, entry.RegistradoSinPlan);
+    }
+
+    [Fact]
+    public void Solo_solicitudes_aprobadas_cuentan_como_confirmadas()
+    {
+        var start = new DateOnly(2026, 11, 10);
+        var end = new DateOnly(2026, 11, 16);
+        var plan = new FunnelPlan(1, start, end, new DateTime(2026, 11, 1, 0, 0, 0, DateTimeKind.Utc));
+
+        var submitted = IndicatorFunnelCalculator.Compute(Input(
+            Noviembre,
+            new DateOnly(2026, 11, 20),
+            [new FifoSlice(7, new DateOnly(2026, 11, 30))],
+            plans: [plan],
+            requests: [Request(1, start, end, "submitted", matchedPlanId: 1)]));
+
+        var preApproved = IndicatorFunnelCalculator.Compute(Input(
+            Noviembre,
+            new DateOnly(2026, 11, 20),
+            [new FifoSlice(7, new DateOnly(2026, 11, 30))],
+            plans: [plan],
+            requests: [Request(1, start, end, "pre_approved", matchedPlanId: 1)]));
+
+        Assert.Equal(0m, submitted.Registrado);
+        Assert.Equal(7m, submitted.Planificado);
+        Assert.Equal(0m, preApproved.Registrado);
+        Assert.Equal(7m, preApproved.Planificado);
+    }
+
+    [Fact]
+    public void Planificar_y_confirmar_no_reducen_el_saldo_elegible()
+    {
+        var start = new DateOnly(2026, 12, 15);
+        var end = new DateOnly(2026, 12, 19);
+        var plan = new FunnelPlan(1, start, end, new DateTime(2026, 12, 1, 0, 0, 0, DateTimeKind.Utc));
+
+        var entry = IndicatorFunnelCalculator.Compute(Input(
+            Diciembre,
+            new DateOnly(2026, 12, 1),
+            [new FifoSlice(10, null)],
+            plans: [plan],
+            requests: [Request(1, start, end, "approved", matchedPlanId: 1)]));
+
+        Assert.Equal(10m, entry.SaldoElegible);
+        Assert.Equal(0m, entry.Ejecutado);
+        Assert.Equal(0m, entry.EjecutadoTotal);
+        Assert.Equal(5m, entry.PlanificadoTotal);
+        Assert.Equal(5m, entry.RegistradoTotal);
+    }
+
+    [Fact]
+    public void Goce_consume_primero_vencidos_y_luego_saldo_normal()
+    {
+        var entry = IndicatorFunnelCalculator.Compute(Input(
+            Diciembre,
+            new DateOnly(2026, 12, 10),
+            [
+                new FifoSlice(5, new DateOnly(2026, 11, 30), AlwaysRisk: true, IgnoreExpirationCutoff: true),
+                new FifoSlice(5, null)
+            ],
+            requests: [Request(1, new DateOnly(2026, 12, 1), new DateOnly(2026, 12, 7), "approved", matchedExact: false)]));
+
+        Assert.Equal(5m, entry.Necesario);
+        Assert.Equal(5m, entry.Ejecutado);       // primero consume los vencidos
+        Assert.Equal(7m, entry.EjecutadoTotal);
+        Assert.Equal(2m, entry.EjecutadoNormal); // el resto va al saldo normal
+        Assert.Equal(10m, entry.SaldoElegible);
+    }
+
+    [Fact]
+    public void Solo_truncos_no_generan_necesidad_ni_goce_aplicado()
+    {
+        var entry = IndicatorFunnelCalculator.Compute(Input(
+            Diciembre,
+            new DateOnly(2026, 12, 10),
+            [],
+            requests: [Request(1, new DateOnly(2026, 12, 1), new DateOnly(2026, 12, 5), "approved", matchedExact: false)]));
+
+        Assert.Equal(0m, entry.Necesario);
+        Assert.Equal(0m, entry.SaldoElegible);
+        Assert.Equal(0m, entry.Ejecutado);
+        Assert.Equal(0m, entry.EjecutadoTotal);
+        Assert.Equal(0m, entry.RegistradoTotal);
     }
 
     // ---------- Dimensión general ----------
@@ -372,6 +543,65 @@ public sealed class IndicatorFunnelTests
         Assert.Equal(5m, entry.EjecutadoTotal);
         Assert.Equal(5m, entry.EjecutadoNormal);
         Assert.True(entry.EsGoceNormal);
+    }
+
+    [Fact]
+    public void Cobertura_usa_la_union_de_plan_y_registro_sin_solape()
+    {
+        var plan = new FunnelPlan(1, new DateOnly(2026, 11, 1), new DateOnly(2026, 11, 10),
+            new DateTime(2026, 10, 1, 0, 0, 0, DateTimeKind.Utc));
+        var entry = IndicatorFunnelCalculator.Compute(Input(
+            Noviembre,
+            new DateOnly(2026, 11, 20),
+            [new FifoSlice(30, new DateOnly(2026, 11, 30))],
+            plans: [plan],
+            requests: [Request(1, new DateOnly(2026, 11, 16), new DateOnly(2026, 11, 30), "approved", matchedPlanId: 1)]));
+
+        Assert.Equal(10m, entry.Planificado);
+        Assert.Equal(15m, entry.Registrado);
+        Assert.Equal(25m, entry.CoberturaRiesgo);
+        Assert.Equal(5m, entry.Remanente);
+        Assert.Equal(83.3m, entry.PorcentajeCobertura);
+    }
+
+    [Fact]
+    public void Cobertura_no_duplica_dias_con_solape_completo()
+    {
+        var start = new DateOnly(2026, 11, 10);
+        var end = new DateOnly(2026, 11, 19);
+        var plan = new FunnelPlan(1, start, end,
+            new DateTime(2026, 10, 1, 0, 0, 0, DateTimeKind.Utc));
+        var entry = IndicatorFunnelCalculator.Compute(Input(
+            Noviembre,
+            new DateOnly(2026, 11, 20),
+            [new FifoSlice(30, new DateOnly(2026, 11, 30))],
+            plans: [plan],
+            requests: [Request(1, start, end, "approved", matchedPlanId: 1)]));
+
+        Assert.Equal(10m, entry.Planificado);
+        Assert.Equal(10m, entry.Registrado);
+        Assert.Equal(10m, entry.CoberturaRiesgo);
+        Assert.Equal(20m, entry.Remanente);
+        Assert.Equal(33.3m, entry.PorcentajeCobertura);
+    }
+
+    [Fact]
+    public void Cobertura_usa_la_union_con_solape_parcial()
+    {
+        var plan = new FunnelPlan(1, new DateOnly(2026, 11, 1), new DateOnly(2026, 11, 10),
+            new DateTime(2026, 10, 1, 0, 0, 0, DateTimeKind.Utc));
+        var entry = IndicatorFunnelCalculator.Compute(Input(
+            Noviembre,
+            new DateOnly(2026, 11, 20),
+            [new FifoSlice(30, new DateOnly(2026, 11, 30))],
+            plans: [plan],
+            requests: [Request(1, new DateOnly(2026, 11, 6), new DateOnly(2026, 11, 20), "approved", matchedPlanId: 1)]));
+
+        Assert.Equal(10m, entry.Planificado);
+        Assert.Equal(15m, entry.Registrado);
+        Assert.Equal(20m, entry.CoberturaRiesgo);
+        Assert.Equal(10m, entry.Remanente);
+        Assert.Equal(66.7m, entry.PorcentajeCobertura);
     }
 
     // ---------- Estado del colaborador ----------
@@ -396,5 +626,6 @@ public sealed class IndicatorFunnelTests
 
     private static IndicatorEmployeeRowDto Row(decimal necesario, decimal planificado) =>
         new(1, "Bianco Fidel", "bianco@ibr.pe", "Tecnología", "Analista",
-            necesario, planificado, 0, 0, planificado, 0, 0, 0, 0, necesario <= 0);
+            necesario, planificado, 0, 0, planificado, 0, 0, 0, 0, necesario <= 0,
+            CoberturaRiesgo: planificado);
 }

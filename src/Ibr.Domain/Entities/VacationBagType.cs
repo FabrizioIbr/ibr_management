@@ -1,4 +1,4 @@
-namespace Ibr.Domain.Entities;
+﻿namespace Ibr.Domain.Entities;
 
 /// <summary>Valores de <c>Vacaciones_Periodos.TipoBolsa</c>.</summary>
 public static class VacationBagType

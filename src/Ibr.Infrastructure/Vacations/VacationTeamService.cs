@@ -1,4 +1,4 @@
-﻿#pragma warning disable CS8600, CS8602, CS8629, CS8632
+#pragma warning disable CS8600, CS8602, CS8629, CS8632
 using System;
 using System.Collections.Generic;
 using System.Globalization;
@@ -21,9 +21,12 @@ using Microsoft.Extensions.Options;
 
 namespace Ibr.Infrastructure.Vacations;
 
-public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContextFactory, IVacationSettingsService settings, IVacationAdminService adminService, TimeProvider clock, IMemoryCache cache, IServiceScopeFactory scopeFactory, ILogger<VacationTeamService> logger, bool enableRegularizacion = true, IImpersonationWriteGuard? writeGuard = null, IOptions<PlanificacionControlOptions>? controlOptions = null) : IVacationTeamService
+public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContextFactory, IVacationSettingsService settings, IVacationAdminService adminService, TimeProvider clock, IMemoryCache cache, IServiceScopeFactory scopeFactory, ILogger<VacationTeamService> logger, bool enableRegularizacion = true, IImpersonationWriteGuard? writeGuard = null, IOptions<PlanificacionControlOptions>? controlOptions = null, IExpiredDaysPolicyService? policyService = null) : IVacationTeamService
 {
 	private readonly DateOnly planningControlStart = controlOptions?.Value.FechaInicioControlPlanificacion ?? PlanificacionControlOptions.DefaultStart;
+
+	/// <summary>La política de la base manda; el flag anterior solo queda como respaldo.</summary>
+	private bool CarryEnabled => EffectiveExpiredDaysPolicy == ExpiredDaysPolicy.Carry;
 
 	public const string LevelNormal = "normal";
 
@@ -38,6 +41,14 @@ public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContex
 	public const string LevelRegularizacion = "regularizacion";
 
 	public const string LevelPorVencer = "por_vencer";
+
+	/// <summary>
+	/// La misma bandera que gobierna la clasificación: con regularización activa los días
+	/// vencidos se arrastran (Carry); apagada quedan congelados y se indemnizan (Freeze).
+	/// </summary>
+	public ExpiredDaysPolicy EffectiveExpiredDaysPolicy =>
+		policyService?.GetForMonth(YearMonth.Of(clock.PeruToday()))
+		?? (enableRegularizacion ? ExpiredDaysPolicy.Carry : ExpiredDaysPolicy.Freeze);
 
 	private static readonly string[] PendingStatuses = new string[2] { "submitted", "pre_approved" };
 
@@ -107,11 +118,12 @@ public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContex
 		};
 		foreach (VacationBalanceDto balance3 in balances)
 		{
-			daysRisk["vencido"] += balance3.DaysVencido;
+			// Vencidos/Acumulados: DíasVencido ya excluye los acumulados, así que se suman sin duplicar.
+			daysRisk["vencido"] += balance3.DaysVencido + balance3.DiasAcumulados;
 			daysRisk["por_vencer"] += balance3.DaysCritico + balance3.DaysAlerta;
 			daysRisk["normal"] += Math.Max(0m, balance3.DaysPending - balance3.DaysCritico - balance3.DaysAlerta);
 		}
-		return new VacationDashboardDto(Members: balances.Select((VacationBalanceDto vacationBalanceDto) => new VacationDashboardMemberDto(vacationBalanceDto.EmployeeId, vacationBalanceDto.FullName, vacationBalanceDto.Priority, vacationBalanceDto.DaysPending, vacationBalanceDto.DaysVencido, vacationBalanceDto.DaysCritico + vacationBalanceDto.DaysAlerta, vacationBalanceDto.UpcomingExpiration ?? vacationBalanceDto.NextExpiration, vacationBalanceDto.DiasPrioritarios, vacationBalanceDto.DiasHistoricosPrioritarios, vacationBalanceDto.PrioridadVencimiento)).ToList(), TeamSize: balances.Count, TotalPendingDays: balances.Sum((VacationBalanceDto vacationBalanceDto) => vacationBalanceDto.DaysPending), TotalSoonToExpireDays: balances.Sum((VacationBalanceDto vacationBalanceDto) => vacationBalanceDto.DaysSoonToExpire), MembersAtRisk: priorityCounts["critico"] + priorityCounts["alto"] + priorityCounts["regularizacion"], RiskCounts: riskCounts, TopCritical: (from vacationBalanceDto in planning
+		return new VacationDashboardDto(Members: balances.Select((VacationBalanceDto vacationBalanceDto) => new VacationDashboardMemberDto(vacationBalanceDto.EmployeeId, vacationBalanceDto.FullName, vacationBalanceDto.Priority, vacationBalanceDto.DaysPending, vacationBalanceDto.DaysVencido, vacationBalanceDto.DaysCritico + vacationBalanceDto.DaysAlerta, vacationBalanceDto.UpcomingExpiration ?? vacationBalanceDto.NextExpiration, vacationBalanceDto.DiasPrioritarios, vacationBalanceDto.DiasHistoricosPrioritarios, vacationBalanceDto.PrioridadVencimiento, vacationBalanceDto.DiasAcumulados)).ToList(), TeamSize: balances.Count, TotalPendingDays: balances.Sum((VacationBalanceDto vacationBalanceDto) => vacationBalanceDto.DaysPending), TotalSoonToExpireDays: balances.Sum((VacationBalanceDto vacationBalanceDto) => vacationBalanceDto.DaysSoonToExpire), MembersAtRisk: priorityCounts["critico"] + priorityCounts["alto"] + priorityCounts["regularizacion"], RiskCounts: riskCounts, TopCritical: (from vacationBalanceDto in planning
 			orderby vacationBalanceDto.PriorityRank, vacationBalanceDto.DaysCritico descending, vacationBalanceDto.DaysAlerta descending, vacationBalanceDto.DaysVencido descending
 			select vacationBalanceDto).Take(5).ToList(), PriorityCounts: priorityCounts, DaysRiskCounts: daysRisk, SoonToExpireWindowText: BuildSoonToExpireWindow(180), AtRiskBreakdown: BuildAtRiskBreakdown(priorityCounts));
 	}
@@ -128,7 +140,7 @@ public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContex
 	private static string BuildAtRiskBreakdown(IReadOnlyDictionary<string, int> priorityCounts)
 	{
 		List<string> list = new List<string>();
-		string[] array = new string[2] { "critico", "alto" };
+		string[] array = new string[3] { "regularizacion", "critico", "alto" };
 		foreach (string text in array)
 		{
 			int valueOrDefault = priorityCounts.GetValueOrDefault(text);
@@ -281,7 +293,7 @@ public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContex
 					{
 						List<VacationRequest> valueOrDefault = requestsByEmployee.GetValueOrDefault(employee.EmployeeId, new List<VacationRequest>());
 						IReadOnlyList<VacationLedgerFinal> value;
-						return (ledgerByEmployee.TryGetValue(employee.EmployeeId, out value) && value.Count > 0) ? ComputeBalanceFromLedger(employee, value, valueOrDefault, requiresAudit.Contains(employee.EmployeeId), bosses, today) : ComputeBalance(employee, new List<VacationPeriod>(), valueOrDefault, requiresAudit.Contains(employee.EmployeeId), bosses, config.AlertDays, config.CriticalDays, today, definitions, enableRegularizacion, cutoff);
+						return (ledgerByEmployee.TryGetValue(employee.EmployeeId, out value) && value.Count > 0) ? ComputeBalanceFromLedger(employee, value, valueOrDefault, requiresAudit.Contains(employee.EmployeeId), bosses, today, CarryEnabled) : ComputeBalance(employee, new List<VacationPeriod>(), valueOrDefault, requiresAudit.Contains(employee.EmployeeId), bosses, config.AlertDays, config.CriticalDays, today, definitions, CarryEnabled, cutoff);
 					})
 					orderby balance.FullName
 					select balance).ToList();
@@ -807,7 +819,7 @@ public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContex
 							};
 							db.VacationPlans.Add(plan);
 							await db.SaveChangesAsync(cancellationToken);
-							RefrescarSnapshotEnSegundoPlano(targetEmployeeId, start, end);
+							await RefrescarSnapshotAsync(targetEmployeeId, start, end);
 							result = ExitoPlan(plan.Id, simulacion);
 						}
 					}
@@ -904,8 +916,8 @@ public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContex
 							plan.DesgloseBolsas = await DesgloseBolsasAsync(db, plan.EmployeeId, start, dias, plan.Id, cancellationToken);
 							plan.UpdatedAt = now;
 							await db.SaveChangesAsync(cancellationToken);
-							RefrescarSnapshotEnSegundoPlano(plan.EmployeeId, oldStart, oldEnd);
-							RefrescarSnapshotEnSegundoPlano(plan.EmployeeId, start, end);
+							await RefrescarSnapshotAsync(plan.EmployeeId, oldStart, oldEnd);
+							await RefrescarSnapshotAsync(plan.EmployeeId, start, end);
 							result = ExitoPlan(plan.Id, simulacion);
 						}
 					}
@@ -980,7 +992,7 @@ public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContex
 			plans.Add(plan);
 		}
 		await tx.CommitAsync(cancellationToken);
-		foreach (var plan in plans) RefrescarSnapshotEnSegundoPlano(targetEmployeeId, plan.FechaInicioPropuesta, plan.FechaFinPropuesta);
+		foreach (var plan in plans) await RefrescarSnapshotAsync(targetEmployeeId, plan.FechaInicioPropuesta, plan.FechaFinPropuesta);
 		return new VacationPlanResult(true, plans[0].Id);
 	}
 
@@ -1034,7 +1046,7 @@ public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContex
 			group[i].UpdatedAt = clock.UtcStamp();
 			group[i].DesgloseBolsas = await DesgloseBolsasAsync(db, plan.EmployeeId, ranges[i].Item1, group[i].DiasPropuestos, group[i].Id, cancellationToken);
 			await db.SaveChangesAsync(cancellationToken);
-			RefrescarSnapshotEnSegundoPlano(plan.EmployeeId, ranges[i].Item1, ranges[i].Item2);
+			await RefrescarSnapshotAsync(plan.EmployeeId, ranges[i].Item1, ranges[i].Item2);
 		}
 		await tx.CommitAsync(cancellationToken);
 		return new VacationPlanResult(true, group[0].Id);
@@ -1073,7 +1085,7 @@ public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContex
 					candidate.TruncatedDays,
 					candidate.AccumulatedDays))
 				.ToListAsync(cancellationToken);
-			var buckets = VacationPlanningDataSource.Classify(ledgerRows, ExpiredDaysPolicy.Carry);
+			var buckets = VacationPlanningDataSource.Classify(ledgerRows, EffectiveExpiredDaysPolicy);
 			decimal saldoUsable = PlanningCents.ToDays(AvailabilityCalculator.Calculate(buckets).UsableCents);
 
 			DateOnly limite = await PlanningLimitAsync(employeeId, cancellationToken) ?? today.AddMonths(12);
@@ -1237,6 +1249,8 @@ public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContex
 			await writeGuard.EnsureCanWriteAsync(cancellationToken);
 		}
 		VacationPlanResult result;
+		int? empleadoAfectado = null;
+		DateOnly desde = default, hasta = default;
 		await using (IbrDbContext db = await dbContextFactory.CreateDbContextAsync(cancellationToken))
 		{
 			// IgnoreQueryFilters para detectar también un plan ya borrado y mantener idempotencia.
@@ -1266,44 +1280,86 @@ public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContex
 				plan.DeleteReason = reason.Length <= 300 ? reason : reason[..300];
 				plan.UpdatedAt = now;
 				await db.SaveChangesAsync(cancellationToken);
-				RefrescarSnapshotEnSegundoPlano(plan.EmployeeId, plan.FechaInicioPropuesta, plan.FechaFinPropuesta);
+				empleadoAfectado = plan.EmployeeId;
+				desde = plan.FechaInicioPropuesta;
+				hasta = plan.FechaFinPropuesta;
 				result = new VacationPlanResult(true, planId);
 			}
 		}
-		return result;
-	}
 
-	private void RefrescarSnapshotEnSegundoPlano(int employeeId, DateOnly desde, DateOnly hasta)
-	{
-		DateOnly dateOnly = clock.PeruToday();
-		List<(int Anio, int Mes)> meses = new List<(int, int)> { (dateOnly.Year, dateOnly.Month) };
-		DateOnly dateOnly2 = new DateOnly(desde.Year, desde.Month, 1);
-		while (dateOnly2 <= hasta)
-		{
-			(int, int) item = (dateOnly2.Year, dateOnly2.Month);
-			if (!meses.Contains(item))
-			{
-				meses.Add(item);
-			}
-			dateOnly2 = dateOnly2.AddMonths(1);
-		}
-		Task.Run(async () =>
+		// El borrado lógico ya quedó guardado. El refresco de snapshots es derivado: si falla,
+		// se registra y no convierte una eliminación válida en un error de página.
+		if (result.Succeeded && empleadoAfectado is { } employeeId)
 		{
 			try
 			{
-				await using AsyncServiceScope scope = scopeFactory.CreateAsyncScope();
-				IIndicatorSnapshotService snapshots = scope.ServiceProvider.GetRequiredService<IIndicatorSnapshotService>();
-				foreach (var item2 in meses)
-				{
-					await snapshots.RecalcularEmpleadoAsync(anio: item2.Anio, mes: item2.Mes, employeeId: employeeId);
-				}
+				await RefrescarSnapshotAsync(employeeId, desde, hasta);
 			}
-			catch (Exception ex)
+			catch (Exception exception) when (exception is not OperationCanceledException)
 			{
-				Exception exception = ex;
-				logger.LogError(exception, "No se pudo refrescar el snapshot del empleado {EmployeeId} tras modificar su planificación.", employeeId);
+				logger.LogError(exception,
+					"No se pudo refrescar el snapshot del empleado {EmployeeId} tras eliminar el plan {PlanId}.",
+					employeeId, planId);
 			}
-		});
+		}
+
+		return result;
+	}
+
+	/// <summary>
+	/// Refresca el snapshot del empleado afectado al guardar/editar/cancelar un plan. Se espera
+	/// el recálculo para no dejar indicadores desactualizados en segundo plano; los meses cerrados
+	/// se preservan. Un fallo se registra y no revierte el plan ya guardado.
+	/// </summary>
+	private async Task RefrescarSnapshotAsync(int employeeId, DateOnly desde, DateOnly hasta)
+	{
+		DateOnly today = clock.PeruToday();
+		List<(int Anio, int Mes)> months = new() { (today.Year, today.Month) };
+		DateOnly cursor = new(desde.Year, desde.Month, 1);
+		while (cursor <= hasta)
+		{
+			(int, int) month = (cursor.Year, cursor.Month);
+			if (!months.Contains(month)) months.Add(month);
+			cursor = cursor.AddMonths(1);
+		}
+
+		// Los vencimientos del ledger pueden caer en un mes distinto al del plan. Se incluyen
+		// porque el mismo plan cambia el «Necesario» del mes de vencimiento.
+		await using (IbrDbContext ledgerDb = await dbContextFactory.CreateDbContextAsync(CancellationToken.None))
+		{
+			var expirations = await ledgerDb.LedgerFinales.AsNoTracking()
+				.Where(row => row.EmployeeId == employeeId && row.IsCurrent && row.MaxUseDate != null)
+				.Select(row => row.MaxUseDate!.Value)
+				.ToListAsync(CancellationToken.None);
+			foreach (var expiration in expirations)
+			{
+				var month = (expiration.Year, expiration.Month);
+				if (!months.Contains(month)) months.Add(month);
+			}
+		}
+
+		await using AsyncServiceScope scope = scopeFactory.CreateAsyncScope();
+		IIndicatorSnapshotService? snapshots = scope.ServiceProvider.GetService<IIndicatorSnapshotService>();
+		if (snapshots is null)
+		{
+			logger.LogDebug("No hay IIndicatorSnapshotService registrado; se omite el refresco inmediato del snapshot.");
+			return;
+		}
+
+		foreach (var month in months)
+		{
+			try
+			{
+				await snapshots.RecalcularEmpleadoAsync(
+					employeeId, month.Anio, month.Mes, CancellationToken.None, overwriteClosed: false);
+			}
+			catch (Exception exception)
+			{
+				logger.LogError(exception,
+					"No se pudo refrescar el snapshot del empleado {EmployeeId} para {Anio}-{Mes} tras modificar su planificación.",
+					employeeId, month.Anio, month.Mes);
+			}
+		}
 	}
 
 	private async Task<DateOnly?> PlanningLimitAsync(int employeeId, CancellationToken cancellationToken)
@@ -1382,7 +1438,7 @@ public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContex
 					vacationPlan.DesgloseBolsas = await DesgloseBolsasAsync(db, plan.EmployeeId, request.StartDate, plan.DiasPropuestos, plan.Id, cancellationToken);
 					plan.UpdatedAt = clock.UtcStamp();
 					await db.SaveChangesAsync(cancellationToken);
-					RefrescarSnapshotEnSegundoPlano(desde: (inicioAnterior < request.StartDate) ? inicioAnterior : request.StartDate, hasta: (finAnterior > request.EndDate) ? finAnterior : request.EndDate, employeeId: plan.EmployeeId);
+					await RefrescarSnapshotAsync(desde: (inicioAnterior < request.StartDate) ? inicioAnterior : request.StartDate, hasta: (finAnterior > request.EndDate) ? finAnterior : request.EndDate, employeeId: plan.EmployeeId);
 					result = new VacationPlanResult(true, plan.Id);
 				}
 			}
@@ -1464,7 +1520,7 @@ public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContex
 					exactPlan.CreatedByEmail = string.IsNullOrWhiteSpace(createdByEmail) ? exactPlan.CreatedByEmail : createdByEmail.Trim();
 					exactPlan.CreatedByEmployeeId = bossEmployeeId > 0 ? bossEmployeeId : exactPlan.CreatedByEmployeeId;
 					await db.SaveChangesAsync(cancellationToken);
-					RefrescarSnapshotEnSegundoPlano(request.EmployeeId, request.StartDate, request.EndDate);
+					await RefrescarSnapshotAsync(request.EmployeeId, request.StartDate, request.EndDate);
 					result = new VacationPlanResult(true, exactPlan.Id);
 				}
 				else
@@ -1489,7 +1545,7 @@ public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContex
 					VacationPlan plan = vacationPlan;
 					db.VacationPlans.Add(plan);
 					await db.SaveChangesAsync(cancellationToken);
-					RefrescarSnapshotEnSegundoPlano(request.EmployeeId, request.StartDate, request.EndDate);
+					await RefrescarSnapshotAsync(request.EmployeeId, request.StartDate, request.EndDate);
 					result = new VacationPlanResult(true, plan.Id);
 				}
 			}
@@ -2375,6 +2431,13 @@ public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContex
 		return result;
 	}
 
+	public async Task<IReadOnlyCollection<int>> GetScopedEmployeeIdsAsync(int bossEmployeeId, CancellationToken cancellationToken = default(CancellationToken))
+	{
+		if (bossEmployeeId <= 0) return Array.Empty<int>();
+		await using IbrDbContext db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
+		return await TeamHierarchy.GetEmployeeIdsAsync(db, bossEmployeeId, cancellationToken);
+	}
+
 	private static string? PlanningRiskLevel(VacationBalanceDto balance)
 	{
 		string? result;
@@ -2393,7 +2456,7 @@ public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContex
 		return result;
 	}
 
-	private static VacationBalanceDto ComputeBalanceFromLedger(Employee employee, IReadOnlyList<VacationLedgerFinal> ledger, List<VacationRequest> requests, bool requiresAudit, IReadOnlyDictionary<int, string> bosses, DateOnly today)
+	private static VacationBalanceDto ComputeBalanceFromLedger(Employee employee, IReadOnlyList<VacationLedgerFinal> ledger, List<VacationRequest> requests, bool requiresAudit, IReadOnlyDictionary<int, string> bosses, DateOnly today, bool enableRegularizacion)
 	{
 		List<VacationLedgerFinal> list = ledger.Where((VacationLedgerFinal row) => string.Equals(row.BagType, "Legales_Vencidas", StringComparison.OrdinalIgnoreCase)).ToList();
 		decimal num = ledger.Where((VacationLedgerFinal row) => string.Equals(row.BagType, "Legales", StringComparison.OrdinalIgnoreCase)).Sum((VacationLedgerFinal row) => Math.Max(0m, row.ExpiredDays - row.AccumulatedDays));
@@ -2462,31 +2525,31 @@ public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContex
 			goto IL_022c;
 		}
 		decimal daysSoonToExpire = num6 + num7;
-		string priority;
-		if (num3 > 0m)
-		{
-			priority = "critico";
-		}
-		else if (num4 > 0m || num6 > 0m)
-		{
-			priority = "critico";
-		}
-		else
-		{
-			priority = ((num7 > 0m) ? "alto" : "normal");
-		}
+		string priority = PriorityForPolicy(num3, num4, daysSoonToExpire, dateOnly3, today, enableRegularizacion);
 		string riskLevel;
-		if (num3 > 0m)
+		if (enableRegularizacion && num3 > 0m)
 		{
 			riskLevel = "vencido";
 		}
-		else if (num4 > 0m || num6 > 0m)
+		else if (num6 > 0m)
 		{
 			riskLevel = "critico";
 		}
+		else if (num7 > 0m)
+		{
+			riskLevel = "alerta";
+		}
+		else if (num4 > 0m)
+		{
+			riskLevel = "critico";
+		}
+		else if (num3 > 0m)
+		{
+			riskLevel = "vencido";
+		}
 		else
 		{
-			riskLevel = ((num7 > 0m) ? "alerta" : "normal");
+			riskLevel = "normal";
 		}
 		decimal num8 = ((list.Count > 0) ? list.Sum((VacationLedgerFinal row) => row.PendingBalance + row.AccumulatedDays) : num3);
 		decimal diasNormales = ledger.Where((VacationLedgerFinal row) => string.Equals(row.BagType, "Legales", StringComparison.OrdinalIgnoreCase)).Sum((VacationLedgerFinal row) => row.PendingBalance);
@@ -2593,7 +2656,7 @@ public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContex
 			dateOnly2 = dateOnly4;
 		}
 		string riskLevel;
-		if (num4 > 0m)
+		if (enableRegularizacion && num4 > 0m)
 		{
 			riskLevel = "vencido";
 		}
@@ -2601,11 +2664,19 @@ public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContex
 		{
 			riskLevel = "critico";
 		}
+		else if (num6 > 0m)
+		{
+			riskLevel = "alerta";
+		}
+		else if (num4 > 0m)
+		{
+			riskLevel = "vencido";
+		}
 		else
 		{
-			riskLevel = ((num6 > 0m) ? "alerta" : "normal");
+			riskLevel = "normal";
 		}
-		string priority = PriorityLevel(num4, dateOnly3, today, enableRegularizacion);
+		string priority = PriorityForPolicy(num4, 0m, num5 + num6, dateOnly3, today, enableRegularizacion);
 		int? daysToNextExpiration = ((!dateOnly.HasValue) ? ((int?)null) : new int?(Math.Max(0, dateOnly.GetValueOrDefault().DayNumber - today.DayNumber)));
 		int employeeId = employee.EmployeeId;
 		string fullName = employee.FullName;
@@ -2680,39 +2751,47 @@ public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContex
 		return list2;
 	}
 
-	private static string PriorityLevel(decimal vencido, DateOnly? nextExpiration, DateOnly today, bool enableRegularizacion)
+	/// <summary>
+	/// Clasificación única para ambos modos. Carry conserva la regla vigente (los vencidos mandan).
+	/// Freeze prioriza el riesgo de las bolsas vigentes: los vencidos solo clasifican como
+	/// Regularización cuando no hay días próximos a vencer.
+	/// </summary>
+	private static string PriorityForPolicy(
+		decimal vencido,
+		decimal acumulados,
+		decimal proximoVencer,
+		DateOnly? nextExpiration,
+		DateOnly today,
+		bool enableRegularizacion)
 	{
-		if ((vencido > 0m) & enableRegularizacion)
+		// Carry: regla vigente (vencidos mandan; acumulados por convenio son críticos).
+		if (enableRegularizacion)
 		{
-			return "regularizacion";
+			if (vencido > 0m) return "regularizacion";
+			if (acumulados > 0m) return "critico";
+			return proximoVencer > 0m ? UpcomingPriority(nextExpiration, today) : "normal";
 		}
-		if (nextExpiration.HasValue)
-		{
-			DateOnly valueOrDefault = nextExpiration.GetValueOrDefault();
-			if (true)
-			{
-				int num = MonthsBetween(today, valueOrDefault);
-				if (num <= 3)
-				{
-					return "critico";
-				}
-				if (num <= 6)
-				{
-					return "alto";
-				}
-			}
-		}
+
+		// Freeze: el riesgo de las bolsas vigentes manda; los vencidos no lo anulan.
+		if (proximoVencer > 0m) return UpcomingPriority(nextExpiration, today);
+		if (acumulados > 0m) return "critico";
+		if (vencido > 0m) return "regularizacion";
 		return "normal";
 	}
 
-	private static int MonthsBetween(DateOnly from, DateOnly to)
+	/// <summary>
+	/// Umbrales vigentes: Crítico si vence dentro de 3 meses; Alto si vence después (3-6 meses
+	/// o el resto del horizonte configurado). Se comparan fechas con AddMonths para no truncar
+	/// un vencimiento como 17/03 respecto de 01/12 (que debe ser Alto, no Crítico).
+	/// </summary>
+	private static string UpcomingPriority(DateOnly? nextExpiration, DateOnly today)
 	{
-		int num = (to.Year - from.Year) * 12 + (to.Month - from.Month);
-		if (to.Day < from.Day)
+		if (!nextExpiration.HasValue)
 		{
-			num--;
+			return "critico";
 		}
-		return Math.Max(0, num);
+
+		return nextExpiration.GetValueOrDefault() <= today.AddMonths(3) ? "critico" : "alto";
 	}
 }
 

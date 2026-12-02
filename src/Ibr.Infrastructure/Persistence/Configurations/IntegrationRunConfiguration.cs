@@ -1,4 +1,4 @@
-using Ibr.Domain.Entities;
+﻿using Ibr.Domain.Entities;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
 
@@ -27,12 +27,20 @@ public class IntegrationRunConfiguration : IEntityTypeConfiguration<IntegrationR
         builder.Property(run => run.Updated).HasDefaultValue(0);
         builder.Property(run => run.Unchanged).HasDefaultValue(0);
         builder.Property(run => run.Missing).HasDefaultValue(0);
+        builder.Property(run => run.Failed).HasDefaultValue(0);
         builder.Property(run => run.ErrorMessage).HasMaxLength(1000);
 
         // Consulta habitual: las últimas ejecuciones de un endpoint.
         builder.HasIndex(run => new { run.EndpointId, run.StartedAt })
             .HasDatabaseName("IX_IntegrationRuns_Endpoint_StartedAt")
             .IsDescending(false, true);
+
+        // Una sola corrida Running por endpoint. En SQL Server es un índice único filtrado
+        // (ver migración 80); en SQLite el filtro también se aplica.
+        builder.HasIndex(run => run.EndpointId)
+            .HasDatabaseName("UX_IntegrationRuns_Running")
+            .HasFilter("[Status] = 'Running'")
+            .IsUnique();
 
         builder.HasOne(run => run.Endpoint)
             .WithMany(endpoint => endpoint.Runs)

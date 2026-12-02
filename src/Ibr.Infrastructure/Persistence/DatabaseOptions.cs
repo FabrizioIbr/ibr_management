@@ -1,4 +1,4 @@
-namespace Ibr.Infrastructure.Persistence;
+﻿namespace Ibr.Infrastructure.Persistence;
 
 /// <summary>
 /// Ajustes de resiliencia de la conexión a SQL Server. La cadena de conexión (con su servidor y

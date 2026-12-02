@@ -1,4 +1,4 @@
-namespace Ibr.Application.Auth;
+﻿namespace Ibr.Application.Auth;
 
 /// <summary>Datos no secretos del registro de aplicación de Microsoft Entra ID.</summary>
 public sealed class EntraOptions

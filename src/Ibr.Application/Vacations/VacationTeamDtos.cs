@@ -1,4 +1,6 @@
-﻿namespace Ibr.Application.Vacations;
+﻿using Ibr.Application.Vacations.Planning;
+
+namespace Ibr.Application.Vacations;
 
 public sealed record VacationBalanceDto(
     int EmployeeId,
@@ -60,8 +62,11 @@ public sealed record VacationBalanceDto(
     /// </summary>
     public decimal DiasEnRiesgo => DaysVencido + DiasAcumulados + DiasPorVencer;
 
-    /// <summary>Días que se muestran en Â«Próx. a vencerÂ»: todos los días en riesgo.</summary>
-    public decimal UpcomingExpirationDays => DiasEnRiesgo;
+    /// <summary>
+    /// Días que se muestran en «Próx. a vencer»: exclusivamente bolsas vigentes dentro del
+    /// horizonte de vencimiento. Los vencidos/acumulados se muestran aparte y nunca se suman aquí.
+    /// </summary>
+    public decimal UpcomingExpirationDays => DiasPorVencer;
 
     /// <summary>Riesgo de planificación: Normal, Por Vencer o Crítico. Los vencidos son informativos.</summary>
     public string PlanningRiskLevel => DaysCritico > 0 ? "critico" : DaysAlerta > 0 ? "alerta" : "normal";
@@ -72,12 +77,13 @@ public sealed record VacationBalanceDto(
     /// <summary>Total del ledger maestro (prioritaria + normal + trunca).</summary>
     public decimal TotalLedger => DiasPrioritarios + DiasNormales + DiasTruncas;
 
-    /// <summary>Orden jerárquico para el sort de la columna Prioridad: Crítico, Alto, Normal.</summary>
+    /// <summary>Orden jerárquico de severidad: Regularización, Crítico, Alto, Normal.</summary>
     public int PriorityRank => Priority switch
     {
-        "critico" => 0,
-        "alto" => 1,
-        _ => 2
+        "regularizacion" => 0,
+        "critico" => 1,
+        "alto" => 2,
+        _ => 3
     };
 }
 
@@ -104,8 +110,8 @@ public static class VacationPriorityLabel
 {
     public static string Of(string? priority) => priority switch
     {
+        "regularizacion" => "Regularización",
         "critico" => "Crítico",
-        "regularizacion" => "Crítico",
         "alto" => "Alto",
         _ => "Normal"
     };
@@ -123,7 +129,9 @@ public sealed record VacationDashboardMemberDto(
     DateOnly? NextExpiration,
     decimal DiasPrioritarios = 0,
     decimal DiasHistoricosPrioritarios = 0,
-    DateOnly? PrioridadVencimiento = null);
+    DateOnly? PrioridadVencimiento = null,
+    /// <summary>Días acumulados por convenio: se muestran junto con los vencidos.</summary>
+    decimal DiasAcumulados = 0);
 
 public sealed record VacationSettingsDto(int AlertDays, int CriticalDays);
 
@@ -751,10 +759,23 @@ public interface IVacationSettingsService
 /// </summary>
 public interface IVacationTeamService
 {
+    /// <summary>
+    /// Política efectiva de días vencidos para planificación: Carry permite consumirlos;
+    /// Freeze los excluye y los deja como regularización. Es la misma regla que usa el motor
+    /// de clasificación, no una copia en la UI.
+    /// </summary>
+    ExpiredDaysPolicy EffectiveExpiredDaysPolicy { get; }
+
     Task<VacationDashboardDto> GetDashboardAsync(int bossEmployeeId, bool unrestricted, CancellationToken cancellationToken = default);
 
     /// <summary>Indica si el empleado objetivo es el jefe o un subordinado activo de su árbol.</summary>
     Task<bool> IsInScopeAsync(int bossEmployeeId, int employeeId, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Ids del ámbito autorizado de un jefe: su árbol operativo más él mismo. Se usa para filtrar
+    /// consultas globales cuando el usuario no es administrador/RRHH.
+    /// </summary>
+    Task<IReadOnlyCollection<int>> GetScopedEmployeeIdsAsync(int bossEmployeeId, CancellationToken cancellationToken = default);
 
     Task<VacationDashboardDto> GetDashboardAsync(int bossEmployeeId, bool unrestricted, VacationDashboardFilterDto filter, CancellationToken cancellationToken = default);
 

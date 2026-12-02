@@ -1,4 +1,4 @@
-namespace Ibr.Application.Auth;
+﻿namespace Ibr.Application.Auth;
 
 /// <summary>Resultado de validar una contraseña candidata.</summary>
 public sealed record PasswordPolicyResult(bool IsValid, string? Error)

@@ -200,6 +200,25 @@ public sealed record PlanificacionConciliacionResolveResult(
     string? Error,
     string? Detalle);
 
+/// <summary>
+/// Regularización histórica controlada: incorpora a la planificación formal solo los planes
+/// espejo indicados, validando antes de escribir. Es idempotente y audita cada plan.
+/// </summary>
+public sealed record RegularizacionHistoricaPlanesRequest(
+    IReadOnlyList<int> PlanIds,
+    DateOnly Desde,
+    DateOnly Hasta,
+    string Justificacion,
+    int ActorEmployeeId = 0);
+
+public sealed record RegularizacionHistoricaPlanesResult(
+    bool Succeeded,
+    string? Error,
+    int Solicitados,
+    int Regularizados,
+    int Omitidos,
+    IReadOnlyList<int> EmpleadosAfectados);
+
 public interface IPlanificacionEnvioService
 {
     Task<PlanificacionEnvioPageDto?> GetAsync(
@@ -230,5 +249,13 @@ public interface IVacationConciliationService
 
     Task<PlanificacionConciliacionResolveResult> ResolveAsync(
         PlanificacionConciliacionResolveRequest request,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Operación administrativa de una sola pasada: valida y regulariza planes espejo de Buk
+    /// como <see cref="Ibr.Domain.Entities.VacationPlanOrigin.BukIncorporado"/>.
+    /// </summary>
+    Task<RegularizacionHistoricaPlanesResult> RegularizarHistoricosAsync(
+        RegularizacionHistoricaPlanesRequest request,
         CancellationToken cancellationToken = default);
 }

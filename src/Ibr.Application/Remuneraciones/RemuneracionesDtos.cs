@@ -1,4 +1,4 @@
-namespace Ibr.Application.Remuneraciones;
+﻿namespace Ibr.Application.Remuneraciones;
 
 /// <summary>Convenio físico de acumulación de días (tabla <c>Convenios_Acumulacion</c>).</summary>
 public sealed record ConvenioAcumulacionDto(

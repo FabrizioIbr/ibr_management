@@ -27,14 +27,14 @@
             <section class="pex-preview-form">
                 <div class="pex-field">
                     <label for="envioTo">Destinatario</label>
-                    <input id="envioTo" type="email" @bind="to" placeholder="correo corporativo del colaborador" />
+                    <input id="envioTo" type="email" @bind="to" placeholder="correo corporativo del usuario" />
                     @if (preview.EmailAutorizado)
                     {
-                        <small class="pex-ok">Correo autorizado por la política corporativa.</small>
+                        <small class="pex-ok">Correo corporativo del usuario, autorizado por la política.</small>
                     }
                     else
                     {
-                        <small class="pex-warn">El correo de Buk no es corporativo. Ingresa o corrige el destinatario antes de continuar.</small>
+                        <small class="pex-warn">El correo corporativo del usuario no es válido o no está autorizado. Ingresa o corrige el destinatario antes de continuar.</small>
                     }
                 </div>
 

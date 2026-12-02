@@ -1,4 +1,4 @@
-namespace Ibr.Domain.Entities;
+﻿namespace Ibr.Domain.Entities;
 
 /// <summary>
 /// Estado aplicado por la Base Maestra a un empleado (tabla <c>Vacaciones_MasterState</c>).

@@ -1,4 +1,4 @@
-namespace Ibr.Application.Auth;
+﻿namespace Ibr.Application.Auth;
 
 /// <summary>Almacenes de usuario que puede autenticar el sistema.</summary>
 public static class AuthUserStore

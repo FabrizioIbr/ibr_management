@@ -1,4 +1,4 @@
-namespace Ibr.Domain.Entities;
+﻿namespace Ibr.Domain.Entities;
 
 /// <summary>
 /// Detalle del reparto de una solicitud entre bolsas y periodos. El asiento (los días que restan)

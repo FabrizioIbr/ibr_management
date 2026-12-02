@@ -1,4 +1,4 @@
-namespace Ibr.Application.Auth;
+﻿namespace Ibr.Application.Auth;
 
 /// <summary>
 /// Frena la fuerza bruta contra el login local contando intentos fallidos por cuenta

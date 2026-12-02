@@ -1,0 +1,95 @@
+@page "/ceses/configuracion"
+@layout PortalLayout
+@attribute [Authorize(Policy = PortalPolicies.RemuneracionesAdmin)]
+@using Ibr.Application.Ceses
+@using Ibr.Web.Components.Portals.CesesLiquidaciones
+@inject ICesesConfiguracionService Config
+
+<PageTitle>Configuración</PageTitle>
+
+<PageHeader Eyebrow="Administración" Title="Configuración"
+            Subtitle="Consulta los parámetros operativos del portal y el estado de la automatización." />
+
+@if (loading)
+{
+    <div class="ibr-card cses-cfg-loading">Cargando configuración…</div>
+}
+else if (error is not null)
+{
+    <RadzenAlert AlertStyle="AlertStyle.Warning" AllowClose="false">@error</RadzenAlert>
+}
+else if (data is not null)
+{
+    <section class="ibr-card cses-cfg-block">
+        <h2>Sincronización</h2>
+        <dl class="cses-cfg-facts">
+            <div><dt>Zoho</dt><dd>@(data.Sync.ZohoConfigurado ? "Configurado" : "No configurado")</dd></div>
+            <div><dt>Tarea automática</dt><dd>@(data.Sync.TareaHabilitada ? "Habilitada" : "Deshabilitada")</dd></div>
+            <div><dt>Frecuencia</dt><dd>@data.Sync.Cron · @data.Sync.TimeZoneId</dd></div>
+            <div><dt>Lote / concurrencia</dt><dd>@data.Sync.BatchSize expedientes · @data.Sync.MaxParallelism en paralelo</dd></div>
+            <div><dt>Última ejecución</dt><dd>@CesesUi.DateTime(data.Sync.UltimaEjecucion)</dd></div>
+            <div><dt>Resultado</dt><dd>@(data.Sync.UltimoResultado ?? "Sin ejecuciones")</dd></div>
+            <div><dt>Procesados / exitosos / fallidos</dt><dd>@data.Sync.ProcesadosUltimaCorrida / @data.Sync.ExitososUltimaCorrida / @data.Sync.FallidosUltimaCorrida</dd></div>
+        </dl>
+        @if (!data.Sync.TareaHabilitada)
+        {
+            <p class="cses-cfg-note">La tarea está deshabilitada inicialmente. No se ejecutan sincronizaciones automáticas desde esta pantalla.</p>
+        }
+    </section>
+
+    <section class="ibr-card cses-cfg-block">
+        <h2>Notificaciones</h2>
+        <p class="cses-cfg-note">El envío automático no está habilitado. Se requiere una deduplicación persistente segura antes de activarlo; no se envían correos desde esta configuración.</p>
+        <table class="cses-cfg-table">
+            <thead><tr><th>Evento</th><th>Estado</th><th>Plantilla pública</th></tr></thead>
+            <tbody>
+                @foreach (var item in data.Notifications)
+                {
+                    <tr>
+                        <td>@item.Evento</td>
+                        <td><span class="cses-cfg-pill @(item.Habilitado ? "is-on" : null)">@(item.Habilitado ? "Habilitado" : "Deshabilitado")</span></td>
+                        <td>@item.Plantilla</td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    </section>
+
+    <section class="ibr-card cses-cfg-block">
+        <h2>Accesos externos</h2>
+        <dl class="cses-cfg-facts">
+            <div><dt>Vigencia del enlace</dt><dd>@data.External.VigenciaEnlaceDias días</dd></div>
+            <div><dt>Vigencia OTP</dt><dd>@data.External.VigenciaOtpMinutos minutos</dd></div>
+            <div><dt>Máximo de intentos</dt><dd>@data.External.MaxIntentosOtp</dd></div>
+            <div><dt>Reenvío mínimo</dt><dd>@data.External.ReenvioOtpSegundos segundos</dd></div>
+            <div><dt>Duración de sesión</dt><dd>@data.External.DuracionSesionMinutos minutos</dd></div>
+            <div><dt>URL base pública</dt><dd>@(string.IsNullOrWhiteSpace(data.External.PublicBaseUrl) ? "No configurada" : data.External.PublicBaseUrl)</dd></div>
+            <div><dt>Servicio público</dt><dd>@(data.External.ServicioPublicoConfigurado ? "Configurado" : "URL pública pendiente")</dd></div>
+        </dl>
+        <p class="cses-cfg-note">Parámetros de solo lectura desde la configuración de despliegue. No se escriben appsettings desde el portal.</p>
+    </section>
+
+    <section class="ibr-card cses-cfg-block">
+        <h2>Mensajes públicos</h2>
+        <p class="cses-cfg-note">Catálogo de solo lectura. Las observaciones internas de Zoho no se publican automáticamente.</p>
+        <div class="cses-cfg-messages">
+            @foreach (var message in data.Messages)
+            {
+                <article><strong>@message.Estado</strong><span>@message.Mensaje</span></article>
+            }
+        </div>
+    </section>
+}
+
+@code {
+    private CesesConfiguracionDto? data;
+    private bool loading = true;
+    private string? error;
+
+    protected override async Task OnInitializedAsync()
+    {
+        try { data = await Config.GetAsync(); }
+        catch (Exception exception) { error = $"No se pudo cargar la configuración: {exception.Message}"; }
+        finally { loading = false; }
+    }
+}

@@ -1,0 +1,366 @@
+﻿@page "/ceses/dashboard"
+@layout PortalLayout
+@attribute [Authorize(Policy = PortalPolicies.RemuneracionesRead)]
+@using Ibr.Application.Ceses
+@using Ibr.Web.Components.Portals.CesesLiquidaciones
+@inject ICesadoService Cesados
+@inject IAuthorizationService Authorization
+@inject AuthenticationStateProvider AuthState
+@inject NavigationManager Navigation
+@implements IDisposable
+
+<PageTitle>Resumen ejecutivo</PageTitle>
+
+<PageHeader Eyebrow="Ceses y liquidaciones" Title="Bienvenido al portal de Ceses y Liquidaciones"
+            Subtitle="Gestiona el seguimiento de los extrabajadores, consulta el estado de sus activos y mantén actualizada la información de sus liquidaciones desde un solo lugar." />
+
+<RadzenTabs @bind-SelectedIndex="tabIndex">
+    <Tabs>
+        <RadzenTabsItem Text="Resumen ejecutivo" Icon="dashboard">
+            <section class="ibr-card cses-d-filters" aria-label="Filtros del resumen">
+                <div class="cses-d-filters__grid">
+                    <div class="cses-d-field cses-d-field--period">
+                        <label for="d-periodo">Periodo</label>
+                        <CesesPeriodoSelect Id="d-periodo" Value="@periodSelection" ValueChanged="@OnPeriodChanged" IncludeAll="true" />
+                    </div>
+                    <div class="cses-d-field">
+                        <label for="d-seguimiento">Seguimiento</label>
+                        <RadzenDropDown TValue="string" id="d-seguimiento" Data="@SeguimientoOptions" TextProperty="Text" ValueProperty="Value"
+                                        Value="@seguimientoFilter" ValueChanged="@(value => OnSeguimientoChanged(value))" AllowClear="false" style="width:100%" />
+                    </div>
+                    <div class="cses-d-filter-actions">
+                        <RadzenButton Text="@(advancedOpen ? "Ocultar fechas" : "Fechas de cese")" Icon="@(advancedOpen ? "expand_less" : "expand_more")"
+                                      ButtonStyle="ButtonStyle.Base" Variant="Variant.Text" Click="@ToggleAdvanced" Disabled="@loading" />
+                        <RadzenButton Text="Restablecer filtros" Icon="filter_alt_off" ButtonStyle="ButtonStyle.Base" Variant="Variant.Text"
+                                      Click="@ResetFiltersAsync" Disabled="@loading" />
+                    </div>
+                </div>
+
+                @if (advancedOpen)
+                {
+                    <div class="cses-d-advanced">
+                        <div class="cses-d-field">
+                            <label for="d-desde">Fecha de cese desde</label>
+                            <RadzenDatePicker TValue="DateTime?" id="d-desde" Value="@fechaDesde" ValueChanged="@(value => OnFechaChanged(value, true))"
+                                              DateFormat="dd/MM/yyyy" Placeholder="Desde" style="width:100%" />
+                        </div>
+                        <div class="cses-d-field">
+                            <label for="d-hasta">Fecha de cese hasta</label>
+                            <RadzenDatePicker TValue="DateTime?" id="d-hasta" Value="@fechaHasta" ValueChanged="@(value => OnFechaChanged(value, false))"
+                                              DateFormat="dd/MM/yyyy" Placeholder="Hasta" style="width:100%" />
+                        </div>
+                        <p class="cses-d-advanced__note">El periodo administrativo y el rango de fecha de cese son filtros independientes.</p>
+                    </div>
+                }
+            </section>
+
+            @if (error is not null)
+            {
+                <RadzenAlert AlertStyle="AlertStyle.Warning" AllowClose="false" Style="margin-bottom:1rem">
+                    @error <RadzenButton Text="Reintentar" Icon="refresh" ButtonStyle="ButtonStyle.Base" Variant="Variant.Text" Click="@LoadAsync" />
+                </RadzenAlert>
+            }
+
+            @if (loading)
+            {
+                <div class="cses-d-kpis">
+                    @for (var i = 0; i < 6; i++) { <div class="ibr-skeleton cses-d-skeleton"></div> }
+                </div>
+                <div class="cses-d-charts"><div class="ibr-skeleton cses-d-skeleton-chart"></div><div class="ibr-skeleton cses-d-skeleton-chart"></div></div>
+            }
+            else if (dashboard is not null)
+            {
+                <div class="cses-d-kpis">
+                    <a class="cses-d-kpi" href="/ceses/expedientes">
+                        <StatCard Label="Expedientes en seguimiento" Value="@dashboard.Indicadores.EnSeguimiento.ToString()" Icon="folder_open" Hint="Total filtrado" />
+                    </a>
+                    <a class="cses-d-kpi" href="/ceses/activos?filtro=pendientes">
+                        <StatCard Label="Activos por verificar" Value="@dashboard.Indicadores.PendientesVerificacion.ToString()" Icon="fact_check" Tone="warning" Hint="Expedientes sin verificar" />
+                    </a>
+                    <a class="cses-d-kpi" href="/ceses/activos?filtro=activos">
+                        <StatCard Label="Extrabajadores con activos" Value="@dashboard.Indicadores.ExtrabajadoresConActivos.ToString()" Icon="devices" Tone="danger"
+                                  Hint="@($"{dashboard.Indicadores.EquiposPendientes} equipo(s) pendiente(s)")" />
+                    </a>
+                    <a class="cses-d-kpi" href="/ceses/activos?filtro=liberacion">
+                        <StatCard Label="Liberaciones por activos" Value="@dashboard.Indicadores.LiberacionesPendientes.ToString()" Icon="verified_user" Tone="info" Hint="Equipos devueltos con cierre pendiente" />
+                    </a>
+                    @if (canViewFinance)
+                    {
+                        <a class="cses-d-kpi" href="/ceses/liquidaciones?filtro=sin_pago">
+                            <StatCard Label="Liquidaciones sin pago" Value="@dashboard.Indicadores.LiquidacionesSinPago.ToString()" Icon="account_balance_wallet" Tone="warning" Hint="Corresponde liquidación" />
+                        </a>
+                        <a class="cses-d-kpi" href="/ceses/liquidaciones?filtro=pagados">
+                            <StatCard Label="Pagos registrados" Value="@dashboard.Indicadores.PagosRegistrados.ToString()" Icon="payments" Tone="success" Hint="Fecha informada" />
+                        </a>
+                    }
+                </div>
+
+                <div class="cses-d-charts">
+                    <section class="ibr-card cses-d-chart">
+                        <h2>Evolución mensual de ceses</h2>
+                        <RadzenChart Style="height:280px;width:100%">
+                            <RadzenColumnSeries Data="@dashboard.CesesPorMes" CategoryProperty="Label" ValueProperty="Total" Title="Ceses" Fill="#0F766E" />
+                            <RadzenCategoryAxis /><RadzenValueAxis Min="0" />
+                        </RadzenChart>
+                    </section>
+                    <section class="ibr-card cses-d-chart">
+                        <h2>Estado de expedientes</h2>
+                        <RadzenChart Style="height:280px;width:100%">
+                            <RadzenColumnSeries Data="@dashboard.Estados" CategoryProperty="Label" ValueProperty="Total" Title="Expedientes" Fill="#2563EB" />
+                            <RadzenCategoryAxis /><RadzenValueAxis Min="0" />
+                        </RadzenChart>
+                    </section>
+                    <section class="ibr-card cses-d-chart">
+                        <h2>Situación de activos</h2>
+                        <RadzenChart Style="height:280px;width:100%">
+                            <RadzenColumnSeries Data="@dashboard.Activos" CategoryProperty="Label" ValueProperty="Total" Title="Expedientes" Fill="#D97706" />
+                            <RadzenCategoryAxis /><RadzenValueAxis Min="0" />
+                        </RadzenChart>
+                    </section>
+                    <section class="ibr-card cses-d-chart">
+                        <h2>Situación de liquidaciones y pagos</h2>
+                        @if (!canViewFinance)
+                        {
+                            <div class="cses-d-restricted"><RadzenIcon Icon="lock" /> Información disponible solo para usuarios financieros autorizados.</div>
+                        }
+                        else
+                        {
+                            <RadzenChart Style="height:280px;width:100%">
+                                <RadzenColumnSeries Data="@dashboard.Financiero" CategoryProperty="Label" ValueProperty="Total" Title="Expedientes" Fill="#16A34A" />
+                                <RadzenCategoryAxis /><RadzenValueAxis Min="0" />
+                            </RadzenChart>
+                        }
+                    </section>
+                </div>
+
+                <div class="cses-d-lower">
+                    <section class="ibr-card cses-d-attention">
+                        <h2>Requieren tu atención</h2>
+                        <a href="/ceses/activos?filtro=pendientes"><span>Activos por verificar</span><strong>@dashboard.Atencion.PendientesVerificacion</strong></a>
+                        <a href="/ceses/conciliacion?filtro=discrepancias"><span>Discrepancias confirmadas</span><strong>@dashboard.Atencion.Discrepancias</strong></a>
+                        <a href="/ceses/activos?filtro=activos"><span>Activos pendientes de devolución</span><strong>@dashboard.Atencion.ActivosPendientes</strong></a>
+                        <a href="/ceses/activos?filtro=liberacion"><span>Liberaciones por activos</span><strong>@dashboard.Atencion.LiberacionesPendientes</strong></a>
+                        @if (canViewFinance)
+                        {
+                            <a href="/ceses/liquidaciones?filtro=sin_pago"><span>Liquidaciones sin pago registrado</span><strong>@dashboard.Atencion.LiquidacionesSinPago</strong></a>
+                        }
+                    </section>
+                    <section class="ibr-card cses-d-quick">
+                        <h2>Accesos rápidos</h2>
+                        <AuthorizeView Policy="@PortalPolicies.RemuneracionesWrite">
+                            <a href="/ceses/registrar"><RadzenIcon Icon="person_add" /> Registrar cese</a>
+                        </AuthorizeView>
+                        <a href="/ceses/expedientes"><RadzenIcon Icon="folder_open" /> Consultar expedientes</a>
+                        <a href="/ceses/activos"><RadzenIcon Icon="devices" /> Control de activos</a>
+                        @if (canViewFinance)
+                        {
+                            <a href="/ceses/liquidaciones"><RadzenIcon Icon="payments" /> Liquidaciones y pagos</a>
+                        }
+                        <a href="/ceses/conciliacion"><RadzenIcon Icon="compare_arrows" /> Conciliación de datos</a>
+                    </section>
+                </div>
+            }
+        </RadzenTabsItem>
+
+        <RadzenTabsItem Text="Guía de uso" Icon="menu_book">
+            <div class="cses-guide">
+                <section class="ibr-card cses-guide-block">
+                    <div class="cses-guide-block__head">
+                        <h2>¿Cómo gestionar un cese?</h2>
+                        <p>Cinco pasos para acompañar al extrabajador desde el registro hasta el seguimiento.</p>
+                    </div>
+                    <ol class="cses-guide-flow">
+                        <li>
+                            <span class="cses-guide-flow__step">1</span>
+                            <div><strong>Registrar al extrabajador</strong><p>Verifica la desvinculación en BUK y crea el expediente.</p></div>
+                        </li>
+                        <li>
+                            <span class="cses-guide-flow__step">2</span>
+                            <div><strong>Consultar sus activos y supervisar la devolución</strong><p>Revisa los equipos asignados y el avance de las solicitudes.</p></div>
+                        </li>
+                        <li>
+                            <span class="cses-guide-flow__step">3</span>
+                            <div><strong>Registrar el visto bueno cuando corresponda</strong><p>Se requiere solo si existieron equipos bajo responsabilidad.</p></div>
+                        </li>
+                        <li>
+                            <span class="cses-guide-flow__step">4</span>
+                            <div><strong>Actualizar la liquidación y el pago</strong><p>Registra la información de liquidación y la fecha de pago informada.</p></div>
+                        </li>
+                        <li>
+                            <span class="cses-guide-flow__step">5</span>
+                            <div><strong>Compartir el acceso de seguimiento</strong><p>Genera el enlace individual para el extrabajador desde el expediente.</p></div>
+                        </li>
+                    </ol>
+                    <p class="cses-guide-note">El seguimiento de activos y la preparación de la liquidación pueden avanzar en paralelo.</p>
+                </section>
+
+                <section class="ibr-card cses-guide-block">
+                    <div class="cses-guide-block__head">
+                        <h2>¿Qué necesitas hacer?</h2>
+                        <p>Accesos directos a las tareas más frecuentes del portal.</p>
+                    </div>
+                    <div class="cses-guide-actions">
+                        <a class="cses-guide-action" href="/ceses/expedientes">
+                            <span class="cses-guide-action__icon"><RadzenIcon Icon="folder_open" /></span>
+                            <span class="cses-guide-action__body"><strong>Consultar un extrabajador</strong><span>Revisa su información y el estado de su expediente.</span></span>
+                            <RadzenIcon Icon="chevron_right" CssClass="cses-guide-action__chevron" />
+                        </a>
+                        <AuthorizeView Policy="@PortalPolicies.RemuneracionesWrite">
+                            <a class="cses-guide-action" href="/ceses/registrar">
+                                <span class="cses-guide-action__icon"><RadzenIcon Icon="person_add" /></span>
+                                <span class="cses-guide-action__body"><strong>Registrar una desvinculación</strong><span>Crea un expediente luego de validar el cese en BUK.</span></span>
+                                <RadzenIcon Icon="chevron_right" CssClass="cses-guide-action__chevron" />
+                            </a>
+                        </AuthorizeView>
+                        <a class="cses-guide-action" href="/ceses/activos">
+                            <span class="cses-guide-action__icon"><RadzenIcon Icon="devices" /></span>
+                            <span class="cses-guide-action__body"><strong>Revisar devolución de equipos</strong><span>Consulta activos, solicitudes y su avance.</span></span>
+                            <RadzenIcon Icon="chevron_right" CssClass="cses-guide-action__chevron" />
+                        </a>
+                        @if (canViewFinance)
+                        {
+                            <a class="cses-guide-action" href="/ceses/liquidaciones">
+                                <span class="cses-guide-action__icon"><RadzenIcon Icon="payments" /></span>
+                                <span class="cses-guide-action__body"><strong>Registrar fechas de liquidación y pago</strong><span>Actualiza la información financiera informada.</span></span>
+                                <RadzenIcon Icon="chevron_right" CssClass="cses-guide-action__chevron" />
+                            </a>
+                        }
+                        <a class="cses-guide-action" href="/ceses/conciliacion">
+                            <span class="cses-guide-action__icon"><RadzenIcon Icon="compare_arrows" /></span>
+                            <span class="cses-guide-action__body"><strong>Resolver diferencias</strong><span>Contrasta información contradictoria o incompleta.</span></span>
+                            <RadzenIcon Icon="chevron_right" CssClass="cses-guide-action__chevron" />
+                        </a>
+                        <a class="cses-guide-action" href="/ceses/auditoria">
+                            <span class="cses-guide-action__icon"><RadzenIcon Icon="history" /></span>
+                            <span class="cses-guide-action__body"><strong>Consultar cambios realizados</strong><span>Revisa el historial de acciones sobre los expedientes.</span></span>
+                            <RadzenIcon Icon="chevron_right" CssClass="cses-guide-action__chevron" />
+                        </a>
+                        <a class="cses-guide-action" href="/ceses/configuracion">
+                            <span class="cses-guide-action__icon"><RadzenIcon Icon="settings" /></span>
+                            <span class="cses-guide-action__body"><strong>Consultar parámetros</strong><span>Revisa los parámetros vigentes del portal.</span></span>
+                            <RadzenIcon Icon="chevron_right" CssClass="cses-guide-action__chevron" />
+                        </a>
+                    </div>
+                </section>
+
+                <section class="ibr-card cses-guide-block">
+                    <div class="cses-guide-block__head">
+                        <h2>Preguntas frecuentes</h2>
+                        <p>Respuestas breves a las dudas más habituales.</p>
+                    </div>
+                    <div class="cses-guide-faq">
+                        <details>
+                            <summary>¿Qué hago si no encuentro al colaborador?</summary>
+                            <p>Usa Registrar cese y consulta en BUK con su tipo y número de documento. Verifica que el documento esté escrito correctamente.</p>
+                        </details>
+                        <details>
+                            <summary>¿Qué sucede si el colaborador todavía figura activo en BUK?</summary>
+                            <p>Su desvinculación debe estar registrada en BUK antes de crear el expediente. Confirma la relación laboral con Recursos Humanos.</p>
+                        </details>
+                        <details>
+                            <summary>¿Qué sucede si el colaborador ha reingresado?</summary>
+                            <p>Selecciona la relación laboral anterior que deseas gestionar, siempre que su cese pueda verificarse en BUK.</p>
+                        </details>
+                        <details>
+                            <summary>¿Qué significa que Zoho no registre activos?</summary>
+                            <p>Se considera confirmada la ausencia de activos para esa relación laboral. No requiere devolución ni liberación por activos. Si existieran equipos antiguos aún asignados o solicitudes abiertas, se mostrará como caso excepcional para revisión.</p>
+                        </details>
+                        <details>
+                            <summary>¿Cuándo se requiere liberación administrativa por activos?</summary>
+                            <p>Solo cuando existieron equipos bajo responsabilidad. Si Zoho no registra activos para el vínculo, el requisito se resuelve automáticamente y se muestra “No requiere liberación por activos”. La confirmación manual queda reservada para antecedentes contradictorios o situaciones extraordinarias.</p>
+                        </details>
+                        <details>
+                            <summary>¿Cómo registro las fechas de envío y pago?</summary>
+                            <p>Registra la fecha real de envío de la información a Finanzas y la fecha de pago informada. El portal no ejecuta transferencias ni verifica movimientos bancarios.</p>
+                        </details>
+                        <details>
+                            <summary>¿Cómo se generan los accesos externos?</summary>
+                            <p>Desde el expediente registra el correo personal autorizado y genera el enlace individual. La invitación puede enviarse manualmente. <span class="cses-guide-tag">Envío automático: pendiente de activación</span></p>
+                        </details>
+                        <details>
+                            <summary>¿Cómo se actualiza la información del expediente?</summary>
+                            <p>La información de Zoho se actualiza al consultar el expediente. <span class="cses-guide-tag">Actualización automática permanente: pendiente de activación</span> Revisa la fecha de la última información disponible antes de confirmar un dato.</p>
+                        </details>
+                    </div>
+                </section>
+            </div>
+        </RadzenTabsItem>
+    </Tabs>
+</RadzenTabs>
+
+@code {
+    private static readonly IReadOnlyList<CesesFilterOption> SeguimientoOptions =
+        [new("true", "Solo activos"), new("false", "Solo inactivos"), new("", "Todos")];
+
+    private CancellationTokenSource? loadCts;
+    private CesesDashboardDto? dashboard;
+    private int tabIndex;
+    private bool loading;
+    private bool canViewFinance;
+    private bool advancedOpen;
+    private string? error;
+    private string periodSelection = string.Empty;
+    private DateTime? fechaDesde;
+    private DateTime? fechaHasta;
+    private string seguimientoFilter = "true";
+
+    protected override async Task OnInitializedAsync()
+    {
+        var auth = await AuthState.GetAuthenticationStateAsync();
+        canViewFinance = (await Authorization.AuthorizeAsync(auth.User, PortalPolicies.RemuneracionesRead)).Succeeded;
+        await LoadAsync();
+    }
+
+    private void OnPeriodChanged(string? value)
+    {
+        periodSelection = value ?? string.Empty;
+        _ = LoadAsync();
+    }
+
+    private void OnSeguimientoChanged(string? value)
+    {
+        seguimientoFilter = value ?? "true";
+        _ = LoadAsync();
+    }
+
+    private void OnFechaChanged(DateTime? value, bool isFrom)
+    {
+        if (isFrom) fechaDesde = value; else fechaHasta = value;
+        _ = LoadAsync();
+    }
+
+    private void ToggleAdvanced() => advancedOpen = !advancedOpen;
+
+    private async Task LoadAsync()
+    {
+        loadCts?.Cancel(); loadCts?.Dispose(); loadCts = new CancellationTokenSource();
+        var cts = loadCts; loading = true; error = null; await InvokeAsync(StateHasChanged);
+        try
+        {
+            dashboard = await Cesados.GetDashboardAsync(new CesesDashboardQuery
+            {
+                Periodo = string.IsNullOrWhiteSpace(periodSelection) ? null : periodSelection,
+                FechaCeseDesde = fechaDesde is null ? null : DateOnly.FromDateTime(fechaDesde.Value),
+                FechaCeseHasta = fechaHasta is null ? null : DateOnly.FromDateTime(fechaHasta.Value),
+                SeguimientoActivo = seguimientoFilter switch { "true" => true, "false" => false, _ => null },
+                IncludeFinancial = canViewFinance,
+                CompanyID = CesesUi.IbrCompanyId
+            }, cts.Token);
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception exception) { error = $"No se pudo cargar el resumen: {exception.Message}"; }
+        finally { if (ReferenceEquals(loadCts, cts)) { loading = false; await InvokeAsync(StateHasChanged); } }
+    }
+
+    private void ResetFiltersAsync()
+    {
+        periodSelection = string.Empty;
+        fechaDesde = null;
+        fechaHasta = null;
+        seguimientoFilter = "true";
+        advancedOpen = false;
+        _ = LoadAsync();
+    }
+
+    public void Dispose() { loadCts?.Cancel(); loadCts?.Dispose(); }
+}

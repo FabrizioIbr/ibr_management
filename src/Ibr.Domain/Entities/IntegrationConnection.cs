@@ -1,4 +1,4 @@
-namespace Ibr.Domain.Entities;
+﻿namespace Ibr.Domain.Entities;
 
 /// <summary>
 /// Proveedores conocidos. <see cref="IntegrationConnection.Provider"/> es texto libre:

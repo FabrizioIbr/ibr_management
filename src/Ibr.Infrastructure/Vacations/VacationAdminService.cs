@@ -10,12 +10,16 @@ public sealed class VacationAdminService(IDbContextFactory<IbrDbContext> dbConte
 {
     private static readonly string[] PendingStatuses = ["submitted", "pre_approved"];
 
-    public async Task<VacationKpisDto> GetKpisAsync(CancellationToken cancellationToken = default)
+    public Task<VacationKpisDto> GetKpisAsync(CancellationToken cancellationToken = default) =>
+        GetKpisAsync(null, cancellationToken);
+
+    public async Task<VacationKpisDto> GetKpisAsync(IReadOnlyCollection<int>? employeeIds, CancellationToken cancellationToken = default)
     {
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
         var counts = await db.VacationRequests
             .AsNoTracking()
             .Where(request => request.Employee.CompanyId == 2 && request.Employee.Status == "activo")
+            .Where(request => employeeIds == null || employeeIds.Contains(request.EmployeeId))
             .GroupBy(request => request.Status)
             .Select(group => new { Status = group.Key, Total = group.Count() })
             .ToListAsync(cancellationToken);
@@ -28,14 +32,21 @@ public sealed class VacationAdminService(IDbContextFactory<IbrDbContext> dbConte
             byStatus.GetValueOrDefault("signature_required"));
     }
 
+    public Task<IReadOnlyList<VacationRequestDto>> SearchRequestsAsync(
+        VacationRequestFilterDto filter,
+        CancellationToken cancellationToken = default) =>
+        SearchRequestsAsync(filter, null, cancellationToken);
+
     public async Task<IReadOnlyList<VacationRequestDto>> SearchRequestsAsync(
         VacationRequestFilterDto filter,
+        IReadOnlyCollection<int>? employeeIds,
         CancellationToken cancellationToken = default)
     {
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
         var query = db.VacationRequests
             .AsNoTracking()
-            .Where(request => request.Employee.CompanyId == 2 && request.Employee.Status == "activo");
+            .Where(request => request.Employee.CompanyId == 2 && request.Employee.Status == "activo")
+            .Where(request => employeeIds == null || employeeIds.Contains(request.EmployeeId));
 
         if (!string.IsNullOrWhiteSpace(filter.Employee))
         {
@@ -82,12 +93,16 @@ public sealed class VacationAdminService(IDbContextFactory<IbrDbContext> dbConte
             .ToListAsync(cancellationToken);
     }
 
-    public async Task<IReadOnlyList<EmployeeSearchDto>> SearchEmployeesAsync(string term, CancellationToken cancellationToken = default)
+    public Task<IReadOnlyList<EmployeeSearchDto>> SearchEmployeesAsync(string term, CancellationToken cancellationToken = default) =>
+        SearchEmployeesAsync(term, null, cancellationToken);
+
+    public async Task<IReadOnlyList<EmployeeSearchDto>> SearchEmployeesAsync(string term, IReadOnlyCollection<int>? employeeIds, CancellationToken cancellationToken = default)
     {
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
         var query = db.Employees
             .AsNoTracking()
-            .Where(employee => employee.CompanyId == 2 && employee.Status == "activo");
+            .Where(employee => employee.CompanyId == 2 && employee.Status == "activo")
+            .Where(employee => employeeIds == null || employeeIds.Contains(employee.EmployeeId));
 
         if (!string.IsNullOrWhiteSpace(term))
         {

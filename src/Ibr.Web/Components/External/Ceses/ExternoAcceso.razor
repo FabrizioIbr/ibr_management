@@ -1,0 +1,51 @@
+@page "/externo/ceses/acceso"
+@layout ExternalPortalLayout
+@attribute [AllowAnonymous]
+@using Ibr.Application.External.Ceses
+@inject IExternalCesesAccessService Access
+
+<PageTitle>Acceso a tu seguimiento</PageTitle>
+
+<section class="ext-access">
+    <span class="ext-eyebrow">Acceso individual</span>
+    <h1>Accede a tu seguimiento</h1>
+    <p>Para proteger tu información, el acceso requiere el enlace individual proporcionado por Remuneraciones.</p>
+
+    @if (Token is null || info is null || info.Estado is "Revocado" or "Expirado" or "Consumido")
+    {
+        <div class="ext-access__card">
+            <RadzenIcon Icon="link_off" />
+            <h2>Enlace no disponible</h2>
+            <p>Utiliza el enlace individual proporcionado por Remuneraciones. Si tienes dudas, comunícate con esa área.</p>
+        </div>
+    }
+    else
+    {
+        <div class="ext-access__card">
+            <RadzenIcon Icon="mark_email_unread" />
+            <h2>Verifica tu correo</h2>
+            <p>Enviaremos un código de seguridad al correo autorizado <strong>@info.CorreoEnmascarado</strong>.</p>
+            <form method="post" action="/externo/ceses/auth/solicitar">
+                <AntiforgeryToken />
+                <input type="hidden" name="token" value="@Token" />
+                <button type="submit" class="ext-secondary">Enviar código de seguridad</button>
+            </form>
+            <p class="ext-access__muted">El código vence en pocos minutos. No compartas este enlace ni el código.</p>
+        </div>
+    }
+
+    <a class="ext-back" href="/externo/ceses">Volver a la página principal</a>
+</section>
+
+@code {
+    [SupplyParameterFromQuery(Name = "t")] public string? Token { get; set; }
+    private ExternalTokenInfoDto? info;
+
+    protected override async Task OnInitializedAsync()
+    {
+        if (!string.IsNullOrWhiteSpace(Token))
+        {
+            info = await Access.DescribeTokenAsync(Token);
+        }
+    }
+}

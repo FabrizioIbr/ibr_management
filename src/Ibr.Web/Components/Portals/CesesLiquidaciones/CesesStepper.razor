@@ -1,0 +1,38 @@
+<nav class="cses-stepper" aria-label="Pasos para registrar el cese">
+    @for (var index = 0; index < Steps.Length; index++)
+    {
+        var current = index;
+        var state = current < ActiveStep ? "done" : current == ActiveStep ? "active" : "pending";
+        <button type="button"
+                class="cses-stepper__step cses-stepper__step--@state"
+                aria-current="@(current == ActiveStep ? "step" : null)"
+                disabled="@(current > MaxReached)"
+                @onclick="() => OnStepSelected.InvokeAsync(current)">
+            <span class="cses-stepper__number">
+                @if (current < ActiveStep)
+                {
+                    <RadzenIcon Icon="check" />
+                }
+                else
+                {
+                    @(current + 1)
+                }
+            </span>
+            <span class="cses-stepper__label">@Steps[current]</span>
+        </button>
+    }
+</nav>
+
+@code {
+    [Parameter] public int ActiveStep { get; set; }
+    [Parameter] public int MaxReached { get; set; }
+    [Parameter] public EventCallback<int> OnStepSelected { get; set; }
+
+    private static readonly string[] Steps =
+    [
+        "Colaborador",
+        "Vínculo laboral",
+        "Información inicial",
+        "Confirmación"
+    ];
+}

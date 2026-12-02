@@ -1,4 +1,4 @@
-namespace Ibr.Application.Auth;
+﻿namespace Ibr.Application.Auth;
 
 /// <summary>
 /// Autoridad de escritura para acciones ejecutadas desde la UI (Blazor). Bajo suplantación no se

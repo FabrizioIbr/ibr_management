@@ -1,0 +1,145 @@
+@using Ibr.Application.Integrations
+@using Ibr.Domain.Entities
+@inject IAutomationAdminService Admin
+@inject DialogService DialogService
+@inject NotificationService NotificationService
+
+<div class="auto-dialog">
+    <p class="auto-dialog__hint">
+        Configura cómo se ejecuta <strong>@Info.Name</strong>. El código técnico (<code>@Process.Code</code>) se conserva
+        para enlazarlo con su trabajo en el motor.
+    </p>
+
+    <h4 class="auto-dialog__section">Identificación</h4>
+    <div class="auto-form">
+        <label class="auto-form__field">
+            <span>Nombre visible</span>
+            <RadzenTextBox Value="@displayName" ValueChanged="@(value => displayName = value ?? string.Empty)" Style="width:100%" MaxLength="150" />
+        </label>
+        <label class="auto-form__field auto-form__field--stack">
+            <span>Descripción empresarial</span>
+            <RadzenTextArea Value="@description" ValueChanged="@(value => description = value)" Rows="2" Style="width:100%" MaxLength="500" />
+        </label>
+        <div class="auto-form__row">
+            <label class="auto-form__field">
+                <span>Categoría</span>
+                <RadzenDropDown TValue="string" Data="@AutomationUi.CategoryOptions"
+                                TextProperty="@nameof(AutomationUi.CategoryOption.Label)"
+                                ValueProperty="@nameof(AutomationUi.CategoryOption.Value)" Value="@category"
+                                ValueChanged="@(value => category = value ?? IntegrationEndpointCategory.ExternalIntegration)"
+                                Style="width:230px" />
+            </label>
+            <label class="auto-form__field">
+                <span>Orden</span>
+                <RadzenNumeric TValue="int" Min="0" Max="100000" Value="@displayOrder"
+                               ValueChanged="@(value => displayOrder = Math.Clamp(value, 0, 100000))" Style="width:120px" />
+            </label>
+        </div>
+    </div>
+
+    <h4 class="auto-dialog__section">Control</h4>
+    <div class="auto-form">
+        <label class="auto-form__field auto-form__field--switch">
+            <RadzenSwitch Value="@isEnabled" ValueChanged="@(value => isEnabled = value)" />
+            <span><strong>Proceso habilitado</strong><small>Si se apaga, no corre ni automática ni manualmente.</small></span>
+        </label>
+
+        <label class="auto-form__field auto-form__field--switch">
+            <RadzenSwitch Value="@autoRun" ValueChanged="@(value => autoRun = value)" />
+            <span><strong>Ejecución automática</strong><small>Pausar conserva el cron y permite ejecutar a mano.</small></span>
+        </label>
+
+        <label class="auto-form__field auto-form__field--switch">
+            <RadzenSwitch Value="@allowManual" ValueChanged="@(value => allowManual = value)" />
+            <span><strong>Ejecución manual permitida</strong><small>Controla el botón «Ejecutar» de la tarjeta.</small></span>
+        </label>
+    </div>
+
+    <h4 class="auto-dialog__section">Programación</h4>
+    <ScheduleEditor Value="@cron" ValueChanged="@(value => cron = value)" />
+
+    <h4 class="auto-dialog__section">Avanzado</h4>
+    <div class="auto-form">
+        <label class="auto-form__field">
+            <span>Tamaño de página</span>
+            <RadzenNumeric TValue="int" Min="1" Max="1000" Value="@pageSize"
+                           ValueChanged="@(value => pageSize = Math.Clamp(value, 1, 1000))" Style="width:140px" />
+        </label>
+        <label class="auto-form__field auto-form__field--stack">
+            <span>Opciones del endpoint (JSON)</span>
+            <RadzenTextArea Value="@settingsJson" ValueChanged="@(value => settingsJson = value)" Rows="3" Style="width:100%"
+                            placeholder='Ej. {"employeeId": 1234}' />
+            <small>Parámetros técnicos propios del proceso. Déjalo vacío si no lo necesitas.</small>
+        </label>
+    </div>
+
+    <div class="auto-dialog__actions">
+        <RadzenButton Text="Cancelar" ButtonStyle="ButtonStyle.Base" Variant="Variant.Text" Click="@(() => DialogService.Close(false))" />
+        <RadzenButton Text="Guardar" Icon="save" ButtonStyle="ButtonStyle.Primary" Click="@SaveAsync" IsBusy="@saving" BusyText="Guardando…" />
+    </div>
+</div>
+
+@code {
+    [Parameter, EditorRequired] public AutomationProcessDto Process { get; set; } = null!;
+
+    private string displayName = string.Empty;
+    private string? description;
+    private string category = IntegrationEndpointCategory.ExternalIntegration;
+    private int displayOrder = 100;
+    private string? cron;
+    private bool isEnabled;
+    private bool autoRun;
+    private bool allowManual;
+    private int pageSize = 100;
+    private string? settingsJson;
+    private bool saving;
+
+    private AutomationProcessCatalog.ProcessInfo Info =>
+        AutomationProcessCatalog.For(Process.Code, Process.Provider);
+
+    protected override void OnParametersSet()
+    {
+        displayName = Process.DisplayName ?? Info.Name;
+        description = Process.Description ?? Info.Description;
+        category = IntegrationEndpointCategory.Normalize(Process.Category);
+        displayOrder = Process.DisplayOrder;
+        cron = Process.CronExpression;
+        isEnabled = Process.IsEnabled;
+        autoRun = Process.AutoRunEnabled;
+        allowManual = Process.AllowManualRun;
+        pageSize = Process.PageSize;
+        settingsJson = Process.SettingsJson;
+    }
+
+    private async Task SaveAsync()
+    {
+        saving = true;
+        try
+        {
+            var result = await Admin.UpdateAsync(Process.EndpointId, new AutomationEndpointUpdate(
+                cron,
+                isEnabled,
+                autoRun,
+                allowManual,
+                pageSize,
+                settingsJson,
+                displayName,
+                description,
+                category,
+                displayOrder));
+
+            if (!result.Succeeded)
+            {
+                NotificationService.Notify(NotificationSeverity.Error, "No se pudo guardar", result.Error ?? string.Empty);
+                return;
+            }
+
+            NotificationService.Notify(NotificationSeverity.Success, "Configuración guardada");
+            DialogService.Close(true);
+        }
+        finally
+        {
+            saving = false;
+        }
+    }
+}

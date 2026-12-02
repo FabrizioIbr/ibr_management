@@ -1,0 +1,29 @@
+.cses-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: .35rem;
+    max-width: 100%;
+    padding: .18rem .5rem;
+    border: 1px solid transparent;
+    border-radius: 999px;
+    font-size: .75rem;
+    font-weight: 700;
+    line-height: 1.25;
+    white-space: nowrap;
+}
+
+.cses-badge--success { color: #166534; background: #dcfce7; border-color: #bbf7d0; }
+.cses-badge--warning { color: #92400e; background: #fef3c7; border-color: #fde68a; }
+.cses-badge--danger { color: #991b1b; background: #fee2e2; border-color: #fecaca; }
+.cses-badge--info { color: #0f766e; background: #ccfbf1; border-color: #99f6e4; }
+.cses-badge--neutral { color: var(--ibr-text-muted); background: var(--ibr-surface-2); border-color: var(--ibr-border); }
+
+.cses-badge__hint {
+    display: block;
+    margin-top: .2rem;
+    color: var(--ibr-text-subtle);
+    font-size: .72rem;
+    line-height: 1.35;
+    white-space: normal;
+    overflow-wrap: anywhere;
+}

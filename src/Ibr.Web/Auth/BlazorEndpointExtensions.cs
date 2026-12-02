@@ -1,4 +1,4 @@
-using Microsoft.AspNetCore.Authorization;
+﻿using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.Logging;
@@ -40,6 +40,33 @@ public static class BlazorEndpointExtensions
 
             endpointBuilder.Metadata.Add(new AllowAnonymousAttribute());
             logger?.LogDebug("Endpoint del hub Blazor marcado como anónimo: {Pattern}", raw);
+        });
+
+        return builder;
+    }
+
+    /// <summary>
+    /// Las páginas Razor del portal externo son solo de presentación: aceptan GET y nunca
+    /// deben competir con los POST de autenticación ni con el catch-all de errores.
+    /// </summary>
+    public static RazorComponentsEndpointConventionBuilder RestrictExternalCesesPagesToGet(
+        this RazorComponentsEndpointConventionBuilder builder)
+    {
+        builder.Add(endpointBuilder =>
+        {
+            if (endpointBuilder is not RouteEndpointBuilder { RoutePattern.RawText: { } raw })
+            {
+                return;
+            }
+
+            if (!raw.StartsWith("/externo/ceses", StringComparison.OrdinalIgnoreCase)
+                || IsBlazorHubPath(raw)
+                || endpointBuilder.Metadata.OfType<HttpMethodMetadata>().Any())
+            {
+                return;
+            }
+
+            endpointBuilder.Metadata.Add(new HttpMethodMetadata(["GET"]));
         });
 
         return builder;

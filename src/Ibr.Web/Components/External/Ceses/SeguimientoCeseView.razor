@@ -1,0 +1,210 @@
+@using Ibr.Application.External.Ceses
+@using Ibr.Application.Time
+
+<article class="ext-follow">
+    <header class="ext-follow__welcome">
+        <span class="ext-eyebrow">Tu proceso</span>
+        <h1>Hola, @PrimerNombre</h1>
+        <p>Consulta el avance de tu proceso de cese</p>
+        <dl>
+            <div><dt>Empresa</dt><dd>@Seguimiento.Empresa</dd></div>
+            <div><dt>Fecha de cese</dt><dd>@Fecha(Seguimiento.FechaCese)</dd></div>
+            <div><dt>Última actualización</dt><dd>@Lima(Seguimiento.UltimaActualizacion)</dd></div>
+        </dl>
+    </header>
+
+    <section class="ext-follow__status" aria-label="Estado actual">
+        <span>Estado actual</span>
+        <strong>@Seguimiento.EstadoActual</strong>
+        <p>La información se actualiza cuando las áreas responsables registran nuevas novedades.</p>
+    </section>
+
+    <section class="ext-follow__block">
+        <h2>Avance del proceso</h2>
+        <ol class="ext-progress">
+            @foreach (var etapa in Seguimiento.Avance)
+            {
+                <li class="ext-progress__step @ClaseEtapa(etapa.Estado)">
+                    <span class="ext-progress__dot" aria-hidden="true"></span>
+                    <div>
+                        <strong>@etapa.Titulo</strong>
+                        <span>@etapa.Estado</span>
+                        @if (etapa.Fecha is not null) { <time>@Fecha(etapa.Fecha)</time> }
+                    </div>
+                </li>
+            }
+        </ol>
+    </section>
+
+    <section class="ext-follow__block">
+        <h2>Seguimiento de devolución</h2>
+        @if (Seguimiento.Solicitudes.Count == 0)
+        {
+            <p class="ext-follow__muted">Aún no hay una solicitud de devolución registrada. Si tienes dudas, contacta al área de Remuneraciones.</p>
+        }
+        else
+        {
+            @foreach (var solicitud in Seguimiento.Solicitudes)
+            {
+                var timeline = Timeline(solicitud);
+                <article class="ext-request">
+                    <div class="ext-request__head">
+                        <div>
+                            <strong>@solicitud.Tipo</strong>
+                            <span>Solicitud N.° @solicitud.Referencia</span>
+                        </div>
+                    </div>
+                    <div class="ext-request__state">
+                        <span>Estado actual</span>
+                        <strong>@solicitud.Estado</strong>
+                        @if (solicitud.ActualizadaEl is not null)
+                        {
+                            <time>Actualizado: @Lima(solicitud.ActualizadaEl)</time>
+                        }
+                    </div>
+                    @if (timeline.Count > 0)
+                    {
+                        <ol class="ext-timeline">
+                            @foreach (var etapa in timeline)
+                            {
+                                <li class="ext-timeline__item is-done">
+                                    <span class="ext-timeline__dot" aria-hidden="true"></span>
+                                    <div>
+                                        <strong>@etapa.Titulo</strong>
+                                        @if (!string.IsNullOrWhiteSpace(etapa.Mensaje)) { <p>@etapa.Mensaje</p> }
+                                        @if (etapa.Fecha is not null) { <time>@Lima(etapa.Fecha)</time> }
+                                    </div>
+                                </li>
+                            }
+                        </ol>
+                    }
+                    else if (solicitud.Etapas.Count == 1 && !string.IsNullOrWhiteSpace(solicitud.Etapas[0].Mensaje))
+                    {
+                        <p class="ext-request__note">@solicitud.Etapas[0].Mensaje</p>
+                    }
+                </article>
+            }
+        }
+    </section>
+
+    <section class="ext-follow__block">
+        <h2>Tus equipos</h2>
+        @if (Seguimiento.Equipos.Count == 0)
+        {
+            <p class="ext-follow__muted">No hay equipos informados en este momento.</p>
+        }
+        else
+        {
+            <div class="ext-equipment">
+                @foreach (var equipo in Seguimiento.Equipos)
+                {
+                    <article>
+                        <RadzenIcon Icon="@IconoEquipo(equipo.Tipo)" />
+                        <strong>@TituloEquipo(equipo.Tipo)</strong>
+                        <span>@equipo.Estado</span>
+                        @if (equipo.FechaDevolucion is not null) { <small>Devolución registrada: @Fecha(equipo.FechaDevolucion)</small> }
+                    </article>
+                }
+            </div>
+        }
+    </section>
+
+    <section class="ext-follow__block">
+        <h2>Tu liquidación</h2>
+        <div class="ext-liquidation">
+            <article>
+                <span>Liquidación</span>
+                <strong>@LiquidacionLabel(Seguimiento.Liquidacion.Corresponde)</strong>
+            </article>
+            <article>
+                <span>Liberación administrativa</span>
+                <strong>@Seguimiento.Liquidacion.EstadoLiberacion</strong>
+                @if (Seguimiento.Liquidacion.FechaLiberacion is not null)
+                {
+                    <time>@Fecha(Seguimiento.Liquidacion.FechaLiberacion)</time>
+                }
+            </article>
+            <article>
+                <span>Estado de pago</span>
+                <strong>@Seguimiento.Liquidacion.EstadoPago</strong>
+                @if (Seguimiento.Liquidacion.FechaPago is not null)
+                {
+                    <time>@Fecha(Seguimiento.Liquidacion.FechaPago)</time>
+                }
+            </article>
+        </div>
+        <p class="ext-follow__muted">Este portal no ejecuta pagos ni calcula liquidaciones. La información corresponde a la registrada por las áreas responsables.</p>
+    </section>
+</article>
+
+@code {
+    [Parameter, EditorRequired] public CeseSeguimientoPublicoDto Seguimiento { get; set; } = new();
+
+    private string PrimerNombre
+    {
+        get
+        {
+            var nombre = Seguimiento.NombreExtrabajador.Trim();
+            var espacio = nombre.IndexOf(' ');
+            return espacio > 0 ? nombre[..espacio] : nombre;
+        }
+    }
+
+    private static string Fecha(DateOnly? value) => value?.ToString("dd/MM/yyyy") ?? "No informada";
+
+    private static string Lima(DateTime? value) =>
+        value is null ? "No informada" : ToLima(value.Value).ToString("dd/MM/yyyy HH:mm");
+
+    private static DateTime ToLima(DateTime value)
+    {
+        var utc = value.Kind == DateTimeKind.Utc ? value : DateTime.SpecifyKind(value, DateTimeKind.Utc);
+        return TimeZoneInfo.ConvertTimeFromUtc(utc, PeruTime.Zone);
+    }
+
+    private static string ClaseEtapa(string estado) => estado switch
+    {
+        "Completado" => "is-done",
+        "En proceso" => "is-current",
+        _ => "is-pending"
+    };
+
+    private static IReadOnlyList<EtapaPublicaDto> Timeline(SolicitudPublicaDto solicitud)
+    {
+        if (solicitud.Etapas.Count <= 1) return [];
+        var etapas = solicitud.Etapas.ToList();
+        if (string.Equals(etapas[^1].Titulo, solicitud.Estado, StringComparison.OrdinalIgnoreCase))
+        {
+            etapas.RemoveAt(etapas.Count - 1);
+        }
+        return etapas;
+    }
+
+    private static string LiquidacionLabel(bool? value) => value switch
+    {
+        true => "Sí corresponde",
+        false => "No corresponde",
+        null => "Por evaluar"
+    };
+
+    private static string TituloEquipo(string tipo)
+    {
+        var value = tipo?.Trim() ?? string.Empty;
+        return string.IsNullOrWhiteSpace(value) ? "Equipo" : char.ToUpperInvariant(value[0]) + value[1..].ToLowerInvariant();
+    }
+
+    private static string IconoEquipo(string tipo)
+    {
+        var value = tipo?.Trim().ToUpperInvariant() ?? string.Empty;
+        if (value.Contains("LAPTOP", StringComparison.Ordinal) || value.Contains("NOTEBOOK", StringComparison.Ordinal)) return "laptop";
+        if (value.Contains("MOUSE", StringComparison.Ordinal)) return "mouse";
+        if (value.Contains("HEADSET", StringComparison.Ordinal) || value.Contains("AUDIFONO", StringComparison.Ordinal)) return "headset";
+        if (value.Contains("MONITOR", StringComparison.Ordinal) || value.Contains("PANTALLA", StringComparison.Ordinal)) return "monitor";
+        if (value.Contains("TECLADO", StringComparison.Ordinal) || value.Contains("KEYBOARD", StringComparison.Ordinal)) return "keyboard";
+        if (value.Contains("CELULAR", StringComparison.Ordinal) || value.Contains("MOVIL", StringComparison.Ordinal) || value.Contains("PHONE", StringComparison.Ordinal)) return "smartphone";
+        if (value.Contains("IMPRESORA", StringComparison.Ordinal) || value.Contains("PRINTER", StringComparison.Ordinal)) return "print";
+        if (value.Contains("CAMARA", StringComparison.Ordinal) || value.Contains("CAMERA", StringComparison.Ordinal)) return "photo_camera";
+        if (value.Contains("MODEM", StringComparison.Ordinal) || value.Contains("ROUTER", StringComparison.Ordinal)) return "router";
+        if (value.Contains("CPU", StringComparison.Ordinal)) return "computer";
+        return "devices";
+    }
+}

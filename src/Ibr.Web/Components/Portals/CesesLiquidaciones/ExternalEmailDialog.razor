@@ -1,0 +1,35 @@
+@inject DialogService DialogService
+
+<div class="cses-ext-dialog">
+    <p class="cses-summary-note">El cambio de correo genera un nuevo acceso e invalida el enlace anterior.</p>
+    <label for="ext-new-email">Nuevo correo autorizado</label>
+    <RadzenTextBox id="ext-new-email" @bind-Value="email" MaxLength="254" Placeholder="nombre@dominio.com" />
+    @if (error is not null)
+    {
+        <p class="cses-ext-dialog__error" role="alert">@error</p>
+    }
+    <div class="cses-ext-dialog__actions">
+        <RadzenButton Text="Cancelar" ButtonStyle="ButtonStyle.Base" Variant="Variant.Outlined" Click="@(() => DialogService.Close(null))" />
+        <RadzenButton Text="Cambiar y generar acceso" ButtonStyle="ButtonStyle.Primary" Click="ConfirmAsync" Disabled="@(string.IsNullOrWhiteSpace(email))" />
+    </div>
+</div>
+
+@code {
+    [Parameter] public string? EmailActual { get; set; }
+    private string email = string.Empty;
+    private string? error;
+
+    protected override void OnInitialized() => email = EmailActual ?? string.Empty;
+
+    private Task ConfirmAsync()
+    {
+        var value = email.Trim();
+        if (!value.Contains('@', StringComparison.Ordinal) || value.StartsWith('@') || value.EndsWith('@'))
+        {
+            error = "Ingresa un correo válido.";
+            return Task.CompletedTask;
+        }
+        DialogService.Close(value);
+        return Task.CompletedTask;
+    }
+}

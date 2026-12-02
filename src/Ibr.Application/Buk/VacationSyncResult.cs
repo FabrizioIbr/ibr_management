@@ -1,4 +1,4 @@
-namespace Ibr.Application.Buk;
+﻿namespace Ibr.Application.Buk;
 
 /// <summary>
 /// Resultado de una sincronización de vacaciones. <see cref="Missing"/> cuenta las solicitudes

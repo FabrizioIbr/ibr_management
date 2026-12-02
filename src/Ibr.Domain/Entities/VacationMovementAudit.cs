@@ -1,4 +1,4 @@
-namespace Ibr.Domain.Entities;
+﻿namespace Ibr.Domain.Entities;
 
 /// <summary>
 /// Rastro de una acción auditada sobre un asiento (hoy: marcar/desmarcar acumulada). Permite cambiar

@@ -1,0 +1,12 @@
+.ext-access { max-width: 620px; margin: 1.5rem auto; }
+.ext-eyebrow { display: inline-block; padding: .2rem .55rem; border-radius: 999px; background: #ccfbf1; color: #115e59; font-size: .7rem; font-weight: 700; text-transform: uppercase; }
+.ext-access h1 { margin: .7rem 0 .4rem; font-size: clamp(1.8rem, 5vw, 2.6rem); }
+.ext-access > p { color: #475569; font-size: .9rem; line-height: 1.6; }
+.ext-primary { display: inline-flex; margin-top: .6rem; padding: .6rem .9rem; border-radius: .55rem; background: #0F766E; color: #fff; font-size: .8rem; font-weight: 700; text-decoration: none; }
+.ext-secondary { display: inline-flex; margin-top: .6rem; padding: .6rem .9rem; border: 1px solid #cbd5e1; border-radius: .55rem; background: #fff; color: #0F766E; font: inherit; font-size: .8rem; font-weight: 700; text-decoration: none; }
+.ext-access { max-width: min(620px, 100%); }
+.ext-secondary { min-height: 2.75rem; }
+@media (max-width: 480px) {
+    .ext-access { margin: 1rem auto; }
+    .ext-secondary { width: 100%; justify-content: center; }
+}

@@ -1,4 +1,4 @@
-namespace Ibr.Application.Mail;
+﻿namespace Ibr.Application.Mail;
 
 /// <summary>
 /// Datos de la aplicación de Microsoft Entra ID usada para enviar correo con Microsoft Graph

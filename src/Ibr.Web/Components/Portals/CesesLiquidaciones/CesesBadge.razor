@@ -1,0 +1,13 @@
+<span class="cses-badge cses-badge--@Tone" title="@Hint">
+    @Label
+</span>
+@if (!string.IsNullOrWhiteSpace(Hint))
+{
+    <span class="cses-badge__hint">@Hint</span>
+}
+
+@code {
+    [Parameter, EditorRequired] public string Label { get; set; } = string.Empty;
+    [Parameter] public string Tone { get; set; } = "neutral";
+    [Parameter] public string? Hint { get; set; }
+}

@@ -179,7 +179,7 @@
 
     private string Title => CatalogUiText.Display(Current[CatalogSchema.TitleKey] as string) ?? "—";
 
-    private bool CanEdit => OnEdit.HasDelegate && CurrentSchema.Slug == Schema.Slug;
+    private bool CanEdit => OnEdit.HasDelegate && CurrentSchema.Slug == Schema.Slug && !CurrentSchema.SyncedFromBuk;
 
     /// <summary>Estado global del registro para la tarjeta de identidad del detalle.</summary>
     private string? RecordStatus

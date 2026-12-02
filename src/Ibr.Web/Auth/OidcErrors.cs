@@ -1,4 +1,4 @@
-namespace Ibr.Web.Auth;
+﻿namespace Ibr.Web.Auth;
 
 /// <summary>Códigos de error del flujo OIDC que viajan a <c>/login?error=…</c>.</summary>
 public static class OidcErrors

@@ -1,4 +1,4 @@
-namespace Ibr.Domain.Entities;
+﻿namespace Ibr.Domain.Entities;
 
 /// <summary>
 /// Periodo MPAV. Guarda T, r y el avance A persistidos (no calculados al vuelo) para que

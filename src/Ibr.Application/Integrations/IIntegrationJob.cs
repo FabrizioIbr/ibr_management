@@ -1,4 +1,4 @@
-namespace Ibr.Application.Integrations;
+﻿namespace Ibr.Application.Integrations;
 
 /// <summary>Lo que un job recibe al ejecutarse: la conexión y el endpoint que lo dispararon.</summary>
 public sealed record IntegrationJobContext(
@@ -22,6 +22,7 @@ public sealed record IntegrationJobResult(
     int Updated = 0,
     int Unchanged = 0,
     int Missing = 0,
+    int Failed = 0,
     string? Notes = null);
 
 /// <summary>
@@ -36,6 +37,15 @@ public interface IIntegrationJob
 
     /// <summary>Debe coincidir con <c>IntegrationEndpoints.Code</c>.</summary>
     string Code { get; }
+
+    /// <summary>
+    /// Capacidad técnica del job. Vive en código (no en la fila administrativa) para que una
+    /// edición no pueda declarar que un proceso envía correos cuando no lo hace, ni al revés.
+    /// </summary>
+    bool SendsEmail => false;
+
+    /// <summary>El job genera alertas internas como parte de su trabajo.</summary>
+    bool GeneratesAlerts => false;
 
     Task<IntegrationJobResult> RunAsync(IntegrationJobContext context, CancellationToken cancellationToken);
 }

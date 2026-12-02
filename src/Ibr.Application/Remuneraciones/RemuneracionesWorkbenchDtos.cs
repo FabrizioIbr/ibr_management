@@ -1,4 +1,4 @@
-namespace Ibr.Application.Remuneraciones;
+﻿namespace Ibr.Application.Remuneraciones;
 
 /// <summary>
 /// Empleado listo para la mesa de trabajo. <see cref="Discrepancias"/> cuenta las filas de

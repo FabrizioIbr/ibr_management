@@ -1,4 +1,4 @@
-namespace Ibr.Application.Auth;
+﻿namespace Ibr.Application.Auth;
 
 /// <summary>Empleado disponible para el buscador del modo Camaleón.</summary>
 public sealed record ImpersonationEmployeeDto(int EmployeeId, string FullName, string Email);

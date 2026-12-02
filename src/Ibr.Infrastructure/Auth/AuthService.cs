@@ -1,4 +1,4 @@
-using Ibr.Application.Auth;
+﻿using Ibr.Application.Auth;
 using Ibr.Domain.Entities;
 using Ibr.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;

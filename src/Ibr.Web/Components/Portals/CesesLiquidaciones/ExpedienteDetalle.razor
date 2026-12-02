@@ -1,0 +1,1403 @@
+@page "/ceses/expedientes/{Id:int}"
+@layout PortalLayout
+@attribute [Authorize(Policy = PortalPolicies.RemuneracionesRead)]
+@implements IDisposable
+@using System.Globalization
+@using Ibr.Application.Ceses
+@using Ibr.Application.External.Ceses
+@using Ibr.Domain.Entities
+@using Ibr.Web.Components.Portals.CesesLiquidaciones
+@inject ICesadoService Cesados
+@inject ILiberacionService Liberacion
+@inject IExternalCesesAccessService ExternalAccess
+@inject IActivoVerificacionService ActivoService
+@inject IImpersonationWriteGuard WriteGuard
+@inject AuthenticationStateProvider AuthState
+@inject IAuthorizationService Authorization
+@inject NotificationService NotificationService
+@inject DialogService DialogService
+@inject NavigationManager Navigation
+@inject IJSRuntime JS
+
+<PageTitle>Detalle de expediente</PageTitle>
+
+<nav class="ibr-breadcrumb" aria-label="Ruta">
+    <a href="/dashboard">Portales</a><RadzenIcon Icon="chevron_right" /><span>Ceses y liquidaciones</span><RadzenIcon Icon="chevron_right" /><a href="/ceses/expedientes">Expedientes</a><RadzenIcon Icon="chevron_right" /><span>Detalle</span>
+</nav>
+
+@if (loading)
+{
+    <div class="cses-detail-skeleton" aria-busy="true" aria-label="Cargando expediente">
+        <div class="ibr-skeleton cses-detail-skeleton__title"></div>
+        <div class="ibr-skeleton cses-detail-skeleton__meta"></div>
+        <div class="ibr-skeleton cses-detail-skeleton__body"></div>
+    </div>
+}
+else if (notFound)
+{
+    <div class="ibr-card ibr-empty">
+        <RadzenIcon Icon="folder_off" />
+        <strong>Expediente no encontrado</strong>
+        <span>El expediente no existe o no está disponible para tu empresa.</span>
+        <RadzenButton Text="Volver a expedientes" Icon="arrow_back" ButtonStyle="ButtonStyle.Primary"
+                      Click="@GoBack" />
+    </div>
+}
+else if (error is not null)
+{
+    <RadzenAlert AlertStyle="AlertStyle.Warning" AllowClose="false" Style="margin-bottom:1rem">
+        <span>@error</span>
+        <RadzenButton Text="Reintentar" Icon="refresh" ButtonStyle="ButtonStyle.Base"
+                      Variant="Variant.Text" Click="@LoadAsync" />
+    </RadzenAlert>
+}
+else if (item is not null)
+{
+    <PageHeader Eyebrow="Expediente de cese" Title="@(item.EmpleadoNombre ?? "Detalle de expediente")"
+                Subtitle="@($"{item.CompanyName ?? "IBR Perú"} · Expediente #{item.CesadoProcesoID}")">
+        <Actions>
+            <RadzenButton Text="Volver a expedientes" Icon="arrow_back" ButtonStyle="ButtonStyle.Base"
+                          Variant="Variant.Outlined" Click="@GoBack" />
+        </Actions>
+    </PageHeader>
+
+    <section class="ibr-card cses-detail-meta-card">
+        <dl class="cses-detail-meta">
+            <div>
+                <dt>Documento</dt>
+                <dd>DNI @(item.Documento ?? "—")</dd>
+            </div>
+            <div>
+                <dt>Empresa</dt>
+                <dd>@(item.CompanyName ?? "—")</dd>
+            </div>
+            <div>
+                <dt>Ingreso del expediente</dt>
+                <dd>@CesesUi.Date(item.FechaIngreso)</dd>
+            </div>
+            <div>
+                <dt>Cese del expediente</dt>
+                <dd>@CesesUi.Date(item.FechaCese)</dd>
+            </div>
+            <div>
+                <dt>Estado general</dt>
+                <dd><CesesBadge Label="@estadoGeneral.Label" Tone="@estadoGeneral.Tone" /></dd>
+            </div>
+            <div>
+                <dt>Última actualización</dt>
+                <dd>@CesesUi.DateTime(item.ActualizadoEl)</dd>
+            </div>
+            <div>
+                <dt>Seguimiento</dt>
+                <dd>@(item.SeguimientoActivo ? "Activo" : "Inactivo")</dd>
+            </div>
+        </dl>
+    </section>
+
+    <nav class="cses-tab-pills" id="@TabNavId" aria-label="Secciones del expediente">
+        <button type="button" id="@TabButtonId(0)" class="cses-tab-pill @(tabIndex == 0 ? "is-active" : null)"
+                aria-current="@(tabIndex == 0 ? "page" : null)" @onclick="() => SelectTabAsync(0)">
+            <RadzenIcon Icon="dashboard" /><span>Resumen</span>
+        </button>
+        <button type="button" id="@TabButtonId(1)" class="cses-tab-pill @(tabIndex == 1 ? "is-active" : null)"
+                aria-current="@(tabIndex == 1 ? "page" : null)" @onclick="() => SelectTabAsync(1)">
+            <RadzenIcon Icon="badge" /><span>Laboral</span>
+        </button>
+        <button type="button" id="@TabButtonId(2)" class="cses-tab-pill @(tabIndex == 2 ? "is-active" : null)"
+                aria-current="@(tabIndex == 2 ? "page" : null)" @onclick="() => SelectTabAsync(2)">
+            <RadzenIcon Icon="devices" /><span>Activos</span>
+            @if (ActivosPorVerificar)
+            {
+                <span class="cses-tab-dot" title="Verificación pendiente" aria-label="Verificación pendiente"></span>
+            }
+        </button>
+        <button type="button" id="@TabButtonId(3)" class="cses-tab-pill @(tabIndex == 3 ? "is-active" : null)"
+                aria-current="@(tabIndex == 3 ? "page" : null)" @onclick="() => SelectTabAsync(3)">
+            <RadzenIcon Icon="sync_alt" /><span>Solicitudes</span>
+        </button>
+        <button type="button" id="@TabButtonId(4)" class="cses-tab-pill @(tabIndex == 4 ? "is-active" : null)"
+                aria-current="@(tabIndex == 4 ? "page" : null)" @onclick="() => SelectTabAsync(4)">
+            <RadzenIcon Icon="verified_user" /><span>Liberación</span>
+        </button>
+        @if (canViewFinance)
+        {
+            <button type="button" id="@TabButtonId(5)" class="cses-tab-pill @(tabIndex == 5 ? "is-active" : null)"
+                    aria-current="@(tabIndex == 5 ? "page" : null)" @onclick="() => SelectTabAsync(5)">
+                <RadzenIcon Icon="payments" /><span>Liquidación</span>
+            </button>
+        }
+        <button type="button" id="@TabButtonId(HistorialTabIndex)" class="cses-tab-pill @(tabIndex == HistorialTabIndex ? "is-active" : null)"
+                aria-current="@(tabIndex == HistorialTabIndex ? "page" : null)" @onclick="() => SelectTabAsync(HistorialTabIndex)">
+            <RadzenIcon Icon="history" /><span>Historial</span>
+        </button>
+        <button type="button" id="@TabButtonId(AccesoTabIndex)" class="cses-tab-pill @(tabIndex == AccesoTabIndex ? "is-active" : null)"
+                aria-current="@(tabIndex == AccesoTabIndex ? "page" : null)" @onclick="() => SelectTabAsync(AccesoTabIndex)">
+            <RadzenIcon Icon="vpn_key" /><span>Acceso externo</span>
+        </button>
+    </nav>
+
+    <div class="cses-detail-tabs-host">
+    <RadzenTabs @bind-SelectedIndex="tabIndex" class="cses-detail-tabs">
+        <Tabs>
+            <RadzenTabsItem Text="Resumen" Icon="dashboard">
+                <div class="cses-summary-grid">
+                    <section class="cses-summary-block">
+                        <h3>Situación laboral</h3>
+                        <CesesBadge Label="@buk.Label" Tone="@buk.Tone" />
+                        <p class="cses-summary-note">@(buk.Hint ?? "Información laboral confirmada en BUK.")</p>
+                    </section>
+
+                    <section class="cses-summary-block">
+                        <h3>Verificación de activos</h3>
+                        <CesesBadge Label="@activos.Label" Tone="@activos.Tone" />
+                        <p class="cses-summary-note">@CesesUi.Confidence(item)</p>
+                        <dl class="cses-mini-facts">
+                            <div><dt>Declarado con activos</dt><dd>@(item.TieneActivoEmpresa ? "Sí" : "No")</dd></div>
+                            <div><dt>Verificado</dt><dd>@(item.TieneActivoVerificado == true ? "Sí" : "No")</dd></div>
+                            <div><dt>Activos registrados</dt><dd>@item.Activos.Count</dd></div>
+                            <div><dt>Pendientes</dt><dd>@(evaluation?.ActivosPendientes ?? 0)</dd></div>
+                        </dl>
+                    </section>
+
+                    <section class="cses-summary-block">
+                        <h3>Liberación administrativa</h3>
+                        <CesesBadge Label="@administracion.Label" Tone="@administracion.Tone" />
+                        <p class="cses-summary-note">@administracion.Hint</p>
+                        <p class="cses-summary-note">Punto de Administración: <strong>@(item.AdministracionPunto ?? "—")</strong></p>
+                        <p class="cses-summary-note">Fecha administrativa: @CesesUi.Date(item.FechaLiberacionAdmin)</p>
+                    </section>
+
+                    @if (canViewFinance)
+                    {
+                        <section class="cses-summary-block">
+                            <h3>Liquidación y pago</h3>
+                            <div class="cses-inline-status">
+                                <span>Liquidación</span>
+                                <CesesBadge Label="@liquidacion.Label" Tone="@liquidacion.Tone" />
+                            </div>
+                            <p class="cses-summary-note">Neto LBS: @CesesUi.Neto(item.NetoLbs)</p>
+                            <div class="cses-inline-status">
+                                <span>Pago</span>
+                                <CesesBadge Label="@pago.Label" Tone="@pago.Tone" Hint="@pago.Hint" />
+                            </div>
+                        </section>
+                    }
+                </div>
+
+                <div class="cses-summary-lower">
+                    <section class="cses-summary-panel">
+                        <h3>Observaciones y pendientes</h3>
+                        @if (evaluation is null)
+                        {
+                            <p class="cses-summary-note">@(evaluationError ?? "No se pudo obtener la evaluación de liberación.")</p>
+                        }
+                        else if (evaluation.Pendientes.Count == 0 && evaluation.Observaciones.Count == 0
+                                 && string.IsNullOrWhiteSpace(item.ObservacionVerificacion))
+                        {
+                            <p class="cses-summary-note">Sin pendientes ni observaciones registradas.</p>
+                        }
+                        else
+                        {
+                            @if (evaluation.Pendientes.Count > 0)
+                            {
+                                <ul class="cses-summary-list">
+                                    @foreach (var pending in evaluation.Pendientes)
+                                    {
+                                        <li>@pending</li>
+                                    }
+                                </ul>
+                            }
+                            @foreach (var observation in evaluation.Observaciones)
+                            {
+                                <p class="cses-summary-note">@observation</p>
+                            }
+                            @if (!string.IsNullOrWhiteSpace(item.ObservacionVerificacion))
+                            {
+                                <p class="cses-summary-note">@item.ObservacionVerificacion</p>
+                            }
+                        }
+                    </section>
+
+                    <section class="cses-summary-panel">
+                        <h3>Discrepancias y últimas verificaciones</h3>
+                        @if (string.Equals(item.EstadoVerificacionActivos, CesadoProcesoEstado.Discrepancia, StringComparison.OrdinalIgnoreCase))
+                        {
+                            <RadzenAlert AlertStyle="AlertStyle.Warning" AllowClose="false">
+                                El expediente tiene una discrepancia de activos pendiente de revisión.
+                            </RadzenAlert>
+                        }
+                        <dl class="cses-mini-facts">
+                            <div><dt>Verificación activos</dt><dd>@item.EstadoVerificacionActivos</dd></div>
+                            <div><dt>Fecha activos</dt><dd>@CesesUi.DateTime(item.FechaVerificacionActivos)</dd></div>
+                        </dl>
+                    </section>
+                </div>
+            </RadzenTabsItem>
+
+            <RadzenTabsItem Text="Laboral" Icon="badge">
+                <div class="cses-info-grid">
+                    <section class="cses-info-card">
+                        <h3>Información laboral del cese</h3>
+                        <p class="cses-summary-note">Relación laboral conservada para este cese. Es la fuente para la liquidación y la liberación.</p>
+                        <dl class="cses-detail-list">
+                            <div><dt>Empresa</dt><dd>@(item.CompanyName ?? "—")</dd></div>
+                            <div><dt>Periodo</dt><dd>@CesesUi.PeriodLabel(item.Periodo)</dd></div>
+                            <div><dt>Fecha de ingreso</dt><dd>@CesesUi.Date(item.FechaIngreso)</dd></div>
+                            <div><dt>Fecha de cese</dt><dd>@CesesUi.Date(item.FechaCese)</dd></div>
+                            <div><dt>Motivo de cese</dt><dd>@(item.MotivoCese ?? "—")</dd></div>
+                        </dl>
+                    </section>
+
+                    <section class="cses-info-card">
+                        <h3>Información actual del empleado</h3>
+                        <RadzenAlert AlertStyle="AlertStyle.Info" AllowClose="false" Style="margin-bottom:.75rem">
+                            Si el colaborador reingresó, estos datos pueden pertenecer a un vínculo posterior. El expediente conserva la relación histórica.
+                        </RadzenAlert>
+                        <dl class="cses-detail-list">
+                            <div><dt>Estado actual</dt><dd>@(item.EmpleadoStatusActual ?? "—")</dd></div>
+                            <div><dt>Ingreso actual</dt><dd>@CesesUi.Date(item.EmpleadoHireDateActual)</dd></div>
+                            <div><dt>Cese actual</dt><dd>@CesesUi.Date(item.EmpleadoFechaCeseActual)</dd></div>
+                        </dl>
+                    </section>
+
+                    <section class="cses-info-card">
+                        <h3>Situación laboral</h3>
+                        <CesesBadge Label="@buk.Label" Tone="@buk.Tone" Hint="@buk.Hint" />
+                        <p class="cses-summary-note">La información laboral proviene de BUK y se mantiene como fuente oficial del vínculo.</p>
+                    </section>
+                </div>
+            </RadzenTabsItem>
+
+            <RadzenTabsItem Icon="devices">
+                <Template>
+                    <span class="cses-tab-label">
+                        <span>Activos</span>
+                        @if (ActivosPorVerificar)
+                        {
+                            <span class="cses-tab-dot" title="Verificación pendiente" aria-label="Verificación pendiente"></span>
+                        }
+                    </span>
+                </Template>
+                                <ChildContent>
+                @if (!SinActivosConfirmados)
+                {
+                    <div class="cses-assets-head">
+                        <div>
+                            <h3>Verificación de activos</h3>
+                        </div>
+                        <AuthorizeView Policy="@PortalPolicies.RemuneracionesWrite">
+                            <RadzenButton Text="@(processing ? "Verificando…" : "Verificar activos en Zoho")"
+                                          Icon="cloud_sync" ButtonStyle="ButtonStyle.Primary"
+                                          Click="@VerificarActivosAsync" Disabled="@(processing || writeDenied)" />
+                        </AuthorizeView>
+                    </div>
+                }
+
+                @if (writeDenied)
+                {
+                    <RadzenAlert AlertStyle="AlertStyle.Info" AllowClose="false" Style="margin-bottom:.75rem">
+                        Modo lectura: no se pueden ejecutar verificaciones durante la suplantación.
+                    </RadzenAlert>
+                }
+
+                @if (actionError is not null)
+                {
+                    <RadzenAlert AlertStyle="AlertStyle.Warning" AllowClose="false" Style="margin-bottom:.75rem">@actionError</RadzenAlert>
+                }
+
+                @if (SinActivosConfirmados)
+                {
+                    <div class="cses-assets-confirmed">
+                        <CesesBadge Label="Sin activos" Tone="success" />
+                        <p class="cses-summary-note">Zoho confirma que el extrabajador no tiene equipos pendientes de devolución.</p>
+                        <p class="cses-summary-note">Última verificación: @CesesUi.DateTime(item.FechaVerificacionActivos)</p>
+                        <AuthorizeView Policy="@PortalPolicies.RemuneracionesWrite">
+                            <RadzenButton Text="Actualizar" Icon="refresh" ButtonStyle="ButtonStyle.Base"
+                                          Variant="Variant.Outlined" Size="ButtonSize.Small"
+                                          Click="@VerificarActivosAsync" Disabled="@(processing || writeDenied)" />
+                        </AuthorizeView>
+                        @if (item.TieneActivoEmpresa)
+                        {
+                            <p class="cses-summary-note cses-assets-confirmed__note">La información inicial fue actualizada según los registros de Zoho. Si tienes dudas, consulta con el área de Administración.</p>
+                        }
+                    </div>
+                }
+
+                @if (!SinActivosConfirmados || item.Activos.Count > 0)
+                {
+                    <div class="cses-assets-summary">
+                        <section>
+                            <span>Estado</span>
+                            <CesesBadge Label="@activos.Label" Tone="@activos.Tone" Hint="@activos.Hint" />
+                        </section>
+                        @if (MostrarDeclaracionInicial)
+                        {
+                            <section><span>Declaración inicial</span><strong>@(item.TieneActivoEmpresa ? "Con activos" : "Sin activos")</strong></section>
+                        }
+                        @if (MostrarContadoresEquipos)
+                        {
+                            <section><span>Equipos vinculados</span><strong>@item.Activos.Count</strong></section>
+                            <section><span>Equipos pendientes</span><strong>@(evaluation?.ActivosPendientes ?? 0)</strong></section>
+                            <section><span>Equipos devueltos</span><strong>@item.Activos.Count(CesesUi.IsReturned)</strong></section>
+                        }
+                        <section><span>Última consulta</span><strong>@CesesUi.DateTime(item.FechaVerificacionActivos)</strong></section>
+                    </div>
+                }
+
+                @if (item.Activos.Count == 0 && !SinActivosConfirmados)
+                {
+                    <div class="cses-empty-inline">
+                        @(MostrarDeclaracionInicial
+                            ? "La consulta a Zoho aún no confirma la ausencia de activos."
+                            : "Sin equipos en la información laboral del cese. La consulta a Zoho no confirmó ausencia de activos.")
+                    </div>
+                }
+                else if (item.Activos.Count > 0)
+                {
+                    <div class="cses-assets-grid">
+                        @foreach (var activo in item.Activos)
+                        {
+                            <CesesEquipoItem TipoActivo="@activo.TipoActivo" Identificador="@activo.IdentificadorActivo"
+                                             NumeroSerie="@activo.NumeroSerie" EstadoZoho="@activo.EstadoActivo"
+                                             FechaAsignacion="@activo.FechaAsignacion" FechaDesasignacion="@activo.FechaDesasignacion"
+                                             Origen="@activo.OrigenEvidencia" EstadoVerificacion="@activo.EstadoVerificacion"
+                                             Asociacion="Información laboral del cese" />
+                        }
+                    </div>
+                }
+
+                @if (string.Equals(item.EstadoVerificacionActivos, CesadoProcesoEstado.Discrepancia, StringComparison.OrdinalIgnoreCase))
+                {
+                    <RadzenAlert AlertStyle="AlertStyle.Warning" AllowClose="false" Style="margin-bottom:.75rem">
+                        Existe una discrepancia de activos pendiente de revisión administrativa.
+                    </RadzenAlert>
+                }
+
+                @if (item.Kardex.Count > 0)
+                {
+                    <h4 class="cses-subsection-title">Kardex local sincronizado</h4>
+                    @foreach (var kardex in item.Kardex)
+                    {
+                        var asociado = IsKardexAssociated(kardex);
+                        <div class="cses-kardex-block">
+                            <div class="cses-kardex-head">
+                                <strong>Kardex @kardex.ZohoRecordId · @(asociado ? "Asociado" : "No asociado")</strong>
+                                <span>@CesesUi.DateTime(kardex.ZohoLastActivityTime)</span>
+                            </div>
+                            @foreach (var detalle in kardex.Detalles)
+                            {
+                                <CesesEquipoItem TipoActivo="@detalle.TipoActivo" Identificador="@detalle.IdentificadorActivo"
+                                                 NumeroSerie="@detalle.NumeroSerie" EstadoZoho="@detalle.EstatusActivo"
+                                                 FechaAsignacion="@detalle.FechaAsignacion" FechaDesasignacion="@detalle.FechaDesasignacion"
+                                                 AsignacionEn="@detalle.AsignacionEn" Origen="Kardex local"
+                                                 EstadoVerificacion="Snapshot Zoho"
+                                                 Asociacion="@(asociado ? "Kardex asociado por fechas de la relación." : "Kardex no asociado a esta relación laboral; no usar como evidencia del expediente.")" />
+                            }
+                        </div>
+                    }
+                }
+
+                @if (EsSituacionExcepcional)
+                {
+                    <AuthorizeView Policy="@PortalPolicies.RemuneracionesAdmin">
+                        <details class="cses-manual-confirm">
+                            <summary>Confirmación excepcional de ausencia de activos</summary>
+                            <p class="cses-summary-note">Solo para antecedentes contradictorios o situaciones extraordinarias. La consulta exitosa de Zoho ya confirma la ausencia de activos y no requiere este paso.</p>
+                            @if (manualError is not null)
+                            {
+                                <RadzenAlert AlertStyle="AlertStyle.Warning" AllowClose="false">@manualError</RadzenAlert>
+                            }
+                            <RadzenTextArea @bind-Value="manualReason" Rows="3" MaxLength="1000"
+                                            Placeholder="Describe la información proporcionada por Administración." />
+                            <label class="cses-manual-check">
+                                <input type="checkbox" @bind="manualConfirmed" />
+                                Administración confirmó que no existen activos pendientes.
+                            </label>
+                            <RadzenButton Text="@(manualProcessing ? "Registrando…" : "Confirmar ausencia de activos")"
+                                          Icon="fact_check" ButtonStyle="ButtonStyle.Base" Variant="Variant.Outlined"
+                                          Click="@ConfirmarAusenciaAsync" Disabled="@(manualProcessing || !manualConfirmed || string.IsNullOrWhiteSpace(manualReason))" />
+                        </details>
+                    </AuthorizeView>
+                }
+                </ChildContent>
+            </RadzenTabsItem>
+
+            <RadzenTabsItem Text="Solicitudes" Icon="sync_alt">
+                <div class="cses-solicitudes-grid">
+                    <div class="cses-solicitudes-list">
+                        <h3>Solicitudes asociadas</h3>
+                        @if (item.Solicitudes.Count == 0)
+                        {
+                            <p class="cses-summary-note">
+                                @(item.Activos.Any(CesesUi.IsAssigned)
+                                    ? "Tiene equipos pendientes de devolución. La ausencia de solicitudes no confirma que hayan sido devueltos."
+                                    : string.Equals(item.EstadoVerificacionActivos, CesadoProcesoEstado.SinActivosConfirmados, StringComparison.OrdinalIgnoreCase) && item.Activos.Count == 0
+                                        ? "No requiere devolución de equipos."
+                                        : "No hay solicitudes asociadas al expediente.")
+                            </p>
+                        }
+                        else
+                        {
+                            @foreach (var solicitud in item.Solicitudes)
+                            {
+                                var estado = CesesUi.SolicitudEstado(solicitud.EstadoGeneral);
+                                <button type="button" class="cses-solicitud @(selectedSolicitud?.TrasladoID == solicitud.TrasladoID ? "is-selected" : null)"
+                                        @onclick="() => selectedSolicitud = solicitud">
+                                    <div class="cses-solicitud__head">
+                                        <strong>@(solicitud.NroSolicitud ?? solicitud.ZohoRecordId)</strong>
+                                        <CesesBadge Label="@estado.Label" Tone="@estado.Tone" />
+                                    </div>
+                                    <span>@(solicitud.TipoSolicitud ?? "Solicitud") · @(solicitud.DetalleSolicitud ?? "Sin detalle")</span>
+                                    <span>Creada: @CesesUi.DateTime(solicitud.FechaHoraSolicitud) · Atención: @CesesUi.DateTime(solicitud.FechaHoraAtencion)</span>
+                                    <span>Kardex: @(solicitud.ZohoKardexRecordId ?? "—") · Última sync: @CesesUi.DateTime(solicitud.UltimaConsultaZohoEl)</span>
+                                </button>
+                            }
+                        }
+                    </div>
+                    <div class="cses-solicitud-detail">
+                        <h3>Historial de la solicitud</h3>
+                        @if (selectedSolicitud is null)
+                        {
+                            <p class="cses-summary-note">Selecciona una solicitud para ver su timeline.</p>
+                        }
+                        else
+                        {
+                            <CesesSolicitudTimeline Events="@selectedSolicitud.Historial" />
+                        }
+                    </div>
+                </div>
+            </RadzenTabsItem>
+
+            <RadzenTabsItem Text="Liberación" Icon="verified_user">
+                @if (evaluation is null)
+                {
+                    <RadzenAlert AlertStyle="AlertStyle.Info" AllowClose="false">
+                        @(evaluationError ?? "No se pudo cargar la evaluación de liberación.")
+                    </RadzenAlert>
+                }
+                else
+                {
+                    <CesesLiberacionResult Status="@administracion" Evaluation="@evaluation" />
+                    @if (evaluation.NoRequiereLiberacionPorActivos)
+                    {
+                        <RadzenAlert AlertStyle="AlertStyle.Success" AllowClose="false" Style="margin-top:1rem">
+                            No requiere liberación por activos. Zoho no registra equipos correspondientes a este vínculo.
+                        </RadzenAlert>
+                    }
+                    else
+                    {
+                    <div class="cses-release-actions">
+                        <AuthorizeView Policy="@PortalPolicies.RemuneracionesWrite">
+                            <div class="cses-release-confirm">
+                                <h4>Registrar visto bueno de Administración</h4>
+                                <p class="cses-summary-note">Requiere una fecha oficial explícita. No se confirma automáticamente.</p>
+                                <div class="cses-release-form">
+                                    <label for="fecha-liberacion">Fecha de liberación</label>
+                                    <RadzenDatePicker TValue="DateTime?" @bind-Value="fechaLiberacion" DateFormat="dd/MM/yyyy"
+                                                      Placeholder="Selecciona la fecha" style="width:100%" />
+                                    <label for="observacion-liberacion">Observaciones (opcional)</label>
+                                    <RadzenTextArea id="observacion-liberacion" @bind-Value="liberacionObservation" Rows="4"
+                                                    MaxLength="1000" Placeholder="Observación opcional." style="width:100%" />
+                                    @if (liberationError is not null)
+                                    {
+                                        <RadzenAlert AlertStyle="AlertStyle.Warning" AllowClose="false">@liberationError</RadzenAlert>
+                                    }
+                                    <RadzenButton Text="@(processing ? "Registrando…" : "Registrar visto bueno")" Icon="verified"
+                                                  ButtonStyle="ButtonStyle.Primary" Click="@ConfirmarLiberacionAsync"
+                                                  Disabled="@(processing || writeDenied || !evaluation.PuedeProponerLiberacion || fechaLiberacion is null)" />
+                                </div>
+                            </div>
+                        </AuthorizeView>
+                    </div>
+                    }
+                }
+            </RadzenTabsItem>
+
+            @if (canViewFinance)
+            {
+                <RadzenTabsItem Text="Liquidación" Icon="payments">
+                    <div class="cses-finance-grid">
+                        <section class="cses-finance-block">
+                            <h3>Información de liquidación</h3>
+                            <div class="cses-finance-fields">
+                                <div class="cses-finance-field">
+                                    <label for="fin-liquidacion">Liquidación</label>
+                                    <RadzenDropDown TValue="string" id="fin-liquidacion" Data="@FinancialLiquidacionOptions"
+                                                    TextProperty="Text" ValueProperty="Value"
+                                                    Value="@liquidacionValue" ValueChanged="@(value => liquidacionValue = value ?? string.Empty)"
+                                                    AllowClear="false" style="width:100%" />
+                                </div>
+                                <div class="cses-finance-field">
+                                    <label>Neto LBS</label>
+                                    <RadzenDropDown TValue="string" Data="@NetoModeOptions"
+                                                    TextProperty="Text" ValueProperty="Value"
+                                                    Value="@(netoDeterminado ? "importe" : "pendiente")"
+                                                    ValueChanged="@(value => SetNetoDeterminado(value == "importe"))"
+                                                    AllowClear="false" style="width:100%" />
+                                    @if (netoDeterminado)
+                                    {
+                                        <RadzenNumeric TValue="decimal?" @bind-Value="netoValor" Format="'S/ ' #,##0.00"
+                                                       ShowUpDown="false" Placeholder="S/ 0.00" style="width:100%" />
+                                        <span class="cses-finance-help">El importe se registra tal como lo informa Finanzas. No se calcula automáticamente.</span>
+                                    }
+                                </div>
+
+                                @if (ShowEquipmentDiscount)
+                                {
+                                    <div class="cses-finance-field">
+                                        <label class="cses-finance-check"><input type="checkbox" @bind="descuentoEquipo" /> Declara descuento por equipos</label>
+                                        <span class="cses-finance-help">Es una declaración, no un descuento calculado.</span>
+                                    </div>
+                                }
+                                <div class="cses-finance-field">
+                                    <label for="fin-comments">Comentarios internos</label>
+                                    <RadzenTextArea id="fin-comments" @bind-Value="comentariosFinancieros" Rows="3" MaxLength="1000" />
+                                </div>
+                                @if (item.Liquidacion == false && (item.NetoLbs is not null || item.FechaPago is not null))
+                                {
+                                    <label class="cses-finance-check cses-finance-check--warning">
+                                        <input type="checkbox" @bind="confirmarInconsistencia" />
+                                        Confirmo revisar la inconsistencia: existe importe o pago registrado con liquidación No.
+                                    </label>
+                                }
+                            </div>
+                            <RadzenButton Text="@(financeProcessing ? "Guardando…" : "Guardar liquidación")" Icon="save"
+                                          ButtonStyle="ButtonStyle.Primary" Click="@GuardarLiquidacionAsync"
+                                          Disabled="@(financeProcessing || writeDenied || !canWrite)" />
+                        </section>
+
+                        <section class="cses-finance-block">
+                            <h3>Gestión con Finanzas</h3>
+                            <div class="cses-finance-fields">
+                                <div class="cses-finance-field">
+                                    <label>Fecha de envío de lista</label>
+                                    <RadzenDatePicker TValue="DateTime?" @bind-Value="fechaEnvioFinanzas" DateFormat="dd/MM/yyyy" Placeholder="Fecha de envío" />
+                                </div>
+                                <div class="cses-finance-field">
+                                    <label>Fecha de envío de macros a Finanzas</label>
+                                    <RadzenDatePicker TValue="DateTime?" @bind-Value="fechaMacros" DateFormat="dd/MM/yyyy" Placeholder="Fecha de envío de macros" />
+                                    <span class="cses-finance-help">Si informas la fecha, se marcará macros como enviadas.</span>
+                                </div>
+                                <label class="cses-finance-check"><input type="checkbox" @bind="macrosEnviadas" /> Macros enviadas a Finanzas</label>
+                                @if (ShowEquipmentDiscount)
+                                {
+                                    <label class="cses-finance-check"><input type="checkbox" @bind="descuentoEquipo" /> Declaración de descuento por equipos</label>
+                                }
+                            </div>
+                            <RadzenButton Text="@(financeProcessing ? "Guardando…" : "Guardar gestión")" Icon="send"
+                                          ButtonStyle="ButtonStyle.Primary" Click="@GuardarGestionFinanzasAsync"
+                                          Disabled="@(financeProcessing || writeDenied || !canWrite)" />
+                        </section>
+
+                        <section class="cses-finance-block cses-finance-block--wide">
+                            <h3>Confirmación de pago</h3>
+                            <p class="cses-summary-note">El sistema registra la fecha informada por Finanzas; no verifica una transacción bancaria.</p>
+                            <div class="cses-finance-fields">
+                                <div class="cses-finance-field">
+                                    <label>Fecha real de pago</label>
+                                    <RadzenDatePicker TValue="DateTime?" @bind-Value="fechaPago" DateFormat="dd/MM/yyyy" Placeholder="Fecha de pago" />
+                                </div>
+                                @if (item.FechaPago is not null)
+                                {
+                                    <div class="cses-finance-field">
+                                        <label>Motivo de corrección</label>
+                                        <RadzenTextBox @bind-Value="motivoCorreccion" MaxLength="1000" Placeholder="Obligatorio para corregir un pago" />
+                                    </div>
+                                }
+                            </div>
+                            <div class="cses-finance-actions">
+                                @if (item.FechaPago is null)
+                                {
+                                    <RadzenButton Text="@(financeProcessing ? "Registrando…" : "Registrar pago")" Icon="payments"
+                                                  ButtonStyle="ButtonStyle.Primary" Click="@RegistrarPagoAsync"
+                                                  Disabled="@(financeProcessing || writeDenied || !canWrite || fechaPago is null)" />
+                                }
+                                else
+                                {
+                                    <RadzenButton Text="@(financeProcessing ? "Corrigiendo…" : "Corregir pago")" Icon="edit"
+                                                  ButtonStyle="ButtonStyle.Base" Variant="Variant.Outlined" Click="@CorregirPagoAsync"
+                                                  Disabled="@(financeProcessing || writeDenied || !canCorrectPayments || fechaPago is null || string.IsNullOrWhiteSpace(motivoCorreccion))" />
+                                }
+                            </div>
+                        </section>
+                    </div>
+
+                    @if (financeError is not null)
+                    {
+                        <RadzenAlert AlertStyle="AlertStyle.Warning" AllowClose="false" Style="margin-bottom:.75rem">@financeError</RadzenAlert>
+                    }
+                    @if (financeSuccess is not null)
+                    {
+                        <RadzenAlert AlertStyle="AlertStyle.Success" AllowClose="true">@financeSuccess</RadzenAlert>
+                    }
+                </RadzenTabsItem>
+            }            <RadzenTabsItem Text="Historial" Icon="history">
+                <div class="cses-audit-head">
+                    <div>
+                        <h3>Historial del expediente</h3>
+                        <p class="cses-summary-note">Movimientos registrados en el portal. La ausencia de eventos no implica ausencia de actividad histórica.</p>
+                    </div>
+                    <div class="cses-audit-filters">
+                        <RadzenDropDown TValue="string" Data="@AuditCategoriesForUser" TextProperty="Text" ValueProperty="Value"
+                                        Value="@auditCategory" ValueChanged="@(value => auditCategory = value ?? string.Empty)" AllowClear="false" style="width:190px" />
+                        <RadzenDatePicker TValue="DateTime?" @bind-Value="auditFrom" DateFormat="dd/MM/yyyy" Placeholder="Desde" style="width:145px" />
+                        <RadzenDatePicker TValue="DateTime?" @bind-Value="auditTo" DateFormat="dd/MM/yyyy" Placeholder="Hasta" style="width:145px" />
+                        <RadzenButton Text="Filtrar" Icon="filter_alt" ButtonStyle="ButtonStyle.Base" Variant="Variant.Outlined"
+                                      Click="@(() => LoadAuditAsync())" Disabled="@auditLoading" />
+                    </div>
+                </div>
+                @if (auditError is not null)
+                {
+                    <RadzenAlert AlertStyle="AlertStyle.Warning" AllowClose="false" Style="margin-bottom:.75rem">@auditError</RadzenAlert>
+                }
+                @if (auditLoading)
+                {
+                    <div class="cses-reg-loading"><RadzenProgressBarCircular ShowValue="false" Mode="ProgressBarMode.Indeterminate" Size="ProgressBarCircularSize.Small" /> Cargando historial…</div>
+                }
+                else
+                {
+                    <CesesAuditoriaTimeline Items="@auditItems" />
+                }
+            </RadzenTabsItem>
+            <RadzenTabsItem Text="Acceso externo" Icon="vpn_key">
+                <div class="cses-ext-access">
+                    <h3>Acceso del extrabajador</h3>
+                    <p class="cses-summary-note">El extrabajador recibe un enlace individual y un código temporal. No se comparten credenciales corporativas.</p>
+
+                    @if (externalError is not null) { <RadzenAlert AlertStyle="AlertStyle.Warning" AllowClose="false">@externalError</RadzenAlert> }
+                    @if (externalMessage is not null) { <RadzenAlert AlertStyle="AlertStyle.Success" AllowClose="true">@externalMessage</RadzenAlert> }
+
+                    <section class="cses-ext-section">
+                        <div class="cses-ext-section__head">
+                            <div>
+                                <h4>Estado</h4>
+                                <p class="cses-summary-note">Situación actual del acceso y de la invitación.</p>
+                            </div>
+                            @if (canWrite)
+                            {
+                                <RadzenButton Text="@(externalAccess is null ? "Preparar invitación" : "Gestionar invitación")"
+                                              Icon="mail" ButtonStyle="ButtonStyle.Base" Variant="Variant.Outlined"
+                                              Click="@SendExternalInvitationAsync"
+                                              Disabled="@(externalProcessing || string.IsNullOrWhiteSpace(externalEmail))" />
+                            }
+                        </div>
+
+                        @if (externalAccess is null)
+                        {
+                            <p class="cses-summary-note">Sin acceso externo generado.</p>
+                        }
+                        else
+                        {
+                            <dl class="cses-mini-facts">
+                                <div><dt>Estado del acceso</dt><dd>@externalAccess.Estado</dd></div>
+                                <div><dt>Correo autorizado</dt><dd>@(externalAccess.CorreoEnmascarado ?? "No registrado")</dd></div>
+                                <div><dt>Fecha de generación</dt><dd>@CesesUi.DateTime(externalAccess.CreadoEl)</dd></div>
+                                <div><dt>Vigencia</dt><dd>@CesesUi.DateTime(externalAccess.ExpiraEl)</dd></div>
+                                <div><dt>Último acceso</dt><dd>@CesesUi.DateTime(externalAccess.UltimoAccesoEl)</dd></div>
+                                <div><dt>Consultas</dt><dd>@externalAccess.Consultas</dd></div>
+                                <div>
+                                    <dt>Invitación</dt>
+                                    <dd>@(externalAccess.InvitacionEnviadaEl is null ? "Sin envío confirmado" : $"Enviada el {CesesUi.DateTime(externalAccess.InvitacionEnviadaEl)}")</dd>
+                                </div>
+                                @if (externalAccess.RevocadoEl is not null)
+                                {
+                                    <div><dt>Revocado</dt><dd>@CesesUi.DateTime(externalAccess.RevocadoEl)</dd></div>
+                                    <div><dt>Motivo</dt><dd>@(externalAccess.MotivoRevocacion ?? "-")</dd></div>
+                                }
+                            </dl>
+                        }
+                    </section>
+
+                    <section class="cses-ext-section">
+                        <h4>Invitación</h4>
+                        <div class="cses-ext-form">
+                            <label>Correo personal autorizado</label>
+                            <RadzenTextBox @bind-Value="externalEmail" MaxLength="254" Placeholder="nombre@dominio.com" />
+
+                            <div class="cses-ext-preview">
+                                <h4>Vista previa de la invitación</h4>
+                                <dl class="cses-mini-facts">
+                                    <div><dt>Correo personal</dt><dd>@(string.IsNullOrWhiteSpace(externalEmail) ? "Sin correo definido" : externalEmail)</dd></div>
+                                    <div><dt>Asunto</dt><dd>@CesesInvitacionEmail.Subject</dd></div>
+                                </dl>
+                                <label>Mensaje</label>
+                                <textarea class="cses-ext-preview__message" readonly rows="10">@CesesInvitacionEmail.BuildPlainText()</textarea>
+                                <div class="cses-ext-preview__action">
+                                    <span class="cses-ext-preview__button">Consultar mi seguimiento</span>
+                                </div>
+                                <span class="cses-summary-note">El enlace personal se incorporará automáticamente al enviar la invitación.</span>
+                            </div>
+
+                            @if (externalAccess is not null)
+                            {
+                                <span class="cses-summary-note">El enlace original se almacena solo como hash y no puede recuperarse. Para reenviar la invitación se requiere generar un nuevo acceso; el anterior quedará revocado.</span>
+                            }
+
+                            <div class="cses-ext-actions">
+                                @if (externalAccess is null)
+                                {
+                                    <RadzenButton Text="Generar acceso" Icon="link" ButtonStyle="ButtonStyle.Base" Variant="Variant.Outlined"
+                                                  Click="@GenerateExternalAccessAsync" Disabled="@(externalProcessing || string.IsNullOrWhiteSpace(externalEmail))" />
+                                    <RadzenButton Text="Enviar invitación" Icon="mail" ButtonStyle="ButtonStyle.Primary"
+                                                  Click="@SendExternalInvitationAsync" Disabled="@(externalProcessing || string.IsNullOrWhiteSpace(externalEmail))" />
+                                }
+                                else
+                                {
+                                    <RadzenButton Text="Generar nuevo acceso" Icon="link" ButtonStyle="ButtonStyle.Base" Variant="Variant.Outlined"
+                                                  Click="@RegenerateExternalAccessAsync" Disabled="@(externalProcessing || !canWrite)" />
+                                    <RadzenButton Text="Generar nuevo acceso y enviar invitación" Icon="send" ButtonStyle="ButtonStyle.Primary"
+                                                  Click="@SendExternalInvitationAsync" Disabled="@(externalProcessing || string.IsNullOrWhiteSpace(externalEmail))" />
+                                }
+                            </div>
+
+                            @if (!string.IsNullOrWhiteSpace(externalLink))
+                            {
+                                <label>Enlace generado (visible solo ahora)</label>
+                                <code class="cses-ext-link">@externalLink</code>
+                            }
+                        </div>
+                    </section>
+
+                    <section class="cses-ext-section">
+                        <h4>Seguridad</h4>
+                        @if (canWrite)
+                        {
+                            <div class="cses-ext-actions cses-ext-actions--security">
+                                <RadzenButton Text="Cambiar correo autorizado" Icon="alternate_email" ButtonStyle="ButtonStyle.Base" Variant="Variant.Outlined"
+                                              Click="@ChangeExternalEmailAsync" Disabled="@(externalProcessing || externalAccess is null)" />
+                                <RadzenButton Text="Regenerar acceso" Icon="autorenew" ButtonStyle="ButtonStyle.Base" Variant="Variant.Outlined"
+                                              Click="@RegenerateExternalAccessAsync" Disabled="@(externalProcessing || externalAccess is null)" />
+                                <RadzenButton Text="Revocar acceso" Icon="block" ButtonStyle="ButtonStyle.Danger" Variant="Variant.Text"
+                                              Click="@RevokeExternalAccessAsync" Disabled="@(externalProcessing || externalAccess is null)" />
+                            </div>
+                        }
+                        else
+                        {
+                            <p class="cses-summary-note">Se requiere autorización de escritura para gestionar accesos externos.</p>
+                        }
+                    </section>
+                </div>
+            </RadzenTabsItem>
+        </Tabs>
+    </RadzenTabs>
+    </div>
+}
+
+@code {
+    [Parameter] public int Id { get; set; }
+    [SupplyParameterFromQuery(Name = "tab")] public string? Tab { get; set; }
+
+    private CesadoExpedienteDetalleDto? item;
+    private LiberacionEvaluacionDto? evaluation;
+    private CancellationTokenSource? loadCts;
+    private int? loadedId;
+    private int tabIndex;
+    private bool loading;
+    private bool notFound;
+    private string? error;
+    private string? evaluationError;
+    private string? actionError;
+    private string? manualError;
+    private string? liberationError;
+    private bool processing;
+    private bool writeDenied;
+    private bool manualProcessing;
+    private bool manualConfirmed;
+    private string manualReason = string.Empty;
+    private bool canViewFinance;
+    private bool canWrite;
+    private bool canCorrectPayments;
+    private bool financeProcessing;
+    private string? financeError;
+    private string? financeSuccess;
+    private string liquidacionValue = string.Empty;
+    private decimal? netoValor;
+    private bool netoDeterminado;
+    private bool descuentoEquipo;
+    private string comentariosFinancieros = string.Empty;
+    private bool confirmarInconsistencia;
+    private DateTime? fechaEnvioFinanzas;
+    private bool macrosEnviadas;
+    private DateTime? fechaMacros;
+    private DateTime? fechaPago;
+    private string motivoCorreccion = string.Empty;
+    private readonly List<CesesAuditoriaItemDto> auditItems = [];
+    private string auditCategory = string.Empty;
+    private DateTime? auditFrom;
+    private DateTime? auditTo;
+    private bool auditLoading;
+    private string? auditError;
+    private ExternalAccessStatusDto? externalAccess;
+    private string externalEmail = string.Empty;
+    private string? externalLink;
+    private bool externalProcessing;
+    private string? externalError;
+    private string? externalMessage;
+    private string liberacionObservation = string.Empty;
+    private DateTime? fechaLiberacion;
+    private TrasladoActivoDto? selectedSolicitud;
+
+    private CesesStatus estadoGeneral => CesesUi.Expediente(item?.EstadoGeneral);
+    private CesesStatus buk => item is null ? new("Sin dato BUK", "neutral") : CesesUi.BukStatus(item);
+    private CesesStatus activos => item is null ? new("Sin verificar", "neutral") : CesesUi.Activos(item);
+    private bool ActivosPorVerificar => item is not null
+        && string.Equals(item.EstadoVerificacionActivos, CesadoProcesoEstado.SinVerificar, StringComparison.OrdinalIgnoreCase);
+    private bool SinActivosConfirmados => item is not null
+        && string.Equals(item.EstadoVerificacionActivos, CesadoProcesoEstado.SinActivosConfirmados, StringComparison.OrdinalIgnoreCase);
+    private bool MostrarDeclaracionInicial => item is not null
+        && string.Equals(item.EstadoVerificacionActivos, CesadoProcesoEstado.SinVerificar, StringComparison.OrdinalIgnoreCase);
+    private bool MostrarContadoresEquipos => item is not null && item.Activos.Count > 0;
+    private bool EsSituacionExcepcional => item is not null
+        && (string.Equals(item.EstadoVerificacionActivos, CesadoProcesoEstado.Discrepancia, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(item.EstadoVerificacionActivos, CesadoProcesoEstado.SinEvidencia, StringComparison.OrdinalIgnoreCase));
+    private bool ShowEquipmentDiscount => item is null || item.TieneDescuentoEquipo || item.Activos.Count > 0;
+    private CesesStatus administracion => item is null ? new("Pendiente", "neutral") : CesesUi.Administracion(item, evaluation);
+    private CesesStatus liquidacion => CesesUi.Liquidacion(item?.Liquidacion);
+    private CesesStatus pago => CesesUi.Pago(item?.FechaPago);
+    private string TabNavId => $"cses-tab-nav-{Id}";
+    private int HistorialTabIndex => canViewFinance ? 6 : 5;
+    private int AccesoTabIndex => canViewFinance ? 7 : 6;
+    private string TabButtonId(int index) => $"cses-tab-{Id}-{index}";
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (loadedId == Id && item is not null)
+        {
+            ApplyTab();
+            return;
+        }
+        await LoadAsync();
+        ApplyTab();
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (item is not null)
+        {
+            await JS.InvokeVoidAsync("cesesTabs.scrollElementIntoView", TabButtonId(tabIndex));
+        }
+    }
+
+    private async Task SelectTabAsync(int index)
+    {
+        tabIndex = index;
+        await JS.InvokeVoidAsync("cesesTabs.scrollElementIntoView", TabButtonId(index));
+    }
+
+    private IReadOnlyList<CesesFilterOption> AuditCategoriesForUser =>
+        canViewFinance
+            ? AuditCategories
+            : AuditCategories.Where(item => item.Value is "" or not ("Información de liquidación" or "Envíos a Finanzas" or "Pagos registrados" or "Correcciones")).ToList();
+
+    private async Task LoadExternalAccessAsync()
+    {
+        try
+        {
+            externalAccess = await ExternalAccess.GetStatusAsync(Id);
+        }
+        catch (Exception exception)
+        {
+            externalError = $"No se pudo cargar el acceso externo: {exception.Message}";
+        }
+    }
+
+    private async Task GenerateExternalAccessAsync()
+    {
+        if (externalProcessing || writeDenied || !canWrite || string.IsNullOrWhiteSpace(externalEmail)) return;
+        externalProcessing = true; externalError = null; externalMessage = null; externalLink = null;
+        try
+        {
+            var actor = (await AuthState.GetAuthenticationStateAsync()).User.Identity?.Name ?? "Remuneraciones";
+            var issued = await ExternalAccess.GenerateAsync(Id, externalEmail.Trim(), actor);
+            externalLink = issued.Link;
+            externalAccess = issued.Estado;
+            externalMessage = "Acceso generado. Aún no se ha enviado la invitación.";
+        }
+        catch (Exception exception) { externalError = exception.Message; }
+        finally { externalProcessing = false; }
+    }
+
+    private async Task SendExternalInvitationAsync()
+    {
+        if (externalProcessing || writeDenied || !canWrite || string.IsNullOrWhiteSpace(externalEmail)) return;
+        externalProcessing = true; externalError = null; externalMessage = null; externalLink = null;
+        try
+        {
+            var actor = (await AuthState.GetAuthenticationStateAsync()).User.Identity?.Name ?? "Remuneraciones";
+            var issued = await ExternalAccess.SendInvitationAsync(Id, externalEmail.Trim(), actor);
+            externalAccess = issued.Estado;
+            await LoadExternalAccessAsync();
+            externalMessage = "Invitación enviada al correo autorizado. Se generó un nuevo enlace y el anterior quedó revocado.";
+        }
+        catch (Exception exception) { externalError = exception.Message; }
+        finally { externalProcessing = false; }
+    }
+
+    private async Task ChangeExternalEmailAsync()
+    {
+        if (externalProcessing || writeDenied || !canWrite) return;
+        var value = await DialogService.OpenAsync<ExternalEmailDialog>(
+            "Cambiar correo autorizado",
+            new Dictionary<string, object?> { ["EmailActual"] = externalEmail },
+            new DialogOptions { Width = "480px", CloseDialogOnOverlayClick = false });
+        if (value is not string email || string.IsNullOrWhiteSpace(email)) return;
+
+        var confirmed = await DialogService.Confirm(
+            "El cambio de correo genera un nuevo acceso e invalida el enlace actual.",
+            "Cambiar correo autorizado",
+            new ConfirmOptions { OkButtonText = "Cambiar y generar", CancelButtonText = "Cancelar", CssClass = "ibr-dialog" });
+        if (confirmed is not true) return;
+
+        externalEmail = email.Trim();
+        await GenerateExternalAccessAsync();
+        externalMessage = "Correo actualizado. Se generó un nuevo acceso y el anterior quedó revocado.";
+    }
+
+    private async Task RegenerateExternalAccessAsync()
+    {
+        if (externalProcessing || writeDenied || !canWrite || externalAccess is null) return;
+        var confirmed = await DialogService.Confirm(
+            "Se generará un nuevo enlace y el acceso actual quedará revocado de inmediato.",
+            "Regenerar acceso",
+            new ConfirmOptions { OkButtonText = "Regenerar", CancelButtonText = "Cancelar", CssClass = "ibr-dialog" });
+        if (confirmed is not true) return;
+        await GenerateExternalAccessAsync();
+    }
+
+    private async Task RevokeExternalAccessAsync()
+    {
+        if (externalProcessing || writeDenied || !canWrite || externalAccess is null) return;
+        var value = await DialogService.OpenAsync<ExternalRevokeDialog>(
+            "Revocar acceso",
+            new Dictionary<string, object?> { ["CorreoEnmascarado"] = externalAccess.CorreoEnmascarado },
+            new DialogOptions { Width = "480px", CloseDialogOnOverlayClick = false });
+        if (value is not string reason || string.IsNullOrWhiteSpace(reason)) return;
+
+        externalProcessing = true; externalError = null; externalMessage = null;
+        try
+        {
+            var actor = (await AuthState.GetAuthenticationStateAsync()).User.Identity?.Name ?? "Remuneraciones";
+            await ExternalAccess.RevokeAsync(Id, reason.Trim(), actor);
+            await LoadExternalAccessAsync();
+            externalMessage = "Acceso revocado.";
+        }
+        catch (Exception exception) { externalError = exception.Message; }
+        finally { externalProcessing = false; }
+    }
+
+    private async Task LoadAuditAsync(CancellationToken cancellationToken = default)
+    {
+        auditLoading = true;
+        auditError = null;
+        try
+        {
+            var result = await Cesados.SearchAuditoriaAsync(new CesesAuditoriaQuery
+            {
+                CesadoProcesoID = Id,
+                Categoria = string.IsNullOrWhiteSpace(auditCategory) ? null : auditCategory,
+                FechaDesde = auditFrom,
+                FechaHasta = auditTo,
+                IncludeFinancial = canViewFinance,
+                CompanyID = CesesUi.IbrCompanyId,
+                Page = 1,
+                PageSize = 100
+            }, cancellationToken);
+            auditItems.Clear();
+            auditItems.AddRange(result.Items);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception exception)
+        {
+            auditError = $"No se pudo cargar el historial: {exception.Message}";
+        }
+        finally
+        {
+            auditLoading = false;
+        }
+    }
+
+    private void LoadFinanceForm()
+    {
+        if (item is null) return;
+        liquidacionValue = item.Liquidacion switch { true => "si", false => "no", _ => string.Empty };
+        netoValor = item.NetoLbs;
+        netoDeterminado = item.NetoLbs is not null;
+        descuentoEquipo = item.TieneDescuentoEquipo;
+        comentariosFinancieros = item.ComentariosRemuneraciones ?? string.Empty;
+        fechaEnvioFinanzas = item.FechaEnvioListaFinanzas?.ToDateTime(TimeOnly.MinValue);
+        macrosEnviadas = item.MacrosEnviadasFinanzas;
+        fechaMacros = item.FechaEnvioMacrosFinanzas?.ToDateTime(TimeOnly.MinValue);
+        fechaPago = item.FechaPago?.ToDateTime(TimeOnly.MinValue);
+        confirmarInconsistencia = false;
+        motivoCorreccion = string.Empty;
+        financeError = null;
+        financeSuccess = null;
+    }
+
+    private void ApplyTab()
+    {
+        tabIndex = Tab?.Trim().ToLowerInvariant() switch
+        {
+            "resumen" => 0,
+            "laboral" => 1,
+            "activos" => 2,
+            "solicitudes" => 3,
+            "liberacion" => 4,
+            "liquidacion" => canViewFinance ? 5 : tabIndex,
+            "historial" => HistorialTabIndex,
+            "acceso" or "externo" or "acceso-externo" => AccesoTabIndex,
+            _ => tabIndex
+        };
+    }
+
+    private async Task LoadAsync()
+    {
+        loadCts?.Cancel();
+        loadCts?.Dispose();
+        loadCts = new CancellationTokenSource();
+        var cts = loadCts;
+        loading = true;
+        notFound = false;
+        error = null;
+        item = null;
+        evaluation = null;
+        evaluationError = null;
+        actionError = null;
+        selectedSolicitud = null;
+        try
+        {
+            writeDenied = !await WriteGuard.CanWriteAsync(cts.Token);
+        }
+        catch
+        {
+            writeDenied = true;
+        }
+        await InvokeAsync(StateHasChanged);
+
+        try
+        {
+            var authState = await AuthState.GetAuthenticationStateAsync();
+            canViewFinance = (await Authorization.AuthorizeAsync(authState.User, PortalPolicies.RemuneracionesRead)).Succeeded;
+            canWrite = (await Authorization.AuthorizeAsync(authState.User, PortalPolicies.RemuneracionesWrite)).Succeeded;
+            canCorrectPayments = (await Authorization.AuthorizeAsync(authState.User, PortalPolicies.RemuneracionesAdmin)).Succeeded;
+            var loaded = await Cesados.GetAsync(Id, canViewFinance, cts.Token);
+            if (loaded is null || (loaded.CompanyID is not null && loaded.CompanyID != CesesUi.IbrCompanyId))
+            {
+                notFound = true;
+                loadedId = Id;
+                return;
+            }
+
+            item = loaded;
+            loadedId = Id;
+            LoadFinanceForm();
+            await LoadAuditAsync(cts.Token);
+            await LoadExternalAccessAsync();
+            try
+            {
+                evaluation = await Liberacion.EvaluateAsync(Id, cts.Token);
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception exception)
+            {
+                evaluationError = $"No se pudo obtener la evaluación de liberación: {exception.Message}";
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception exception)
+        {
+            error = $"No se pudo cargar el expediente: {exception.Message}";
+        }
+        finally
+        {
+            if (ReferenceEquals(loadCts, cts))
+            {
+                loading = false;
+                await InvokeAsync(StateHasChanged);
+            }
+        }
+    }
+
+    private async Task VerificarActivosAsync()
+    {
+        if (processing || writeDenied) return;
+        processing = true;
+        actionError = null;
+        await InvokeAsync(StateHasChanged);
+        try
+        {
+            var result = await ActivoService.VerifyAsync(Id);
+            NotificationService.Notify(NotificationSeverity.Success, "Activos verificados",
+                $"Estado resultante: {result.EstadoVerificacion}.");
+            await LoadAsync();
+        }
+        catch (InvalidOperationException exception)
+        {
+            actionError = exception.Message;
+        }
+        catch (Exception exception)
+        {
+            actionError = $"No se pudo verificar los activos: {exception.Message}";
+        }
+        finally
+        {
+            processing = false;
+            await InvokeAsync(StateHasChanged);
+        }
+    }
+
+    private async Task ConfirmarAusenciaAsync()
+    {
+        if (manualProcessing || writeDenied || !manualConfirmed || string.IsNullOrWhiteSpace(manualReason)) return;
+        manualProcessing = true;
+        manualError = null;
+        try
+        {
+            var actor = (await AuthState.GetAuthenticationStateAsync()).User.Identity?.Name;
+            await Cesados.ConfirmarAusenciaActivosAsync(Id, new ConfirmarAusenciaActivosRequest
+            {
+                Motivo = manualReason.Trim(),
+                Actor = actor
+            });
+            NotificationService.Notify(NotificationSeverity.Success, "Confirmación registrada",
+                "La ausencia de activos quedó registrada con auditoría.");
+            manualReason = string.Empty;
+            manualConfirmed = false;
+            await LoadAsync();
+        }
+        catch (Exception exception)
+        {
+            manualError = $"No se pudo registrar la confirmación: {exception.Message}";
+        }
+        finally
+        {
+            manualProcessing = false;
+            await InvokeAsync(StateHasChanged);
+        }
+    }
+
+    private async Task ConfirmarLiberacionAsync()
+    {
+        if (processing || writeDenied || fechaLiberacion is null || evaluation?.PuedeProponerLiberacion != true) return;
+        processing = true;
+        liberationError = null;
+        try
+        {
+            var actor = (await AuthState.GetAuthenticationStateAsync()).User.Identity?.Name;
+            await Cesados.ConfirmarLiberacionAsync(Id, new ConfirmarLiberacionRequest
+            {
+                FechaConfirmacion = DateOnly.FromDateTime(fechaLiberacion.Value),
+                OrigenFecha = "Manual",
+                Observacion = string.IsNullOrWhiteSpace(liberacionObservation) ? null : liberacionObservation.Trim(),
+                Actor = actor
+            });
+            NotificationService.Notify(NotificationSeverity.Success, "Visto bueno registrado",
+                "La liberación administrativa comunicada quedó registrada con auditoría.");
+            await LoadAsync();
+        }
+        catch (Exception exception)
+        {
+            liberationError = $"No se pudo confirmar la liberación: {exception.Message}";
+        }
+        finally
+        {
+            processing = false;
+            await InvokeAsync(StateHasChanged);
+        }
+    }
+    private static readonly IReadOnlyList<CesesFilterOption> AuditCategories =
+    [
+        new("", "Todas las categorías"),
+        new("Registro de expedientes", "Registro de expedientes"),
+        new("Verificación BUK", "Verificación BUK"),
+        new("Verificación Zoho", "Verificación Zoho"),
+        new("Activos y devoluciones", "Activos y devoluciones"),
+        new("Liberación administrativa", "Liberación administrativa"),
+        new("Confirmaciones manuales", "Confirmaciones manuales"),
+        new("Información laboral", "Información laboral"),
+        new("Actualización del expediente", "Actualización del expediente"),
+        new("Envíos a Finanzas", "Envíos a Finanzas"),
+        new("Pagos registrados", "Pagos registrados"),
+        new("Correcciones", "Correcciones"),
+        new("Información de liquidación", "Información de liquidación"),
+        new("Seguimiento del expediente", "Seguimiento del expediente"),
+        new("Otros movimientos", "Otros movimientos")
+    ];
+    private static readonly IReadOnlyList<CesesFilterOption> FinancialLiquidacionOptions =
+    [
+        new("", "Pendiente de evaluación"),
+        new("si", "Sí corresponde"),
+        new("no", "No corresponde")
+    ];
+
+    private static readonly IReadOnlyList<CesesFilterOption> NetoModeOptions =
+    [
+        new("pendiente", "Pendiente de determinar"),
+        new("importe", "Importe determinado")
+    ];
+
+    private void SetNetoDeterminado(bool value)
+    {
+        netoDeterminado = value;
+        if (!value) netoValor = null;
+    }
+
+    private async Task GuardarLiquidacionAsync()
+    {
+        if (item is null || financeProcessing || writeDenied) return;
+        financeProcessing = true;
+        financeError = null;
+        financeSuccess = null;
+        try
+        {
+            decimal? neto = null;
+            if (netoDeterminado)
+            {
+                if (netoValor is null)
+                {
+                    throw new InvalidOperationException("Ingresa el importe determinado.");
+                }
+
+                neto = netoValor.Value;
+            }
+
+            var actor = (await AuthState.GetAuthenticationStateAsync()).User.Identity?.Name;
+            await Cesados.ActualizarLiquidacionAsync(Id, new ActualizarLiquidacionRequest
+            {
+                Liquidacion = liquidacionValue switch { "si" => true, "no" => false, _ => null },
+                NetoLbs = neto,
+                TieneDescuentoEquipo = descuentoEquipo,
+                ComentariosRemuneraciones = string.IsNullOrWhiteSpace(comentariosFinancieros) ? null : comentariosFinancieros.Trim(),
+                ConfirmarInconsistencia = confirmarInconsistencia,
+                RowVersion = item.RowVersion,
+                Actor = actor
+            });
+            await LoadAsync();
+            financeSuccess = "Información de liquidación guardada.";
+        }
+        catch (Exception exception)
+        {
+            financeError = $"No se pudo guardar la liquidación: {exception.Message}";
+        }
+        finally
+        {
+            financeProcessing = false;
+            await InvokeAsync(StateHasChanged);
+        }
+    }
+
+    private async Task GuardarGestionFinanzasAsync()
+    {
+        if (item is null || financeProcessing || writeDenied) return;
+        financeProcessing = true;
+        financeError = null;
+        financeSuccess = null;
+        try
+        {
+            var actor = (await AuthState.GetAuthenticationStateAsync()).User.Identity?.Name;
+            await Cesados.RegistrarGestionFinanzasAsync(Id, new RegistrarGestionFinanzasRequest
+            {
+                FechaEnvioListaFinanzas = fechaEnvioFinanzas is null ? null : DateOnly.FromDateTime(fechaEnvioFinanzas.Value),
+                MacrosEnviadasFinanzas = macrosEnviadas,
+                FechaEnvioMacrosFinanzas = fechaMacros is null ? null : DateOnly.FromDateTime(fechaMacros.Value),
+                TieneDescuentoEquipo = descuentoEquipo,
+                RowVersion = item.RowVersion,
+                Actor = actor
+            });
+            await LoadAsync();
+            financeSuccess = "Gestión con Finanzas guardada.";
+        }
+        catch (Exception exception)
+        {
+            financeError = $"No se pudo guardar la gestión: {exception.Message}";
+        }
+        finally
+        {
+            financeProcessing = false;
+            await InvokeAsync(StateHasChanged);
+        }
+    }
+
+    private async Task RegistrarPagoAsync()
+    {
+        if (item is null || financeProcessing || writeDenied || fechaPago is null) return;
+        financeProcessing = true;
+        financeError = null;
+        financeSuccess = null;
+        try
+        {
+            var actor = (await AuthState.GetAuthenticationStateAsync()).User.Identity?.Name;
+            await Cesados.RegistrarPagoAsync(Id, new RegistrarPagoRequest
+            {
+                FechaPago = DateOnly.FromDateTime(fechaPago.Value),
+                RowVersion = item.RowVersion,
+                Actor = actor
+            });
+            await LoadAsync();
+            financeSuccess = "Pago registrado.";
+        }
+        catch (Exception exception)
+        {
+            financeError = $"No se pudo registrar el pago: {exception.Message}";
+        }
+        finally
+        {
+            financeProcessing = false;
+            await InvokeAsync(StateHasChanged);
+        }
+    }
+
+    private async Task CorregirPagoAsync()
+    {
+        if (item is null || financeProcessing || writeDenied || fechaPago is null || string.IsNullOrWhiteSpace(motivoCorreccion)) return;
+        financeProcessing = true;
+        financeError = null;
+        financeSuccess = null;
+        try
+        {
+            var actor = (await AuthState.GetAuthenticationStateAsync()).User.Identity?.Name;
+            await Cesados.CorregirPagoAsync(Id, new CorregirPagoRequest
+            {
+                FechaPago = DateOnly.FromDateTime(fechaPago.Value),
+                Motivo = motivoCorreccion.Trim(),
+                RowVersion = item.RowVersion,
+                Actor = actor
+            });
+            await LoadAsync();
+            financeSuccess = "Pago corregido con auditoría.";
+        }
+        catch (Exception exception)
+        {
+            financeError = $"No se pudo corregir el pago: {exception.Message}";
+        }
+        finally
+        {
+            financeProcessing = false;
+            await InvokeAsync(StateHasChanged);
+        }
+    }
+    private bool IsKardexAssociated(ZohoKardexDto kardex) =>
+        item?.FechaIngreso is not null && item.FechaCese is not null
+        && kardex.FechaIngreso == item.FechaIngreso && kardex.FechaCese == item.FechaCese;
+
+    private void GoBack() => Navigation.NavigateTo("/ceses/expedientes");
+
+    public void Dispose()
+    {
+        loadCts?.Cancel();
+        loadCts?.Dispose();
+    }
+}
+
+
+
+
+

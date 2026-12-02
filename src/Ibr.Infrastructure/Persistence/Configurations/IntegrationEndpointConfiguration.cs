@@ -1,4 +1,4 @@
-using Ibr.Domain.Entities;
+﻿using Ibr.Domain.Entities;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
 
@@ -17,8 +17,14 @@ public class IntegrationEndpointConfiguration : IEntityTypeConfiguration<Integra
         builder.Property(endpoint => endpoint.CronExpression).HasMaxLength(50);
         builder.Property(endpoint => endpoint.TimeZoneId).HasMaxLength(50).HasDefaultValue("America/Lima");
         builder.Property(endpoint => endpoint.IsEnabled).HasDefaultValue(true);
+        builder.Property(endpoint => endpoint.AutoRunEnabled).HasDefaultValue(true);
         builder.Property(endpoint => endpoint.AllowManualRun).HasDefaultValue(true);
+        builder.Property(endpoint => endpoint.RecoveryPolicy).HasMaxLength(20).HasDefaultValue(IntegrationRecoveryPolicy.Latest);
         builder.Property(endpoint => endpoint.PageSize).HasDefaultValue(100);
+        builder.Property(endpoint => endpoint.Category).HasMaxLength(40).HasDefaultValue(IntegrationEndpointCategory.ExternalIntegration);
+        builder.Property(endpoint => endpoint.DisplayOrder).HasDefaultValue(100);
+        builder.Property(endpoint => endpoint.DisplayName).HasMaxLength(150);
+        builder.Property(endpoint => endpoint.Description).HasMaxLength(500);
         builder.Property(endpoint => endpoint.CreatedAt).HasDefaultValueSql("(sysutcdatetime())");
 
         builder.HasIndex(endpoint => new { endpoint.ConnectionId, endpoint.Code })

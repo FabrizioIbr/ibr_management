@@ -1,4 +1,4 @@
-namespace Ibr.Application.Vacations;
+﻿namespace Ibr.Application.Vacations;
 
 public sealed record VacationKpisDto(int Approved, int Pending, int Rejected, int SignatureRequired);
 

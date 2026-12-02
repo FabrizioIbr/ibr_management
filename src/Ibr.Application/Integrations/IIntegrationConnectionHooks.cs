@@ -1,4 +1,4 @@
-namespace Ibr.Application.Integrations;
+﻿namespace Ibr.Application.Integrations;
 
 /// <summary>
 /// Lo que hay que hacer cuando se guarda una conexión desde la pantalla de administración:

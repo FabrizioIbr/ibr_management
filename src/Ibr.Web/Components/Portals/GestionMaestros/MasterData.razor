@@ -1,4 +1,4 @@
-@* Página única de todos los catálogos: /admin/{Slug}. El acceso lo controla PortalLayout según el portal al que pertenezca la ruta (PortalSections). *@
+﻿@* Página única de todos los catálogos: /admin/{Slug}. El acceso lo controla PortalLayout según el portal al que pertenezca la ruta (PortalSections). *@
 @page "/admin/{Slug}"
 @layout PortalLayout
 @attribute [Authorize]
@@ -23,9 +23,20 @@
 
     <PageHeader Title="@schema.Label" Subtitle="@schema.Description">
         <Actions>
-            <RadzenButton Text="@schema.NewText" Icon="add" ButtonStyle="ButtonStyle.Primary" Click="@(() => OpenFormAsync(null))" Disabled="@isLoading" />
+            @if (!schema.SyncedFromBuk)
+            {
+                <RadzenButton Text="@schema.NewText" Icon="add" ButtonStyle="ButtonStyle.Primary" Click="@(() => OpenFormAsync(null))" Disabled="@isLoading" />
+            }
         </Actions>
     </PageHeader>
+
+    @if (schema.SyncedFromBuk)
+    {
+        <p class="ibr-text-muted ibr-sync-note">
+            <RadzenIcon Icon="sync" />
+            Información sincronizada desde Buk. Se actualiza automáticamente; aquí solo se consulta.
+        </p>
+    }
 
     @* El total de registros se ve en la barra del grid ("X de Y registros") y en la paginación. *@
     @if (schema.StatusField is { } status)
@@ -37,7 +48,9 @@
         </div>
     }
 
-    <SchemaDataGrid Schema="@schema" Records="@records" Loading="@isLoading" Lookups="@lookups" OnEdit="@OpenFormAsync" OnDetails="@OpenDetailAsync" OnDelete="@DeleteAsync" OnExecute="@ExecuteAsync" />
+    <SchemaDataGrid Schema="@schema" Records="@records" Loading="@isLoading" Lookups="@lookups"
+                    CanEdit="@(!schema.SyncedFromBuk)" OnEdit="@OpenFormAsync" OnDetails="@OpenDetailAsync"
+                    OnDelete="@DeleteAsync" OnExecute="@ExecuteAsync" />
 }
 
 @code {

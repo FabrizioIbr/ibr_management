@@ -1,4 +1,4 @@
-namespace Ibr.Application.Remuneraciones;
+﻿namespace Ibr.Application.Remuneraciones;
 
 /// <summary>
 /// Mesa de trabajo de Remuneraciones: lecturas del ledger final y de las solicitudes,

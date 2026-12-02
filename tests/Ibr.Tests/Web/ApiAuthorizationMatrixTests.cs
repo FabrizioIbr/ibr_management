@@ -121,6 +121,22 @@ public sealed class ApiAuthorizationMatrixTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Vacations_global_reads_are_scoped_for_a_boss()
+    {
+        using var client = ClientFor(userId: 4, employeeId: 10);
+
+        var employees = await client.GetStringAsync("/api/vacations/employees");
+        using var requests = await client.GetAsync("/api/vacations/requests");
+        using var kpis = await client.GetAsync("/api/vacations/kpis");
+
+        Assert.Contains("Miembro Once", employees);
+        Assert.DoesNotContain("Ajeno Veinte", employees);
+        Assert.DoesNotContain("Externo Treinta", employees);
+        Assert.Equal(HttpStatusCode.OK, requests.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, kpis.StatusCode);
+    }
+
+    [Fact]
     public async Task Foreign_company_is_404_like_a_missing_id()
     {
         using var client = ClientFor(userId: 1, employeeId: 40);

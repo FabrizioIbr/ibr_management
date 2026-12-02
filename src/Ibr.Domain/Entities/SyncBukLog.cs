@@ -1,4 +1,4 @@
-namespace Ibr.Domain.Entities;
+﻿namespace Ibr.Domain.Entities;
 
 /// <summary>Estados de una corrida del sync de empleados (tabla <c>SyncBukLog</c>).</summary>
 public static class SyncBukStatus

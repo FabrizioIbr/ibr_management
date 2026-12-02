@@ -1,4 +1,4 @@
-namespace Ibr.Application.Vacations.Indicators;
+﻿namespace Ibr.Application.Vacations.Indicators;
 
 /// <summary>Mes calendario sin día: se usa para agrupar por mes de vencimiento y por mes de reporte.</summary>
 public readonly record struct YearMonth(int Year, int Month) : IComparable<YearMonth>
@@ -25,15 +25,30 @@ public readonly record struct YearMonth(int Year, int Month) : IComparable<YearM
     public override string ToString() => $"{Year:D4}-{Month:D2}";
 }
 
-/// <summary>Tramo de saldo FIFO: días disponibles y cuándo vencen (null = no vence).</summary>
-public sealed record FifoSlice(decimal Days, DateOnly? Expiration);
+/// <summary>
+/// Tramo de saldo FIFO elegible para indicadores: días disponibles y cuándo vencen
+/// (null = no vence). <paramref name="AlwaysRisk"/> marca los días gestionables que
+/// entran al riesgo con independencia de su fecha (vencidos en Carry, acumulados por
+/// convenio). <paramref name="IgnoreExpirationCutoff"/> permite consumirlos en el FIFO
+/// aunque su vencimiento original ya haya pasado.
+/// </summary>
+public sealed record FifoSlice(
+    decimal Days,
+    DateOnly? Expiration,
+    bool AlwaysRisk = false,
+    bool IgnoreExpirationCutoff = false);
 
 /// <summary>Plan local que aún no tiene solicitud en Buk.</summary>
+/// <param name="IsMirror">
+/// True para planes generados automáticamente desde una solicitud de Buk (<c>BukEspejo</c>).
+/// No representan planificación local del aprobador y no deben sumar en la etapa «Planificado».
+/// </param>
 public sealed record FunnelPlan(
     int PlanId,
     DateOnly Start,
     DateOnly End,
-    DateTime RegisteredAt);
+    DateTime RegisteredAt,
+    bool IsMirror = false);
 
 /// <summary>Solicitud de Buk vigente (nunca rechazada ni marcada para auditoría).</summary>
 /// <param name="MatchedExact">True si un plan local tiene exactamente las mismas fechas.</param>
@@ -104,7 +119,9 @@ public sealed record FunnelEntry(
     int PlanesExactos,
     int PlanesParciales,
     int PlanesPendientes,
-    int SolicitudesRegistradas)
+    int SolicitudesRegistradas,
+    /// <summary>Cobertura única del riesgo (unión de plan local + solicitud BUK conciliada).</summary>
+    decimal CoberturaRiesgo = 0)
 {
     /// <summary>Días que vencen en el mes evaluado.</summary>
     public decimal TotalRiesgo => Necesario;
@@ -115,8 +132,17 @@ public sealed record FunnelEntry(
     /// <summary>Torta completa: días por vencer + días disponibles.</summary>
     public decimal SaldoTotal => Necesario + SinVencimiento;
 
-    /// <summary>Riesgo remanente del mes: lo que vence y todavía no tiene plan (Necesario − Planificado).</summary>
-    public decimal Remanente => Math.Max(0, Necesario - Planificado);
+    /// <summary>
+    /// Saldo elegible para indicadores: no incluye truncos ni vencidos congelados por política.
+    /// Es la base de la perspectiva «Días ganados».
+    /// </summary>
+    public decimal SaldoElegible => Necesario + SinVencimiento;
+
+    /// <summary>
+    /// Riesgo remanente del mes: lo que vence y todavía no tiene cobertura única (unión de plan
+    /// local y solicitud BUK conciliada). Se acota a cero.
+    /// </summary>
+    public decimal Remanente => Math.Max(0, Necesario - CoberturaRiesgo);
 
     /// <summary>Días gozados después del vencimiento o sin riesgo (Ejecutado total − ejecutado en riesgo).</summary>
     public decimal EjecutadoNormal => Math.Max(0, EjecutadoTotal - Ejecutado);
@@ -124,7 +150,8 @@ public sealed record FunnelEntry(
     /// <summary>Sin riesgo en el mes, pero con gestión: entra en la dimensión general, no en el embudo.</summary>
     public bool EsGoceNormal => Necesario <= 0 && (PlanificadoTotal + RegistradoTotal + EjecutadoTotal) > 0;
 
-    public decimal PorcentajeCobertura => Share(Planificado, Necesario);
+    /// <summary>Cobertura del riesgo: unión de plan local y solicitud BUK conciliada.</summary>
+    public decimal PorcentajeCobertura => Share(CoberturaRiesgo, Necesario);
 
     public decimal PorcentajeRegistro => Share(Registrado, Necesario);
 

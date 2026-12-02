@@ -1,0 +1,18 @@
+.cses-cfg-loading { padding: 1rem; color: var(--ibr-text-subtle); }
+.cses-cfg-block { margin-bottom: 1rem; padding: 1rem; }
+.cses-cfg-block h2 { margin: 0 0 .6rem; font-size: .95rem; }
+.cses-cfg-facts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .5rem 1rem; margin: 0; }
+.cses-cfg-facts > div { display: flex; justify-content: space-between; gap: .75rem; padding: .45rem .55rem; border-radius: .5rem; background: var(--ibr-surface-2); }
+.cses-cfg-facts dt { color: var(--ibr-text-subtle); font-size: .7rem; font-weight: 700; }
+.cses-cfg-facts dd { margin: 0; color: var(--ibr-text); font-size: .76rem; text-align: right; }
+.cses-cfg-note { margin: .7rem 0 0; color: var(--ibr-text-subtle); font-size: .74rem; line-height: 1.45; }
+.cses-cfg-table { width: 100%; border-collapse: collapse; font-size: .75rem; }
+.cses-cfg-table th { padding: .45rem; border-bottom: 1px solid var(--ibr-border); color: var(--ibr-text-subtle); font-size: .68rem; text-align: left; text-transform: uppercase; }
+.cses-cfg-table td { padding: .5rem .45rem; border-bottom: 1px solid var(--ibr-border); color: var(--ibr-text-muted); vertical-align: top; }
+.cses-cfg-pill { padding: .12rem .4rem; border-radius: 999px; background: #f1f5f9; color: #64748b; font-size: .66rem; font-weight: 700; }
+.cses-cfg-pill.is-on { background: #dcfce7; color: #166534; }
+.cses-cfg-messages { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .4rem; }
+.cses-cfg-messages article { padding: .55rem; border: 1px solid var(--ibr-border); border-radius: .5rem; }
+.cses-cfg-messages strong { display: block; color: #0F766E; font-size: .72rem; }
+.cses-cfg-messages span { display: block; margin-top: .15rem; color: var(--ibr-text-subtle); font-size: .71rem; line-height: 1.4; }
+@media (max-width: 800px) { .cses-cfg-facts, .cses-cfg-messages { grid-template-columns: minmax(0, 1fr); } }

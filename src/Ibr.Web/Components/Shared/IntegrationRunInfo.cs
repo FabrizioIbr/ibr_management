@@ -1,11 +1,12 @@
-using Ibr.Application.Maestros;
+﻿using Ibr.Application.Maestros;
 
 namespace Ibr.Web.Components.Shared;
 
 /// <summary>
-/// Explica en español qué hará la ejecución manual de un endpoint, antes de confirmarla.
-/// Usa solo datos del propio registro (código y ruta); los códigos conocidos de Buk tienen
-/// un detalle más preciso y el resto cae a una descripción genérica.
+/// Explica en español qué hará la ejecución manual de un proceso antes de confirmarla.
+/// Los nombres de tablas y clases quedan como detalle técnico, nunca como explicación principal.
+/// La vista nueva de /admin/endpoints usa <c>AutomationProcessCatalog</c>; este texto se conserva
+/// para el catálogo genérico y como respaldo.
 /// </summary>
 internal static class IntegrationRunInfo
 {
@@ -20,27 +21,29 @@ internal static class IntegrationRunInfo
         return code?.ToLowerInvariant() switch
         {
             "employees" =>
-                "Traerá desde Buk las áreas, cargos y empleados de la empresa y creará/actualizará también los usuarios nuevos. " +
-                "Se escriben: Areas, Cargos, Cargos_Areas, Empleados y Usuarios.",
+                "Sincronizará desde Buk las áreas, cargos y colaboradores de la empresa, y creará o actualizará los accesos nuevos. " +
+                "También aplicará los ceses que Buk confirme.",
             "vacations" =>
-                "Recorrerá los EMPLEADOS ACTIVOS que reporte Buk (employees/active) y para cada uno refrescará: " +
-                "en earned_vacations → Vacaciones_ApiBuk SOLO las truncas actuales y las compras sin vencer (optimización del cron) " +
-                "y con ellas actualizará Truncas/Compensadas y el Saldo recalculado en Vacaciones_LedgerFinal; " +
-                "saldo vacations_available → Empleados.SaldoActualBuk, " +
-                "más las solicitudes globales vacations/requested (TODOS los estados) → Solicitudes_Vacaciones. También sincroniza el catálogo " +
-                "vacation_definitions → Vacaciones_Definitions.",
+                "Refrescará desde Buk las truncas, los saldos, los periodos y las solicitudes de vacaciones de la nómina activa. " +
+                "No envía correos.",
             "companies" =>
-                "Actualizará la tabla Companies con las empresas vigentes de Buk.",
+                "Actualizará el catálogo de empresas vigentes de Buk.",
             "vacation-definitions" =>
-                "Sincronizará el catálogo de definiciones de vacaciones (vacation_definitions → Vacaciones_Definitions): " +
-                "sirve para interpretar en la UI por qué un periodo no tiene fecha de vencimiento.",
+                "Sincronizará el catálogo de tipos y reglas de vacaciones de Buk.",
             "vacation-employee" =>
-                "Actualizará SOLO el colaborador indicado en «Opciones del endpoint (JSON)» (employeeId): " +
-                "trae TODO el historial de earned_vacations (sin la optimización del cron), sus solicitudes, " +
-                "su saldo (vacations_available) y refresca Truncas/Compensadas/Saldo en Vacaciones_LedgerFinal.",
+                "Actualizará únicamente al colaborador indicado en las opciones avanzadas (employeeId), " +
+                "incluyendo su historial de vacaciones, solicitudes y saldo.",
+            "indicators-snapshot" =>
+                "Tomará la fotografía mensual de indicadores de vacaciones que alimenta el tablero y las alertas.",
+            "vacation-alerts-generate" =>
+                "Generará las alertas de riesgo y devengo del período y dejará las notificaciones en cola. No envía correos.",
+            "vacation-alerts-send" =>
+                "Despachará los correos de las alertas pendientes que sigan vigentes. Requiere autorización y confirmación.",
+            "ceses-autosync" =>
+                "Revisará los expedientes de cese activos y actualizará el estado de sus activos y solicitudes.",
             _ =>
-                $"Ejecutará el job asociado a este endpoint (ruta «{(string.IsNullOrWhiteSpace(path) ? code : path)}») " +
-                "contra el proveedor configurado y guardará el resultado en la bitácora de ejecuciones (IntegrationRuns)."
+                $"Ejecutará el proceso «{code}» contra el sistema configurado. " +
+                "El resultado y los conteos quedarán en el historial de ejecuciones."
         };
     }
 }

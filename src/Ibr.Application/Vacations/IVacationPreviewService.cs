@@ -1,4 +1,4 @@
-namespace Ibr.Application.Vacations;
+﻿namespace Ibr.Application.Vacations;
 
 /// <summary>
 /// Vista previa en memoria de cambios de saldos (ganadas, vencidas, acumulada, compra/compensación,

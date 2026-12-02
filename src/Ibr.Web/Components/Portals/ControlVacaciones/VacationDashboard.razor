@@ -81,7 +81,7 @@
 else if (loading)
 {
     <div class="ibr-stats">
-        <div class="ibr-skeleton"></div><div class="ibr-skeleton"></div><div class="ibr-skeleton"></div><div class="ibr-skeleton"></div>
+        <div class="ibr-skeleton"></div><div class="ibr-skeleton"></div><div class="ibr-skeleton"></div>
     </div>
     <div class="ibr-dash-grid">
         <div class="ibr-skeleton" style="min-height:320px"></div>
@@ -99,15 +99,11 @@ else if (dashboard is null && error is not null)
 }
 else if (dashboard is not null)
 {
-    <div class="ibr-stats">
+    <div class="ibr-stats ibr-stats--three">
         @{
-            var vencidos = dashboard.DaysRiskCounts.GetValueOrDefault("vencido");
             var porVencer = dashboard.TotalSoonToExpireDays;
         }
         <StatCard Label="Colaboradores" Value="@dashboard.TeamSize.ToString()" Icon="groups" />
-        <StatCard Label="@(vencidos == 1m ? "Día prioritario" : "Días prioritarios")"
-                  Hint="Acumuladas/Vencidas · consumir primero"
-                  Value="@VacationUi.Days(vencidos)" Icon="low_priority" Tone="@(vencidos > 0 ? "warning" : "success")" />
         <StatCard Label="@(porVencer == 1m ? "Día por vencer" : "Días por vencer")"
                   Hint="@dashboard.SoonToExpireWindowText"
                   Value="@VacationUi.Days(porVencer)" Icon="event_upcoming" Tone="@(porVencer > 0 ? "warning" : "success")" />
@@ -227,7 +223,7 @@ else if (dashboard is not null)
                                 @onclick="() => TogglePriority(priority)">
                                 <div class="ibr-risk__head">
                                     <span class="ibr-legend__dot" style="background:@color"></span>
-                                    <span class="ibr-risk__label">@VacationUi.Priority(priority).Label</span>
+                                    <span class="ibr-risk__label">@PriorityLabel(priority)</span>
                                     <span class="ibr-risk__count">@count</span>
                                     <span class="ibr-risk__percent">@percent%</span>
                                 </div>
@@ -244,12 +240,12 @@ else if (dashboard is not null)
                         }
                         else if (PriorityMembers(priorityTip).Count == 0)
                         {
-                            <span class="ibr-chart-detail__hint">Sin colaboradores en «@VacationUi.Priority(priorityTip).Label».</span>
+                            <span class="ibr-chart-detail__hint">Sin colaboradores en «@PriorityLabel(priorityTip)».</span>
                         }
                         else
                         {
                             <div class="ibr-chart-detail__head">
-                                <strong>@VacationUi.Priority(priorityTip).Label</strong>
+                                <strong>@PriorityLabel(priorityTip)</strong>
                                 <span>@PriorityMembers(priorityTip).Count colaborador(es)</span>
                             </div>
                             <ul class="ibr-chart-detail__list">
@@ -407,7 +403,7 @@ else if (dashboard is not null)
                                     }
                                 </span>
                             </div>
-                            <span class="ibr-badge ibr-badge--@VacationUi.Priority(member.Priority).BadgeClass">@VacationUi.Priority(member.Priority).Label</span>
+                            <span class="ibr-badge ibr-badge--@VacationUi.Priority(member.Priority).BadgeClass">@PriorityLabel(member.Priority)</span>
                             <button type="button" class="ibr-rank__action"
                                     title="Planificar las vacaciones de @member.FullName"
                                     aria-label="Planificar las vacaciones de @member.FullName"
@@ -624,13 +620,16 @@ else if (dashboard is not null)
         .ToList() ?? [];
 
     private static string DayLabel(string? level) => level == "vencido"
-        ? "Prioritarios (acumuladas/vencidas)"
-        : VacationUi.DayClassification(level).Label;
+        ? "Vencidos/Acumulados"
+        : level == "por_vencer" ? "Por vencer" : "Disponible";
+
+    private static string PriorityLabel(string priority) =>
+        priority == "regularizacion" ? "Regularización" : VacationUi.Priority(priority).Label;
 
     private string PriorityExpiration(VacationDashboardMemberDto member) =>
         member.PrioridadVencimiento is { } vence && vence >= Clock.PeruToday()
             ? VacationUi.Date(vence)
-            : "Acumuladas / vencidas";
+            : "Vencidos / acumulados";
 
     private int PriorityTotal => dashboard is null
         ? 0
@@ -652,7 +651,7 @@ else if (dashboard is not null)
 
     private string PriorityTipLabel => priorityTip is null
         ? "normal"
-        : VacationUi.Priority(priorityTip).Label.ToLowerInvariant();
+        : PriorityLabel(priorityTip).ToLowerInvariant();
 
     private int DaysTipPercent => daysTip is null
         ? NormalDaysPercent
@@ -660,10 +659,10 @@ else if (dashboard is not null)
 
     private string DaysTipLabel => daysTip switch
     {
-        null => "vigentes",
-        "vencido" => "prioritarios",
+        null => "disponible",
+        "vencido" => "vencidos/acumulados",
         "por_vencer" => "por vencer",
-        _ => "vigentes"
+        _ => "disponible"
     };
 
     private static int PercentOf(decimal value, decimal total) =>
@@ -713,7 +712,7 @@ else if (dashboard is not null)
     private string PriorityAriaLabel() => dashboard is null
         ? "Distribución por prioridad del empleado"
         : "Distribución por prioridad: " + string.Join(", ", PriorityLegend.Select(item =>
-            $"{VacationUi.Priority(item.Key).Label} {dashboard.PriorityCounts.GetValueOrDefault(item.Key)}"));
+            $"{PriorityLabel(item.Key)} {dashboard.PriorityCounts.GetValueOrDefault(item.Key)}"));
 
     private string DaysAriaLabel() => dashboard is null
         ? "Distribución por nivel de riesgo en días"
@@ -780,9 +779,10 @@ else if (dashboard is not null)
     /// <summary>Días que aporta un colaborador al nivel: vencido, por vencer o normal.</summary>
     private static decimal DaysOf(VacationDashboardMemberDto member, string level) => level switch
     {
-        "vencido" => member.DaysVencido,
+        "vencido" => member.DaysVencido + member.DiasAcumulados,
         "por_vencer" => member.DaysPorVencer,
         // DaysPending es el saldo oficial de Buk (A + B); lo que no está en alerta se cuenta como normal.
         _ => Math.Max(0, member.DaysPending - member.DaysPorVencer)
     };
 }
+

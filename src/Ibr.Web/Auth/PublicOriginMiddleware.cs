@@ -1,4 +1,4 @@
-using Ibr.Application.Auth;
+﻿using Ibr.Application.Auth;
 using Microsoft.Extensions.Options;
 
 namespace Ibr.Web.Auth;

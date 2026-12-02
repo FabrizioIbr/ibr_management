@@ -1,0 +1,119 @@
+.cses-audit-empty {
+    display: flex;
+    flex-direction: column;
+    gap: .25rem;
+    padding: 1rem;
+    border: 1px dashed var(--ibr-border);
+    border-radius: var(--ibr-radius-sm);
+    color: var(--ibr-text-subtle);
+    font-size: .78rem;
+    line-height: 1.45;
+}
+
+.cses-audit-empty strong { color: var(--ibr-text-muted); }
+
+.cses-audit-timeline {
+    display: grid;
+    gap: 0;
+    margin: 0;
+    padding: 0 0 0 .2rem;
+    list-style: none;
+}
+
+.cses-audit-event {
+    position: relative;
+    display: grid;
+    grid-template-columns: 18px minmax(0, 1fr);
+    gap: .55rem;
+    padding-bottom: 1rem;
+}
+
+.cses-audit-event:not(:last-child)::before {
+    content: "";
+    position: absolute;
+    top: 1rem;
+    bottom: 0;
+    left: 8px;
+    width: 1px;
+    background: var(--ibr-border);
+}
+
+.cses-audit-event__dot {
+    width: 10px;
+    height: 10px;
+    margin: 4px 0 0 3px;
+    border-radius: 999px;
+    background: #0F766E;
+}
+
+.cses-audit-event__body {
+    min-width: 0;
+    padding-bottom: .25rem;
+}
+
+.cses-audit-event__head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: .5rem;
+    flex-wrap: wrap;
+}
+
+.cses-audit-event__category {
+    padding: .12rem .4rem;
+    border-radius: 999px;
+    background: #ccfbf1;
+    color: #115e59;
+    font-size: .66rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: .03em;
+}
+
+.cses-audit-event__head time {
+    color: var(--ibr-text-subtle);
+    font-size: .7rem;
+}
+
+.cses-audit-event__description {
+    margin: .3rem 0 .2rem;
+    color: var(--ibr-text);
+    font-size: .8rem;
+    line-height: 1.45;
+}
+
+.cses-audit-event__meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: .25rem .65rem;
+    color: var(--ibr-text-subtle);
+    font-size: .68rem;
+}
+
+.cses-audit-event__values {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: .35rem;
+    margin: .5rem 0 0;
+    padding: .5rem;
+    border-radius: var(--ibr-radius-sm);
+    background: var(--ibr-surface-2);
+}
+
+.cses-audit-event__values dt {
+    color: var(--ibr-text-subtle);
+    font-size: .64rem;
+    font-weight: 700;
+    text-transform: uppercase;
+}
+
+.cses-audit-event__values dd {
+    margin: .1rem 0 0;
+    color: var(--ibr-text-muted);
+    font-size: .74rem;
+    overflow-wrap: anywhere;
+}
+
+@media (max-width: 700px) {
+    .cses-audit-event__values { grid-template-columns: minmax(0, 1fr); }
+}

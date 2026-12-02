@@ -1,5 +1,6 @@
 ﻿using Ibr.Application.Buk;
 using Ibr.Application.Time;
+using Ibr.Application.Vacations.Indicators;
 using Ibr.Domain.Entities;
 using Ibr.Infrastructure.Persistence;
 using Ibr.Infrastructure.Vacations;
@@ -15,7 +16,8 @@ internal sealed class VacationSyncService(
     IBukApiClient bukApiClient,
     IOptions<BukOptions> options,
     ILogger<VacationSyncService> logger,
-    TimeProvider clock) : IVacationSyncService
+    TimeProvider clock,
+    IIndicatorSnapshotService? snapshots = null) : IVacationSyncService
 {
     /// <summary>Solicitudes por transacción para no bloquear <c>Solicitudes_Vacaciones</c> toda la corrida.</summary>
     private const int SaveBatchSize = 100;
@@ -148,6 +150,7 @@ internal sealed class VacationSyncService(
             if (upsert.EmployeeIds.Count > 0)
             {
                 reconciliation = await VacationPlanReconciler.ReconcileAsync(db, upsert.EmployeeIds, clock, cancellationToken);
+                await RefreshSnapshotsAsync(upsert.EmployeeIds, upsert.Months, cancellationToken);
             }
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
@@ -234,11 +237,68 @@ internal sealed class VacationSyncService(
 
         // El escaneo manual también deja los planes alineados con Buk en el mismo instante.
         var reconciliation = await VacationPlanReconciler.ReconcileAsync(db, [employeeId], clock, cancellationToken);
+        await RefreshSnapshotsAsync([employeeId], upsert.Months, cancellationToken);
 
         logger.LogInformation(
             "Sincronización del colaborador {EmployeeId}: periodos ApiBuk {Periods}, saldo {Saldo}, solicitudes {Requests}, C4 {Ledger}, planes ajustados {Reconciled}.",
             employeeId, periods, employee.SaldoActualBuk, upsert.Changed, ledgerUpdated, reconciliation.Total);
         return new VacationSyncResult(periods, upsert.Changed, upsert.Missing, ledgerUpdated);
+    }
+
+    /// <summary>
+    /// Refresca solo los snapshots de los empleados cuyas solicitudes cambiaron y solo los meses
+    /// afectados (+ mes actual). Nunca hace un barrido masivo ni reescribe meses cerrados.
+    /// </summary>
+    private async Task RefreshSnapshotsAsync(
+        IReadOnlyCollection<int> employeeIds,
+        IReadOnlyCollection<(int Year, int Month)> months,
+        CancellationToken cancellationToken)
+    {
+        if (snapshots is null || employeeIds.Count == 0) return;
+
+        var today = clock.PeruToday();
+        var targets = months
+            .Append((today.Year, today.Month))
+            .Distinct()
+            .ToList();
+
+        // Los vencimientos del ledger pueden estar en un mes distinto al de la solicitud; también
+        // son snapshots afectados porque el «Necesario» de ese mes puede cambiar.
+        var ids = employeeIds.ToArray();
+        await using (var ledgerDb = await dbContextFactory.CreateDbContextAsync(cancellationToken))
+        {
+            var expirations = await ledgerDb.LedgerFinales.AsNoTracking()
+                .Where(row => ids.Contains(row.EmployeeId) && row.IsCurrent && row.MaxUseDate != null)
+                .Select(row => row.MaxUseDate!.Value)
+                .ToListAsync(cancellationToken);
+            foreach (var expiration in expirations)
+            {
+                var month = (expiration.Year, expiration.Month);
+                if (!targets.Contains(month)) targets.Add(month);
+            }
+        }
+
+        foreach (var employeeId in employeeIds.Distinct())
+        {
+            foreach (var (year, month) in targets)
+            {
+                try
+                {
+                    await snapshots.RecalcularEmpleadoAsync(
+                        employeeId, year, month, cancellationToken, overwriteClosed: false);
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception exception)
+                {
+                    logger.LogError(exception,
+                        "No se pudo refrescar el snapshot de vacaciones del empleado {EmployeeId} para {Anio}-{Mes} tras el sync de Buk.",
+                        employeeId, year, month);
+                }
+            }
+        }
     }
 
     /// <summary>
@@ -572,7 +632,7 @@ internal sealed class VacationSyncService(
                 || (ParseDate(request.StartDate) is { } start && start >= corte))
             .ToList();
 
-        if (source.Count == 0) return new RequestUpsertResult(0, 0, []);
+        if (source.Count == 0) return new RequestUpsertResult(0, 0, [], []);
 
         var scopeIds = filtered.Select(request => request.EmployeeId).Distinct().ToArray();
 
@@ -583,6 +643,7 @@ internal sealed class VacationSyncService(
 
         var changed = 0;
         var employeeIds = new HashSet<int>();
+        var months = new HashSet<(int Year, int Month)>();
         var pendientes = 0;
 
         foreach (var sourceRequest in filtered)
@@ -610,6 +671,7 @@ internal sealed class VacationSyncService(
             request.FechaDeteccionAnulacion = null;
 
             employeeIds.Add(request.EmployeeId);
+            AddMonths(months, start.Value, end.Value);
             changed++;
             pendientes++;
 
@@ -661,6 +723,7 @@ internal sealed class VacationSyncService(
                 request.RequiereAuditoria = true;
                 request.FechaDeteccionAnulacion = detectedAt;
                 employeeIds.Add(request.EmployeeId);
+                AddMonths(months, request.StartDate, request.EndDate);
                 missing++;
             }
 
@@ -669,10 +732,10 @@ internal sealed class VacationSyncService(
                 await db.SaveChangesAsync(cancellationToken);
             }
 
-            return new RequestUpsertResult(changed, missing, employeeIds);
+            return new RequestUpsertResult(changed, missing, employeeIds, months);
         }
 
-        return new RequestUpsertResult(changed, 0, employeeIds);
+        return new RequestUpsertResult(changed, 0, employeeIds, months);
     }
 
     private static bool IsPendingStatus(string? status) =>
@@ -697,6 +760,8 @@ internal sealed class VacationSyncService(
             .ToListAsync(cancellationToken);
         var existing = localRequests.ToDictionary(request => request.VacationId);
         var changed = 0;
+        var employeeIds = new HashSet<int>();
+        var months = new HashSet<(int Year, int Month)>();
         var pendientes = 0;
 
         foreach (var sourceRequest in filtered)
@@ -723,6 +788,8 @@ internal sealed class VacationSyncService(
 
             request.RequiereAuditoria = false;
             request.FechaDeteccionAnulacion = null;
+            employeeIds.Add(request.EmployeeId);
+            AddMonths(months, start.Value, end.Value);
             changed++;
 
             pendientes++;
@@ -746,6 +813,8 @@ internal sealed class VacationSyncService(
 
                 request.RequiereAuditoria = true;
                 request.FechaDeteccionAnulacion = detectedAt;
+                employeeIds.Add(request.EmployeeId);
+                AddMonths(months, request.StartDate, request.EndDate);
 
                 pendientes++;
                 if (pendientes >= SaveBatchSize)
@@ -761,7 +830,7 @@ internal sealed class VacationSyncService(
             await db.SaveChangesAsync(cancellationToken);
         }
 
-        return new RequestUpsertResult(changed, missing, []);
+        return new RequestUpsertResult(changed, missing, employeeIds, months);
     }
 
     private static bool IsClosedStatus(string? status) =>
@@ -773,11 +842,29 @@ internal sealed class VacationSyncService(
     private static DateOnly? ParseDate(string? value) =>
         DateOnly.TryParse(value, out var date) ? date : null;
 
+    private static void AddMonths(
+        ISet<(int Year, int Month)> months,
+        DateOnly start,
+        DateOnly end)
+    {
+        var cursor = new DateOnly(start.Year, start.Month, 1);
+        var limit = new DateOnly(end.Year, end.Month, 1);
+        while (cursor <= limit)
+        {
+            months.Add((cursor.Year, cursor.Month));
+            cursor = cursor.AddMonths(1);
+        }
+    }
+
     /// <summary>Stock exacto de una bolsa de <c>vacations_available</c> por su nombre.</summary>
     private static decimal Stock(IReadOnlyList<BukVacationStock> stocks, string name) =>
         stocks.Where(stock => string.Equals(stock.Name?.Trim(), name, StringComparison.OrdinalIgnoreCase))
             .Sum(stock => stock.Stock);
 
-    private readonly record struct RequestUpsertResult(int Changed, int Missing, IReadOnlyCollection<int> EmployeeIds);
+    private readonly record struct RequestUpsertResult(
+        int Changed,
+        int Missing,
+        IReadOnlyCollection<int> EmployeeIds,
+        IReadOnlyCollection<(int Year, int Month)> Months);
 }
 

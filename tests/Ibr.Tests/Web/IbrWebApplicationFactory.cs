@@ -1,3 +1,4 @@
+using Ibr.Application.Mail;
 using Ibr.Infrastructure.Persistence;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Hosting;
@@ -19,9 +20,13 @@ namespace Ibr.Tests.Web;
 public sealed class IbrWebApplicationFactory : WebApplicationFactory<Program>
 {
     private readonly SqliteConnection _connection;
+    private readonly bool _replaceAuthentication;
 
-    public IbrWebApplicationFactory()
+    public RecordingMailService Mail { get; } = new();
+
+    public IbrWebApplicationFactory(bool replaceAuthentication = true)
     {
+        _replaceAuthentication = replaceAuthentication;
         _connection = new SqliteConnection("Data Source=:memory:");
         _connection.Open();
         // Usuarios_Roles.AssignedAt / UserPortals.AssignedAt usan DEFAULT (getdate()).
@@ -56,6 +61,8 @@ public sealed class IbrWebApplicationFactory : WebApplicationFactory<Program>
             services.RemoveAll<IDbContextFactory<IbrDbContext>>();
             services.RemoveAll<DbContextOptions<IbrDbContext>>();
             services.RemoveAll<IDbContextOptionsConfiguration<IbrDbContext>>();
+            services.RemoveAll<IMailService>();
+            services.AddSingleton<IMailService>(Mail);
 
             var sqliteOptions = new DbContextOptionsBuilder<IbrDbContext>()
                 .UseSqlite(_connection)
@@ -63,8 +70,11 @@ public sealed class IbrWebApplicationFactory : WebApplicationFactory<Program>
             services.AddSingleton<IDbContextFactory<IbrDbContext>>(new SqliteContextFactory(sqliteOptions));
 
             // El esquema por defecto pasa a ser el de pruebas (reemplaza la cookie/OIDC solo aquí).
-            services.AddAuthentication(TestAuthHandler.SchemeName)
-                .AddScheme<AuthenticationSchemeOptions, TestAuthHandler>(TestAuthHandler.SchemeName, _ => { });
+            if (_replaceAuthentication)
+            {
+                services.AddAuthentication(TestAuthHandler.SchemeName)
+                    .AddScheme<AuthenticationSchemeOptions, TestAuthHandler>(TestAuthHandler.SchemeName, _ => { });
+            }
         });
     }
 
@@ -77,6 +87,7 @@ public sealed class IbrWebApplicationFactory : WebApplicationFactory<Program>
             .CreateDbContextAsync();
         await db.Database.EnsureCreatedAsync();
         await seed(db);
+        await db.SaveChangesAsync();
     }
 
     public HttpClient CreateApiClient() =>

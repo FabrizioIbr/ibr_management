@@ -1,4 +1,4 @@
-namespace Ibr.Application.Vacations;
+﻿namespace Ibr.Application.Vacations;
 
 /// <summary>Resultado de una consolidación de la Capa 4.</summary>
 public sealed record LedgerConsolidationResult(

@@ -1,0 +1,53 @@
+@using Ibr.Application.Ceses
+@using Ibr.Web.Components.Portals.CesesLiquidaciones
+
+@if (Items.Count == 0)
+{
+    <div class="cses-audit-empty">
+        <strong>No existen movimientos registrados para este expediente durante el periodo consultado.</strong>
+        <span>Este expediente puede contener información histórica importada. Es posible que no dispongamos del registro de cambios anteriores a su incorporación al portal.</span>
+    </div>
+}
+else
+{
+    <ol class="cses-audit-timeline" aria-label="Historial del expediente">
+        @foreach (var item in Items)
+        {
+            <li class="cses-audit-event">
+                <span class="cses-audit-event__dot" aria-hidden="true"></span>
+                <div class="cses-audit-event__body">
+                    <div class="cses-audit-event__head">
+                        <span class="cses-audit-event__category">@item.Categoria</span>
+                        <time datetime="@item.FechaEvento.ToString("O")">@CesesUi.DateTime(item.FechaEvento)</time>
+                    </div>
+                    <p class="cses-audit-event__description">@item.Descripcion</p>
+                    <div class="cses-audit-event__meta">
+                        <span>@(item.Usuario ?? "Sistema")</span>
+                        <span>Origen: @item.Origen</span>
+                        @if (!string.IsNullOrWhiteSpace(item.Motivo))
+                        {
+                            <span>Motivo: @item.Motivo</span>
+                        }
+                    </div>
+                    @if (!string.IsNullOrWhiteSpace(item.CampoEtiqueta)
+                         || !string.IsNullOrWhiteSpace(item.ValorAnterior)
+                         || !string.IsNullOrWhiteSpace(item.ValorNuevo))
+                    {
+                        <dl class="cses-audit-event__values">
+                            @if (!string.IsNullOrWhiteSpace(item.CampoEtiqueta))
+                            {
+                                <div><dt>Campo</dt><dd>@item.CampoEtiqueta</dd></div>
+                            }
+                            <div><dt>Antes</dt><dd>@(item.ValorAnterior ?? "No registrado")</dd></div>
+                            <div><dt>Después</dt><dd>@(item.ValorNuevo ?? "No registrado")</dd></div>
+                        </dl>
+                    }
+                </div>
+            </li>
+        }
+    </ol>
+}
+
+@code {
+    [Parameter, EditorRequired] public IReadOnlyList<CesesAuditoriaItemDto> Items { get; set; } = [];
+}

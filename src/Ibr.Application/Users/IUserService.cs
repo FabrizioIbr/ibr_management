@@ -1,4 +1,4 @@
-namespace Ibr.Application.Users;
+﻿namespace Ibr.Application.Users;
 
 public interface IUserService
 {

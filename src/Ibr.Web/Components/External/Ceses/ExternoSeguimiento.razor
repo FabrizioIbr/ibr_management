@@ -1,0 +1,38 @@
+@page "/externo/ceses/seguimiento"
+@layout ExternalPortalLayout
+@attribute [AllowAnonymous]
+@using Ibr.Application.External.Ceses
+@using Ibr.Web.External.Ceses
+@inject IExternalCesesSessionService Session
+
+<PageTitle>Seguimiento de tu cese</PageTitle>
+
+@if (loading)
+{
+    <section class="ext-access"><p>Estamos consultando tu seguimiento…</p></section>
+}
+else if (Seguimiento is null)
+{
+    <section class="ext-access">
+        <span class="ext-eyebrow">Acceso protegido</span>
+        <h1>Necesitas un enlace de acceso válido</h1>
+        <p>Para proteger tu información, el seguimiento se muestra únicamente después de validar tu enlace individual y tu identidad.</p>
+        <a class="ext-primary" href="/externo/ceses/acceso">Ir al acceso</a>
+    </section>
+}
+else
+{
+    <SeguimientoCeseView Seguimiento="@Seguimiento" />
+}
+
+@code {
+    private ExternalSessionDataDto? SessionData;
+    private CeseSeguimientoPublicoDto? Seguimiento => SessionData?.Seguimiento;
+    private bool loading = true;
+
+    protected override async Task OnInitializedAsync()
+    {
+        SessionData = await Session.GetAsync();
+        loading = false;
+    }
+}

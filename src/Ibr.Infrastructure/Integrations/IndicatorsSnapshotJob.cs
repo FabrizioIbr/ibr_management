@@ -1,4 +1,4 @@
-using Ibr.Application.Integrations;
+﻿using Ibr.Application.Integrations;
 using Ibr.Application.Vacations.Indicators;
 using Ibr.Domain.Entities;
 

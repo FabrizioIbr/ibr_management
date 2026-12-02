@@ -7,8 +7,8 @@
 <section class="pcon">
     <header class="pcon-head">
         <div>
-            <h2>Conciliación de solicitudes planificadas</h2>
-            <p>Compara la planificación local con la solicitud oficial de BUK. Ninguna decisión modifica aprobaciones ni rechazos en BUK.</p>
+            <h2>Conciliación de solicitudes</h2>
+            <p>Compara la planificación local con la solicitud de BUK; las decisiones no modifican BUK.</p>
         </div>
     </header>
 
@@ -16,13 +16,9 @@
     {
         <div class="pcon-readonly" role="status">
             <RadzenIcon Icon="visibility" />
-            <div>
-                <strong>Modo lectura.</strong>
-                <span>La suplantación está activa: las acciones de conciliación están deshabilitadas. Sal de la suplantación para registrar decisiones.</span>
-            </div>
+            <span><strong>Modo lectura:</strong> suplantación activa. Sal de la suplantación para conciliar.</span>
         </div>
     }
-
 
     @if (loading)
     {
@@ -38,130 +34,289 @@
     else if (data is not null)
     {
         <section class="pcon-sync pcon-sync--@PlanificacionSyncUi.StatusCss(data.Sync)">
-            <div class="pcon-sync__main">
+            <span class="pcon-sync__status">
                 <RadzenIcon Icon="@(data.Sync.IsRunning ? "sync" : data.Sync.LastSuccessAtUtc is null ? "schedule" : "cloud_done")" />
-                <div>
-                    <strong>@PlanificacionSyncUi.StatusLabel(data.Sync)</strong>
-                    <span>Última sincronización: @PlanificacionSyncUi.LastSuccess(data.Sync)</span>
-                </div>
-            </div>
-            <div class="pcon-sync__meta">
-                <span>Próxima programada: <strong>@PlanificacionSyncUi.NextRun(data.Sync, Clock.GetUtcNow().UtcDateTime)</strong></span>
-                @if (PlanificacionSyncUi.HasActiveFailure(data.Sync) && data.Sync.LastFailure is { } failure)
-                {
-                    <span class="pcon-sync__error">Último error: @failure</span>
-                }
-            </div>
+                @PlanificacionSyncUi.StatusLabel(data.Sync)
+            </span>
+            <span class="pcon-sync__item">Última: <strong>@PlanificacionSyncUi.LastSuccess(data.Sync)</strong></span>
+            <span class="pcon-sync__item">Próxima: <strong>@PlanificacionSyncUi.NextRun(data.Sync, Clock.GetUtcNow().UtcDateTime)</strong></span>
+            @if (PlanificacionSyncUi.HasActiveFailure(data.Sync) && data.Sync.LastFailure is { } failure)
+            {
+                <span class="pcon-sync__error">Error: @failure</span>
+            }
         </section>
 
         <div class="pcon-metrics">
-            <div class="pcon-metric">
+            <div class="pcon-metric" title="Registros que necesitan una decisión o revisión manual.">
                 <span>Requieren revisión</span>
-                <strong>@data.RequiresReviewCount</strong>
+                <strong class="pcon-metric__value @MetricTone(data.RequiresReviewCount, "amber")">@data.RequiresReviewCount</strong>
             </div>
-            <div class="pcon-metric">
+            <div class="pcon-metric" title="@CoincidenceTooltip">
                 <span>Coincidencias</span>
-                <strong>@Count(PlanificacionConciliacionClasificacion.Coincide) + @Count(PlanificacionConciliacionClasificacion.Resuelto)</strong>
+                <strong class="pcon-metric__value @MetricTone(CoincidenceTotal, "green")">@CoincidenceTotal</strong>
             </div>
-            <div class="pcon-metric">
+            <div class="pcon-metric" title="Planes locales que aún no tienen solicitud en BUK.">
                 <span>Por solicitar</span>
-                <strong>@Count(PlanificacionConciliacionClasificacion.PorSolicitar)</strong>
+                <strong class="pcon-metric__value @MetricTone(Count(PlanificacionConciliacionClasificacion.PorSolicitar), "amber")">@Count(PlanificacionConciliacionClasificacion.PorSolicitar)</strong>
             </div>
-            <div class="pcon-metric pcon-metric--warning">
+            <div class="pcon-metric" title="@MismatchTooltip">
                 <span>Descuadres o ambigüedad</span>
-                <strong>@(Count(PlanificacionConciliacionClasificacion.Descuadre) + Count(PlanificacionConciliacionClasificacion.AsociacionAmbigua))</strong>
+                <strong class="pcon-metric__value @MetricTone(MismatchTotal, "red")">@MismatchTotal</strong>
             </div>
         </div>
 
         <div class="pcon-toolbar">
-            <div class="pcon-filters" role="group" aria-label="Filtro de conciliación">
-                <button type="button" class="@FilterClass("todas")" @onclick="SetFilterTodas">Todas</button>
-                <button type="button" class="@FilterClass("revision")" @onclick="SetFilterRevision">Requieren revisión</button>
-                <button type="button" class="@FilterClass("descuadre")" @onclick="SetFilterDescuadre">Descuadre</button>
-                <button type="button" class="@FilterClass("solicitar")" @onclick="SetFilterSolicitar">Por solicitar</button>
-                <button type="button" class="@FilterClass("sin_plan")" @onclick="SetFilterSinPlan">Sin planificación</button>
-                <button type="button" class="@FilterClass("resuelto")" @onclick="SetFilterResuelto">Resueltas</button>
-                <button type="button" class="@FilterClass("historicas")" @onclick="SetFilterHistoricas">Históricas</button>
+            <div class="pcon-tabs" role="tablist" aria-label="Grupo de conciliación">
+                <button type="button" role="tab" aria-selected="@(primaryFilter == "pendientes")"
+                        class="pcon-tab @(primaryFilter == "pendientes" ? "is-active" : null)"
+                        @onclick="SetPrimaryPending">
+                    Pendientes <span class="pcon-tab__count">@PendingCount</span>
+                </button>
+                <button type="button" role="tab" aria-selected="@(primaryFilter == "resueltas")"
+                        class="pcon-tab @(primaryFilter == "resueltas" ? "is-active" : null)"
+                        @onclick="SetPrimaryResolved">
+                    Resueltas <span class="pcon-tab__count">@ResolvedCount</span>
+                </button>
+                <button type="button" role="tab" aria-selected="@(primaryFilter == "historicas")"
+                        class="pcon-tab @(primaryFilter == "historicas" ? "is-active" : null)"
+                        @onclick="SetPrimaryHistorical">
+                    Históricas <span class="pcon-tab__count">@HistoricalCount</span>
+                </button>
             </div>
             <span class="pcon-count">@Filtered.Count registro(s)</span>
         </div>
 
+        @if (primaryFilter == "pendientes")
+        {
+            <div class="pcon-subfilters" role="group" aria-label="Filtro de pendientes">
+                <button type="button" class="@PendingFilterClass("todas")" @onclick="SetPendingFilterAll">Todas</button>
+                <button type="button" class="@PendingFilterClass("revision")" @onclick="SetPendingFilterReview">Requieren revisión</button>
+                <button type="button" class="@PendingFilterClass("descuadre")" @onclick="SetPendingFilterMismatch">Descuadre</button>
+                <button type="button" class="@PendingFilterClass("solicitar")" @onclick="SetPendingFilterRequest">Por solicitar</button>
+                <button type="button" class="@PendingFilterClass("sin_plan")" @onclick="SetPendingFilterNoPlan">Sin planificación</button>
+            </div>
+        }
+
+        @if (primaryFilter == "historicas")
+        {
+            <p class="pcon-section-note">
+                Solicitudes aprobadas antes del inicio del control de planificación: ya están regularizadas y no requieren conciliación.
+            </p>
+        }
+
         @if (Filtered.Count == 0)
         {
-            <div class="pcon-empty">
-                <RadzenIcon Icon="rule" />
-                <strong>No hay registros con este filtro.</strong>
-                <span>La conciliación se actualiza con cada sincronización de BUK.</span>
+            <div class="pcon-empty @(PositiveEmpty ? "is-positive" : null)">
+                <RadzenIcon Icon="@(PositiveEmpty ? "task_alt" : "search_off")" />
+                <strong>@EmptyTitle</strong>
+                <span>@EmptyText</span>
+            </div>
+        }
+        else if (primaryFilter == "historicas")
+        {
+            <div class="pcon-table-wrap">
+                <table class="pcon-table pcon-table--history">
+                    <thead>
+                        <tr>
+                            <th>Estado</th>
+                            <th>Fechas</th>
+                            <th class="is-right">Días</th>
+                            <th class="pcon-table__expand-head"></th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var item in Filtered)
+                        {
+                            <tr>
+                                <td><span class="pcon-badge @Class(item.Clasificacion)">@item.Clasificacion</span></td>
+                                <td><span class="pcon-date">@DateRange(HistoryStart(item), HistoryEnd(item))</span></td>
+                                <td class="is-right"><strong>@VacationUi.Days(HistoryDays(item))</strong></td>
+                                <td class="pcon-table__expand">
+                                    <button type="button" class="pcon-expand" aria-expanded="@IsExpanded(item.Key)"
+                                            aria-label="Ver detalle" title="Ver detalle" @onclick="() => ToggleDetail(item.Key)">
+                                        <RadzenIcon Icon="@(IsExpanded(item.Key) ? "expand_less" : "expand_more")" />
+                                    </button>
+                                </td>
+                            </tr>
+                            @if (IsExpanded(item.Key))
+                            {
+                                <tr class="pcon-detail-row">
+                                    <td colspan="4">
+                                        <div class="pcon-detail">
+                                            <div class="pcon-detail__copy">
+                                                <strong>@item.Titulo</strong>
+                                                @if (!string.IsNullOrWhiteSpace(item.Detalle))
+                                                {
+                                                    <span>@item.Detalle</span>
+                                                }
+                                            </div>
+                                            <dl class="pcon-detail__facts">
+                                                @if (!string.IsNullOrWhiteSpace(item.BukStatus))
+                                                {
+                                                    <div><dt>Estado BUK</dt><dd>@VacationUi.BukStatus(item.BukStatus).Label</dd></div>
+                                                }
+                                                @if (item.VacationId is not null)
+                                                {
+                                                    <div><dt>Solicitud BUK</dt><dd>#@item.VacationId</dd></div>
+                                                }
+                                                @if (item.PlanId is not null)
+                                                {
+                                                    <div><dt>Plan local</dt><dd>#@item.PlanId</dd></div>
+                                                }
+                                                @if (!string.IsNullOrWhiteSpace(item.LastDecision))
+                                                {
+                                                    <div><dt>Última decisión</dt><dd>@item.LastDecision@(item.LastDecisionAtUtc is { } at ? $" · {at:dd/MM/yyyy HH:mm}" : "")</dd></div>
+                                                }
+                                            </dl>
+                                        </div>
+                                    </td>
+                                </tr>
+                            }
+                        }
+                    </tbody>
+                </table>
             </div>
         }
         else
         {
-            <div class="pcon-list">
-                @foreach (var item in Filtered)
-                {
-                    <article class="pcon-item @(item.RequiresReview ? "is-review" : null)">
-                        <div class="pcon-item__status">
-                            <span class="pcon-badge @Class(item.Clasificacion)">@item.Clasificacion</span>
-                            @if (item.IsSplitPart)
-                            {
-                                <span class="pcon-badge pcon-badge--neutral">Plan dividido</span>
-                            }
-                        </div>
-                        <div class="pcon-item__body">
-                            <div class="pcon-item__title">
-                                <strong>@item.Titulo</strong>
-                                <span>@item.Detalle</span>
-                            </div>
-                            <div class="pcon-compare">
-                                <div>
-                                    <span>Planificación local</span>
+            <div class="pcon-table-wrap">
+                <table class="pcon-table">
+                    <thead>
+                        <tr>
+                            <th>Estado</th>
+                            <th>Planificación local</th>
+                            <th>Solicitud BUK</th>
+                            <th class="is-right">Diferencia</th>
+                            <th>Acción</th>
+                            <th class="pcon-table__expand-head"></th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var item in Filtered)
+                        {
+                            <tr>
+                                <td>
+                                    <span class="pcon-badge @Class(item.Clasificacion)">@item.Clasificacion</span>
+                                    @if (item.IsSplitPart)
+                                    {
+                                        <span class="pcon-badge pcon-badge--neutral">Plan dividido</span>
+                                    }
+                                </td>
+                                <td>
                                     @if (IsNoLocalPlan(item))
                                     {
-                                        <strong class="is-neutral">Sin planificación</strong>
-                                        <small>0 días planificados</small>
+                                        <span class="pcon-sub">Sin planificación</span>
                                     }
                                     else
                                     {
-                                        <strong>@DateRange(item.PlanStart, item.PlanEnd)</strong>
-                                        <small>@VacationUi.Days(item.PlanDays) días planificados</small>
+                                        <span class="pcon-date">@DateRange(item.PlanStart, item.PlanEnd)</span>
+                                        <span class="pcon-sub">@VacationUi.Days(item.PlanDays) días</span>
                                     }
-                                </div>
-                                <div>
-                                    <span>Solicitud BUK</span>
-                                    <strong>@DateRange(item.RequestStart, item.RequestEnd)</strong>
-                                    <small>@VacationUi.Days(item.RequestDays) días solicitados</small>
-                                </div>
-                                <div>
-                                    <span>Diferencia</span>
-                                    <strong class="@(IsNoLocalPlan(item) ? "is-neutral" : item.DaysDifference == 0m ? "is-ok" : "is-diff")">@(IsNoLocalPlan(item) ? "—" : SignedDays(item.DaysDifference))</strong>
-                                    <small>@BukText(item.BukStatus)</small>
-                                </div>
-                            </div>
-                        </div>
-                        <div class="pcon-item__actions">
-                            @if (item.CanAdapt)
+                                </td>
+                                <td>
+                                    @if (HasRequest(item))
+                                    {
+                                        <span class="pcon-date">@DateRange(item.RequestStart, item.RequestEnd)</span>
+                                        <span class="pcon-sub">@VacationUi.Days(item.RequestDays) días</span>
+                                    }
+                                    else
+                                    {
+                                        <span class="pcon-sub">Sin solicitud</span>
+                                    }
+                                </td>
+                                <td class="is-right">
+                                    @if (IsNoLocalPlan(item) || !HasRequest(item))
+                                    {
+                                        <span class="pcon-diff is-neutral">—</span>
+                                    }
+                                    else
+                                    {
+                                        <span class="pcon-diff @(item.DaysDifference == 0m ? "is-ok" : "is-diff")">@SignedDays(item.DaysDifference)</span>
+                                    }
+                                </td>
+                                <td>
+                                    @if (item.CanAdapt || item.CanKeep || item.CanMatch || item.CanIncorporate)
+                                    {
+                                        <div class="pcon-actions">
+                                            @if (item.CanAdapt)
+                                            {
+                                                <button type="button" class="pcon-action pcon-action--primary" title="Adaptar plan a BUK" disabled="@readOnly"
+                                                        @onclick="() => ResolveAsync(item, PlanificacionConciliacionDecision.Adaptar)">Adaptar</button>
+                                            }
+                                            @if (item.CanKeep)
+                                            {
+                                                <button type="button" class="pcon-action" title="Mantener y pedir corrección" disabled="@readOnly"
+                                                        @onclick="() => ResolveAsync(item, PlanificacionConciliacionDecision.Mantener)">Mantener</button>
+                                            }
+                                            @if (item.CanMatch)
+                                            {
+                                                <button type="button" class="pcon-action" title="Emparejar manualmente" disabled="@readOnly"
+                                                        @onclick="() => ResolveAsync(item, PlanificacionConciliacionDecision.Emparejar)">Emparejar</button>
+                                            }
+                                            @if (item.CanIncorporate)
+                                            {
+                                                <button type="button" class="pcon-action pcon-action--primary" title="Incorporar solicitud" disabled="@readOnly"
+                                                        @onclick="() => ResolveAsync(item, PlanificacionConciliacionDecision.Incorporar)">Incorporar</button>
+                                            }
+                                        </div>
+                                    }
+                                    else
+                                    {
+                                        <span class="pcon-decision">@(item.LastDecision ?? "—")</span>
+                                    }
+                                </td>
+                                <td class="pcon-table__expand">
+                                    <button type="button" class="pcon-expand" aria-expanded="@IsExpanded(item.Key)"
+                                            aria-label="Ver detalle" title="Ver detalle" @onclick="() => ToggleDetail(item.Key)">
+                                        <RadzenIcon Icon="@(IsExpanded(item.Key) ? "expand_less" : "expand_more")" />
+                                    </button>
+                                </td>
+                            </tr>
+                            @if (IsExpanded(item.Key))
                             {
-                                <button type="button" class="pcon-action pcon-action--primary" disabled="@readOnly" @onclick="() => ResolveAsync(item, PlanificacionConciliacionDecision.Adaptar)">Adaptar plan a BUK</button>
+                                <tr class="pcon-detail-row">
+                                    <td colspan="6">
+                                        <div class="pcon-detail">
+                                            <div class="pcon-detail__copy">
+                                                <strong>@item.Titulo</strong>
+                                                @if (!string.IsNullOrWhiteSpace(item.Detalle))
+                                                {
+                                                    <span>@item.Detalle</span>
+                                                }
+                                            </div>
+                                            <dl class="pcon-detail__facts">
+                                                @if (!string.IsNullOrWhiteSpace(item.BukStatus))
+                                                {
+                                                    <div><dt>Estado BUK</dt><dd>@VacationUi.BukStatus(item.BukStatus).Label</dd></div>
+                                                }
+                                                @if (item.PlanId is not null)
+                                                {
+                                                    <div><dt>Plan local</dt><dd>#@item.PlanId</dd></div>
+                                                }
+                                                @if (item.VacationId is not null)
+                                                {
+                                                    <div><dt>Solicitud BUK</dt><dd>#@item.VacationId</dd></div>
+                                                }
+                                                @if (!string.IsNullOrWhiteSpace(item.ConnectId))
+                                                {
+                                                    <div><dt>Plan conectado</dt><dd>@item.ConnectId</dd></div>
+                                                }
+                                                @if (item.IsSplitPart)
+                                                {
+                                                    <div><dt>Tramo</dt><dd>@item.SplitPartCount de 2</dd></div>
+                                                }
+                                                @if (!string.IsNullOrWhiteSpace(item.LastDecision))
+                                                {
+                                                    <div><dt>Última decisión</dt><dd>@item.LastDecision@(item.LastDecisionAtUtc is { } at ? $" · {at:dd/MM/yyyy HH:mm}" : "")</dd></div>
+                                                }
+                                            </dl>
+                                        </div>
+                                    </td>
+                                </tr>
                             }
-                            @if (item.CanKeep)
-                            {
-                                <button type="button" class="pcon-action" disabled="@readOnly" @onclick="() => ResolveAsync(item, PlanificacionConciliacionDecision.Mantener)">Mantener y pedir corrección</button>
-                            }
-                            @if (item.CanMatch)
-                            {
-                                <button type="button" class="pcon-action" disabled="@readOnly" @onclick="() => ResolveAsync(item, PlanificacionConciliacionDecision.Emparejar)">Emparejar manualmente</button>
-                            }
-                            @if (item.CanIncorporate)
-                            {
-                                <button type="button" class="pcon-action pcon-action--primary" disabled="@readOnly" @onclick="() => ResolveAsync(item, PlanificacionConciliacionDecision.Incorporar)">Incorporar solicitud</button>
-                            }
-                            @if (item.LastDecision is not null)
-                            {
-                                <span class="pcon-decision">Última decisión: @item.LastDecision</span>
-                            }
-                        </div>
-                    </article>
-                }
+                        }
+                    </tbody>
+                </table>
             </div>
         }
     }
@@ -176,20 +331,96 @@
     private bool loading = true;
     private bool readOnly;
     private string? error;
-    private string filter = "todas";
+    private string primaryFilter = "pendientes";
+    private string pendingFilter = "todas";
+    private readonly HashSet<string> expanded = [];
 
     private IReadOnlyList<PlanificacionConciliacionItemDto> Filtered => data?.Items
-        .Where(item => filter switch
+        .Where(MatchesPrimary)
+        .Where(MatchesPending)
+        .ToList() ?? [];
+
+    private IReadOnlyList<PlanificacionConciliacionItemDto> Items => data?.Items ?? [];
+
+    private int PendingCount => Items.Count(IsPending);
+
+    private int ResolvedCount => Items.Count(IsResolvedOrMatched);
+
+    private int HistoricalCount => Items.Count(IsHistorical);
+
+    private int CoincidenceTotal =>
+        Count(PlanificacionConciliacionClasificacion.Coincide)
+        + Count(PlanificacionConciliacionClasificacion.Resuelto);
+
+    private int MismatchTotal =>
+        Count(PlanificacionConciliacionClasificacion.Descuadre)
+        + Count(PlanificacionConciliacionClasificacion.AsociacionAmbigua);
+
+    private string CoincidenceTooltip =>
+        $"Incluye {Count(PlanificacionConciliacionClasificacion.Coincide)} coincidencia(s) automática(s) " +
+        $"y {Count(PlanificacionConciliacionClasificacion.Resuelto)} resuelta(s) manualmente.";
+
+    private string MismatchTooltip =>
+        $"Incluye {Count(PlanificacionConciliacionClasificacion.Descuadre)} descuadre(s) " +
+        $"y {Count(PlanificacionConciliacionClasificacion.AsociacionAmbigua)} asociación(es) ambigua(s).";
+
+    private bool PositiveEmpty => primaryFilter == "pendientes" && PendingCount == 0;
+
+    private string EmptyTitle => primaryFilter switch
+    {
+        "historicas" => "Sin registros históricos",
+        "resueltas" => "Sin conciliaciones resueltas",
+        _ => PositiveEmpty ? "Todo conciliado" : "Sin resultados con este filtro"
+    };
+
+    private string EmptyText => primaryFilter switch
+    {
+        "historicas" => "No hay solicitudes aprobadas antes del inicio del control de planificación.",
+        "resueltas" => "Aún no hay solicitudes coincidentes o decisiones registradas.",
+        _ => PositiveEmpty
+            ? "No hay solicitudes pendientes de conciliar para este colaborador."
+            : "Prueba con otro filtro de pendientes."
+    };
+
+    private static bool IsPending(PlanificacionConciliacionItemDto item) => item.Clasificacion is
+        PlanificacionConciliacionClasificacion.Descuadre
+        or PlanificacionConciliacionClasificacion.PorSolicitar
+        or PlanificacionConciliacionClasificacion.SolicitudSinPlanificacion
+        or PlanificacionConciliacionClasificacion.AsociacionAmbigua;
+
+    private static bool IsResolvedOrMatched(PlanificacionConciliacionItemDto item) => item.Clasificacion is
+        PlanificacionConciliacionClasificacion.Coincide
+        or PlanificacionConciliacionClasificacion.Resuelto;
+
+    private static bool IsHistorical(PlanificacionConciliacionItemDto item) =>
+        item.Clasificacion == PlanificacionConciliacionClasificacion.HistoricaRegularizada;
+
+    private bool MatchesPrimary(PlanificacionConciliacionItemDto item) => primaryFilter switch
+    {
+        "resueltas" => IsResolvedOrMatched(item),
+        "historicas" => IsHistorical(item),
+        _ => IsPending(item)
+    };
+
+    private bool MatchesPending(PlanificacionConciliacionItemDto item) =>
+        primaryFilter != "pendientes" || pendingFilter switch
         {
             "revision" => item.RequiresReview,
             "descuadre" => item.Clasificacion == PlanificacionConciliacionClasificacion.Descuadre,
             "solicitar" => item.Clasificacion == PlanificacionConciliacionClasificacion.PorSolicitar,
             "sin_plan" => item.Clasificacion == PlanificacionConciliacionClasificacion.SolicitudSinPlanificacion,
-            "resuelto" => item.Clasificacion == PlanificacionConciliacionClasificacion.Resuelto,
-            "historicas" => item.Clasificacion == PlanificacionConciliacionClasificacion.HistoricaRegularizada,
             _ => true
-        })
-        .ToList() ?? [];
+        };
+
+    private bool IsExpanded(string key) => expanded.Contains(key);
+
+    private void ToggleDetail(string key)
+    {
+        if (!expanded.Add(key)) expanded.Remove(key);
+    }
+
+    private static string MetricTone(int value, string tone) =>
+        value <= 0 ? string.Empty : $"is-{tone}";
 
     protected override async Task OnInitializedAsync() => await LoadAsync();
 
@@ -252,21 +483,33 @@
         }
     }
 
-    private void SetFilterTodas() => filter = "todas";
-    private void SetFilterRevision() => filter = "revision";
-    private void SetFilterDescuadre() => filter = "descuadre";
-    private void SetFilterSolicitar() => filter = "solicitar";
-    private void SetFilterSinPlan() => filter = "sin_plan";
-    private void SetFilterResuelto() => filter = "resuelto";
-    private void SetFilterHistoricas() => filter = "historicas";
+    private void SetPrimaryPending() => primaryFilter = "pendientes";
+    private void SetPrimaryResolved() => primaryFilter = "resueltas";
+    private void SetPrimaryHistorical() => primaryFilter = "historicas";
+
+    private void SetPendingFilterAll() => pendingFilter = "todas";
+    private void SetPendingFilterReview() => pendingFilter = "revision";
+    private void SetPendingFilterMismatch() => pendingFilter = "descuadre";
+    private void SetPendingFilterRequest() => pendingFilter = "solicitar";
+    private void SetPendingFilterNoPlan() => pendingFilter = "sin_plan";
 
     private int Count(string classification) =>
         data?.Counts.GetValueOrDefault(classification) ?? 0;
 
-    private string FilterClass(string value) => $"pcon-filter {(filter == value ? "is-active" : null)}";
+    private string PendingFilterClass(string value) =>
+        $"pcon-subfilter {(pendingFilter == value ? "is-active" : null)}";
 
     private static string DateRange(DateOnly? start, DateOnly? end) =>
         start is null && end is null ? "Sin fechas" : $"{VacationUi.Date(start)} - {VacationUi.Date(end)}";
+
+    private static DateOnly? HistoryStart(PlanificacionConciliacionItemDto item) =>
+        item.RequestStart ?? item.PlanStart;
+
+    private static DateOnly? HistoryEnd(PlanificacionConciliacionItemDto item) =>
+        item.RequestEnd ?? item.PlanEnd;
+
+    private static decimal HistoryDays(PlanificacionConciliacionItemDto item) =>
+        item.RequestDays > 0m ? item.RequestDays : item.PlanDays;
 
     private static string SignedDays(decimal value) =>
         value == 0m ? "0 d" : $"{(value > 0m ? "+" : string.Empty)}{VacationUi.Days(value)} d";
@@ -274,8 +517,7 @@
     private static bool IsNoLocalPlan(PlanificacionConciliacionItemDto item) =>
         item.Clasificacion == PlanificacionConciliacionClasificacion.SolicitudSinPlanificacion;
 
-    private static string BukText(string? status) =>
-        string.IsNullOrWhiteSpace(status) ? "Sin estado oficial" : $"BUK: {VacationUi.BukStatus(status).Label}";
+    private static bool HasRequest(PlanificacionConciliacionItemDto item) => item.VacationId is not null;
 
     private static string Class(string classification) => classification switch
     {

@@ -1,0 +1,52 @@
+@using Ibr.Application.Ceses
+@using Ibr.Web.Components.Portals.CesesLiquidaciones
+
+<div class="cses-release">
+    <div class="cses-release__head">
+        <CesesBadge Label="@Status.Label" Tone="@Status.Tone" Hint="@Status.Hint" />
+        <span class="cses-release__proposed">@(Evaluation.NoRequiereLiberacionPorActivos ? "No requiere liberación" : Evaluation.EstadoPropuesto)</span>
+    </div>
+
+    @if (Evaluation.NoRequiereLiberacionPorActivos)
+    {
+        <p class="cses-release__note">Zoho no registra activos correspondientes a este vínculo. El requisito administrativo de devolución queda resuelto.</p>
+    }
+
+    <dl class="cses-release__facts">
+        <div><dt>Puede proponerse</dt><dd>@(Evaluation.PuedeProponerLiberacion ? "Sí" : "No")</dd></div>
+        <div><dt>Requiere revisión</dt><dd>@(Evaluation.RequiereRevision ? "Sí" : "No")</dd></div>
+        <div><dt>Activos pendientes</dt><dd>@Evaluation.ActivosPendientes</dd></div>
+        <div><dt>Solicitudes relevantes</dt><dd>@Evaluation.SolicitudesRelevantes</dd></div>
+        <div><dt>Solicitudes resueltas</dt><dd>@Evaluation.SolicitudesResueltas</dd></div>
+    </dl>
+
+    @if (Evaluation.Pendientes.Count > 0)
+    {
+        <h4>Motivos que impiden proponer la liberación</h4>
+        <ul class="cses-release__list">
+            @foreach (var pending in Evaluation.Pendientes)
+            {
+                <li>@pending</li>
+            }
+        </ul>
+    }
+
+    @if (Evaluation.Observaciones.Count > 0)
+    {
+        <h4>Observaciones de evaluación</h4>
+        @foreach (var observation in Evaluation.Observaciones)
+        {
+            <p class="cses-release__note">@observation</p>
+        }
+    }
+
+    @if (Evaluation.Pendientes.Count == 0 && Evaluation.Observaciones.Count == 0)
+    {
+        <p class="cses-release__note">La evaluación no reporta pendientes ni observaciones.</p>
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired] public CesesStatus Status { get; set; } = new("Pendiente", "neutral");
+    [Parameter, EditorRequired] public LiberacionEvaluacionDto Evaluation { get; set; } = new();
+}

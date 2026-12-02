@@ -17,9 +17,11 @@ public class IbrDbContext(DbContextOptions<IbrDbContext> options) : DbContext(op
     public DbSet<EmployeePeriod> EmployeePeriods => Set<EmployeePeriod>();
     public DbSet<ImpersonationLog> ImpersonationLogs => Set<ImpersonationLog>();
     public DbSet<IndicatorSnapshot> IndicatorSnapshots => Set<IndicatorSnapshot>();
+    public DbSet<IndicatorPolicyMonth> IndicatorPolicies => Set<IndicatorPolicyMonth>();
     public DbSet<IntegrationConnection> IntegrationConnections => Set<IntegrationConnection>();
     public DbSet<IntegrationEndpoint> IntegrationEndpoints => Set<IntegrationEndpoint>();
     public DbSet<IntegrationRun> IntegrationRuns => Set<IntegrationRun>();
+    public DbSet<IntegrationSchedulerHeartbeat> IntegrationSchedulerHeartbeats => Set<IntegrationSchedulerHeartbeat>();
     public DbSet<VacationMasterSnapshot> VacationMasterSnapshots => Set<VacationMasterSnapshot>();
     public DbSet<VacationMasterState> VacationMasterStates => Set<VacationMasterState>();
     public DbSet<VacationPeriod> VacationPeriods => Set<VacationPeriod>();
@@ -51,6 +53,18 @@ public class IbrDbContext(DbContextOptions<IbrDbContext> options) : DbContext(op
     public DbSet<Position> Positions => Set<Position>();
     public DbSet<Role> Roles => Set<Role>();
     public DbSet<SyncBukLog> SyncBukLogs => Set<SyncBukLog>();
+    public DbSet<ZohoSyncEstado> ZohoSyncEstados => Set<ZohoSyncEstado>();
+    public DbSet<ZohoSyncLog> ZohoSyncLogs => Set<ZohoSyncLog>();
+    public DbSet<CesadoProceso> CesadoProcesos => Set<CesadoProceso>();
+    public DbSet<CesadoProcesoActivo> CesadoProcesoActivos => Set<CesadoProcesoActivo>();
+    public DbSet<CesadoProcesoHistorial> CesadoProcesoHistoriales => Set<CesadoProcesoHistorial>();
+    public DbSet<TrasladoActivos> TrasladosActivos => Set<TrasladoActivos>();
+    public DbSet<TrasladoActivosHistorial> TrasladoActivosHistoriales => Set<TrasladoActivosHistorial>();
+    public DbSet<ZohoKardex> ZohoKardexes => Set<ZohoKardex>();
+    public DbSet<ZohoKardexDetalle> ZohoKardexDetalles => Set<ZohoKardexDetalle>();
+    public DbSet<ZohoKardexHistorial> ZohoKardexHistoriales => Set<ZohoKardexHistorial>();
+    public DbSet<PortalExternoAcceso> PortalExternoAccesos => Set<PortalExternoAcceso>();
+    public DbSet<PortalExternoConsultaLog> PortalExternoConsultaLogs => Set<PortalExternoConsultaLog>();
     public DbSet<User> Users => Set<User>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)

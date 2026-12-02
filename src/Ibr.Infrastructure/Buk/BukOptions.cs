@@ -15,6 +15,9 @@ public sealed class BukOptions
     /// <summary>Empresa de Buk que se importa como IBR Perú.</summary>
     public int CompanyId { get; set; } = 2;
 
+    /// <summary>Dominios aceptados para el correo corporativo del empleado.</summary>
+    public string[] CorporateEmailDomains { get; set; } = ["ibr.com.pe"];
+
     /// <summary>Texto que identifica áreas excluidas del catálogo local.</summary>
     public string ExcludedAreaMarker { get; set; } = "ELIMINAR";
 

@@ -19,7 +19,8 @@ public sealed class ImpersonationWriteArchitectureTests
         "Persistence/IbrDbContext.cs",
         "Auth/ImpersonationService.cs",
         "Vacations/VacationPlanReconciler.cs",
-        "Buk/VacationSyncService.cs"
+        "Buk/VacationSyncService.cs",
+        "External/Ceses/ExternalCesesAccessService.cs"
     };
 
     [Fact]

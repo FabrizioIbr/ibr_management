@@ -1,4 +1,4 @@
-using Ibr.Application.Maestros;
+﻿using Ibr.Application.Maestros;
 using Ibr.Application.Portals;
 using Ibr.Domain.Entities;
 using Microsoft.Extensions.DependencyInjection;
@@ -53,7 +53,8 @@ internal static class MaestrosCatalogRegistry
             Description = "Empresas sincronizadas desde Buk.",
             Display = company => company.Name,
             StatusField = nameof(Company.IsActive),
-            CanDelete = false
+            CanDelete = false,
+            SyncedFromBuk = true
         }
             .Field(nameof(Company.Name), "Nombre", grid: false)
             .Field(nameof(Company.Ruc), "RUC")
@@ -71,7 +72,10 @@ internal static class MaestrosCatalogRegistry
             TitleLabel = "Empleado",
             // El buscador solo evalúa el nombre del empleado: ignorar Correo Buk, Área, Cargo y Jefe.
             SearchField = nameof(Employee.FullName),
-            CanDelete = false
+            CanDelete = false,
+            SyncedFromBuk = true,
+            // Único dato interno editable: el jefe definido por el negocio. Buk nunca lo escribe.
+            AdminEditableFields = [nameof(Employee.BossIdMap)]
         }
             .Field(nameof(Employee.FullName), "Nombre completo", grid: false, section: "Información general")
             .Field(nameof(Employee.Email), "Correo Buk", FieldKind.Email, section: "Información general")
@@ -97,7 +101,11 @@ internal static class MaestrosCatalogRegistry
         {
             Slug = "usuarios-app", Label = "Usuarios de la aplicación", Singular = "usuario", Icon = "group", Group = "Seguridad",
             Description = "Cuentas enlazadas a empleados y sus roles de acceso.",
-            Display = user => user.EmailCorporativo ?? $"Usuario {user.UserId}",
+            // El nombre completo del empleado es la información principal; el correo corporativo
+            // se muestra como dato secundario (también en el selector de usuarios del portal).
+            Display = user => user.Employee?.FullName ?? user.EmailCorporativo ?? $"Usuario {user.UserId}",
+            DisplaySecondary = user => user.EmailCorporativo,
+            ReadIncludes = [nameof(AppUser.Employee)],
             TitleLabel = "Usuario",
             StatusField = nameof(AppUser.IsActive),
             SubtitleField = nameof(AppUser.EmployeeId),
@@ -115,7 +123,8 @@ internal static class MaestrosCatalogRegistry
             Description = "Áreas y jerarquía importadas desde Buk.",
             Display = area => area.Name,
             TitleLabel = "Área",
-            CanDelete = false
+            CanDelete = false,
+            SyncedFromBuk = true
         }
             .Field(nameof(Area.Name), "Nombre", grid: false)
             .Field(nameof(Area.Status), "Estado")
@@ -131,6 +140,7 @@ internal static class MaestrosCatalogRegistry
             Display = cargo => TitleCase.To(cargo.Name),
             TitleLabel = "Cargo",
             CanDelete = false,
+            SyncedFromBuk = true,
             GroupField = nameof(Cargo.RoleFamilyName),
             GroupEmptyLabel = "Sin familia",
             GroupOrder = ["1era línea - Gerencia", "2da línea - Jefes", "3era línea - Supervisión", "Ejecutivos"]

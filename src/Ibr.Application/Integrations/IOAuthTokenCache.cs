@@ -1,4 +1,4 @@
-namespace Ibr.Application.Integrations;
+﻿namespace Ibr.Application.Integrations;
 
 /// <summary>Access token vigente y cuándo deja de servir.</summary>
 public sealed record OAuthToken(string AccessToken, DateTimeOffset ExpiresAt);

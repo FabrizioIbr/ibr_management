@@ -1,4 +1,4 @@
-namespace Ibr.Application.Vacations;
+﻿namespace Ibr.Application.Vacations;
 
 /// <summary>
 /// Borrador de asignación de solicitudes a periodos/bolsas. Persistido por empleado, sin efecto en

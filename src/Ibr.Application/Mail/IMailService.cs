@@ -1,4 +1,4 @@
-namespace Ibr.Application.Mail;
+﻿namespace Ibr.Application.Mail;
 
 /// <summary>
 /// Envío de correo con Microsoft Graph usando client credentials (permiso de aplicación, sin

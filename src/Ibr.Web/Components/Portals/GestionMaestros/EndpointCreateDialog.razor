@@ -1,0 +1,285 @@
+@using Ibr.Application.Integrations
+@using Ibr.Domain.Entities
+@inject IAutomationAdminService Admin
+@inject DialogService DialogService
+@inject NotificationService NotificationService
+
+<div class="auto-dialog">
+    <p class="auto-dialog__hint">
+        Un tipo de proceso es una tarea <strong>previamente implementada en el sistema</strong>
+        (sincronización, proceso interno o comunicación automática). Solo se listan los tipos que
+        todavía tienen una conexión compatible disponible y sin duplicados. El proceso se registra
+        <strong>sin ejecución automática</strong>; podrás activarla después de configurar el horario.
+    </p>
+
+    @if (jobChoices.Count == 0)
+    {
+        <div class="auto-alert auto-alert--warning">
+            <RadzenIcon Icon="info" />
+            <div>
+                <strong>No hay tipos de proceso disponibles</strong>
+                <span>
+                    No quedan combinaciones válidas entre los tipos ya implementados y las conexiones
+                    compatibles. Registra o habilita una conexión compatible, o elimina un proceso que
+                    esté usando la combinación requerida.
+                </span>
+            </div>
+        </div>
+
+        <div class="auto-dialog__actions">
+            <RadzenButton Text="Cerrar" ButtonStyle="ButtonStyle.Base" Variant="Variant.Text" Click="@(() => DialogService.Close(false))" />
+        </div>
+    }
+    else
+    {
+        <h4 class="auto-dialog__section">Tipo de proceso y conexión</h4>
+        <div class="auto-form">
+            <label class="auto-form__field">
+                <span>Tipo de proceso</span>
+                <RadzenDropDown TValue="string" Data="@jobChoices" TextProperty="@nameof(JobChoice.Label)"
+                                ValueProperty="@nameof(JobChoice.Key)" Value="@selectedJobKey"
+                                ValueChanged="@(value => ChangeJob(value))"
+                                Placeholder="Elegir tipo de proceso…" Style="width:100%">
+                    <Template Context="item">
+                        @{ var choice = (JobChoice)item; }
+                        <div style="display:flex;flex-direction:column;line-height:1.2">
+                            <span>@choice.Name</span>
+                            <code style="font-size:.78rem;opacity:.65">@choice.Code</code>
+                        </div>
+                    </Template>
+                    <ValueTemplate Context="item">
+                        @{ var choice = (JobChoice)item; }
+                        <span>@choice.Name</span>
+                    </ValueTemplate>
+                </RadzenDropDown>
+            </label>
+            <label class="auto-form__field">
+                <span>Conexión compatible</span>
+                <RadzenDropDown TValue="int" Data="@connectionChoices" TextProperty="@nameof(ConnectionChoice.Label)"
+                                ValueProperty="@nameof(ConnectionChoice.ConnectionId)" Value="@selectedConnectionId"
+                                ValueChanged="@(value => selectedConnectionId = value)"
+                                Placeholder="Elegir conexión…" Style="width:100%">
+                    <Template Context="item">
+                        @{ var choice = (ConnectionChoice)item; }
+                        <div style="display:flex;flex-direction:column;line-height:1.2">
+                            <span>@choice.Name</span>
+                            <code style="font-size:.78rem;opacity:.65">@choice.Provider</code>
+                        </div>
+                    </Template>
+                    <ValueTemplate Context="item">
+                        @{ var choice = (ConnectionChoice)item; }
+                        <span>@choice.Name</span>
+                    </ValueTemplate>
+                </RadzenDropDown>
+            </label>
+        </div>
+
+        @if (selectedJob is not null)
+        {
+            <p class="auto-create__capabilities">
+                <span class="auto-badge auto-badge--muted">@selectedJob.Provider</span>
+                <span class="auto-badge auto-badge--muted">@selectedJob.Code</span>
+                @if (selectedJob.SendsEmail)
+                {
+                    <span class="auto-badge auto-badge--warning">Envía correos</span>
+                }
+                @if (selectedJob.GeneratesAlerts)
+                {
+                    <span class="auto-badge auto-badge--muted">Genera alertas</span>
+                }
+            </p>
+        }
+
+        <h4 class="auto-dialog__section">Identificación</h4>
+        <div class="auto-form">
+            <label class="auto-form__field">
+                <span>Nombre visible</span>
+                <RadzenTextBox Value="@displayName" ValueChanged="@(value => displayName = value ?? string.Empty)" Style="width:100%" MaxLength="150" />
+            </label>
+            <label class="auto-form__field auto-form__field--stack">
+                <span>Descripción empresarial</span>
+                <RadzenTextArea Value="@description" ValueChanged="@(value => description = value)" Rows="2" Style="width:100%" MaxLength="500" />
+            </label>
+            <div class="auto-form__row">
+                <label class="auto-form__field">
+                    <span>Categoría</span>
+                    <RadzenDropDown TValue="string" Data="@AutomationUi.CategoryOptions"
+                                    TextProperty="@nameof(AutomationUi.CategoryOption.Label)"
+                                    ValueProperty="@nameof(AutomationUi.CategoryOption.Value)" Value="@category"
+                                    ValueChanged="@(value => category = value ?? IntegrationEndpointCategory.ExternalIntegration)"
+                                    Style="width:230px" />
+                </label>
+                <label class="auto-form__field">
+                    <span>Orden</span>
+                    <RadzenNumeric TValue="int" Min="0" Max="100000" Value="@displayOrder"
+                                   ValueChanged="@(value => displayOrder = Math.Clamp(value, 0, 100000))" Style="width:120px" />
+                </label>
+            </div>
+        </div>
+
+        <h4 class="auto-dialog__section">Programación y control</h4>
+        <ScheduleEditor Value="@cron" ValueChanged="@(value => cron = value)" />
+
+        <div class="auto-form">
+            <label class="auto-form__field auto-form__field--switch">
+                <RadzenSwitch Value="@isEnabled" ValueChanged="@(value => isEnabled = value)" />
+                <span><strong>Proceso habilitado</strong><small>Visible y ejecutable según sus permisos.</small></span>
+            </label>
+            <label class="auto-form__field auto-form__field--switch">
+                <RadzenSwitch Value="@allowManual" ValueChanged="@(value => allowManual = value)" />
+                <span><strong>Ejecución manual permitida</strong><small>Habilita el botón «Ejecutar».</small></span>
+            </label>
+            <label class="auto-form__field">
+                <span>Tamaño de página</span>
+                <RadzenNumeric TValue="int" Min="1" Max="1000" Value="@pageSize"
+                               ValueChanged="@(value => pageSize = Math.Clamp(value, 1, 1000))" Style="width:140px" />
+            </label>
+            <label class="auto-form__field auto-form__field--stack">
+                <span>Parámetros específicos del proceso (JSON)</span>
+                <RadzenTextArea Value="@settingsJson" ValueChanged="@(value => settingsJson = value)" Rows="3" Style="width:100%"
+                                placeholder='Ej. {"employeeId": 1234}' />
+            </label>
+        </div>
+
+        <div class="auto-dialog__actions">
+            <RadzenButton Text="Cancelar" ButtonStyle="ButtonStyle.Base" Variant="Variant.Text" Click="@(() => DialogService.Close(false))" />
+            <RadzenButton Text="Registrar proceso" Icon="add" ButtonStyle="ButtonStyle.Primary" Click="@SaveAsync"
+                          IsBusy="@saving" BusyText="Registrando…" Disabled="@(selectedJob is null || selectedConnectionId == 0)" />
+        </div>
+    }
+</div>
+
+@code {
+    private sealed record JobChoice(AutomationJobDto Job, string Key, string Label, string Name, string Code);
+    private sealed record ConnectionChoice(AutomationConnectionDto Connection, int ConnectionId, string Label, string Name, string Provider);
+
+    private IReadOnlyList<JobChoice> jobChoices = [];
+    private IReadOnlyList<ConnectionChoice> connectionChoices = [];
+    private IReadOnlyList<ConnectionChoice> allConnections = [];
+    private HashSet<(int ConnectionId, string Code)> existingEndpoints = [];
+    private string? selectedJobKey;
+    private int selectedConnectionId;
+    private AutomationJobDto? selectedJob;
+    private string displayName = string.Empty;
+    private string? description;
+    private string category = IntegrationEndpointCategory.ExternalIntegration;
+    private int displayOrder = 100;
+    private string? cron;
+    private bool isEnabled = true;
+    private bool allowManual = true;
+    private int pageSize = 100;
+    private string? settingsJson;
+    private bool saving;
+
+    protected override async Task OnInitializedAsync()
+    {
+        try
+        {
+            var catalog = await Admin.GetCatalogAsync();
+            existingEndpoints = catalog.Endpoints
+                .Select(endpoint => (endpoint.ConnectionId, endpoint.Code.ToLowerInvariant()))
+                .ToHashSet();
+
+            allConnections = catalog.Connections
+                .Select(connection => new ConnectionChoice(
+                    connection,
+                    connection.ConnectionId,
+                    $"{connection.ConnectionName} · {connection.Provider}" + (connection.IsEnabled ? "" : " (deshabilitada)"),
+                    connection.ConnectionName + (connection.IsEnabled ? "" : " (deshabilitada)"),
+                    connection.Provider))
+                .ToList();
+
+            jobChoices = catalog.Jobs
+                .Where(job => allConnections.Any(connection => IsCompatible(connection.Connection, job)
+                                                              && !IsAlreadyRegistered(connection.ConnectionId, job.Code)))
+                .Select(job =>
+                {
+                    var info = AutomationProcessCatalog.For(job.Code, job.Provider);
+                    return new JobChoice(job, $"{job.Provider}\u001f{job.Code}", $"{info.Name} · {job.Code}", info.Name, job.Code);
+                })
+                .OrderBy(choice => choice.Name)
+                .ToList();
+        }
+        catch (Exception exception)
+        {
+            NotificationService.Notify(NotificationSeverity.Error, "No se pudo cargar el catálogo", exception.Message);
+        }
+    }
+
+    private void ChangeJob(string? key)
+    {
+        selectedJobKey = key;
+        selectedJob = jobChoices.FirstOrDefault(choice => choice.Key == key)?.Job;
+
+        connectionChoices = selectedJob is null
+            ? []
+            : allConnections
+                .Where(choice => IsCompatible(choice.Connection, selectedJob)
+                                 && !IsAlreadyRegistered(choice.ConnectionId, selectedJob.Code))
+                .ToList();
+
+        selectedConnectionId = connectionChoices.FirstOrDefault()?.ConnectionId ?? 0;
+
+        if (selectedJob is not null)
+        {
+            if (string.IsNullOrWhiteSpace(displayName))
+            {
+                displayName = AutomationProcessCatalog.For(selectedJob.Code, selectedJob.Provider).Name;
+            }
+            category = selectedJob.SendsEmail
+                ? IntegrationEndpointCategory.AutomaticCommunication
+                : string.Equals(selectedJob.Provider, "Internal", StringComparison.OrdinalIgnoreCase)
+                    ? IntegrationEndpointCategory.InternalProcess
+                    : IntegrationEndpointCategory.ExternalIntegration;
+        }
+    }
+
+    private static bool IsCompatible(AutomationConnectionDto connection, AutomationJobDto job) =>
+        string.Equals(connection.Provider, job.Provider, StringComparison.OrdinalIgnoreCase);
+
+    private bool IsAlreadyRegistered(int connectionId, string code) =>
+        existingEndpoints.Contains((connectionId, code.ToLowerInvariant()));
+
+    private async Task SaveAsync()
+    {
+        if (selectedJob is null || selectedConnectionId == 0) return;
+        if (IsAlreadyRegistered(selectedConnectionId, selectedJob.Code))
+        {
+            NotificationService.Notify(NotificationSeverity.Warning, "Combinación no disponible",
+                "Ya existe un proceso con ese tipo en la conexión seleccionada.");
+            return;
+        }
+
+        saving = true;
+        try
+        {
+            var result = await Admin.CreateAsync(new AutomationCreateRequest(
+                selectedConnectionId,
+                selectedJob.Provider,
+                selectedJob.Code,
+                displayName,
+                description,
+                category,
+                displayOrder,
+                cron,
+                isEnabled,
+                allowManual,
+                pageSize,
+                settingsJson));
+
+            if (!result.Succeeded)
+            {
+                NotificationService.Notify(NotificationSeverity.Error, "No se pudo crear el proceso", result.Error ?? string.Empty);
+                return;
+            }
+
+            NotificationService.Notify(NotificationSeverity.Success, "Proceso creado",
+                "Se creó sin ejecución automática. Configura su horario antes de activarla.");
+            DialogService.Close(true);
+        }
+        finally
+        {
+            saving = false;
+        }
+    }
+}

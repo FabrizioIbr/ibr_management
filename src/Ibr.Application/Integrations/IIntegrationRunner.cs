@@ -1,4 +1,4 @@
-namespace Ibr.Application.Integrations;
+﻿namespace Ibr.Application.Integrations;
 
 /// <summary>Resultado de ejecutar un endpoint, con el id de la fila escrita en <c>IntegrationRuns</c>.</summary>
 public sealed record IntegrationRunSummary(

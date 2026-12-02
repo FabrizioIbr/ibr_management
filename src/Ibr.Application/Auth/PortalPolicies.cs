@@ -1,4 +1,4 @@
-namespace Ibr.Application.Auth;
+﻿namespace Ibr.Application.Auth;
 
 /// <summary>Áreas funcionales que se protegen por portal. Cada una se identifica por una ruta
 /// representativa de sus secciones en la base (Portals/PortalSections), no por el nombre del portal.</summary>

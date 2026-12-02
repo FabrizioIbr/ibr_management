@@ -1,4 +1,4 @@
-using Ibr.Application.Mail;
+﻿using Ibr.Application.Mail;
 using Microsoft.Extensions.Configuration;
 
 namespace Ibr.Infrastructure.Mail;

@@ -1,4 +1,4 @@
-namespace Ibr.Domain.Entities;
+﻿namespace Ibr.Domain.Entities;
 
 /// <summary>
 /// Outbox y auditoría de correos de alertas. Una fila por envío o intento: el HTML se guarda

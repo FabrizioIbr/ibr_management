@@ -198,6 +198,208 @@ public sealed class VacationConciliationService(
         return new(true, null, DecisionDetail(decision));
     }
 
+    public async Task<RegularizacionHistoricaPlanesResult> RegularizarHistoricosAsync(
+        RegularizacionHistoricaPlanesRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        if (writeGuard is not null)
+            await writeGuard.EnsureCanWriteAsync(cancellationToken);
+
+        var planIds = request.PlanIds.Where(id => id > 0).Distinct().ToArray();
+        if (planIds.Length == 0)
+            return new(false, "Selecciona al menos un plan para regularizar.", 0, 0, 0, []);
+
+        await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
+        var result = new RegularizacionHistoricaPlanesResult(false, "No se ejecutó la regularización.", planIds.Length, 0, 0, []);
+
+        await db.Database.CreateExecutionStrategy().ExecuteAsync(async () =>
+        {
+            db.ChangeTracker.Clear();
+            await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+
+            var plans = await db.VacationPlans
+                .Where(plan => planIds.Contains(plan.Id))
+                .ToListAsync(cancellationToken);
+            if (plans.Count != planIds.Length)
+            {
+                result = new(false, "Uno o más planes ya no existen. No se escribió ningún cambio.", planIds.Length, 0, 0, []);
+                await transaction.RollbackAsync(cancellationToken);
+                return;
+            }
+
+            var solicitudesIds = plans
+                .Where(plan => plan.SolicitudId is not null)
+                .Select(plan => plan.SolicitudId!.Value)
+                .Distinct()
+                .ToArray();
+            var vacationRequests = await db.VacationRequests.AsNoTracking()
+                .Where(vacation => solicitudesIds.Contains(vacation.VacationId))
+                .ToDictionaryAsync(vacation => vacation.VacationId, cancellationToken);
+
+            var candidates = new List<(VacationPlan Plan, VacationRequest Request)>();
+            var omitted = 0;
+            var errors = new List<string>();
+            foreach (var plan in plans.OrderBy(plan => plan.Id))
+            {
+                if (IsAlreadyRegularized(plan))
+                {
+                    omitted++;
+                    continue;
+                }
+
+                if (plan.DeletedAt is not null)
+                {
+                    errors.Add($"Plan #{plan.Id}: está eliminado.");
+                    continue;
+                }
+
+                if (!string.Equals(plan.Estado, VacationPlanStatus.Confirmado, StringComparison.Ordinal))
+                {
+                    errors.Add($"Plan #{plan.Id}: no está confirmado.");
+                    continue;
+                }
+
+                if (!string.Equals(plan.Origen, VacationPlanOrigin.BukEspejo, StringComparison.OrdinalIgnoreCase))
+                {
+                    errors.Add($"Plan #{plan.Id}: su origen no es espejo de Buk.");
+                    continue;
+                }
+
+                if (plan.SolicitudId is null || !vacationRequests.TryGetValue(plan.SolicitudId.Value, out var vacation))
+                {
+                    errors.Add($"Plan #{plan.Id}: no tiene una solicitud vinculada.");
+                    continue;
+                }
+
+                if (vacation.EmployeeId != plan.EmployeeId)
+                {
+                    errors.Add($"Plan #{plan.Id}: la solicitud pertenece a otro colaborador.");
+                    continue;
+                }
+
+                if (vacation.RequiereAuditoria == true
+                    || !string.Equals(vacation.Status, "approved", StringComparison.OrdinalIgnoreCase))
+                {
+                    errors.Add($"Plan #{plan.Id}: la solicitud no es una aprobación vigente.");
+                    continue;
+                }
+
+                if (vacation.EndDate < request.Desde || vacation.EndDate > request.Hasta)
+                {
+                    errors.Add($"Plan #{plan.Id}: la solicitud finaliza fuera del periodo autorizado.");
+                    continue;
+                }
+
+                if (vacation.StartDate != plan.FechaInicioPropuesta
+                    || vacation.EndDate != plan.FechaFinPropuesta
+                    || vacation.CalendarDays != plan.DiasPropuestos)
+                {
+                    errors.Add($"Plan #{plan.Id}: fechas o días no coinciden con la solicitud.");
+                    continue;
+                }
+
+                if (await db.VacationPlans.AnyAsync(other => other.Id != plan.Id
+                        && other.EmployeeId == plan.EmployeeId
+                        && other.DeletedAt == null
+                        && other.SolicitudId == plan.SolicitudId, cancellationToken))
+                {
+                    errors.Add($"Plan #{plan.Id}: existe otro plan vinculado a la misma solicitud.");
+                    continue;
+                }
+
+                if (await db.VacationPlans.AnyAsync(other => other.Id != plan.Id
+                        && other.EmployeeId == plan.EmployeeId
+                        && other.DeletedAt == null
+                        && other.FechaInicioPropuesta <= vacation.EndDate
+                        && other.FechaFinPropuesta >= vacation.StartDate, cancellationToken))
+                {
+                    errors.Add($"Plan #{plan.Id}: se superpone con otro plan del colaborador.");
+                    continue;
+                }
+
+                if (await db.VacationRequests.AnyAsync(other => other.VacationId != vacation.VacationId
+                        && other.EmployeeId == vacation.EmployeeId
+                        && other.RequiereAuditoria != true
+                        && !ClosedStatuses.Contains(other.Status)
+                        && other.StartDate <= vacation.EndDate
+                        && other.EndDate >= vacation.StartDate, cancellationToken))
+                {
+                    errors.Add($"Plan #{plan.Id}: se superpone con otra solicitud vigente del colaborador.");
+                    continue;
+                }
+
+                if (await db.VacationRequests.AnyAsync(other => other.VacationId != vacation.VacationId
+                        && other.EmployeeId == vacation.EmployeeId
+                        && other.RequiereAuditoria != true
+                        && !ClosedStatuses.Contains(other.Status)
+                        && other.StartDate == vacation.StartDate
+                        && other.EndDate == vacation.EndDate, cancellationToken))
+                {
+                    errors.Add($"Plan #{plan.Id}: existen varias solicitudes con las mismas fechas.");
+                    continue;
+                }
+
+                candidates.Add((plan, vacation));
+            }
+
+            if (errors.Count > 0)
+            {
+                result = new(false, string.Join(" ", errors), planIds.Length, 0, omitted, []);
+                await transaction.RollbackAsync(cancellationToken);
+                return;
+            }
+
+            var now = clock.UtcStamp();
+            var justificacion = string.IsNullOrWhiteSpace(request.Justificacion)
+                ? $"Regularización histórica {request.Desde:yyyy-MM-dd} a {request.Hasta:yyyy-MM-dd}."
+                : request.Justificacion.Trim();
+            if (justificacion.Length > 1000) justificacion = justificacion[..1000];
+
+            foreach (var (plan, vacation) in candidates)
+            {
+                var before = new
+                {
+                    Plan = PlanEvidence(plan),
+                    Solicitud = RequestEvidence(vacation)
+                };
+
+                plan.Origen = VacationPlanOrigin.BukIncorporado;
+                plan.Observaciones = $"{VacationPlanOrigin.IncorporadoPrefix} - Regularización histórica - Solicitud #{vacation.VacationId}";
+                plan.UpdatedAt = now;
+
+                db.PlanificacionConciliacionLogs.Add(new PlanificacionConciliacionLog
+                {
+                    EmployeeId = plan.EmployeeId,
+                    UsuarioEmployeeId = request.ActorEmployeeId,
+                    Accion = PlanificacionConciliacionDecision.Incorporar,
+                    PlanIds = plan.Id.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                    SolicitudIds = vacation.VacationId.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                    ConnectId = plan.ConnectId,
+                    Justificacion = justificacion,
+                    AntesJson = JsonSerializer.Serialize(before, JsonOptions),
+                    DespuesJson = JsonSerializer.Serialize(new
+                    {
+                        Plan = PlanEvidence(plan),
+                        Solicitud = RequestEvidence(vacation)
+                    }, JsonOptions),
+                    Fecha = now
+                });
+            }
+
+            if (candidates.Count > 0) await db.SaveChangesAsync(cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+
+            var afectados = candidates.Select(item => item.Plan.EmployeeId).Distinct().OrderBy(id => id).ToList();
+            result = new(true, null, planIds.Length, candidates.Count, omitted, afectados);
+        });
+
+        return result;
+    }
+
+    private static bool IsAlreadyRegularized(VacationPlan plan) =>
+        string.Equals(VacationPlanOrigin.Resolve(plan), VacationPlanOrigin.BukIncorporado, StringComparison.OrdinalIgnoreCase)
+        || plan.Observaciones?.StartsWith(VacationPlanOrigin.IncorporadoPrefix, StringComparison.OrdinalIgnoreCase) == true;
+
     private static List<PlanificacionConciliacionItemDto> BuildItems(
         int employeeId,
         IReadOnlyList<VacationPlan> plans,

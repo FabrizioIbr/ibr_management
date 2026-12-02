@@ -1,4 +1,4 @@
-namespace Ibr.Application.MasterData;
+﻿namespace Ibr.Application.MasterData;
 
 /// <summary>
 /// Capa 1 (Excel): importa el reporte maestro <b>crudo</b> a <c>Vacaciones_ReporteExcel</c>.

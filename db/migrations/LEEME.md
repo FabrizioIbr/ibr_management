@@ -1,4 +1,4 @@
-﻿# db/migrations
+# db/migrations
 
 Scripts SQL idempotentes y transaccionales. Se ejecutan a mano, en orden, **antes** del build que los necesita. La app no migra sola.
 
@@ -43,7 +43,7 @@ Scripts SQL idempotentes y transaccionales. Se ejecutan a mano, en orden, **ante
 | 37 | 37_2026-11-23_vacaciones_acumulada_reasignacion.sql | Requerido antes de este build |
 | 38 | 38_2026-11-23_saldos_enlaces_modo_borradores.sql | Requerido antes de este build |
 | 39 | 39_2026-11-24_truncas_api_movimientos.sql | Backfill unico de Truncas API a movimientos |
-| 40 | 40_2026-11-24_drop_tablas_simplificacion.sql | Destructivo: elimina tablas del flujo anterior. Revisar dependencias |
+| 40 | 40_2026-11-24_drop_tablas_simplificacion.sql | **RETIRADO: NO EJECUTAR.** Supersedido por 36/37/38; aborta con `THROW 51140`. Ver `RETIRADOS.md` |
 | 41 | 41_2026-11-24_widen_bolsa_acumuladas.sql | Ajuste de esquema: amplia Bolsa a VARCHAR(30) en movimientos/asignaciones |
 | 42 | 42_2026-11-24_movimientos_modelo_v2_constraints.sql | Constraints CHECK del modelo v2 de movimientos y asignaciones |
 | 43 | 43_2026-11-24_limpieza_columnas_solicitudes.sql | Limpieza: retira columna EsReconstruccion de asignaciones |
@@ -73,7 +73,26 @@ Scripts SQL idempotentes y transaccionales. Se ejecutan a mano, en orden, **ante
 | 67 | 67_2026-11-29_planificacion_envios.sql | Planificacion_Envios + detalle/snapshot + evidencia antes/después de conciliación |
 | 68 | 68_2026-11-29_cron_vacaciones_tres_horarios.sql | Cron vacations a 03:00, 12:00 y 17:00 America/Lima |
 | 69 | 69_2026-11-30_planificacion_origen.sql | Origen explícito de planes: Aprobador, BukEspejo o BukIncorporado |
+| 70 | 70_2026-11-30_cesado_proceso_expediente.sql | **NO EJECUTAR TODAVÍA.** CesadoProceso: expediente y verificación (requiere aprobación de negocio) |
+| 71 | 71_2026-11-30_zoho_kardex.sql | **NO EJECUTAR TODAVÍA.** Kardex de activos TECN de Zoho (réplica de solo lectura) |
+| 72 | 72_2026-11-30_traslado_activos_zoho.sql | **NO EJECUTAR TODAVÍA.** TrasladoActivos: columnas del espejo Zoho |
+| 73 | 73_2026-11-30_cesado_proceso_activos_historial.sql | **NO EJECUTAR TODAVÍA.** CesadoProcesoActivos + historial del expediente |
+| 74 | 74_2026-11-30_portal_externo_seguridad.sql | **NO EJECUTAR TODAVÍA.** PortalExternoAcceso/ConsultaLog: estado, revocación y auditoría |
+
+| 75 | 75_2026-11-30_empleado_periodos_company_fk.sql | FK `EmpleadoPeriodos.CompanyID` (idempotente; ya presente en el entorno revisado) |
+
+| 76 | 76_2026-11-30_cesado_proceso_fecha_envio_macros.sql | Fecha de envío de macros a Finanzas (DATE NULL). **NO EJECUTAR todavía; requiere aprobación.** |
+
+| 77 | 77_2026-11-30_portal_externo_correo_otp.sql | PortalExternoAcceso: correo destino y vigencia/reenvío OTP. **NO EJECUTAR todavía.** |
+
+| 78 | 78_2026-12-01_retirar_base_maestra_portal_section.sql | Retira del menú la sección Base Maestra (`/admin/base-maestra`) vía PortalSections. No borra datos. **Aplicar a mano; no automático.** |
+
+| 80 | 80_2026-12-02_motor_conexiones_automatizaciones.sql | Motor de conexiones: `AutoRunEnabled`/`RecoveryPolicy`/`LastFiredAt`, `IntegrationRuns.Failed` + `PartialSuccess`, índice único de corridas `Running`, heartbeat y tres procesos internos desactivados. **NO EJECUTAR todavía; requiere autorización.** |
+
+| 81 | 81_2026-12-02_clasificacion_procesos_persistida.sql | Clasificación administrativa persistida: `Category`, `DisplayOrder`, `DisplayName`, `Description` y backfill de los diez procesos. **NO EJECUTAR todavía; requiere autorización.** |
 
 > Estado de ejecucion: verificar contra el entorno destino. Los scripts 3A/3B/3C de esta rama son los pendientes habituales.
 >
-> Scripts destructivos (revisar antes de ejecutar sobre datos): 18, 19, 24, 40, 44 y 55. Los scripts 08, 12, 15, 21, 22, 39, 47, 49, 50, 68 y 69 son backfills/ajustes de datos, no solo esquema.
+> **Lista roja (no ejecutar):** `40` está retirado y aborta por diseño. Ver [`RETIRADOS.md`](RETIRADOS.md) para el motivo, la evidencia y el reemplazo.
+>
+> Scripts destructivos (revisar antes de ejecutar sobre datos): 18, 19, 24, 44, 55 y 70–74 (estos últimos marcados «NO ejecutar todavía»). Eliminado de la lista el 40 por estar retirado. Los scripts 08, 12, 15, 21, 22, 39, 47, 49, 50, 68 y 69 son backfills/ajustes de datos, no solo esquema.

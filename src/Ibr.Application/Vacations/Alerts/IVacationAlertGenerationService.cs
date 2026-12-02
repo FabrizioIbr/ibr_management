@@ -1,4 +1,4 @@
-namespace Ibr.Application.Vacations.Alerts;
+﻿namespace Ibr.Application.Vacations.Alerts;
 
 /// <summary>Solicitud de generación del barrido mensual. En dry-run no se escribe nada.</summary>
 public sealed record VacationAlertGenerationRequest(DateOnly Periodo, bool DryRun = true);

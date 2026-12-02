@@ -1,4 +1,4 @@
-@using Ibr.Web.Components.Portals
+﻿@using Ibr.Web.Components.Portals
 
 <div class="pb">
     <div class="pb__head">
@@ -53,6 +53,14 @@
         </div>
         <p>Estos días se generan después de la fecha del bloque.</p>
     </div>
+
+    @if (Bags.Any(bag => bag.Kind == "vencidas" && bag.Available > 0))
+    {
+        <div class="pb__alert" role="status">
+            <RadzenIcon Icon="priority_high" />
+            <span>Tienes días vencidos: se consumirán primero en la próxima planificación.</span>
+        </div>
+    }
 
     <div class="pb__explain">
         <RadzenIcon Icon="info" />

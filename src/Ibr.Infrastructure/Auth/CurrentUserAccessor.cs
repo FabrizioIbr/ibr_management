@@ -1,4 +1,4 @@
-using Ibr.Application.Auth;
+﻿using Ibr.Application.Auth;
 using Ibr.Application.Portals;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Options;

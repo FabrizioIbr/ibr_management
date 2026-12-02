@@ -1,4 +1,4 @@
-namespace Ibr.Application.Vacations;
+﻿namespace Ibr.Application.Vacations;
 
 /// <summary>
 /// Cola de conciliación por empleado: solo quienes tienen solicitudes. Un empleado está pendiente

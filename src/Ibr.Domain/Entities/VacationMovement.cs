@@ -1,4 +1,4 @@
-namespace Ibr.Domain.Entities;
+﻿namespace Ibr.Domain.Entities;
 
 /// <summary>
 /// Asiento del libro de vacaciones. El saldo NO se guarda: se calcula sumando <see cref="Days"/>

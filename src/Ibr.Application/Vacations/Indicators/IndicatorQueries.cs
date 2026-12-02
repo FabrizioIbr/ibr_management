@@ -36,15 +36,20 @@ public sealed record IndicatorEmployeeRowDto(
     decimal RegistradoSinPlan,
     bool EsGoceNormal,
     decimal SinVencimiento = 0,
-    /// <summary>Necesidad de excedente sobre el tope (vista Devengo).</summary>
-    decimal NecesidadDevengo = 0,
+    /// <summary>Necesidad de días ganados (vista días ganados).</summary>
+    decimal NecesidadDiasGanados = 0,
     /// <summary>Saldo pendiente de riesgo al momento del cálculo.</summary>
     decimal SaldoRiesgo = 0,
-    /// <summary>Saldo total devengado al momento del cálculo.</summary>
-    decimal SaldoDevengo = 0)
+    /// <summary>Saldo elegible de días ganados (sin truncos ni vencidos congelados).</summary>
+    decimal SaldoDiasGanados = 0,
+    /// <summary>
+    /// Cobertura única del riesgo: unión de plan local y solicitud BUK conciliada.
+    /// Se deriva del snapshot como <c>Necesario − Remanente</c>; nunca es una suma simple.
+    /// </summary>
+    decimal CoberturaRiesgo = 0)
 {
-    /// <summary>Riesgo remanente del mes: vence y todavía no tiene plan.</summary>
-    public decimal Remanente => Math.Max(0, Necesario - Planificado);
+    /// <summary>Riesgo remanente del mes: vence y no tiene cobertura única.</summary>
+    public decimal Remanente => Math.Max(0, Necesario - CoberturaRiesgo);
 
     /// <summary>Días gozados sin riesgo: después del vencimiento o de saldo que no vence.</summary>
     public decimal EjecutadoNormal => Math.Max(0, EjecutadoTotal - Ejecutado);
@@ -58,12 +63,13 @@ public sealed record IndicatorEmployeeRowDto(
     /// <summary>Alias de compatibilidad.</summary>
     public decimal DiasTotales => SaldoTotal;
 
-    public decimal PorcentajeCobertura => Share(Planificado, Necesario);
+    /// <summary>Cobertura del riesgo: unión exacta de plan local + solicitud BUK conciliada.</summary>
+    public decimal PorcentajeCobertura => Share(CoberturaRiesgo, Necesario);
 
     public decimal PorcentajeEjecutado => Share(Ejecutado, Necesario);
 
-    /// <summary>Cobertura de la torta completa: planificado total / saldo total.</summary>
-    public decimal PorcentajeCoberturaSaldo => Share(PlanificadoTotal, SaldoTotal);
+    /// <summary>Cobertura de la torta completa: plan local + registrado BUK / saldo total.</summary>
+    public decimal PorcentajeCoberturaSaldo => Share(PlanificadoTotal + RegistradoTotal, SaldoTotal);
 
     /// <summary>
     /// Estado del colaborador, en el lenguaje del negocio: si mitiga todo su riesgo pasa a
@@ -71,7 +77,7 @@ public sealed record IndicatorEmployeeRowDto(
     /// </summary>
     public string Estado => Necesario <= 0
         ? "normal"
-        : Planificado <= 0 ? "critico"
+        : CoberturaRiesgo <= 0 ? "critico"
         : PorcentajeCobertura >= 80 ? "cubierto"
         : PorcentajeCobertura >= 50 ? "parcial"
         : "riesgo";
@@ -102,9 +108,11 @@ public sealed record IndicatorTotalsDto(
     decimal RegistradoSinPlan,
     int Colaboradores,
     decimal SinVencimiento = 0,
-    decimal NecesidadDevengo = 0,
+    decimal NecesidadDiasGanados = 0,
     decimal SaldoRiesgo = 0,
-    decimal SaldoDevengo = 0)
+    decimal SaldoDiasGanados = 0,
+    /// <summary>Cobertura única del riesgo: suma de <c>Necesario − Remanente</c> por colaborador.</summary>
+    decimal CoberturaRiesgo = 0)
 {
     /// <summary>Días que vencen en el mes: base del embudo de riesgo.</summary>
     public decimal TotalRiesgo => Necesario;
@@ -118,8 +126,8 @@ public sealed record IndicatorTotalsDto(
     /// <summary>Alias de compatibilidad.</summary>
     public decimal DiasTotales => SaldoTotal;
 
-    /// <summary>Riesgo remanente: vence y todavía no tiene plan.</summary>
-    public decimal Remanente => Math.Max(0, Necesario - Planificado);
+    /// <summary>Riesgo remanente: vence y no tiene cobertura única.</summary>
+    public decimal Remanente => Math.Max(0, Necesario - CoberturaRiesgo);
 
     /// <summary>Gozado sin riesgo (después del vencimiento o de saldo que no vence).</summary>
     public decimal EjecutadoNormal => Math.Max(0, EjecutadoTotal - Ejecutado);
@@ -130,16 +138,16 @@ public sealed record IndicatorTotalsDto(
 
     public decimal PorcentajeEjecutado => Share(Ejecutado);
 
-    /// <summary>Cobertura de la torta completa: planificado total / saldo total.</summary>
+    /// <summary>Cobertura de la torta completa: plan local + registrado BUK / saldo total.</summary>
     public decimal PorcentajeCoberturaSaldo =>
-        SaldoTotal <= 0 ? 0 : Math.Min(100, decimal.Round(PlanificadoTotal / SaldoTotal * 100, 1));
+        SaldoTotal <= 0 ? 0 : Math.Min(100, decimal.Round(Math.Max(PlanificadoTotal, RegistradoTotal) / SaldoTotal * 100, 1));
 
     /// <summary>Qué parte de lo gozado fue sin riesgo (saldo normal).</summary>
     public decimal PorcentajeEjecutadoNormal =>
         EjecutadoTotal <= 0 ? 0 : Math.Min(100, decimal.Round(EjecutadoNormal / EjecutadoTotal * 100, 1));
 
-    /// <summary>Cobertura del embudo = qué parte del riesgo del mes ya tiene plan.</summary>
-    public decimal PorcentajeCobertura => PorcentajePlanificado;
+    /// <summary>Cobertura del embudo = qué parte del riesgo del mes ya tiene plan local o registro BUK.</summary>
+    public decimal PorcentajeCobertura => Share(CoberturaRiesgo);
 
     private decimal Share(decimal part) =>
         Necesario <= 0 ? 0 : Math.Min(100, decimal.Round(part / Necesario * 100, 1));
@@ -176,12 +184,14 @@ public sealed record IndicatorProjectionCellDto(
     decimal PlanificadoTotal,
     decimal RegistradoTotal,
     decimal EjecutadoTotal,
-    decimal NecesidadDevengo = 0,
+    decimal NecesidadDiasGanados = 0,
     decimal SaldoRiesgo = 0,
-    decimal SaldoDevengo = 0)
+    decimal SaldoDiasGanados = 0,
+    /// <summary>Cobertura única del riesgo (unión de plan local + solicitud BUK conciliada).</summary>
+    decimal CoberturaRiesgo = 0)
 {
-    /// <summary>Días que vencen y todavía no tienen plan; nunca negativo.</summary>
-    public decimal Pendiente => Math.Max(0, Necesario - PlanificadoRiesgo);
+    /// <summary>Días que vencen y no tienen cobertura única; nunca negativo.</summary>
+    public decimal Pendiente => Math.Max(0, Necesario - CoberturaRiesgo);
 }
 
 /// <summary>Totales de un mes del rango.</summary>
@@ -195,14 +205,16 @@ public sealed record IndicatorProjectionMonthDto(
     decimal PlanificadoTotal,
     decimal RegistradoTotal,
     decimal EjecutadoTotal,
-    decimal NecesidadDevengo = 0,
+    decimal NecesidadDiasGanados = 0,
     decimal SaldoRiesgo = 0,
-    decimal SaldoDevengo = 0)
+    decimal SaldoDiasGanados = 0,
+    /// <summary>Cobertura única del riesgo del mes.</summary>
+    decimal CoberturaRiesgo = 0)
 {
     public string Key => $"{Anio:D4}-{Mes:D2}";
 
-    /// <summary>Días que vencen y todavía no tienen plan; nunca negativo.</summary>
-    public decimal Pendiente => Math.Max(0, Necesario - PlanificadoRiesgo);
+    /// <summary>Días que vencen y no tienen cobertura única; nunca negativo.</summary>
+    public decimal Pendiente => Math.Max(0, Necesario - CoberturaRiesgo);
 }
 
 /// <summary>Fila del colaborador en la proyección, con una celda por mes del rango.</summary>
@@ -220,9 +232,10 @@ public sealed record IndicatorProjectionRowDto(
     public decimal TotalPlanificadoRiesgo => Cells.Sum(cell => cell.PlanificadoRiesgo);
     public decimal TotalRegistradoRiesgo => Cells.Sum(cell => cell.RegistradoRiesgo);
     public decimal TotalPendiente => Cells.Sum(cell => cell.Pendiente);
-    public decimal TotalNecesidadDevengo => Cells.Sum(cell => cell.NecesidadDevengo);
+    public decimal TotalNecesidadDiasGanados => Cells.Sum(cell => cell.NecesidadDiasGanados);
     public decimal TotalSaldoRiesgo => Cells.Sum(cell => cell.SaldoRiesgo);
-    public decimal TotalSaldoDevengo => Cells.Sum(cell => cell.SaldoDevengo);
+    public decimal TotalSaldoDiasGanados => Cells.Sum(cell => cell.SaldoDiasGanados);
+    public decimal TotalCoberturaRiesgo => Cells.Sum(cell => cell.CoberturaRiesgo);
 }
 
 /// <summary>Segmento del gráfico de composición del período.</summary>
@@ -245,16 +258,18 @@ public sealed record IndicatorProjectionDto(
     public decimal TotalPlanificadoRiesgo => Months.Sum(month => month.PlanificadoRiesgo);
     public decimal TotalRegistradoRiesgo => Months.Sum(month => month.RegistradoRiesgo);
     public decimal TotalPendiente => Months.Sum(month => month.Pendiente);
-    public decimal TotalNecesidadDevengo => Months.Sum(month => month.NecesidadDevengo);
+    public decimal TotalNecesidadDiasGanados => Months.Sum(month => month.NecesidadDiasGanados);
     public decimal TotalSaldoRiesgo => Months.Sum(month => month.SaldoRiesgo);
-    public decimal TotalSaldoDevengo => Months.Sum(month => month.SaldoDevengo);
+    public decimal TotalSaldoDiasGanados => Months.Sum(month => month.SaldoDiasGanados);
+    public decimal TotalCoberturaRiesgo => Months.Sum(month => month.CoberturaRiesgo);
 
     // KPIs del ciclo completo, siempre sobre la actividad del período (no sobre el riesgo).
     public decimal PorcentajeEjecucion => Share(TotalRegistrado, TotalPlanificado);
     public decimal PorcentajeGoce => Share(TotalGozado, TotalRegistrado);
     public decimal PorcentajeConversion => Share(TotalGozado, TotalPlanificado);
 
-    public decimal BrechaRegistro => Math.Max(0, TotalPlanificadoRiesgo - TotalRegistradoRiesgo);
+    /// <summary>Cobertura única que todavía no se registró en BUK.</summary>
+    public decimal BrechaRegistro => Math.Max(0, TotalCoberturaRiesgo - TotalRegistradoRiesgo);
     public decimal BrechaPlanificacion => TotalPendiente;
 
     public IReadOnlyList<IndicatorProjectionSliceDto> Composition =>
@@ -293,3 +308,4 @@ public sealed record VacationIndicatorsDto(
     /// <summary>Colaboradores con días por vencer en el período: los que entran al embudo.</summary>
     public int RiskCount => Rows.Count(row => row.Necesario > 0);
 }
+

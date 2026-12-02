@@ -1,0 +1,274 @@
+@page "/ceses/auditoria"
+@layout PortalLayout
+@attribute [Authorize(Policy = PortalPolicies.RemuneracionesRead)]
+@using Ibr.Application.Ceses
+@using Ibr.Application.Time
+@using Ibr.Web.Components.Portals.CesesLiquidaciones
+@inject ICesadoService Cesados
+@inject IAuthorizationService Authorization
+@inject AuthenticationStateProvider AuthState
+@inject NavigationManager Navigation
+@implements IDisposable
+
+<PageTitle>Auditoría de expedientes</PageTitle>
+
+<nav class="ibr-breadcrumb" aria-label="Ruta">
+    <a href="/dashboard">Portales</a><RadzenIcon Icon="chevron_right" /><span>Ceses y liquidaciones</span><RadzenIcon Icon="chevron_right" /><span>Auditoría</span>
+</nav>
+
+<PageHeader Eyebrow="Administración" Title="Auditoría de expedientes"
+            Subtitle="Consulta los cambios y acciones realizados durante la gestión de los ceses.">
+    <Actions>
+        <RadzenButton Text="Actualizar listado" Icon="refresh" ButtonStyle="ButtonStyle.Base"
+                      Variant="Variant.Outlined" Click="@RefreshAsync" Disabled="@loading" />
+    </Actions>
+</PageHeader>
+
+<div class="cses-au-kpis">
+    <StatCard Label="Movimientos registrados" Value="@indicadores.Movimientos.ToString()" Icon="history" Hint="Con filtros aplicados" />
+    <StatCard Label="Actualizaciones de expedientes" Value="@indicadores.Actualizaciones.ToString()" Icon="edit_note" Tone="info" />
+    <StatCard Label="Verificaciones realizadas" Value="@indicadores.Verificaciones.ToString()" Icon="fact_check" Tone="success" />
+</div>
+
+<section class="ibr-card cses-au-filters" aria-label="Búsqueda y filtros de auditoría">
+    <div class="cses-au-primary">
+        <div class="cses-au-search"><SearchBox Value="@term" ValueChanged="@OnSearchChanged" Placeholder="Buscar por colaborador o documento." AriaLabel="Buscar movimientos" /></div>
+        <div class="cses-au-field"><label for="au-doc-type">Tipo de documento</label>
+            <RadzenDropDown TValue="string" id="au-doc-type" Data="@DocumentOptions" TextProperty="Text" ValueProperty="Value"
+                            Value="@docTypeFilter" ValueChanged="@(value => OnDocTypeChanged(value))" AllowClear="false" style="width:100%" /></div>
+        <div class="cses-au-field"><label for="au-doc-number">Número de documento</label>
+            <RadzenTextBox id="au-doc-number" @bind-Value="docNumberFilter" @bind-Value:after="RefreshAsync" MaxLength="20" /></div>
+        <div class="cses-au-field"><label for="au-periodo">Periodo</label>
+            <CesesPeriodoSelect Id="au-periodo" Value="@periodoFilter" ValueChanged="@OnPeriodoChanged" IncludeAll="true" /></div>
+        <div class="cses-au-field"><label>Evento desde</label>
+            <RadzenDatePicker TValue="DateTime?" @bind-Value="fechaDesde" @bind-Value:after="RefreshAsync" DateFormat="dd/MM/yyyy" Placeholder="Desde" /></div>
+        <div class="cses-au-field"><label>Evento hasta</label>
+            <RadzenDatePicker TValue="DateTime?" @bind-Value="fechaHasta" @bind-Value:after="RefreshAsync" DateFormat="dd/MM/yyyy" Placeholder="Hasta" /></div>
+    </div>
+
+    <details class="cses-au-advanced">
+        <summary><RadzenIcon Icon="tune" /> Más filtros @if (AdvancedFilters > 0) { <span class="cses-au-count">@AdvancedFilters</span> } <RadzenIcon Icon="expand_more" /></summary>
+        <div class="cses-au-grid">
+            <div class="cses-au-field"><label for="au-user">Usuario responsable</label>
+                <RadzenTextBox id="au-user" @bind-Value="usuarioFilter" @bind-Value:after="RefreshAsync" MaxLength="150" /></div>
+            <div class="cses-au-field"><label for="au-category">Tipo de acción</label>
+                <RadzenDropDown TValue="string" id="au-category" Data="@CategoriaOptionsForUser" TextProperty="Text" ValueProperty="Value"
+                                Value="@categoriaFilter" ValueChanged="@(value => OnCategoriaChanged(value))" AllowClear="false" style="width:100%" /></div>
+            <div class="cses-au-field"><label for="au-origin">Origen de información</label>
+                <RadzenDropDown TValue="string" id="au-origin" Data="@OrigenOptions" TextProperty="Text" ValueProperty="Value"
+                                Value="@origenFilter" ValueChanged="@(value => OnOrigenChanged(value))" AllowClear="false" style="width:100%" /></div>
+        </div>
+    </details>
+
+    <div class="cses-au-footer">
+        <p class="cses-au-note">Auditoría de solo lectura. Los movimientos financieros se muestran solo a usuarios autorizados.</p>
+        <RadzenButton Text="Limpiar filtros" Icon="filter_alt_off" ButtonStyle="ButtonStyle.Base" Variant="Variant.Text"
+                      Size="ButtonSize.Small" Click="@ClearFiltersAsync" Disabled="@(loading || !HasFilters)" />
+    </div>
+</section>
+
+@if (error is not null)
+{
+    <RadzenAlert AlertStyle="AlertStyle.Warning" AllowClose="false" Style="margin-bottom:1rem">
+        @error <RadzenButton Text="Reintentar" Icon="refresh" ButtonStyle="ButtonStyle.Base" Variant="Variant.Text" Click="@RefreshAsync" />
+    </RadzenAlert>
+}
+
+<section class="ibr-card ibr-card--flush cses-au-grid-wrap">
+    <RadzenDataGrid @ref="grid" TItem="CesesAuditoriaItemDto" Data="@items" LoadData="@LoadDataAsync"
+                    Count="@total" PageSize="@pageSize" AllowPaging="true" AllowSorting="true" AllowFiltering="false"
+                    Density="Density.Compact" IsLoading="@loading">
+        <EmptyTemplate>
+            <div class="ibr-empty">
+                <RadzenIcon Icon="history" />
+                <strong>No existen movimientos registrados</strong>
+                <span>No hay movimientos para los filtros seleccionados. Si el expediente es histórico, puede que no dispongamos del registro anterior a su incorporación.</span>
+            </div>
+        </EmptyTemplate>
+        <Columns>
+            <RadzenDataGridColumn TItem="CesesAuditoriaItemDto" Title="Fecha y hora" Property="@nameof(CesesAuditoriaItemDto.FechaEvento)" Width="145px">
+                <Template Context="item">@CesesUi.DateTime(item.FechaEvento)</Template>
+            </RadzenDataGridColumn>
+            <RadzenDataGridColumn TItem="CesesAuditoriaItemDto" Title="Colaborador" Property="@nameof(CesesAuditoriaItemDto.EmpleadoNombre)" Width="225px">
+                <Template Context="item">
+                    <div class="cses-au-person"><strong>@(item.EmpleadoNombre ?? "Sin nombre")</strong><span>@CesesUi.DocumentTypeLabel(item.TipoDocumento) @(item.Documento ?? "—")</span></div>
+                </Template>
+            </RadzenDataGridColumn>
+            <RadzenDataGridColumn TItem="CesesAuditoriaItemDto" Title="Tipo de acción" Property="@nameof(CesesAuditoriaItemDto.Categoria)" Width="190px">
+                <Template Context="item"><span class="cses-au-category">@item.Categoria</span></Template>
+            </RadzenDataGridColumn>
+            <RadzenDataGridColumn TItem="CesesAuditoriaItemDto" Title="Descripción" Width="320px">
+                <Template Context="item">@item.Descripcion</Template>
+            </RadzenDataGridColumn>
+            <RadzenDataGridColumn TItem="CesesAuditoriaItemDto" Title="Responsable" Property="@nameof(CesesAuditoriaItemDto.Usuario)" Width="145px">
+                <Template Context="item">@(item.Usuario ?? "Sistema")</Template>
+            </RadzenDataGridColumn>
+            <RadzenDataGridColumn TItem="CesesAuditoriaItemDto" Title="Origen" Property="@nameof(CesesAuditoriaItemDto.Origen)" Width="105px">
+                <Template Context="item">@item.Origen</Template>
+            </RadzenDataGridColumn>
+            <RadzenDataGridColumn TItem="CesesAuditoriaItemDto" Title="Detalle" Width="330px" Sortable="false">
+                <Template Context="item">
+                    <details class="cses-au-detail">
+                        <summary>Ver detalle</summary>
+                        <dl>
+                            @if (!string.IsNullOrWhiteSpace(item.CampoEtiqueta))
+                            {
+                                <div><dt>Campo</dt><dd>@item.CampoEtiqueta</dd></div>
+                            }
+                            <div><dt>Antes</dt><dd>@(item.ValorAnterior ?? "No registrado")</dd></div>
+                            <div><dt>Después</dt><dd>@(item.ValorNuevo ?? "No registrado")</dd></div>
+                            @if (!string.IsNullOrWhiteSpace(item.Motivo))
+                            {
+                                <div><dt>Motivo</dt><dd>@item.Motivo</dd></div>
+                            }
+                            <div><dt>Expediente</dt><dd>#@item.CesadoProcesoID</dd></div>
+                        </dl>
+                    </details>
+                </Template>
+            </RadzenDataGridColumn>
+            <RadzenDataGridColumn TItem="CesesAuditoriaItemDto" Title="" Width="95px" TextAlign="TextAlign.Right" Sortable="false">
+                <Template Context="item">
+                    <RadzenButton Text="Abrir" Icon="open_in_new" ButtonStyle="ButtonStyle.Light" Size="ButtonSize.Small"
+                                  Click="@(() => OpenAsync(item))" />
+                </Template>
+            </RadzenDataGridColumn>
+        </Columns>
+    </RadzenDataGrid>
+</section>
+
+@code {
+    private static readonly IReadOnlyList<CesesFilterOption> DocumentOptions = [new("", "Todos"), ..CesesUi.DocumentTypes];
+    private static readonly IReadOnlyList<CesesFilterOption> OrigenOptions =
+        [new("", "Todos"), new("Manual", "Manual"), new("BUK", "BUK"), new("Zoho", "Zoho"), new("Sistema", "Sistema"), new("Excel", "Excel")];
+    private static readonly IReadOnlyList<CesesFilterOption> CategoriaOptions =
+    [
+        new("", "Todas"), new("Registro de expedientes", "Registro de expedientes"),
+        new("Verificación BUK", "Verificación BUK"), new("Verificación Zoho", "Verificación Zoho"),
+        new("Activos y devoluciones", "Activos y devoluciones"), new("Liberación administrativa", "Liberación administrativa"),
+        new("Confirmaciones manuales", "Confirmaciones manuales"), new("Información laboral", "Información laboral"),
+        new("Actualización del expediente", "Actualización del expediente"), new("Envíos a Finanzas", "Envíos a Finanzas"),
+        new("Pagos registrados", "Pagos registrados"), new("Correcciones", "Correcciones"),
+        new("Información de liquidación", "Información de liquidación"), new("Seguimiento del expediente", "Seguimiento del expediente"),
+        new("Otros movimientos", "Otros movimientos")
+    ];
+
+    private readonly List<CesesAuditoriaItemDto> items = [];
+    private CesesAuditoriaIndicadoresDto indicadores = new();
+    private RadzenDataGrid<CesesAuditoriaItemDto>? grid;
+    private CancellationTokenSource? loadCts;
+    private CancellationTokenSource? searchCts;
+    private bool initialLoadPending = true;
+    private bool loading;
+    private bool canViewFinance;
+    private string? error;
+    private int total;
+    private int pageSize = 20;
+    private string term = string.Empty;
+    private string docTypeFilter = string.Empty;
+    private string docNumberFilter = string.Empty;
+    private string periodoFilter = string.Empty;
+    private string usuarioFilter = string.Empty;
+    private string categoriaFilter = string.Empty;
+    private string origenFilter = string.Empty;
+    private DateTime? fechaDesde;
+    private DateTime? fechaHasta;
+
+    private bool HasFilters => !string.IsNullOrWhiteSpace(term) || !string.IsNullOrWhiteSpace(docTypeFilter)
+        || !string.IsNullOrWhiteSpace(docNumberFilter) || !string.IsNullOrWhiteSpace(periodoFilter)
+        || !string.IsNullOrWhiteSpace(usuarioFilter) || AdvancedFilters > 0 || fechaDesde is not null || fechaHasta is not null;
+
+    private int AdvancedFilters => new[] { categoriaFilter, origenFilter }.Count(value => !string.IsNullOrWhiteSpace(value));
+
+    private IReadOnlyList<CesesFilterOption> CategoriaOptionsForUser => canViewFinance
+        ? CategoriaOptions
+        : CategoriaOptions.Where(item => item.Value is "" or not ("Información de liquidación" or "Envíos a Finanzas" or "Pagos registrados" or "Correcciones")).ToList();
+
+    protected override async Task OnInitializedAsync()
+    {
+        var auth = await AuthState.GetAuthenticationStateAsync();
+        canViewFinance = (await Authorization.AuthorizeAsync(auth.User, PortalPolicies.RemuneracionesRead)).Succeeded;
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender || !initialLoadPending) return;
+        initialLoadPending = false;
+        if (grid is not null) await grid.Reload();
+    }
+
+    private async Task LoadDataAsync(LoadDataArgs args)
+    {
+        loadCts?.Cancel(); loadCts?.Dispose(); loadCts = new CancellationTokenSource();
+        var cts = loadCts; loading = true; error = null; await InvokeAsync(StateHasChanged);
+        try
+        {
+            var top = args.Top is > 0 ? args.Top.Value : pageSize;
+            var page = ((args.Skip ?? 0) / Math.Max(1, top)) + 1;
+            var (sortBy, descending) = ParseSort(args.OrderBy);
+            var result = await Cesados.SearchAuditoriaAsync(new CesesAuditoriaQuery
+            {
+                Term = NullIfEmpty(string.IsNullOrWhiteSpace(docNumberFilter) ? term : docNumberFilter),
+                TipoDocumento = NullIfEmpty(docTypeFilter),
+                Documento = NullIfEmpty(docNumberFilter),
+                Periodo = NullIfEmpty(periodoFilter),
+                FechaDesde = fechaDesde,
+                FechaHasta = fechaHasta,
+                Usuario = NullIfEmpty(usuarioFilter),
+                Categoria = NullIfEmpty(categoriaFilter),
+                Origen = NullIfEmpty(origenFilter),
+                IncludeFinancial = canViewFinance,
+                CompanyID = CesesUi.IbrCompanyId,
+                Page = page, PageSize = top, SortBy = sortBy, SortDescending = descending
+            }, cts.Token);
+            if (cts.IsCancellationRequested) return;
+            items.Clear(); items.AddRange(result.Items); total = result.Total; pageSize = result.PageSize; indicadores = result.Indicadores;
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception exception) { error = $"No se pudo cargar la auditoría: {exception.Message}"; items.Clear(); total = 0; }
+        finally { if (ReferenceEquals(loadCts, cts)) { loading = false; await InvokeAsync(StateHasChanged); } }
+    }
+
+    private async Task OnSearchChanged(string value)
+    {
+        term = value; searchCts?.Cancel(); searchCts?.Dispose(); searchCts = new CancellationTokenSource();
+        try { await Task.Delay(250, searchCts.Token); await RefreshAsync(); } catch (OperationCanceledException) { }
+    }
+
+    private Task OnPeriodoChanged(string? value) { periodoFilter = value ?? string.Empty; return RefreshAsync(); }
+    private Task OnDocTypeChanged(string value) { docTypeFilter = value ?? string.Empty; return RefreshAsync(); }
+    private Task OnCategoriaChanged(string value) { categoriaFilter = value ?? string.Empty; return RefreshAsync(); }
+    private Task OnOrigenChanged(string value) { origenFilter = value ?? string.Empty; return RefreshAsync(); }
+
+    private async Task ClearFiltersAsync()
+    {
+        searchCts?.Cancel(); term = string.Empty; docTypeFilter = string.Empty; docNumberFilter = string.Empty; periodoFilter = string.Empty;
+        usuarioFilter = string.Empty; categoriaFilter = string.Empty; origenFilter = string.Empty; fechaDesde = null; fechaHasta = null;
+        await RefreshAsync();
+    }
+
+    private async Task RefreshAsync() { if (grid is not null) await grid.Reload(); }
+
+    private Task OpenAsync(CesesAuditoriaItemDto item)
+    {
+        Navigation.NavigateTo($"/ceses/expedientes/{item.CesadoProcesoID}?tab=historial");
+        return Task.CompletedTask;
+    }
+
+    private static (string? SortBy, bool Descending) ParseSort(string? orderBy)
+    {
+        if (string.IsNullOrWhiteSpace(orderBy)) return (null, true);
+        var parts = orderBy.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        var key = parts[0] switch
+        {
+            nameof(CesesAuditoriaItemDto.FechaEvento) => "fecha",
+            nameof(CesesAuditoriaItemDto.EmpleadoNombre) => "colaborador",
+            nameof(CesesAuditoriaItemDto.Categoria) => "categoria",
+            _ => null
+        };
+        return (key, parts.Length > 1 && parts[1].Equals("desc", StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static string? NullIfEmpty(string value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+
+    public void Dispose() { loadCts?.Cancel(); loadCts?.Dispose(); searchCts?.Cancel(); searchCts?.Dispose(); }
+}

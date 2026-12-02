@@ -17,6 +17,8 @@ public class PlanificacionConciliacionLogConfiguration : IEntityTypeConfiguratio
         builder.Property(log => log.SolicitudIds).HasMaxLength(500).IsUnicode(false);
         builder.Property(log => log.ConnectId).HasColumnName("Connect_Id").HasMaxLength(100).IsUnicode(false);
         builder.Property(log => log.Justificacion).HasMaxLength(1000).IsUnicode(false);
+        builder.Property(log => log.AntesJson).HasColumnName("AntesJson");
+        builder.Property(log => log.DespuesJson).HasColumnName("DespuesJson");
         builder.Property(log => log.UsuarioEmployeeId).HasColumnName("UsuarioEmployeeID");
         builder.Property(log => log.Fecha).HasColumnType("datetime2");
 

@@ -1,4 +1,4 @@
-namespace Ibr.Application.Vacations;
+﻿namespace Ibr.Application.Vacations;
 
 /// <summary>
 /// Superpone la realidad de <c>Vacaciones_Movimientos</c> sobre el Histórico

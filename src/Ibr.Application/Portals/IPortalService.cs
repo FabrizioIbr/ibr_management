@@ -1,4 +1,4 @@
-namespace Ibr.Application.Portals;
+﻿namespace Ibr.Application.Portals;
 
 public interface IPortalService
 {

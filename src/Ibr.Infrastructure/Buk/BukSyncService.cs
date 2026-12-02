@@ -1,5 +1,7 @@
+using System.Net.Mail;
 using System.Text.Json;
 using Ibr.Application.Buk;
+using Ibr.Application.Ceses;
 using Ibr.Application.Time;
 using Ibr.Domain.Entities;
 using Ibr.Infrastructure.Persistence;
@@ -38,6 +40,162 @@ internal sealed class BukSyncService(
         CancellationToken cancellationToken = default) =>
         SyncCoreAsync(connectionId, includeHistory: true, cancellationToken,
             historyPath: null, documentNumbers: documentNumbers);
+
+    public Task<IReadOnlyList<BukVinculoDto>> FindLinksByDocumentAsync(
+        int connectionId,
+        string documentNumber,
+        CancellationToken cancellationToken = default) =>
+        FindLinksByDocumentAsync(connectionId, null, documentNumber, cancellationToken);
+
+    public async Task<IReadOnlyList<BukVinculoDto>> FindLinksByDocumentAsync(
+        int connectionId,
+        string? documentType,
+        string documentNumber,
+        CancellationToken cancellationToken = default)
+    {
+        var normalized = NormalizeDocument(documentNumber);
+        if (string.IsNullOrWhiteSpace(normalized)) return [];
+
+        var matches = await bukApiClient.GetEmployeesByDocumentAsync(connectionId, normalized, cancellationToken);
+        var ids = matches.Select(employee => employee.Id).ToArray();
+        await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
+        var localIds = ids.Length == 0
+            ? []
+            : (await db.Employees.AsNoTracking()
+                .Where(employee => ids.Contains(employee.EmployeeId))
+                .Select(employee => employee.EmployeeId)
+                .ToListAsync(cancellationToken)).ToHashSet();
+        var companyIds = matches
+            .Select(employee => employee.CurrentJob?.CompanyId)
+            .Where(id => id is not null)
+            .Select(id => id!.Value)
+            .Distinct()
+            .ToArray();
+        var companyNames = companyIds.Length == 0
+            ? new Dictionary<int, string>()
+            : await db.Companies.AsNoTracking()
+                .Where(company => companyIds.Contains(company.CompanyId))
+                .Select(company => new { company.CompanyId, company.Name })
+                .ToDictionaryAsync(item => item.CompanyId, item => item.Name, cancellationToken);
+        var today = clock.PeruToday();
+        var requestedType = documentType?.Trim();
+
+        return matches
+            .Where(employee => string.Equals(
+                NormalizeDocument(employee.DocumentNumber), normalized, StringComparison.OrdinalIgnoreCase))
+            .Where(employee => string.IsNullOrWhiteSpace(requestedType)
+                               || string.IsNullOrWhiteSpace(employee.DocumentType)
+                               || string.Equals(employee.DocumentType.Trim(), requestedType, StringComparison.OrdinalIgnoreCase))
+            .Select(employee => new BukVinculoDto
+            {
+                EmployeeID = employee.Id,
+                CompanyID = employee.CurrentJob?.CompanyId,
+                CompanyName = employee.CurrentJob?.CompanyId is int companyId
+                              && companyNames.TryGetValue(companyId, out var companyName) ? companyName : null,
+                TipoDocumento = Truncate(employee.DocumentType, 10),
+                Documento = Truncate(employee.DocumentNumber, 20),
+                Nombre = Truncate(employee.FullName, 200) ?? BuildFullName(employee),
+                Status = Truncate(employee.Status, 50),
+                FechaIngreso = ParseDate(employee.ActiveSince),
+                FechaCese = ParseDate(employee.ActiveUntil),
+                MotivoCese = Truncate(employee.TerminationReason, 100),
+                Activo = IsActiveBukEmployee(employee),
+                Cesado = IsCeased(employee, today),
+                ExisteLocalmente = localIds.Contains(employee.Id)
+            })
+            .OrderByDescending(employee => employee.FechaIngreso)
+            .ToList();
+    }
+
+    public async Task<BukRefrescoResultDto> RefreshEmployeeAsync(
+        int connectionId,
+        int employeeId,
+        CancellationToken cancellationToken = default)
+    {
+        var detail = await bukApiClient.GetEmployeeAsync(connectionId, employeeId, cancellationToken);
+        if (detail is null)
+        {
+            return new BukRefrescoResultDto { EmployeeID = employeeId, Encontrado = false };
+        }
+
+        var today = clock.PeruToday();
+        var now = clock.UtcStamp();
+        var ceased = IsCeased(detail, today);
+        var status = Truncate(detail.Status, 50);
+        var fechaCese = ParseDate(detail.ActiveUntil);
+        var motivo = Truncate(detail.TerminationReason, 100);
+
+        if (detail.CurrentJob?.CompanyId != options.Value.CompanyId)
+        {
+            return new BukRefrescoResultDto
+            {
+                EmployeeID = employeeId,
+                Encontrado = true,
+                Actualizado = false,
+                ContinuabaActivo = !ceased,
+                Status = status,
+                FechaCese = fechaCese,
+                Motivo = "El vínculo no pertenece a la empresa configurada para IBR Perú."
+            };
+        }
+
+        UpsertEmployeesOutcome upsert;
+        await using (var db = await dbContextFactory.CreateDbContextAsync(cancellationToken))
+        {
+            var job = detail.CurrentJob;
+            var areaIds = new[] { job?.MainAreaId, job?.AreaId }
+                .Where(id => id is not null)
+                .Select(id => id!.Value)
+                .Distinct()
+                .ToHashSet();
+            var cargoId = job?.Role?.Id;
+
+            // Refresco individual: solo se sincronizan el área (con su cadena de padres) y el cargo
+            // del colaborador. Reutilizar la sincronización completa actualizaba todo el catálogo
+            // para registrar un único cese.
+            if (areaIds.Count > 0 || cargoId is not null)
+            {
+                var areas = await SelectAreasAsync(connectionId, areaIds, cancellationToken);
+                var cargos = await SelectCargosAsync(connectionId, cargoId, cancellationToken);
+                await UpsertAreasAsync(db, areas, now, options.Value.ExcludedAreaMarker, cancellationToken);
+                await UpsertCargosAsync(db, cargos, now, cancellationToken);
+            }
+
+            upsert = await UpsertEmployeesAsync(db, [detail], options.Value.CompanyId, now, cancellationToken);
+            await CreateUsersAsync(db, [detail], options.Value.CompanyId, now, cancellationToken);
+        }
+
+        var updated = upsert.Saved > 0;
+
+        var ceseApplied = false;
+        if (ceased)
+        {
+            ceseApplied = await ApplyCeseAsync(
+                employeeId,
+                fechaCese,
+                motivo,
+                today,
+                now,
+                confirmedByBuk: true,
+                new List<string>(),
+                cancellationToken);
+        }
+
+        return new BukRefrescoResultDto
+        {
+            EmployeeID = employeeId,
+            Encontrado = true,
+            Actualizado = updated,
+            CeseAplicado = ceseApplied,
+            ContinuabaActivo = !ceased,
+            Status = status,
+            FechaCese = fechaCese,
+            Motivo = motivo
+        };
+    }
+
+    private static string NormalizeDocument(string? value) =>
+        new string((value ?? string.Empty).Where(char.IsLetterOrDigit).ToArray());
 
     private const string DefaultHistoryPath = "employees";
 
@@ -494,9 +652,16 @@ internal sealed class BukSyncService(
             employee.FullName = Truncate(source.FullName, 200)
                 ?? BuildFullName(source)
                 ?? $"Empleado {source.Id}";
-            employee.Email = Truncate(source.Email, 150)
-                ?? Truncate(source.PersonalEmail, 150)
-                ?? string.Empty;
+            var personalEmail = NormalizeEmail(source.PersonalEmail)
+                ?? (IsCorporateEmail(source.Email) ? null : NormalizeEmail(source.Email));
+            if (personalEmail is not null)
+            {
+                employee.Email = personalEmail;
+            }
+            else if (string.IsNullOrWhiteSpace(employee.Email))
+            {
+                employee.Email = string.Empty;
+            }
 
             // Reingreso: se archiva el periodo anterior y se adopta la nueva fecha de ingreso.
             var hireDate = ParseDate(source.ActiveSince);
@@ -927,107 +1092,150 @@ internal sealed class BukSyncService(
         ICollection<string> alerts,
         CancellationToken cancellationToken)
     {
-        await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
-        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        // La transacción manual debe ejecutarse dentro de la estrategia de reintentos: con
+        // EnableRetryOnFailure activo, SaveChanges/consultas dentro de una transacción abierta por
+        // el usuario lanzan "does not support user-initiated transactions".
+        await using var strategyDb = await dbContextFactory.CreateDbContextAsync(cancellationToken);
+        var strategy = strategyDb.Database.CreateExecutionStrategy();
 
-        var employee = await db.Employees
-            .FirstOrDefaultAsync(item => item.EmployeeId == employeeId, cancellationToken);
-        if (employee is null)
-        {
-            await transaction.RollbackAsync(cancellationToken);
-            return false;
-        }
-
-        var wasInactive = string.Equals(employee.Status, "inactivo", StringComparison.OrdinalIgnoreCase);
-        var previousDate = employee.FechaCese;
-        var previousReason = employee.MotivoCese;
-
-        var cessationDate = confirmedDate ?? employee.FechaCese ?? today;
-        employee.Status = "inactivo";
-        employee.FechaCese = cessationDate;
-        if (!string.IsNullOrWhiteSpace(reason))
-        {
-            employee.MotivoCese = Truncate(reason, 100);
-        }
-        employee.LastSyncAt = now;
-
-        var accounts = await db.AppUsers
-            .Include(user => user.Roles)
-            .Where(user => user.EmployeeId == employeeId)
-            .ToListAsync(cancellationToken);
-
-        var accountActions = new List<string>();
+        var changed = false;
+        var cessationDate = confirmedDate ?? today;
+        var motivo = "sin motivo";
+        var appUser = "sin AppUser";
         var removedPortals = 0;
-        var accountChanged = false;
+        var notificationsCount = 0;
+        var subordinates = 0;
+        var pendingRequests = 0;
 
-        foreach (var account in accounts)
+        await strategy.ExecuteAsync(async () =>
         {
-            var portalLinks = await db.Set<Dictionary<string, object>>("UserPortal")
-                .Where(link => EF.Property<int>(link, "UserId") == account.UserId)
-                .ToListAsync(cancellationToken);
-            removedPortals += portalLinks.Count;
-            if (portalLinks.Count > 0)
+            await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
+            await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+            try
             {
-                db.RemoveRange(portalLinks);
-                accountChanged = true;
-            }
-
-            var hasAuditTrail = await db.ImpersonationLogs
-                .AnyAsync(log => log.ResolvedAppUserId == account.UserId, cancellationToken);
-
-            if (account.Roles.Count > 0 || hasAuditTrail)
-            {
-                if (account.IsActive != false)
+                var employee = await db.Employees
+                    .FirstOrDefaultAsync(item => item.EmployeeId == employeeId, cancellationToken);
+                if (employee is null)
                 {
-                    account.IsActive = false;
-                    accountChanged = true;
+                    await transaction.RollbackAsync(cancellationToken);
+                    changed = false;
+                    return;
                 }
-                account.UpdatedAt = now;
-                var why = account.Roles.Count > 0 ? $"{account.Roles.Count} rol(es)" : "historial de suplantación";
-                accountActions.Add($"UserID {account.UserId} inactivado ({why})");
+
+                var wasInactive = string.Equals(employee.Status, "inactivo", StringComparison.OrdinalIgnoreCase);
+                var previousDate = employee.FechaCese;
+                var previousReason = employee.MotivoCese;
+
+                var attemptCessationDate = confirmedDate ?? employee.FechaCese ?? today;
+                employee.Status = "inactivo";
+                employee.FechaCese = attemptCessationDate;
+                if (!string.IsNullOrWhiteSpace(reason))
+                {
+                    employee.MotivoCese = Truncate(reason, 100);
+                }
+                employee.LastSyncAt = now;
+
+                var accounts = await db.AppUsers
+                    .Include(user => user.Roles)
+                    .Where(user => user.EmployeeId == employeeId)
+                    .ToListAsync(cancellationToken);
+
+                var accountActions = new List<string>();
+                var attemptRemovedPortals = 0;
+                var accountChanged = false;
+
+                foreach (var account in accounts)
+                {
+                    var portalLinks = await db.Set<Dictionary<string, object>>("UserPortal")
+                        .Where(link => EF.Property<int>(link, "UserId") == account.UserId)
+                        .ToListAsync(cancellationToken);
+                    attemptRemovedPortals += portalLinks.Count;
+                    if (portalLinks.Count > 0)
+                    {
+                        db.RemoveRange(portalLinks);
+                        accountChanged = true;
+                    }
+
+                    var hasAuditTrail = await db.ImpersonationLogs
+                        .AnyAsync(log => log.ResolvedAppUserId == account.UserId, cancellationToken);
+
+                    if (account.Roles.Count > 0 || hasAuditTrail)
+                    {
+                        if (account.IsActive != false)
+                        {
+                            account.IsActive = false;
+                            accountChanged = true;
+                        }
+                        account.UpdatedAt = now;
+                        var why = account.Roles.Count > 0 ? $"{account.Roles.Count} rol(es)" : "historial de suplantación";
+                        accountActions.Add($"UserID {account.UserId} inactivado ({why})");
+                    }
+                    else
+                    {
+                        db.AppUsers.Remove(account);
+                        accountChanged = true;
+                        accountActions.Add($"UserID {account.UserId} eliminado");
+                    }
+                }
+
+                // Alerta del aprobador/gerente que cesó: se cancelan los correos aún no enviados.
+                var notifications = await db.VacationAlertNotifications
+                    .Where(notification =>
+                        (notification.Estado == VacationAlertNotificationState.Pendiente
+                            || notification.Estado == VacationAlertNotificationState.Error)
+                        && (notification.Alert.AprobadorEmployeeId == employeeId
+                            || notification.Alert.GerenteEmployeeId == employeeId
+                            || notification.Alert.AprobadorOriginalEmployeeId == employeeId))
+                    .ToListAsync(cancellationToken);
+                foreach (var notification in notifications)
+                {
+                    notification.Estado = VacationAlertNotificationState.Cancelada;
+                }
+
+                var attemptSubordinates = await db.Employees
+                    .CountAsync(candidate => (candidate.BossIdMap ?? candidate.BossId) == employeeId
+                        && candidate.EmployeeId != employeeId
+                        && candidate.Status == "activo", cancellationToken);
+
+                // "Asignadas a él": solicitudes pendientes de sus subordinados (el jefe es quien aprueba).
+                var attemptPendingRequests = await db.VacationRequests
+                    .CountAsync(request => (request.Employee.BossIdMap ?? request.Employee.BossId) == employeeId
+                        && (request.Status == "submitted" || request.Status == "pre_approved"), cancellationToken);
+
+                var attemptChanged = !wasInactive
+                    || previousDate != attemptCessationDate
+                    || (!string.IsNullOrWhiteSpace(reason)
+                        && !string.Equals(previousReason, Truncate(reason, 100), StringComparison.Ordinal))
+                    || attemptRemovedPortals > 0
+                    || accountChanged
+                    || notifications.Count > 0;
+
+                await db.SaveChangesAsync(cancellationToken);
+                await transaction.CommitAsync(cancellationToken);
+
+                changed = attemptChanged;
+                cessationDate = attemptCessationDate;
+                motivo = string.IsNullOrWhiteSpace(employee.MotivoCese) ? "sin motivo" : employee.MotivoCese;
+                appUser = accountActions.Count == 0 ? "sin AppUser" : string.Join("; ", accountActions);
+                removedPortals = attemptRemovedPortals;
+                notificationsCount = notifications.Count;
+                subordinates = attemptSubordinates;
+                pendingRequests = attemptPendingRequests;
             }
-            else
+            catch
             {
-                db.AppUsers.Remove(account);
-                accountChanged = true;
-                accountActions.Add($"UserID {account.UserId} eliminado");
+                try
+                {
+                    await transaction.RollbackAsync(CancellationToken.None);
+                }
+                catch
+                {
+                    // La transacción pudo haberse cerrado durante un fallo de commit; el reintento decide.
+                }
+
+                throw;
             }
-        }
-
-        // Alerta del aprobador/gerente que cesó: se cancelan los correos aún no enviados.
-        var notifications = await db.VacationAlertNotifications
-            .Where(notification =>
-                (notification.Estado == VacationAlertNotificationState.Pendiente
-                    || notification.Estado == VacationAlertNotificationState.Error)
-                && (notification.Alert.AprobadorEmployeeId == employeeId
-                    || notification.Alert.GerenteEmployeeId == employeeId
-                    || notification.Alert.AprobadorOriginalEmployeeId == employeeId))
-            .ToListAsync(cancellationToken);
-        foreach (var notification in notifications)
-        {
-            notification.Estado = VacationAlertNotificationState.Cancelada;
-        }
-
-        var subordinates = await db.Employees
-            .CountAsync(candidate => (candidate.BossIdMap ?? candidate.BossId) == employeeId
-                && candidate.EmployeeId != employeeId
-                && candidate.Status == "activo", cancellationToken);
-
-        // "Asignadas a él": solicitudes pendientes de sus subordinados (el jefe es quien aprueba).
-        var pendingRequests = await db.VacationRequests
-            .CountAsync(request => (request.Employee.BossIdMap ?? request.Employee.BossId) == employeeId
-                && (request.Status == "submitted" || request.Status == "pre_approved"), cancellationToken);
-
-        var changed = !wasInactive
-            || previousDate != cessationDate
-            || (!string.IsNullOrWhiteSpace(reason)
-                && !string.Equals(previousReason, Truncate(reason, 100), StringComparison.Ordinal))
-            || removedPortals > 0
-            || accountChanged
-            || notifications.Count > 0;
-
-        await db.SaveChangesAsync(cancellationToken);
-        await transaction.CommitAsync(cancellationToken);
+        });
 
         if (!changed)
         {
@@ -1035,11 +1243,9 @@ internal sealed class BukSyncService(
         }
 
         var kind = confirmedByBuk ? "cese confirmado por Buk" : "baja por umbral de ausencias";
-        var motivo = string.IsNullOrWhiteSpace(employee.MotivoCese) ? "sin motivo" : employee.MotivoCese;
-        var appUser = accountActions.Count == 0 ? "sin AppUser" : string.Join("; ", accountActions);
         alerts.Add(
             $"EmployeeID {employeeId}: {kind} {cessationDate:yyyy-MM-dd} ({motivo}). " +
-            $"AppUser: {appUser}. Portales eliminados: {removedPortals}. Notificaciones canceladas: {notifications.Count}.");
+            $"AppUser: {appUser}. Portales eliminados: {removedPortals}. Notificaciones canceladas: {notificationsCount}.");
 
         if (subordinates > 0)
         {
@@ -1147,16 +1353,24 @@ internal sealed class BukSyncService(
             .Select(employee => new
             {
                 employee.Id,
-                Email = Truncate(employee.Email, 150) ?? Truncate(employee.PersonalEmail, 150)
+                Email = ReadCorporateEmail(employee)
             })
-            .Where(candidate => !string.IsNullOrWhiteSpace(candidate.Email))
+            .Where(candidate => candidate.Email is not null)
+            .Select(candidate => new { candidate.Id, Email = candidate.Email! })
             .ToList();
         if (candidates.Count == 0) return 0;
 
-        var emails = candidates.Select(candidate => candidate.Email!).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        var employeeIds = candidates.Select(candidate => candidate.Id).Distinct().ToArray();
+        var emails = candidates.Select(candidate => candidate.Email).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         var existingUsers = await db.AppUsers
-            .Where(user => user.EmailCorporativo != null && emails.Contains(user.EmailCorporativo))
+            .Where(user => (user.EmployeeId != null && employeeIds.Contains(user.EmployeeId.Value))
+                           || (user.EmailCorporativo != null && emails.Contains(user.EmailCorporativo)))
             .ToListAsync(cancellationToken);
+
+        var byEmployee = existingUsers
+            .Where(user => user.EmployeeId is not null)
+            .GroupBy(user => user.EmployeeId!.Value)
+            .ToDictionary(group => group.Key, group => group.First());
         var byEmail = existingUsers
             .Where(user => !string.IsNullOrWhiteSpace(user.EmailCorporativo))
             .GroupBy(user => user.EmailCorporativo!, StringComparer.OrdinalIgnoreCase)
@@ -1166,42 +1380,59 @@ internal sealed class BukSyncService(
 
         foreach (var candidate in candidates)
         {
-            if (!handled.Add(candidate.Email!)) continue;
+            if (!handled.Add(candidate.Email)) continue;
 
-            // Reingreso: la cuenta espejo pudo quedar inactiva por un cese anterior. Se reactiva
-            // apuntando al vínculo activo (los candidatos ya excluyen a los cesados).
-            if (byEmail.TryGetValue(candidate.Email!, out var existing))
+            // La actualización solo se hace por la relación existente Empleado -> AppUser.
+            // Nunca se reasigna una cuenta a otro EmployeeID por coincidencia de correo.
+            if (byEmployee.TryGetValue(candidate.Id, out var existing))
             {
-                // Solo se reactiva la cuenta del MISMO vínculo. Si apunta a otro EmployeeID, la
-                // reconciliación por documento ya decidió no moverla (revisión manual): no se toca.
-                var sameLink = existing.EmployeeId is null || existing.EmployeeId == candidate.Id;
-                if (sameLink && existing.IsActive != true)
+                if (string.Equals(existing.EmailCorporativo, candidate.Email, StringComparison.OrdinalIgnoreCase))
                 {
-                    existing.EmployeeId = candidate.Id;
-                    existing.IsActive = true;
-                    existing.UpdatedAt = now;
-
-                    try
-                    {
-                        await db.SaveChangesAsync(cancellationToken);
-                    }
-                    catch (DbUpdateException exception)
-                    {
-                        db.Entry(existing).State = EntityState.Detached;
-                        logger.LogWarning(
-                            exception,
-                            "Cuenta no reactivada para EmployeeID {EmployeeId}: el correo {Email} no pudo guardarse.",
-                            candidate.Id, MaskEmail(candidate.Email!));
-                    }
+                    continue;
                 }
 
+                if (byEmail.TryGetValue(candidate.Email, out var owner) && owner.UserId != existing.UserId)
+                {
+                    logger.LogWarning(
+                        "Correo corporativo {Email} en conflicto para EmployeeID {EmployeeId}: ya pertenece al UserID {OwnerUserId}. No se actualiza la cuenta {UserId}.",
+                        MaskEmail(candidate.Email), candidate.Id, owner.UserId, existing.UserId);
+                    continue;
+                }
+
+                // Se actualiza solo el correo corporativo. Se preservan ExternalSubject, roles,
+                // estado activo y cualquier otro permiso ya configurado.
+                existing.EmailCorporativo = candidate.Email;
+                existing.UpdatedAt = now;
+                try
+                {
+                    await db.SaveChangesAsync(cancellationToken);
+                    byEmail[candidate.Email] = existing;
+                }
+                catch (DbUpdateException exception)
+                {
+                    logger.LogWarning(
+                        exception,
+                        "No se actualizó el correo corporativo del UserID {UserId}: {Email} chocó con otra cuenta.",
+                        existing.UserId, MaskEmail(candidate.Email));
+                }
+
+                continue;
+            }
+
+            // Si el correo ya pertenece a una cuenta distinta, no se crea otra ni se vincula
+            // automáticamente una identidad Entra por coincidencia de correo.
+            if (byEmail.ContainsKey(candidate.Email))
+            {
+                logger.LogWarning(
+                    "Correo corporativo {Email} ya existe en otra cuenta; no se crea ni vincula automáticamente para EmployeeID {EmployeeId}.",
+                    MaskEmail(candidate.Email), candidate.Id);
                 continue;
             }
 
             var user = new AppUser
             {
                 EmployeeId = candidate.Id,
-                EmailCorporativo = candidate.Email!,
+                EmailCorporativo = candidate.Email,
                 AuthenticationSource = AppUserAuthentication.EntraId,
                 IsActive = true,
                 CreatedAt = now,
@@ -1215,7 +1446,7 @@ internal sealed class BukSyncService(
             {
                 await db.SaveChangesAsync(cancellationToken);
                 created++;
-                byEmail[candidate.Email!] = user;
+                byEmail[candidate.Email] = user;
             }
             catch (DbUpdateException exception)
             {
@@ -1224,11 +1455,55 @@ internal sealed class BukSyncService(
                     exception,
                     "Usuario no creado para EmployeeID {EmployeeId}: el correo {Email} no pudo guardarse " +
                     "(probable choque con UX_Usuarios_EmailCorporativo). Se continúa con el resto del sync.",
-                    candidate.Id, MaskEmail(candidate.Email!));
+                    candidate.Id, MaskEmail(candidate.Email));
             }
         }
 
         return created;
+    }
+
+    private string? ReadCorporateEmail(BukEmployee employee)
+    {
+        foreach (var attributes in new[] { employee.CustomAttributes, employee.CurrentJob?.CustomAttributes })
+        {
+            var value = ReadCustomAttribute(attributes, "Correo Corporativo Empleado")
+                ?? ReadCustomAttribute(attributes, "Correo_Corporativo_Empleado")
+                ?? ReadCustomAttribute(attributes, "CORREO_CORPORATIVO_EMPLEADO");
+            var normalized = NormalizeEmail(value);
+            if (normalized is not null && IsCorporateEmail(normalized)) return normalized;
+        }
+
+        var fallback = NormalizeEmail(employee.Email);
+        return fallback is not null && IsCorporateEmail(fallback) ? fallback : null;
+    }
+
+    private static string? NormalizeEmail(string? value)
+    {
+        var text = value?.Trim().ToLowerInvariant();
+        if (string.IsNullOrWhiteSpace(text)) return null;
+
+        try
+        {
+            var address = new MailAddress(text);
+            return string.Equals(address.Address, text, StringComparison.OrdinalIgnoreCase) ? text : null;
+        }
+        catch (FormatException)
+        {
+            return null;
+        }
+    }
+
+    private bool IsCorporateEmail(string? email)
+    {
+        var normalized = NormalizeEmail(email);
+        if (normalized is null) return false;
+
+        var at = normalized.LastIndexOf('@');
+        if (at <= 0 || at == normalized.Length - 1) return false;
+        var domain = normalized[(at + 1)..];
+        return options.Value.CorporateEmailDomains
+            .Select(item => item.Trim().TrimStart('@'))
+            .Any(item => string.Equals(item, domain, StringComparison.OrdinalIgnoreCase));
     }
 
     /// <summary>Empleado que Buk reporta activo y sin fecha de cese efectiva.</summary>
@@ -1245,6 +1520,46 @@ internal sealed class BukSyncService(
         var local = email[..at];
         var visible = Math.Min(2, local.Length);
         return $"{local[..visible]}***{email[at..]}";
+    }
+
+    /// <summary>
+    /// Recorta el catálogo de áreas al conjunto estrictamente necesario para un colaborador:
+    /// sus áreas asignadas y la cadena de padres (para no perder la jerarquía local).
+    /// </summary>
+    private async Task<IReadOnlyList<BukArea>> SelectAreasAsync(
+        int connectionId,
+        IReadOnlySet<int> requestedIds,
+        CancellationToken cancellationToken)
+    {
+        if (requestedIds.Count == 0) return [];
+
+        var all = await bukApiClient.GetAreasAsync(connectionId, cancellationToken);
+        var byId = all.ToDictionary(area => area.Id);
+        var selected = new List<BukArea>();
+        var seen = new HashSet<int>();
+        var pending = new Queue<int>(requestedIds);
+
+        while (pending.Count > 0)
+        {
+            var id = pending.Dequeue();
+            if (!seen.Add(id) || !byId.TryGetValue(id, out var area)) continue;
+            selected.Add(area);
+            if (area.ParentArea?.Id is { } parentId) pending.Enqueue(parentId);
+        }
+
+        return selected;
+    }
+
+    /// <summary>Recorta el catálogo de cargos al cargo concreto del colaborador.</summary>
+    private async Task<IReadOnlyList<BukCargo>> SelectCargosAsync(
+        int connectionId,
+        int? cargoId,
+        CancellationToken cancellationToken)
+    {
+        if (cargoId is null) return [];
+
+        var all = await bukApiClient.GetCargosAsync(connectionId, cancellationToken);
+        return all.Where(cargo => cargo.Id == cargoId.Value).ToList();
     }
 
     private static async Task UpsertAreasAsync(

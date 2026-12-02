@@ -15,14 +15,15 @@
     <link rel="preload" href="_content/Radzen.Blazor/fonts/MaterialSymbolsOutlined.woff2" as="font" type="font/woff2" crossorigin="anonymous" />
     <link rel="stylesheet" href="_content/Radzen.Blazor/css/material-base.css" />
     <link rel="stylesheet" href="@Assets["css/ibr-theme.css"]" />
+    <link rel="stylesheet" href="@Assets["css/automation.css"]" />
     <ImportMap />
     <link rel="icon" type="image/png" href="img/brand/favicon.png" />
-    <HeadOutlet />
+    <HeadOutlet @rendermode="PageRenderMode" />
 </head>
 
 <body>
     <CascadingAuthenticationState>
-        <Routes @rendermode="InteractiveServer" />
+        <Routes @rendermode="PageRenderMode" />
     </CascadingAuthenticationState>
     <ReconnectModal />
     <script src="_content/Radzen.Blazor/Radzen.Blazor.js"></script>
@@ -36,6 +37,17 @@
     <script src="js/search-shortcuts.js"></script>
     <script src="js/vacation-plan.js"></script>
     <script src="js/planner-manual.js"></script>
+    <script src="js/ceses-tabs.js"></script>
 </body>
 
 </html>
+
+@code {
+    [CascadingParameter]
+    private HttpContext HttpContext { get; set; } = default!;
+
+    // Portal externo y demás páginas marcadas con [ExcludeFromInteractiveRouting] se
+    // renderizan como SSR estático (sin circuito). El resto conserva interactividad global.
+    private IComponentRenderMode? PageRenderMode =>
+        HttpContext.AcceptsInteractiveRouting() ? InteractiveServer : null;
+}

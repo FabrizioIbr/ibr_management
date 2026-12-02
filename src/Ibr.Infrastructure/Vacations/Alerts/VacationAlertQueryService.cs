@@ -1,4 +1,4 @@
-using Ibr.Application.Vacations.Alerts;
+﻿using Ibr.Application.Vacations.Alerts;
 using Ibr.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
 
@@ -48,6 +48,7 @@ internal sealed class VacationAlertQueryService(
             .Include(alert => alert.Aprobador)
             .Include(alert => alert.Detalles)
             .Include(alert => alert.Notificaciones)
+            .AsSplitQuery()
             .OrderBy(alert => alert.Tipo)
             .ThenBy(alert => alert.Aprobador.FullName)
             .ToListAsync(cancellationToken);
@@ -105,6 +106,7 @@ internal sealed class VacationAlertQueryService(
             .Include(item => item.Detalles)
                 .ThenInclude(detail => detail.BossActual)
             .Include(item => item.Notificaciones)
+            .AsSplitQuery()
             .FirstOrDefaultAsync(item => item.AlertId == alertId
                                          && item.Aprobador.Status == "activo", cancellationToken);
 

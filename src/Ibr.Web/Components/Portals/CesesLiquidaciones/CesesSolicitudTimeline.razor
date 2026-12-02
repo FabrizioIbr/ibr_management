@@ -1,0 +1,40 @@
+@using Ibr.Application.Ceses
+@using Ibr.Web.Components.Portals.CesesLiquidaciones
+
+@if (Events.Count == 0)
+{
+    <p class="cses-timeline__empty">Sin eventos de estado registrados para esta solicitud.</p>
+}
+else
+{
+    <ol class="cses-timeline" aria-label="Historial de estados de la solicitud">
+        @foreach (var item in Events)
+        {
+            var status = CesesUi.SolicitudEstado(item.Estado);
+            <li class="cses-timeline__item">
+                <span class="cses-timeline__dot cses-timeline__dot--@status.Tone" aria-hidden="true"></span>
+                <div class="cses-timeline__body">
+                    <div class="cses-timeline__head">
+                        <CesesBadge Label="@status.Label" Tone="@status.Tone" />
+                        <time datetime="@item.FechaEstado.ToString("O")">@CesesUi.DateTime(item.FechaEstado)</time>
+                    </div>
+                    <div class="cses-timeline__meta">
+                        <span>Fecha oficial: @item.OrigenFecha</span>
+                        <span>Detectado: @CesesUi.DateTime(item.DetectadoEl)</span>
+                        <span class="@(item.EsPublico ? "cses-timeline__public" : "cses-timeline__internal")">
+                            @(item.EsPublico ? "Mensaje público" : "Mensaje interno")
+                        </span>
+                    </div>
+                    @if (!string.IsNullOrWhiteSpace(item.MensajePublico))
+                    {
+                        <p class="cses-timeline__message">@item.MensajePublico</p>
+                    }
+                </div>
+            </li>
+        }
+    </ol>
+}
+
+@code {
+    [Parameter, EditorRequired] public IReadOnlyList<TrasladoActivoHistorialDto> Events { get; set; } = [];
+}

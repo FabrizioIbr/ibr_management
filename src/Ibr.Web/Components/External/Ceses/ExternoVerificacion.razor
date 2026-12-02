@@ -1,0 +1,83 @@
+﻿@page "/externo/ceses/verificacion"
+@layout ExternalPortalLayout
+@attribute [AllowAnonymous]
+@using Ibr.Application.External.Ceses
+@inject IExternalCesesAccessService Access
+
+<PageTitle>Verificación de identidad</PageTitle>
+
+<section class="ext-access">
+    <span class="ext-eyebrow">Verificación</span>
+    <h1>Confirma tu identidad</h1>
+    <p>Antes de mostrar tu información, necesitamos confirmar que el enlace corresponde a la persona autorizada.</p>
+
+    @if (Token is null || info is null)
+    {
+        <div class="ext-access__card">
+            <RadzenIcon Icon="link_off" />
+            <h2>Enlace no disponible</h2>
+            <p>Vuelve a abrir el enlace individual proporcionado por Remuneraciones.</p>
+        </div>
+    }
+    else
+    {
+        <div class="ext-access__card">
+            <RadzenIcon Icon="verified_user" />
+            <h2>Introduce el código</h2>
+            <p>Enviamos un código al correo autorizado <strong>@info.CorreoEnmascarado</strong>.</p>
+
+            @if (Resent)
+            {
+                <p class="ext-access__success" role="status">Enviamos un nuevo código al correo autorizado.</p>
+            }
+            @if (Error is not null)
+            {
+                <p class="ext-access__error" role="alert">@ErrorMessage</p>
+            }
+
+            <form method="post" action="/externo/ceses/auth/verificar">
+                <AntiforgeryToken />
+                <input type="hidden" name="token" value="@Token" />
+                <label for="ext-code">Código de seguridad</label>
+                <input id="ext-code" name="code" inputmode="numeric" autocomplete="one-time-code"
+                       pattern="[0-9]{6}" maxlength="6" aria-describedby="ext-code-help" required />
+                <span id="ext-code-help" class="ext-access__muted">Ingresa los 6 dígitos del correo.</span>
+                <button type="submit" class="ext-secondary">Continuar</button>
+            </form>
+
+            <form method="post" action="/externo/ceses/auth/reenviar" class="ext-access__resend">
+                <AntiforgeryToken />
+                <input type="hidden" name="token" value="@Token" />
+                <button type="submit" class="ext-link-button">Reenviar código</button>
+            </form>
+        </div>
+    }
+
+    <a class="ext-back" href="/externo/ceses/acceso">Volver al acceso</a>
+</section>
+
+@code {
+    [SupplyParameterFromQuery(Name = "t")] public string? Token { get; set; }
+    [SupplyParameterFromQuery(Name = "e")] public string? Error { get; set; }
+    [SupplyParameterFromQuery(Name = "r")] public string? R { get; set; }
+    private ExternalTokenInfoDto? info;
+    private bool Resent => R == "1";
+
+    private string ErrorMessage => Error switch
+    {
+        "invalid_code" or "1" => "El código no es válido. Revisa el valor e inténtalo nuevamente.",
+        "otp_expired" => "El código venció. Solicita uno nuevo.",
+        "too_many_attempts" => "Se superó la cantidad de intentos permitidos. Solicita un nuevo código.",
+        "otp_wait" => "Espera unos segundos antes de solicitar otro código.",
+        "invalid_token" => "El enlace ya no es válido. Solicita un nuevo acceso.",
+        _ => "No pudimos validar el código. Revisa el valor e inténtalo nuevamente."
+    };
+
+    protected override async Task OnInitializedAsync()
+    {
+        if (!string.IsNullOrWhiteSpace(Token))
+        {
+            info = await Access.DescribeTokenAsync(Token);
+        }
+    }
+}

@@ -1,4 +1,4 @@
-namespace Ibr.Application.Buk;
+﻿namespace Ibr.Application.Buk;
 
 /// <summary>Sincroniza las empresas de Buk hacia la tabla local <c>Companies</c> usando la conexión indicada.</summary>
 public interface ICompanySyncService

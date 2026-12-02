@@ -24,6 +24,7 @@ public sealed class BukSyncServiceTests : IAsyncLifetime
         await _connection.OpenAsync();
         // Usuarios_Roles.AssignedAt y UserPortals.AssignedAt tienen DEFAULT (getdate()).
         _connection.CreateFunction("getdate", () => DateTime.Now);
+        _connection.CreateFunction("sysutcdatetime", () => DateTime.UtcNow);
 
         _options = new DbContextOptionsBuilder<IbrDbContext>()
             .UseSqlite(_connection)
@@ -758,7 +759,7 @@ public sealed class BukSyncServiceTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task SyncAsync_rehire_reactivates_the_account_and_archives_the_previous_period()
+    public async Task SyncAsync_rehire_archives_the_previous_period_without_reactivating_the_account()
     {
         await using (var seed = new IbrDbContext(_options))
         {
@@ -812,7 +813,7 @@ public sealed class BukSyncServiceTests : IAsyncLifetime
         Assert.Equal(new DateOnly(2026, 3, 1), period.TerminationDate);
 
         var account = await db.AppUsers.SingleAsync(user => user.UserId == 3);
-        Assert.True(account.IsActive);
+        Assert.False(account.IsActive);
         Assert.Equal(903, account.EmployeeId);
         Assert.Equal(0, result.ConfirmedCessations);
     }
@@ -864,6 +865,89 @@ public sealed class BukSyncServiceTests : IAsyncLifetime
         await using var db = new IbrDbContext(_options);
         var employee = await db.Employees.SingleAsync(item => item.EmployeeId == 100);
         Assert.Equal("Tecnología", employee.Departamento);
+    }
+
+    [Fact]
+    public async Task SyncAsync_maps_corporate_email_from_custom_attribute_and_keeps_personal_separate()
+    {
+        using var json = JsonDocument.Parse("""{"Correo Corporativo Empleado":"  Boris.Abad@IBR.com.pe  "}""");
+        _client.Employees[0].CustomAttributes = json.RootElement.Clone();
+        _client.Employees[0].PersonalEmail = "boris.personal@personal.test";
+        _client.Employees[0].Email = "boris.personal@personal.test";
+
+        await CreateService(maxMissingRatio: 1.0).SyncAsync(connectionId: 1);
+
+        await using var db = new IbrDbContext(_options);
+        var employee = await db.Employees.SingleAsync(item => item.EmployeeId == 100);
+        var user = await db.AppUsers.SingleAsync(item => item.EmployeeId == 100);
+        Assert.Equal("boris.personal@personal.test", employee.Email);
+        Assert.Equal("boris.abad@ibr.com.pe", user.EmailCorporativo);
+    }
+
+    [Fact]
+    public async Task SyncAsync_does_not_replace_a_valid_corporate_email_with_an_invalid_or_empty_value()
+    {
+        await using (var seed = new IbrDbContext(_options))
+        {
+            seed.Employees.Add(new Employee
+            {
+                EmployeeId = 100, CompanyId = 2, FullName = "Boris Abad", Email = "boris@example.test", Status = "active"
+            });
+            seed.AppUsers.Add(new AppUser
+            {
+                UserId = 10,
+                EmployeeId = 100,
+                EmailCorporativo = "valido@ibr.com.pe",
+                IsActive = false,
+                CreatedAt = DateTime.Now,
+                UpdatedAt = DateTime.Now
+            });
+            await seed.SaveChangesAsync();
+        }
+
+        using var json = JsonDocument.Parse("""{"Correo Corporativo Empleado":""}""");
+        _client.Employees[0].CustomAttributes = json.RootElement.Clone();
+        _client.Employees[0].PersonalEmail = "boris.personal@personal.test";
+        _client.Employees[0].Email = "boris.personal@personal.test";
+
+        await CreateService(maxMissingRatio: 1.0).SyncAsync(connectionId: 1);
+
+        await using var db = new IbrDbContext(_options);
+        var user = await db.AppUsers.SingleAsync(item => item.EmployeeId == 100);
+        Assert.Equal("valido@ibr.com.pe", user.EmailCorporativo);
+        Assert.False(user.IsActive == true);
+    }
+
+    [Fact]
+    public async Task SyncAsync_does_not_link_a_corporate_email_owned_by_another_employee()
+    {
+        await using (var seed = new IbrDbContext(_options))
+        {
+            seed.Employees.Add(new Employee
+            {
+                EmployeeId = 999, CompanyId = 2, FullName = "Otro Empleado", Email = "otro@example.test", Status = "active"
+            });
+            seed.AppUsers.Add(new AppUser
+            {
+                UserId = 11,
+                EmployeeId = 999,
+                EmailCorporativo = "compartido@ibr.com.pe",
+                IsActive = true,
+                CreatedAt = DateTime.Now,
+                UpdatedAt = DateTime.Now
+            });
+            await seed.SaveChangesAsync();
+        }
+
+        using var json = JsonDocument.Parse("""{"Correo Corporativo Empleado":"compartido@ibr.com.pe"}""");
+        _client.Employees[0].CustomAttributes = json.RootElement.Clone();
+        _client.Employees[0].PersonalEmail = "boris.personal@example.test";
+
+        await CreateService(maxMissingRatio: 1.0).SyncAsync(connectionId: 1);
+
+        await using var db = new IbrDbContext(_options);
+        Assert.False(await db.AppUsers.AnyAsync(user => user.EmployeeId == 100));
+        Assert.Equal(999, (await db.AppUsers.SingleAsync(user => user.UserId == 11)).EmployeeId);
     }
 
     [Fact]
@@ -964,12 +1048,194 @@ public sealed class BukSyncServiceTests : IAsyncLifetime
         await seed.SaveChangesAsync();
     }
 
+    [Fact]
+    public async Task FindLinksByDocumentAsync_returns_active_and_historical_links()
+    {
+        await using (var seed = new IbrDbContext(_options))
+        {
+            seed.Employees.Add(new Employee
+            {
+                EmployeeId = 100,
+                CompanyId = 2,
+                DocumentNumber = "12345678",
+                FullName = "Boris Abad",
+                Email = "boris@example.test",
+                HireDate = new DateOnly(2021, 11, 9),
+                Status = "active"
+            });
+            await seed.SaveChangesAsync();
+        }
+
+        _client.Employees[0].DocumentNumber = "12345678";
+        _client.History =
+        [
+            _client.Employees[0],
+            new BukEmployee
+            {
+                Id = 102,
+                DocumentNumber = "12345678",
+                FullName = "Boris Histórico",
+                Status = "inactive",
+                ActiveSince = "2019-01-01",
+                ActiveUntil = "2020-01-01",
+                CurrentJob = new BukEmployeeJob { CompanyId = 2 }
+            }
+        ];
+
+        var links = await CreateService().FindLinksByDocumentAsync(1, "12345678");
+
+        Assert.Equal(2, links.Count);
+        Assert.Contains(links, link => link.Activo && link.ExisteLocalmente);
+        Assert.Contains(links, link => link.Cesado && link.EmployeeID == 102);
+        Assert.All(links, link => Assert.Equal("IBR Perú", link.CompanyName));
+    }
+
+    [Fact]
+    public async Task RefreshEmployeeAsync_applies_cessation_and_reentry()
+    {
+        await using (var seed = new IbrDbContext(_options))
+        {
+            seed.Employees.Add(new Employee
+            {
+                EmployeeId = 100,
+                CompanyId = 2,
+                DocumentNumber = "12345678",
+                FullName = "Boris Abad",
+                Email = "boris@example.test",
+                HireDate = new DateOnly(2021, 11, 9),
+                Status = "active"
+            });
+            await seed.SaveChangesAsync();
+        }
+
+        _client.Employees[0].DocumentNumber = "12345678";
+        _client.Details[100] = new BukEmployee
+        {
+            Id = 100,
+            PersonId = 200,
+            DocumentNumber = "12345678",
+            FullName = "Boris Abad",
+            Email = "boris@example.test",
+            ActiveSince = "2021-11-09",
+            Status = "inactive",
+            ActiveUntil = "2026-11-30",
+            TerminationReason = "Renuncia",
+            CurrentJob = new BukEmployeeJob { CompanyId = 2, MainAreaId = 3, Role = new BukEmployeeRole { Id = 10 } }
+        };
+
+        var service = CreateService();
+        var cese = await service.RefreshEmployeeAsync(1, 100);
+
+        Assert.True(cese.Encontrado);
+        Assert.Equal("inactive", cese.Status);
+        Assert.NotNull(cese.FechaCese);
+        await using (var db = new IbrDbContext(_options))
+        {
+            var employee = await db.Employees.SingleAsync(item => item.EmployeeId == 100);
+            Assert.Equal("inactivo", employee.Status);
+            Assert.Equal(new DateOnly(2026, 11, 30), employee.FechaCese);
+        }
+        Assert.True(cese.CeseAplicado);
+
+        _client.Details[100] = new BukEmployee
+        {
+            Id = 100,
+            PersonId = 200,
+            DocumentNumber = "12345678",
+            FullName = "Boris Abad",
+            Email = "boris@example.test",
+            ActiveSince = "2026-12-15",
+            Status = "active",
+            CurrentJob = new BukEmployeeJob { CompanyId = 2, MainAreaId = 3, Role = new BukEmployeeRole { Id = 10 } }
+        };
+        var reingreso = await service.RefreshEmployeeAsync(1, 100);
+
+        Assert.True(reingreso.ContinuabaActivo);
+        await using (var db = new IbrDbContext(_options))
+        {
+            var employee = await db.Employees.SingleAsync(item => item.EmployeeId == 100);
+            Assert.Equal("active", employee.Status);
+            Assert.Null(employee.FechaCese);
+            Assert.Equal(new DateOnly(2026, 12, 15), employee.HireDate);
+            Assert.Equal(1, await db.EmployeePeriods.CountAsync(period => period.EmployeeId == 100));
+        }
+    }
+
+    [Fact]
+    public async Task RefreshEmployeeAsync_updates_corporate_email_without_reactivating_the_user()
+    {
+        await using (var seed = new IbrDbContext(_options))
+        {
+            seed.Employees.Add(new Employee
+            {
+                EmployeeId = 100, CompanyId = 2, FullName = "Boris Abad", Email = "boris.personal@personal.test",
+                HireDate = new DateOnly(2021, 11, 9), Status = "active"
+            });
+            seed.AppUsers.Add(new AppUser
+            {
+                UserId = 20, EmployeeId = 100, EmailCorporativo = "boris.antiguo@ibr.com.pe",
+                IsActive = false, CreatedAt = DateTime.Now, UpdatedAt = DateTime.Now
+            });
+            await seed.SaveChangesAsync();
+        }
+
+        using var json = JsonDocument.Parse("""{"Correo Corporativo Empleado":"Boris.Nuevo@IBR.com.pe"}""");
+        _client.Details[100] = new BukEmployee
+        {
+            Id = 100,
+            PersonId = 200,
+            DocumentNumber = "12345678",
+            DocumentType = "dni",
+            FullName = "Boris Abad",
+            Email = "boris.personal@personal.test",
+            ActiveSince = "2021-11-09",
+            Status = "active",
+            CustomAttributes = json.RootElement.Clone(),
+            CurrentJob = new BukEmployeeJob { CompanyId = 2, MainAreaId = 3, Role = new BukEmployeeRole { Id = 10 } }
+        };
+
+        await CreateService(maxMissingRatio: 1.0).RefreshEmployeeAsync(1, 100);
+
+        await using var db = new IbrDbContext(_options);
+        var user = await db.AppUsers.SingleAsync(item => item.EmployeeId == 100);
+        Assert.Equal("boris.nuevo@ibr.com.pe", user.EmailCorporativo);
+        Assert.False(user.IsActive == true);
+    }
+
+    [Fact]
+    public async Task RefreshEmployeeAsync_incorpora_sin_crear_expediente()
+    {
+        _client.Details[18816] = new BukEmployee
+        {
+            Id = 18816,
+            DocumentNumber = "70000001",
+            DocumentType = "dni",
+            FullName = "Colaborador Antiguo",
+            Email = "antiguo@example.test",
+            ActiveSince = "2019-01-01",
+            Status = "inactive",
+            ActiveUntil = "2026-10-31",
+            TerminationReason = "Renuncia",
+            CurrentJob = new BukEmployeeJob { CompanyId = 2, MainAreaId = 3, Role = new BukEmployeeRole { Id = 10 } }
+        };
+
+        var service = CreateService();
+        var result = await service.RefreshEmployeeAsync(1, 18816);
+
+        Assert.True(result.Encontrado);
+        await using var db = new IbrDbContext(_options);
+        var employee = await db.Employees.SingleAsync(item => item.EmployeeId == 18816);
+        Assert.Equal("inactivo", employee.Status);
+        Assert.Equal(new DateOnly(2026, 10, 31), employee.FechaCese);
+        Assert.Equal(0, await db.CesadoProcesos.CountAsync());
+    }
+
     private BukSyncService CreateService(
         DbContextOptions<IbrDbContext>? options = null,
         double maxMissingRatio = 0.05) => new(
         new TestDbContextFactory(options ?? _options),
         _client,
-        Options.Create(new BukOptions { CompanyId = 2, MaxMissingRatio = maxMissingRatio }),
+        Options.Create(new BukOptions { CompanyId = 2, MaxMissingRatio = maxMissingRatio, CorporateEmailDomains = ["ibr.com.pe", "example.test"] }),
         NullLogger<BukSyncService>.Instance,
         new FixedClock(new DateTimeOffset(2026, 6, 15, 17, 0, 0, TimeSpan.Zero)));
 

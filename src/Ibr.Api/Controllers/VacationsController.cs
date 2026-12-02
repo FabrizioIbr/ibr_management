@@ -1,4 +1,4 @@
-using Ibr.Application.Auth;
+﻿using Ibr.Application.Auth;
 using Ibr.Application.Vacations;
 using Ibr.Infrastructure.Persistence;
 using Microsoft.AspNetCore.Authorization;
@@ -17,10 +17,18 @@ public sealed class VacationsController(
 {
     private const int IbrCompanyId = 2;
 
+    private static readonly string[] AdminRoles = ["System_Admin", "RRHH"];
+
     [HttpGet("kpis")]
     [Authorize(Policy = PortalPolicies.ControlVacaciones)]
-    public async Task<ActionResult<VacationKpisDto>> Kpis(CancellationToken cancellationToken) =>
-        Ok(await vacations.GetKpisAsync(cancellationToken));
+    public async Task<ActionResult<VacationKpisDto>> Kpis(CancellationToken cancellationToken)
+    {
+        var effective = await currentUser.ResolveAsync(User, cancellationToken);
+        if (effective.EmployeeId is not > 0) return Forbid();
+
+        var scope = await ResolveScopeAsync(effective, cancellationToken);
+        return Ok(await vacations.GetKpisAsync(scope, cancellationToken));
+    }
 
     [HttpGet("requests")]
     [Authorize(Policy = PortalPolicies.ControlVacaciones)]
@@ -28,15 +36,28 @@ public sealed class VacationsController(
         [FromQuery] string? employee,
         [FromQuery] DateOnly? startFrom,
         [FromQuery] string? status,
-        CancellationToken cancellationToken) =>
-        Ok(await vacations.SearchRequestsAsync(new VacationRequestFilterDto(employee, startFrom, status), cancellationToken));
+        CancellationToken cancellationToken)
+    {
+        var effective = await currentUser.ResolveAsync(User, cancellationToken);
+        if (effective.EmployeeId is not > 0) return Forbid();
+
+        var scope = await ResolveScopeAsync(effective, cancellationToken);
+        return Ok(await vacations.SearchRequestsAsync(
+            new VacationRequestFilterDto(employee, startFrom, status), scope, cancellationToken));
+    }
 
     [HttpGet("employees")]
     [Authorize(Policy = PortalPolicies.ControlVacaciones)]
     public async Task<ActionResult<IReadOnlyList<EmployeeSearchDto>>> Employees(
         [FromQuery] string? term,
-        CancellationToken cancellationToken) =>
-        Ok(await vacations.SearchEmployeesAsync(term ?? string.Empty, cancellationToken));
+        CancellationToken cancellationToken)
+    {
+        var effective = await currentUser.ResolveAsync(User, cancellationToken);
+        if (effective.EmployeeId is not > 0) return Forbid();
+
+        var scope = await ResolveScopeAsync(effective, cancellationToken);
+        return Ok(await vacations.SearchEmployeesAsync(term ?? string.Empty, scope, cancellationToken));
+    }
 
     [HttpGet("employees/{employeeId:int}")]
     [Authorize(Policy = PortalPolicies.ControlVacaciones)]
@@ -44,18 +65,32 @@ public sealed class VacationsController(
         int employeeId,
         CancellationToken cancellationToken)
     {
-        // Fuera de IBR Perú o fuera del árbol del jefe: mismo 404 que un id inexistente.
-        if (!await IsInScopeAsync(employeeId, cancellationToken)) return NotFound();
+        var effective = await currentUser.ResolveAsync(User, cancellationToken);
+        if (effective.EmployeeId is not > 0) return Forbid();
+        if (!await IsInScopeAsync(effective, employeeId, cancellationToken)) return NotFound();
 
         var result = await vacations.GetEmployeeVacationsAsync(employeeId, cancellationToken);
         return result is null ? NotFound() : Ok(result);
     }
 
-    private async Task<bool> IsInScopeAsync(int employeeId, CancellationToken cancellationToken)
+    /// <summary>
+    /// Ámbito efectivo: Admin/RRHH conservan alcance global; un usuario ordinario queda limitado
+    /// a su árbol operativo. Una colección vacía no devuelve filas.
+    /// </summary>
+    private async Task<IReadOnlyCollection<int>?> ResolveScopeAsync(
+        EffectiveUserContext effective,
+        CancellationToken cancellationToken)
     {
-        var effective = await currentUser.ResolveAsync(User, cancellationToken);
-        var bossEmployeeId = effective.EmployeeId;
-        if (bossEmployeeId is null or <= 0 || employeeId <= 0) return false;
+        if (IsAdmin(effective)) return null;
+        return await team.GetScopedEmployeeIdsAsync(effective.EmployeeId!.Value, cancellationToken);
+    }
+
+    private async Task<bool> IsInScopeAsync(
+        EffectiveUserContext effective,
+        int employeeId,
+        CancellationToken cancellationToken)
+    {
+        if (employeeId <= 0) return false;
 
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
         var sameCompany = await db.Employees
@@ -64,6 +99,11 @@ public sealed class VacationsController(
 
         if (!sameCompany) return false;
 
-        return await team.IsInScopeAsync(bossEmployeeId.Value, employeeId, cancellationToken);
+        if (IsAdmin(effective)) return true;
+
+        return await team.IsInScopeAsync(effective.EmployeeId!.Value, employeeId, cancellationToken);
     }
+
+    private static bool IsAdmin(EffectiveUserContext effective) =>
+        AdminRoles.Any(role => effective.Roles.Contains(role, StringComparer.OrdinalIgnoreCase));
 }

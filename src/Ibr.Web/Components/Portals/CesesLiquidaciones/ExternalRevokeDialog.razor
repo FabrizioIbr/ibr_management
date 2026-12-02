@@ -1,0 +1,38 @@
+@inject DialogService DialogService
+
+<div class="cses-ext-dialog">
+    <p class="cses-summary-note">El acceso externo quedará revocado de inmediato. El extrabajador no podrá volver a consultar con el enlace actual.</p>
+    @if (!string.IsNullOrWhiteSpace(CorreoEnmascarado))
+    {
+        <p class="cses-summary-note">Destinatario actual: <strong>@CorreoEnmascarado</strong></p>
+    }
+    <label for="ext-revoke-reason">Motivo de revocación *</label>
+    <RadzenTextArea id="ext-revoke-reason" @bind-Value="motivo" Rows="3" MaxLength="300"
+                    Placeholder="Indica por qué se revoca el acceso." />
+    @if (error is not null)
+    {
+        <p class="cses-ext-dialog__error" role="alert">@error</p>
+    }
+    <div class="cses-ext-dialog__actions">
+        <RadzenButton Text="Cancelar" ButtonStyle="ButtonStyle.Base" Variant="Variant.Outlined" Click="@(() => DialogService.Close(null))" />
+        <RadzenButton Text="Revocar acceso" ButtonStyle="ButtonStyle.Danger" Click="ConfirmAsync" Disabled="@(string.IsNullOrWhiteSpace(motivo))" />
+    </div>
+</div>
+
+@code {
+    [Parameter] public string? CorreoEnmascarado { get; set; }
+    private string motivo = string.Empty;
+    private string? error;
+
+    private Task ConfirmAsync()
+    {
+        var value = motivo.Trim();
+        if (value.Length < 5)
+        {
+            error = "Escribe al menos 5 caracteres para el motivo.";
+            return Task.CompletedTask;
+        }
+        DialogService.Close(value);
+        return Task.CompletedTask;
+    }
+}

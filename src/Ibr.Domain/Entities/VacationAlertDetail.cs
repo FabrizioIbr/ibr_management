@@ -1,4 +1,4 @@
-namespace Ibr.Domain.Entities;
+﻿namespace Ibr.Domain.Entities;
 
 /// <summary>
 /// Alcance congelado de una alerta: un colaborador y sus días de riesgo/devengo, más el avance

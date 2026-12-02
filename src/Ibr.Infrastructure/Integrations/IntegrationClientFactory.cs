@@ -1,4 +1,4 @@
-using Ibr.Application.Integrations;
+﻿using Ibr.Application.Integrations;
 using Ibr.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
 

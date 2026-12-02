@@ -2,6 +2,8 @@
 
 Correspondencia entre las **entidades POCO** de `src/Ibr.Domain` y las **tablas reales** de SQL Server, tal como las resuelve `src/Ibr.Infrastructure/Persistence/Configurations/`.
 
+> **Ceses y liquidaciones (Fase 3):** el diccionario vigente de `ZohoKardex`, `ZohoKardexDetalle`, `ZohoKardexHistorial`, `CesadoProcesoActivos`, `CesadoProcesoHistorial` y de las columnas ampliadas de `CesadoProceso`, `EmpleadoPeriodos`, `TrasladoActivos`, `ZohoSyncEstado`, `ZohoSyncLog`, `PortalExternoAcceso` y `PortalExternoConsultaLog` está en [`docs/database/02-diccionario-datos.md`](database/02-diccionario-datos.md#15-ceses-y-liquidaciones-fase-3).
+
 La base es preexistente: los nombres en español y el sufijo `ID` **no se renombran**. Toda diferencia se resuelve en el `IEntityTypeConfiguration` con `ToTable(...)` y `HasColumnName(...)`; las entidades no llevan atributos.
 
 ## 1. Mapa general

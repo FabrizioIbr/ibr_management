@@ -281,8 +281,14 @@ public static class PlanningCoverageBuilder
     }
 
     public static bool IsActive(PlanningCoverageRequestInput request) =>
-        !request.RequiresAudit
-        && !ClosedStatuses.Contains((request.Status ?? string.Empty).Trim(), StringComparer.OrdinalIgnoreCase);
+        !request.RequiresAudit && !IsClosedStatus(request.Status);
+
+    /// <summary>
+    /// Estados de BUK que ya no representan cobertura vigente. Es la regla única que comparten
+    /// la matriz/cobertura y el embudo de indicadores.
+    /// </summary>
+    public static bool IsClosedStatus(string? status) =>
+        ClosedStatuses.Contains((status ?? string.Empty).Trim(), StringComparer.OrdinalIgnoreCase);
 }
 
 /// <summary>

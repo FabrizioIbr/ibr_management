@@ -1,4 +1,4 @@
-namespace Ibr.Application.Auth;
+﻿namespace Ibr.Application.Auth;
 
 /// <summary>
 /// Resuelve una identidad de Microsoft Entra ID contra la tabla <c>Usuarios</c>. No existe login

@@ -1,4 +1,4 @@
-namespace Ibr.Application.Integrations;
+﻿namespace Ibr.Application.Integrations;
 
 /// <summary>
 /// La clave de configuración de una conexión no tiene valor. El mensaje nombra la <b>clave</b>

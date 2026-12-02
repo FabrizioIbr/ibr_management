@@ -1,4 +1,4 @@
-namespace Ibr.Domain.Entities;
+﻿namespace Ibr.Domain.Entities;
 
 /// <summary>
 /// Caso mensual de alerta para un aprobador. Hay una fila por período, tipo y aprobador:

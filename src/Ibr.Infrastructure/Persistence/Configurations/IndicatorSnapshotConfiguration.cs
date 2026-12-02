@@ -1,4 +1,4 @@
-using Ibr.Domain.Entities;
+﻿using Ibr.Domain.Entities;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
 
@@ -32,6 +32,9 @@ public class IndicatorSnapshotConfiguration : IEntityTypeConfiguration<Indicator
         builder.Property(snapshot => snapshot.DiasRegistradosSinPlan).HasColumnType("decimal(10,2)");
         builder.Property(snapshot => snapshot.DiasSinVencimiento).HasColumnType("decimal(10,2)");
         builder.Property(snapshot => snapshot.SaldoDisponible).HasColumnType("decimal(10,2)");
+        builder.Property(snapshot => snapshot.PoliticaVencidos).HasMaxLength(1).IsUnicode(false);
+        builder.Property(snapshot => snapshot.DiasExcluidosPolitica).HasColumnType("decimal(10,2)");
+        builder.Property(snapshot => snapshot.DiasTruncosExcluidos).HasColumnType("decimal(10,2)");
 
         builder.Property(snapshot => snapshot.OrigenCalculo).HasMaxLength(20).IsUnicode(false).HasDefaultValue("cron");
 

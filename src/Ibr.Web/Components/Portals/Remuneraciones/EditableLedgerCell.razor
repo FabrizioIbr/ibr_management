@@ -1,4 +1,4 @@
-<div class="ibr-editable-cell @(Disabled ? "is-saving" : null)" title="@Tooltip">
+﻿<div class="ibr-editable-cell @(Disabled ? "is-saving" : null)" title="@Tooltip">
     <RadzenNumeric TValue="decimal" Value="@Value" Min="0" Max="99999999.99m" ShowUpDown="false"
                    Format="0.00" Immediate="true" Disabled="@Disabled" aria-label="@Label"
                    Change="@(async newValue => await ValueChanged.InvokeAsync(newValue))" />

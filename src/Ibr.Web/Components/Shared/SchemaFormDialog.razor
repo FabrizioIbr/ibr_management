@@ -1,4 +1,4 @@
-@* Formulario popup estándar. Se abre con SchemaForm.OpenAsync(...); nunca directamente. *@
+﻿@* Formulario popup estándar. Se abre con SchemaForm.OpenAsync(...); nunca directamente. *@
 @using Ibr.Application.Maestros
 @inject DialogService DialogService
 @inject ILogger<SchemaFormDialog> Logger
@@ -84,6 +84,7 @@
     private string? error;
     private int tabIndex;
     private readonly Dictionary<string, string> multiSearch = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> selectedOnlyView = new(StringComparer.OrdinalIgnoreCase);
 
     private async Task SubmitAsync()
     {
@@ -198,7 +199,7 @@
                                              TextProperty="Text" ValueProperty="Value"
                                              AllowClear="@(!field.Required)" Placeholder="Selecciona…"
                                              Value="@ChoiceValue(field)" ValueChanged="@((string value) => Values[field.Name] = value)" />,
-        FieldKind.MultiLookup when Options(field).Count > ChecklistThreshold => RenderMultiLookup(field),
+        FieldKind.MultiLookup when Options(field).Count > ChecklistThreshold || Options(field).Any(option => option.Secondary is not null) => RenderMultiLookup(field),
         FieldKind.MultiLookup => @<RadzenDropDown TValue="IEnumerable<object>" Name="@field.Name" id="@field.Name" Style="width:100%"
                                                   Data="@Options(field)" TextProperty="@nameof(LookupOption.Text)" ValueProperty="@nameof(LookupOption.Value)"
                                                   Multiple="true" Chips="true" AllowFiltering="true" FilterCaseSensitivity="FilterCaseSensitivity.CaseInsensitive" AllowClear="true"
@@ -216,22 +217,33 @@
     /// <summary>Con muchas opciones una lista con buscador es más usable que un desplegable de chips.</summary>
     private RenderFragment RenderMultiLookup(FieldSchema field)
     {
+        var options = Options(field);
         var selected = SelectedIds(field).ToHashSet();
         var search = multiSearch.GetValueOrDefault(field.Name, string.Empty);
-        var filtered = Options(field)
-            .Where(option => search.Length == 0 || option.Text.Contains(search, StringComparison.OrdinalIgnoreCase))
+        var selectedOnly = selectedOnlyView.Contains(field.Name);
+        var filtered = options
+            .Where(option => Matches(option, search))
+            .Where(option => !selectedOnly || selected.Contains(option.Value))
             .ToList();
-
         return @<div class="ibr-multilookup">
             <div class="ibr-multilookup__toolbar">
-                <RadzenTextBox Placeholder="Buscar…" class="ibr-multilookup__search"
+                <RadzenTextBox Placeholder="Buscar por nombre o correo…" class="ibr-multilookup__search" Immediate="true"
                                Value="@search" ValueChanged="@((string value) => OnSearch(field, value))" />
-                <span class="ibr-multilookup__count">@selected.Count seleccionados</span>
-                <RadzenButton ButtonType="ButtonType.Button" ButtonStyle="ButtonStyle.Base" Variant="Variant.Text" Size="ButtonSize.Small"
-                              Text="Todos" Click="@(() => SelectAll(field))" />
-                <RadzenButton ButtonType="ButtonType.Button" ButtonStyle="ButtonStyle.Base" Variant="Variant.Text" Size="ButtonSize.Small"
-                              Text="Limpiar" Disabled="@(selected.Count == 0)" Click="@(() => ClearAll(field))" />
+                <button type="button" class="ibr-multilookup__count @(selectedOnly ? "is-active" : null)"
+                        aria-pressed="@selectedOnly" title="Ver solo los seleccionados"
+                        @onclick="() => ToggleSelectedOnly(field)">
+                    @selected.Count seleccionado@(selected.Count == 1 ? "" : "s")
+                </button>
             </div>
+            <div class="ibr-multilookup__actions">
+                <button type="button" class="ibr-multilookup__action" disabled="@(filtered.Count == 0)"
+                        @onclick="() => SelectVisible(field, filtered)">Seleccionar visibles</button>
+                <button type="button" class="ibr-multilookup__action" disabled="@(search.Length == 0)"
+                        @onclick="() => OnSearch(field, string.Empty)">Limpiar búsqueda</button>
+                <button type="button" class="ibr-multilookup__action ibr-multilookup__action--danger" disabled="@(selected.Count == 0)"
+                        @onclick="() => ClearAllAsync(field)">Quitar todas</button>
+            </div>
+            <div class="ibr-multilookup__sectionlabel">@(selectedOnly ? "Seleccionados" : "Disponibles")</div>
             <div class="ibr-multilookup__list" role="listbox" aria-multiselectable="true">
                 @foreach (var option in filtered)
                 {
@@ -240,16 +252,43 @@
                         <span @onclick:stopPropagation="true">
                             <RadzenCheckBox TValue="bool" Value="@isChecked" ValueChanged="@((bool value) => Toggle(field, option.Value, value))" />
                         </span>
-                        <span class="ibr-multilookup__text">@option.Text</span>
+                        <span class="ibr-multilookup__text">
+                            <span class="ibr-multilookup__primary">@option.Text</span>
+                            @if (!string.IsNullOrWhiteSpace(option.Secondary))
+                            {
+                                <span class="ibr-multilookup__secondary">@option.Secondary</span>
+                            }
+                        </span>
+                        @if (isChecked)
+                        {
+                            <button type="button" class="ibr-multilookup__remove" title="Quitar de la selección"
+                                    aria-label="@($"Quitar {option.Text}")" @onclick:stopPropagation="true"
+                                    @onclick="() => Toggle(field, option.Value, false)">
+                                <RadzenIcon Icon="close" />
+                            </button>
+                        }
                     </div>
                 }
                 @if (filtered.Count == 0)
                 {
-                    <div class="ibr-multilookup__empty">Sin coincidencias.</div>
+                    <div class="ibr-multilookup__empty">
+                        @(selectedOnly ? "Aún no hay elementos seleccionados."
+                                       : search.Length == 0 ? "Sin opciones disponibles." : "Sin coincidencias con la búsqueda.")
+                    </div>
                 }
+            </div>
+            <div class="ibr-multilookup__footer">
+                @(selectedOnly
+                    ? $"{filtered.Count} seleccionado(s) en pantalla"
+                    : $"{filtered.Count} de {options.Count} disponibles · {selected.Count} seleccionado(s)")
             </div>
         </div>;
     }
+
+    private static bool Matches(LookupOption option, string search) =>
+        search.Length == 0
+        || option.Text.Contains(search, StringComparison.OrdinalIgnoreCase)
+        || (option.Secondary?.Contains(search, StringComparison.OrdinalIgnoreCase) ?? false);
 
     private IEnumerable<object> SelectedIds(FieldSchema field) => Get(field) as IEnumerable<object> ?? [];
 
@@ -268,9 +307,36 @@
         Values[field.Name] = current;
     }
 
-    private void SelectAll(FieldSchema field) => Values[field.Name] = Options(field).Select(option => option.Value).ToList();
+    /// <summary>Selecciona solo las opciones que el filtro de búsqueda dejó visibles.</summary>
+    private void SelectVisible(FieldSchema field, IReadOnlyList<LookupOption> visible)
+    {
+        var current = SelectedIds(field).ToList();
+        foreach (var option in visible)
+        {
+            if (!current.Contains(option.Value)) current.Add(option.Value);
+        }
 
-    private void ClearAll(FieldSchema field) => Values[field.Name] = new List<object>();
+        Values[field.Name] = current;
+    }
+
+    private async Task ClearAllAsync(FieldSchema field)
+    {
+        var count = SelectedIds(field).Count();
+        if (count == 0) return;
+
+        var confirmed = await DialogService.Confirm(
+            $"Se quitarán los {count} elementos seleccionados. Los cambios se aplicarán al guardar.",
+            "Quitar todas las selecciones",
+            new ConfirmOptions { OkButtonText = "Quitar todas", CancelButtonText = "Cancelar", CssClass = "ibr-dialog" });
+        if (confirmed != true) return;
+
+        Values[field.Name] = new List<object>();
+    }
+
+    private void ToggleSelectedOnly(FieldSchema field)
+    {
+        if (!selectedOnlyView.Add(field.Name)) selectedOnlyView.Remove(field.Name);
+    }
 
     private void OnSearch(FieldSchema field, string? value) => multiSearch[field.Name] = value ?? string.Empty;
 

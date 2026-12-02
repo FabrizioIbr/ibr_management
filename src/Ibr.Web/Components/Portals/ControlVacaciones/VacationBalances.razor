@@ -5,6 +5,7 @@
 @using System.Text
 @using Ibr.Application.Time
 @using Ibr.Application.Vacations
+@using Ibr.Application.Vacations.Planning
 @using Microsoft.Extensions.Logging
 @inject IVacationTeamService TeamService
 @inject ILogger<VacationBalances> Logger
@@ -76,40 +77,32 @@
                                 <Template Context="row">
                                     <div class="ibr-cell-primary">
                                         <Avatar Name="@row.FullName" />
-                                        <div>
-                                            <div class="ibr-balance-name">
-                                                @row.FullName
-                                                @if (row.HasActiveRequests)
-                                                {
-                                                    <span class="ibr-active-check" title="Tiene solicitudes en curso">
-                                                        <RadzenIcon Icon="check_circle" />
-                                                    </span>
-                                                }
-                                            </div>
-                                            <div class="ibr-balance-email">@row.Email</div>
+                                        <div class="ibr-cell-primary__text">
+                                            <div class="ibr-cell-primary__name" title="@row.FullName">@row.FullName</div>
                                         </div>
                                     </div>
                                 </Template>
                             </RadzenDataGridColumn>
                             <RadzenDataGridColumn TItem="VacationBalanceDto" Title="Pendientes" Property="DaysPending" Width="110px" TextAlign="TextAlign.Right" Sortable="true">
                                 <Template Context="row">
-                                    <strong title="@($"Saldo del ledger: {(row.DiasPrioritarios > 0 ? $"{VacationUi.Days(row.DiasPrioritarios)} prioritarios + " : "")}{VacationUi.Days(row.DiasNormales + row.DiasTruncas)} normal/trunca. La bolsa prioritaria se consume primero.")">@VacationUi.Days(row.DaysPending)</strong>
+                                    <strong title="@($"Saldo del ledger: {VacationUi.Days(row.DiasNormales + row.DiasTruncas)} normal/trunca.")">@VacationUi.Days(row.DaysPending)</strong>
                                 </Template>
                             </RadzenDataGridColumn>
-                            <RadzenDataGridColumn TItem="VacationBalanceDto" Title="Prioritarios" Property="DiasPrioritarios" Width="120px" TextAlign="TextAlign.Right" Sortable="true">
-                                <Template Context="row">
-                                    @if (row.DiasPrioritarios > 0)
-                                    {
-                                        <span class="ibr-badge ibr-badge--warning" title="Debe consumir estos días antes de la bolsa normal">
-                                            @VacationUi.Days(row.DiasPrioritarios)
-                                        </span>
-                                    }
-                                    else
-                                    {
-                                        <span class="ibr-text-muted">0</span>
-                                    }
-                                </Template>
-                            </RadzenDataGridColumn>
+                            @if (expiredDaysPolicy == ExpiredDaysPolicy.Carry)
+                            {
+                                <RadzenDataGridColumn TItem="VacationBalanceDto" Title="Vencidos" Property="DaysVencido" Width="110px" TextAlign="TextAlign.Right" Sortable="true">
+                                    <Template Context="row">
+                                        @if (row.DaysVencido > 0)
+                                        {
+                                            <span class="ibr-badge ibr-badge--danger" title="Días vencidos. Con política Carry se consumen primero.">@VacationUi.Days(row.DaysVencido)</span>
+                                        }
+                                        else
+                                        {
+                                            <span class="ibr-text-muted">0</span>
+                                        }
+                                    </Template>
+                                </RadzenDataGridColumn>
+                            }
                             <RadzenDataGridColumn TItem="VacationBalanceDto" Title="Próx. a vencer" Property="UpcomingExpirationDays" Width="130px" TextAlign="TextAlign.Right" Sortable="true">
                                 <Template Context="row">
                                     @if (row.UpcomingExpirationDays > 0)
@@ -268,17 +261,20 @@
                                                             var prio = VacationUi.Priority(row.Priority);
                                                             <span class="ibr-badge ibr-risk-pill ibr-badge--@prio.BadgeClass" title="@($"Prioridad: {prio.Label}")">@prio.Label</span>
                                                         }
-                                                        <button type="button" class="ibr-matrix__plan-btn"
+                                                        <button type="button" class="ibr-matrix__icon-btn"
                                                                 title="Planificar vacaciones de @row.FullName"
+                                                                aria-label="Planificar vacaciones de @row.FullName"
                                                                 @onclick="() => OpenPlanAsync(row)">
-                                                            @CalendarIcon Planificar
+                                                            @CalendarIcon
                                                         </button>
                                                         @if (row.PendingConciliations > 0)
                                                         {
-                                                            <button type="button" class="ibr-matrix__conciliation-btn"
-                                                                    title="Revisar descuadres de @row.FullName"
+                                                            <button type="button" class="ibr-matrix__icon-btn ibr-matrix__icon-btn--warn"
+                                                                    title="Revisar @row.PendingConciliations descuadre(s) de @row.FullName"
+                                                                    aria-label="Revisar @row.PendingConciliations descuadre(s) de @row.FullName"
                                                                     @onclick="() => OpenConciliationAsync(row)">
-                                                                <RadzenIcon Icon="rule" /> @row.PendingConciliations descuadre(s)
+                                                                <RadzenIcon Icon="rule" />
+                                                                <span class="ibr-matrix__action-badge">@row.PendingConciliations</span>
                                                             </button>
                                                         }
                                                     </div>
@@ -307,11 +303,24 @@
                                         @foreach (var month in Months)
                                         {
                                             var blocks = BlocksFor(row, month);
+                                            var visibleBlocks = blocks.Count > 2 ? blocks.Take(2).ToList() : blocks;
+                                            var extraBlocks = blocks.Count - visibleBlocks.Count;
                                             <td class="ibr-matrix__month @(IsCurrent(month) ? "is-current" : null)">
-                                                @foreach (var block in blocks)
-                                                {
-                                                    <MatrixBlock @key="@($"{block.Kind}-{block.PlanId}-{block.VacationId}-{block.SegmentIndex}")" Block="@block" />
-                                                }
+                                                <div class="ibr-matrix__blocks">
+                                                    @foreach (var block in visibleBlocks)
+                                                    {
+                                                        <MatrixBlock @key="@($"{block.Kind}-{block.PlanId}-{block.VacationId}-{block.SegmentIndex}")" Block="@block" />
+                                                    }
+                                                    @if (extraBlocks > 0)
+                                                    {
+                                                        <button type="button" class="ibr-matrix__more"
+                                                                title="Ver las @blocks.Count planificaciones de @month.Label"
+                                                                aria-label="Ver las @blocks.Count planificaciones de @month.Label"
+                                                                @onclick="() => OpenMonthBlocksAsync(row, month, blocks)">
+                                                            +@extraBlocks
+                                                        </button>
+                                                    }
+                                                </div>
                                             </td>
                                         }
                                     </tr>
@@ -371,6 +380,7 @@
 
     private IReadOnlyList<VacationBalanceDto> balances = [];
     private VacationMatrizDto? matriz;
+    private ExpiredDaysPolicy expiredDaysPolicy = ExpiredDaysPolicy.Carry;
     private bool loading = true;
     private string? error;
     private string searchTerm = string.Empty;
@@ -465,6 +475,7 @@
         {
             var user = (await AuthState).User;
             bossEmployeeId = user.GetCurrentEmployeeId() ?? 0;
+            expiredDaysPolicy = TeamService.EffectiveExpiredDaysPolicy;
             balances = await TeamService.GetBalancesAsync(bossEmployeeId, unrestricted: false, timeout.Token);
             matriz = await TeamService.GetMatrizAsync(bossEmployeeId, unrestricted: false, cancellationToken: timeout.Token);
         }
@@ -526,10 +537,10 @@
         }
     }
 
-    /// <summary>Desglose de los días en riesgo que muestra la columna «Próx. a vencer».</summary>
+    /// <summary>La columna «Próx. a vencer» solo cuenta bolsas vigentes dentro del horizonte.</summary>
     private static string UpcomingExpirationHint(VacationBalanceDto row) =>
-        $"{VacationUi.Days(row.DaysVencido)} vencidos + {VacationUi.Days(row.DiasAcumulados)} acumulados + " +
-        $"{VacationUi.Days(row.DiasPorVencer)} por vencer. Próximo vencimiento: {VacationUi.Date(row.NextExpiration)}";
+        $"{VacationUi.Days(row.DiasPorVencer)} días de bolsas vigentes por vencer. " +
+        $"No incluye vencidos ni acumulados. Próximo vencimiento: {VacationUi.Date(row.NextExpiration)}";
 
     private async Task ExportCsvAsync()
     {
@@ -814,6 +825,16 @@
 
     private void OpenConciliationAsync(VacationMatrizRowDto row) =>
         Navigation.NavigateTo($"/control-vacaciones/planificacion/{row.EmployeeId}?tab=conciliacion");
+
+    /// <summary>Consulta el resto de planificaciones del mes sin aumentar la altura de la fila.</summary>
+    private Task OpenMonthBlocksAsync(VacationMatrizRowDto row, VacationMatrizMonthDto month, IReadOnlyList<VacationMatrizBlockDto> blocks) =>
+        DialogService.OpenAsync<MatrixMonthBlocksDialog>(
+            $"Planificaciones de {row.FullName} · {month.Label}",
+            new Dictionary<string, object?>
+            {
+                [nameof(MatrixMonthBlocksDialog.Blocks)] = blocks
+            },
+            new DialogOptions { Width = "min(420px, 94vw)", Resizable = true, Draggable = true, ShowClose = true, CssClass = "ibr-dialog" });
 
 
     /// <summary>Tono del faltante: rojo para crítico/regularización; ámbar para alto/exceso.</summary>

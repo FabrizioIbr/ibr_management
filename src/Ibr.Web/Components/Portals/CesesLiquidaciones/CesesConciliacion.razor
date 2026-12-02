@@ -1,0 +1,447 @@
+@page "/ceses/conciliacion"
+@layout PortalLayout
+@attribute [Authorize(Policy = PortalPolicies.RemuneracionesRead)]
+@using Ibr.Application.Ceses
+@using Ibr.Domain.Entities
+@using Ibr.Web.Components.Portals.CesesLiquidaciones
+@inject ICesadoService Cesados
+@inject ICesesDiagnosticoService Diagnostico
+@inject IActivoVerificacionService Activos
+@inject IBukEmployeeIndividualService Buk
+@inject IImpersonationWriteGuard WriteGuard
+@inject IAuthorizationService Authorization
+@inject AuthenticationStateProvider AuthState
+@inject NavigationManager Navigation
+@implements IDisposable
+
+<PageTitle>Conciliación de datos</PageTitle>
+
+<nav class="ibr-breadcrumb" aria-label="Ruta">
+    <a href="/dashboard">Portales</a><RadzenIcon Icon="chevron_right" /><span>Ceses y liquidaciones</span><RadzenIcon Icon="chevron_right" /><span>Conciliación de datos</span>
+</nav>
+
+<PageHeader Eyebrow="Gestión de ceses" Title="Conciliación de datos"
+            Subtitle="Identifica y resuelve inconsistencias entre las fuentes de información.">
+    <Actions>
+        <RadzenButton Text="Actualizar listado" Icon="refresh" ButtonStyle="ButtonStyle.Base"
+                      Variant="Variant.Outlined" Click="@RefreshAsync" Disabled="@loading" />
+    </Actions>
+</PageHeader>
+
+<div class="cses-c-kpis">
+    <button type="button" class="cses-c-kpi" aria-pressed="@(IsKpi(Kpi.Pending))" @onclick="() => ApplyKpiAsync(Kpi.Pending)">
+        <StatCard Label="Activos por verificar" Value="@indicadores.PendientesVerificar.ToString()" Icon="fact_check" Tone="warning" />
+    </button>
+    <button type="button" class="cses-c-kpi" aria-pressed="@(IsKpi(Kpi.Discrepancy))" @onclick="() => ApplyKpiAsync(Kpi.Discrepancy)">
+        <StatCard Label="Discrepancias detectadas" Value="@indicadores.Discrepancias.ToString()" Icon="report" Tone="danger" />
+    </button>
+    <button type="button" class="cses-c-kpi" aria-pressed="@(IsKpi(Kpi.NoEvidence))" @onclick="() => ApplyKpiAsync(Kpi.NoEvidence)">
+        <StatCard Label="Casos para revisión" Value="@indicadores.SinEvidencia.ToString()" Icon="help_outline" Tone="info" />
+    </button>
+    <button type="button" class="cses-c-kpi" aria-pressed="@(IsKpi(Kpi.Clean))" @onclick="() => ApplyKpiAsync(Kpi.Clean)">
+        <StatCard Label="Conciliados" Value="@indicadores.Conciliados.ToString()" Icon="task_alt" Tone="success" />
+    </button>
+</div>
+
+<section class="ibr-card cses-c-filters" aria-label="Búsqueda y filtros de conciliación">
+    <div class="cses-c-primary">
+        <div class="cses-c-search"><SearchBox Value="@term" ValueChanged="@OnSearchChanged" Placeholder="Buscar por nombre o documento." AriaLabel="Buscar expedientes para conciliar" /></div>
+        <div class="cses-c-field"><label for="c-doc-type">Tipo de documento</label>
+            <RadzenDropDown TValue="string" id="c-doc-type" Data="@DocumentOptions" TextProperty="Text" ValueProperty="Value"
+                            Value="@docTypeFilter" ValueChanged="@(value => OnDocTypeChanged(value))" AllowClear="false" style="width:100%" /></div>
+        <div class="cses-c-field"><label for="c-doc-number">Número de documento</label>
+            <RadzenTextBox id="c-doc-number" @bind-Value="docNumberFilter" @bind-Value:after="RefreshAsync" MaxLength="20" /></div>
+        <div class="cses-c-field"><label for="c-periodo">Periodo</label>
+            <CesesPeriodoSelect Id="c-periodo" Value="@periodoFilter" ValueChanged="@OnPeriodoChanged" IncludeAll="true" /></div>
+        <div class="cses-c-field"><label for="c-origen">Origen</label>
+            <RadzenDropDown TValue="string" id="c-origen" Data="@OrigenOptions" TextProperty="Text" ValueProperty="Value"
+                            Value="@origenFilter" ValueChanged="@(value => OnOrigenChanged(value))" AllowClear="false" style="width:100%" /></div>
+    </div>
+
+    <details class="cses-c-advanced">
+        <summary><RadzenIcon Icon="tune" /> Más filtros @if (SecondaryFilters > 0) { <span class="cses-c-count">@SecondaryFilters</span> } <RadzenIcon Icon="expand_more" /></summary>
+        <div class="cses-c-grid">
+            <div class="cses-c-field"><label for="c-buk">Verificación BUK</label>
+                <RadzenDropDown TValue="string" id="c-buk" Data="@BukOptions" TextProperty="Text" ValueProperty="Value"
+                                Value="@bukFilter" ValueChanged="@(value => OnBukChanged(value))" AllowClear="false" style="width:100%" /></div>
+            <div class="cses-c-field"><label for="c-activos">Verificación de activos</label>
+                <RadzenDropDown TValue="string" id="c-activos" Data="@ActivosOptions" TextProperty="Text" ValueProperty="Value"
+                                Value="@activosFilter" ValueChanged="@(value => OnActivosChanged(value))" AllowClear="false" style="width:100%" /></div>
+            <div class="cses-c-field"><label for="c-tipo">Tipo de discrepancia</label>
+                <RadzenDropDown TValue="string" id="c-tipo" Data="@DiscrepanciaOptionsForUser" TextProperty="Text" ValueProperty="Value"
+                                Value="@tipoFilter" ValueChanged="@(value => OnTipoChanged(value))" AllowClear="false" style="width:100%" /></div>
+            <div class="cses-c-field"><label for="c-conciliacion">Estado de conciliación</label>
+                <RadzenDropDown TValue="string" id="c-conciliacion" Data="@ConciliacionOptions" TextProperty="Text" ValueProperty="Value"
+                                Value="@conciliacionFilter" ValueChanged="@(value => OnConciliacionChanged(value))" AllowClear="false" style="width:100%" /></div>
+            <div class="cses-c-field"><label for="c-seguimiento">Seguimiento</label>
+                <RadzenDropDown TValue="string" id="c-seguimiento" Data="@SeguimientoOptions" TextProperty="Text" ValueProperty="Value"
+                                Value="@seguimientoFilter" ValueChanged="@(value => OnSeguimientoChanged(value))" AllowClear="false" style="width:100%" /></div>
+        </div>
+    </details>
+
+    <div class="cses-c-footer">
+        <p class="cses-c-note">La conciliación es local. Las consultas BUK/Zoho solo se ejecutan desde el panel mediante una acción explícita.</p>
+        <RadzenButton Text="Limpiar filtros" Icon="filter_alt_off" ButtonStyle="ButtonStyle.Base" Variant="Variant.Text"
+                      Size="ButtonSize.Small" Click="@ClearFiltersAsync" Disabled="@(loading || !HasFilters)" />
+    </div>
+</section>
+
+@if (error is not null)
+{
+    <RadzenAlert AlertStyle="AlertStyle.Warning" AllowClose="false" Style="margin-bottom:1rem">
+        @error <RadzenButton Text="Reintentar" Icon="refresh" ButtonStyle="ButtonStyle.Base" Variant="Variant.Text" Click="@RefreshAsync" />
+    </RadzenAlert>
+}
+
+<section class="ibr-card ibr-card--flush cses-c-grid-wrap">
+    <RadzenDataGrid @ref="grid" TItem="CesesConciliacionItemDto" Data="@items" LoadData="@LoadDataAsync"
+                    Count="@total" PageSize="@pageSize" AllowPaging="true" AllowSorting="true" AllowFiltering="false"
+                    Density="Density.Compact" IsLoading="@loading">
+        <EmptyTemplate>
+            <div class="ibr-empty"><RadzenIcon Icon="compare_arrows" /><strong>No se encontraron expedientes</strong>
+                <span>@(HasFilters ? "Ningún expediente coincide con los filtros." : "Aún no hay expedientes con seguimiento activo.")</span></div>
+        </EmptyTemplate>
+        <Columns>
+            <RadzenDataGridColumn TItem="CesesConciliacionItemDto" Title="Colaborador" Property="@nameof(CesesConciliacionItemDto.EmpleadoNombre)" Width="235px">
+                <Template Context="item">
+                    <div class="cses-c-person"><Avatar Name="@item.EmpleadoNombre" /><div><strong>@(item.EmpleadoNombre ?? "Sin nombre")</strong><span>@CesesUi.DocumentTypeLabel(item.TipoDocumento) @(item.Documento ?? "—")</span></div></div>
+                </Template>
+            </RadzenDataGridColumn>
+            <RadzenDataGridColumn TItem="CesesConciliacionItemDto" Title="Fecha de cese" Property="@nameof(CesesConciliacionItemDto.FechaCese)" Width="120px">
+                <Template Context="item">@CesesUi.Date(item.FechaCese)</Template>
+            </RadzenDataGridColumn>
+            <RadzenDataGridColumn TItem="CesesConciliacionItemDto" Title="Origen" Property="@nameof(CesesConciliacionItemDto.Origen)" Width="100px">
+                <Template Context="item">@item.Origen</Template>
+            </RadzenDataGridColumn>
+            <RadzenDataGridColumn TItem="CesesConciliacionItemDto" Title="Activos declarados" Property="@nameof(CesesConciliacionItemDto.TieneActivoEmpresa)" Width="135px">
+                <Template Context="item"><CesesBadge Label="@(item.TieneActivoEmpresa ? "Sí" : "No")" Tone="@(item.TieneActivoEmpresa ? "warning" : "neutral")" /></Template>
+            </RadzenDataGridColumn>
+            <RadzenDataGridColumn TItem="CesesConciliacionItemDto" Title="Activos verificados" Property="@nameof(CesesConciliacionItemDto.EstadoVerificacionActivos)" Width="180px">
+                <Template Context="item">
+                    @{ var status = CesesUi.ActivosEstado(item.EstadoVerificacionActivos, item.TieneActivoEmpresa, item.TieneActivoVerificado); }
+                    <CesesBadge Label="@status.Label" Tone="@status.Tone" Hint="@status.Hint" />
+                </Template>
+            </RadzenDataGridColumn>
+            <RadzenDataGridColumn TItem="CesesConciliacionItemDto" Title="Tipo de inconsistencia" Width="230px">
+                <Template Context="item">
+                    @if (item.TiposDiscrepancia.Count == 0)
+                    {
+                        <span class="cses-c-muted">Sin hallazgos</span>
+                    }
+                    else
+                    {
+                        <div class="cses-c-tags">@foreach (var tipo in item.TiposDiscrepancia) { <span class="cses-c-tag" title="@item.Mensajes.FirstOrDefault()">@tipo</span> }</div>
+                    }
+                </Template>
+            </RadzenDataGridColumn>
+            <RadzenDataGridColumn TItem="CesesConciliacionItemDto" Title="Conciliación" Property="@nameof(CesesConciliacionItemDto.EstadoConciliacion)" Width="135px">
+                <Template Context="item">
+                    @{ var status = CesesUi.Conciliacion(item.EstadoConciliacion); }
+                    <CesesBadge Label="@status.Label" Tone="@status.Tone" />
+                </Template>
+            </RadzenDataGridColumn>
+            <RadzenDataGridColumn TItem="CesesConciliacionItemDto" Title="Última verificación" Property="@nameof(CesesConciliacionItemDto.FechaVerificacionActivos)" Width="145px">
+                <Template Context="item">@CesesUi.DateTime(item.FechaVerificacionActivos)</Template>
+            </RadzenDataGridColumn>
+            <RadzenDataGridColumn TItem="CesesConciliacionItemDto" Title="" Width="150px" TextAlign="TextAlign.Right" Sortable="false">
+                <Template Context="item">
+                    <div class="cses-c-actions">
+                        <RadzenButton Text="Comparar" Icon="compare_arrows" ButtonStyle="ButtonStyle.Light" Size="ButtonSize.Small" Click="@(() => SelectAsync(item))" />
+                        <RadzenButton Text="Abrir" Icon="open_in_new" ButtonStyle="ButtonStyle.Light" Size="ButtonSize.Small" Click="@(() => OpenAsync(item))" />
+                    </div>
+                </Template>
+            </RadzenDataGridColumn>
+        </Columns>
+    </RadzenDataGrid>
+</section>
+
+@if (selected is not null)
+{
+    <section class="ibr-card cses-c-panel">
+        <div class="cses-c-panel-head">
+            <div><h2>@selected.EmpleadoNombre</h2><p>@CesesUi.DocumentTypeLabel(selected.TipoDocumento) @selected.Documento · Cese @CesesUi.Date(selected.FechaCese)</p></div>
+            <RadzenButton Text="Cerrar" Icon="close" ButtonStyle="ButtonStyle.Base" Variant="Variant.Text" Click="@(() => selected = null)" />
+        </div>
+
+        <div class="cses-c-compare">
+            <section><span>Declarado</span><strong>@(selected.TieneActivoEmpresa ? "Activos declarados" : "Sin activos declarados")</strong><small>Remuneraciones / Excel</small></section>
+            <section><span>Verificado</span><strong>@(selected.TieneActivoVerificado == true ? "Con evidencia" : "Sin verificación")</strong><small>@selected.EstadoVerificacionActivos · @CesesUi.DateTime(selected.FechaVerificacionActivos)</small></section>
+            <section><span>Certeza</span><strong>@(selected.TieneInformacionSuficiente ? "Información suficiente" : "Información insuficiente")</strong><small>@selected.EstadoConciliacion</small></section>
+        </div>
+
+        <div class="cses-c-detail-grid">
+            <section>
+                <h3>Motivos de revisión</h3>
+                @if (selected.Mensajes.Count == 0) { <p class="cses-c-muted">Sin hallazgos registrados.</p> }
+                else { <ul>@foreach (var message in selected.Mensajes) { <li>@message</li> }</ul> }
+            </section>
+            <section>
+                <h3>Acciones</h3>
+                <div class="cses-c-action-buttons">
+                    <RadzenButton Text="@(diagnosticLoading ? "Consultando…" : "Consultar diagnóstico")" Icon="troubleshoot"
+                                  ButtonStyle="ButtonStyle.Base" Variant="Variant.Outlined" Click="@ConsultarDiagnosticoAsync"
+                                  Disabled="@(diagnosticLoading || processing)" />
+                    @if (connections.Count > 1)
+                    {
+                        <RadzenDropDown TValue="int?" Data="@connections" TextProperty="ConnectionName" ValueProperty="ConnectionId"
+                                        Value="@selectedConnectionId" ValueChanged="@(value => selectedConnectionId = value)"
+                                        AllowClear="false" Placeholder="Conexión BUK" style="width:100%" />
+                    }
+                    <AuthorizeView Policy="@PortalPolicies.RemuneracionesWrite">
+                        <RadzenButton Text="@(processing ? "Verificando…" : "Verificar y actualizar evidencia")" Icon="cloud_sync"
+                                      ButtonStyle="ButtonStyle.Primary" Click="@VerificarEvidenciaAsync"
+                                      Disabled="@(processing || diagnosticLoading || writeDenied || selectedConnectionId is null)" />
+                    </AuthorizeView>
+                    <RadzenButton Text="Abrir expediente" Icon="open_in_new" ButtonStyle="ButtonStyle.Base" Variant="Variant.Text"
+                                  Click="@(() => OpenAsync(selected))" />
+                </div>
+                @if (writeDenied) { <p class="cses-c-muted">Modo lectura: verificación deshabilitada.</p> }
+                @if (actionError is not null) { <RadzenAlert AlertStyle="AlertStyle.Warning" AllowClose="false">@actionError</RadzenAlert> }
+            </section>
+        </div>
+
+        @if (diagnostic is not null)
+        {
+            <div class="cses-c-diagnostic">
+                <h3>Diagnóstico de solo lectura</h3>
+                <div class="cses-c-compare">
+                    <section><span>BUK</span><strong>@diagnostic.Buk.Count vínculo(s)</strong><small>@diagnostic.Errores.Count error(es)</small></section>
+                    <section><span>Kardex Zoho</span><strong>@diagnostic.KardexZoho.Count</strong><small>@diagnostic.KardexLocal.Count local(es)</small></section>
+                    <section><span>Solicitudes</span><strong>@diagnostic.SolicitudesZoho.Count</strong><small>@diagnostic.SolicitudesLocales.Count local(es)</small></section>
+                </div>
+                @if (diagnostic.Expedientes.FirstOrDefault()?.Verificacion is { } verification)
+                {
+                    <p class="cses-c-muted">Evaluación live: @verification.EstadoVerificacion · equipos relevantes: @verification.ActivosTotal · solicitudes: @verification.SolicitudesTotal.</p>
+                }
+                @foreach (var item in diagnostic.Errores) { <p class="cses-c-muted">@item</p> }
+                @if (diagnostic.AsociacionesAmbiguas.Count > 0)
+                {
+                    <p class="cses-c-muted">@string.Join(" ", diagnostic.AsociacionesAmbiguas)</p>
+                }
+            </div>
+        }
+    </section>
+}
+
+@code {
+    private enum Kpi { Pending, Discrepancy, NoEvidence, Clean }
+
+    [SupplyParameterFromQuery(Name = "filtro")]
+    public string? Filtro { get; set; }
+
+    private static readonly IReadOnlyList<CesesFilterOption> DocumentOptions = [new("", "Todos"), ..CesesUi.DocumentTypes];
+    private static readonly IReadOnlyList<CesesFilterOption> OrigenOptions = [new("", "Todos"), new("Excel", "Excel"), new("Auto", "BUK automático")];
+    private static readonly IReadOnlyList<CesesFilterOption> BukOptions = [new("", "Todas"), ..CesadoProcesoEstado.VerificacionBukAll.Select(value => new CesesFilterOption(value, value))];
+    private static readonly IReadOnlyList<CesesFilterOption> ActivosOptions = [new("", "Todas"), ..CesadoProcesoEstado.VerificacionActivosAll.Select(value => new CesesFilterOption(value, value))];
+    private static readonly IReadOnlyList<CesesFilterOption> DiscrepanciaOptions =
+    [
+        new("", "Todas"), new("BUK", "BUK"), new("Activos", "Activos"), new("Solicitudes", "Solicitudes"),
+        new("Liberación", "Liberación"), new("Liquidación", "Liquidación"), new("Pago", "Pago"), new("Duplicidad", "Duplicidad")
+    ];
+    private static readonly IReadOnlyList<CesesFilterOption> ConciliacionOptions =
+        [new("", "Todos"), new("Pendiente", "Pendiente"), new("Discrepancia", "Discrepancia"), new("Sin evidencia", "Sin evidencia"), new("Conciliado", "Conciliado")];
+    private static readonly IReadOnlyList<CesesFilterOption> SeguimientoOptions = [new("true", "Solo activos"), new("false", "Solo inactivos"), new("", "Todos")];
+
+    private readonly List<CesesConciliacionItemDto> items = [];
+    private readonly List<BukConnectionDto> connections = [];
+    private CesesConciliacionIndicadoresDto indicadores = new();
+    private RadzenDataGrid<CesesConciliacionItemDto>? grid;
+    private CancellationTokenSource? loadCts;
+    private CancellationTokenSource? searchCts;
+    private bool loading;
+    private bool diagnosticLoading;
+    private bool processing;
+    private bool writeDenied;
+    private bool canViewFinance;
+    private string? error;
+    private string? actionError;
+    private int total;
+    private int pageSize = 20;
+    private string term = string.Empty;
+    private string docTypeFilter = string.Empty;
+    private string docNumberFilter = string.Empty;
+    private string periodoFilter = string.Empty;
+    private string origenFilter = string.Empty;
+    private string bukFilter = string.Empty;
+    private string activosFilter = string.Empty;
+    private string tipoFilter = string.Empty;
+    private string conciliacionFilter = string.Empty;
+    private string seguimientoFilter = "true";
+    private int? selectedConnectionId;
+    private CesesConciliacionItemDto? selected;
+    private DiagnosticoCeseDto? diagnostic;
+
+    private IReadOnlyList<CesesFilterOption> DiscrepanciaOptionsForUser =>
+        canViewFinance
+            ? DiscrepanciaOptions
+            : DiscrepanciaOptions.Where(item => item.Value is "" or not ("Liquidación" or "Pago")).ToList();
+
+    private bool HasFilters => !string.IsNullOrWhiteSpace(term) || !string.IsNullOrWhiteSpace(docTypeFilter)
+        || !string.IsNullOrWhiteSpace(docNumberFilter) || !string.IsNullOrWhiteSpace(periodoFilter)
+        || !string.IsNullOrWhiteSpace(origenFilter) || SecondaryFilters > 0 || seguimientoFilter != "true";
+
+    private int SecondaryFilters => new[] { bukFilter, activosFilter, tipoFilter, conciliacionFilter }.Count(value => !string.IsNullOrWhiteSpace(value));
+
+    private bool IsKpi(Kpi kpi) => kpi switch
+    {
+        Kpi.Pending => conciliacionFilter == "Pendiente",
+        Kpi.Discrepancy => conciliacionFilter == "Discrepancia",
+        Kpi.NoEvidence => conciliacionFilter == "Sin evidencia",
+        Kpi.Clean => conciliacionFilter == "Conciliado",
+        _ => false
+    };
+
+    protected override void OnParametersSet()
+    {
+        if (string.IsNullOrWhiteSpace(Filtro)) return;
+        conciliacionFilter = Filtro.Trim().ToLowerInvariant() switch
+        {
+            "discrepancias" => "Discrepancia",
+            "pendientes" => "Pendiente",
+            "sin_evidencia" => "Sin evidencia",
+            "conciliados" => "Conciliado",
+            _ => conciliacionFilter
+        };
+    }
+
+    protected override async Task OnInitializedAsync()
+    {
+        writeDenied = !await WriteGuard.CanWriteAsync();
+        var auth = await AuthState.GetAuthenticationStateAsync();
+        canViewFinance = (await Authorization.AuthorizeAsync(auth.User, PortalPolicies.RemuneracionesRead)).Succeeded;
+        try
+        {
+            connections.AddRange(await Buk.ListBukConnectionsAsync());
+            selectedConnectionId = connections.Count == 1 ? connections[0].ConnectionId : null;
+        }
+        catch (Exception exception)
+        {
+            actionError = $"No se pudieron cargar las conexiones BUK: {exception.Message}";
+        }
+    }
+
+    private async Task LoadDataAsync(LoadDataArgs args)
+    {
+        loadCts?.Cancel(); loadCts?.Dispose(); loadCts = new CancellationTokenSource();
+        var cts = loadCts; loading = true; error = null; await InvokeAsync(StateHasChanged);
+        try
+        {
+            var top = args.Top is > 0 ? args.Top.Value : pageSize;
+            var page = ((args.Skip ?? 0) / Math.Max(1, top)) + 1;
+            var (sortBy, descending) = ParseSort(args.OrderBy);
+            var result = await Cesados.SearchConciliacionAsync(new CesesConciliacionQuery
+            {
+                Term = NullIfEmpty(string.IsNullOrWhiteSpace(docNumberFilter) ? term : docNumberFilter),
+                TipoDocumento = NullIfEmpty(docTypeFilter),
+                Periodo = NullIfEmpty(periodoFilter),
+                Origen = NullIfEmpty(origenFilter),
+                EstadoVerificacionBUK = NullIfEmpty(bukFilter),
+                EstadoVerificacionActivos = NullIfEmpty(activosFilter),
+                TipoDiscrepancia = NullIfEmpty(tipoFilter),
+                EstadoConciliacion = NullIfEmpty(conciliacionFilter),
+                SeguimientoActivo = ParseSeguimiento(seguimientoFilter),
+                IncludeFinancial = canViewFinance,
+                CompanyID = CesesUi.IbrCompanyId,
+                Page = page, PageSize = top, SortBy = sortBy, SortDescending = descending
+            }, cts.Token);
+            if (cts.IsCancellationRequested) return;
+            items.Clear(); items.AddRange(result.Items); total = result.Total; pageSize = result.PageSize; indicadores = result.Indicadores;
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception exception) { error = $"No se pudo cargar la conciliación: {exception.Message}"; items.Clear(); total = 0; }
+        finally { if (ReferenceEquals(loadCts, cts)) { loading = false; await InvokeAsync(StateHasChanged); } }
+    }
+
+    private async Task OnSearchChanged(string value)
+    {
+        term = value; searchCts?.Cancel(); searchCts?.Dispose(); searchCts = new CancellationTokenSource();
+        try { await Task.Delay(250, searchCts.Token); await RefreshAsync(); } catch (OperationCanceledException) { }
+    }
+
+    private Task OnPeriodoChanged(string? value) { periodoFilter = value ?? string.Empty; return RefreshAsync(); }
+    private Task OnDocTypeChanged(string value) { docTypeFilter = value ?? string.Empty; return RefreshAsync(); }
+    private Task OnOrigenChanged(string value) { origenFilter = value ?? string.Empty; return RefreshAsync(); }
+    private Task OnBukChanged(string value) { bukFilter = value ?? string.Empty; return RefreshAsync(); }
+    private Task OnActivosChanged(string value) { activosFilter = value ?? string.Empty; return RefreshAsync(); }
+    private Task OnTipoChanged(string value) { tipoFilter = value ?? string.Empty; return RefreshAsync(); }
+    private Task OnConciliacionChanged(string value) { conciliacionFilter = value ?? string.Empty; return RefreshAsync(); }
+    private Task OnSeguimientoChanged(string value) { seguimientoFilter = value ?? "true"; return RefreshAsync(); }
+
+    private async Task ApplyKpiAsync(Kpi kpi)
+    {
+        searchCts?.Cancel(); term = string.Empty; docTypeFilter = string.Empty; docNumberFilter = string.Empty; periodoFilter = string.Empty;
+        origenFilter = string.Empty; bukFilter = string.Empty; activosFilter = string.Empty; tipoFilter = string.Empty; seguimientoFilter = "true";
+        conciliacionFilter = kpi switch { Kpi.Pending => "Pendiente", Kpi.Discrepancy => "Discrepancia", Kpi.NoEvidence => "Sin evidencia", Kpi.Clean => "Conciliado", _ => string.Empty };
+        await RefreshAsync();
+    }
+
+    private async Task ClearFiltersAsync()
+    {
+        searchCts?.Cancel(); term = string.Empty; docTypeFilter = string.Empty; docNumberFilter = string.Empty; periodoFilter = string.Empty;
+        origenFilter = string.Empty; bukFilter = string.Empty; activosFilter = string.Empty; tipoFilter = string.Empty; conciliacionFilter = string.Empty;
+        seguimientoFilter = "true"; await RefreshAsync();
+    }
+
+    private async Task RefreshAsync() { if (grid is not null) await grid.Reload(); }
+
+    private async Task SelectAsync(CesesConciliacionItemDto item)
+    {
+        selected = item; diagnostic = null; actionError = null;
+        await Task.CompletedTask;
+    }
+
+    private async Task ConsultarDiagnosticoAsync()
+    {
+        if (selected is null || diagnosticLoading) return;
+        diagnosticLoading = true; actionError = null;
+        try { diagnostic = await Diagnostico.DiagnoseExpedienteAsync(selected.CesadoProcesoID); }
+        catch (Exception exception) { actionError = $"No se pudo consultar el diagnóstico: {exception.Message}"; }
+        finally { diagnosticLoading = false; }
+    }
+
+    private async Task VerificarEvidenciaAsync()
+    {
+        if (selected is null || processing || writeDenied) return;
+        processing = true; actionError = null;
+        try
+        {
+            if (!await WriteGuard.CanWriteAsync()) throw new InvalidOperationException("Modo lectura: no se permiten cambios.");
+            if (selectedConnectionId is not > 0) throw new InvalidOperationException("Selecciona una conexión BUK habilitada.");
+            var bukResult = await Buk.RefreshAsync(selectedConnectionId.Value, selected.EmployeeID);
+            if (!bukResult.Encontrado) throw new InvalidOperationException("BUK no devolvió el vínculo.");
+            await Activos.VerifyAsync(selected.CesadoProcesoID);
+            await RefreshAsync();
+            selected = null;
+            diagnostic = null;
+        }
+        catch (Exception exception) { actionError = $"No se pudo verificar la evidencia: {exception.Message}"; }
+        finally { processing = false; }
+    }
+
+    private Task OpenAsync(CesesConciliacionItemDto item)
+    {
+        Navigation.NavigateTo($"/ceses/expedientes/{item.CesadoProcesoID}");
+        return Task.CompletedTask;
+    }
+
+    private static (string? SortBy, bool Descending) ParseSort(string? orderBy)
+    {
+        if (string.IsNullOrWhiteSpace(orderBy)) return (null, true);
+        var parts = orderBy.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        var key = parts[0] switch
+        {
+            nameof(CesesConciliacionItemDto.EmpleadoNombre) => "colaborador",
+            nameof(CesesConciliacionItemDto.FechaCese) => "fechacese",
+            nameof(CesesConciliacionItemDto.Origen) => "origen",
+            nameof(CesesConciliacionItemDto.EstadoVerificacionActivos) => "activos",
+            nameof(CesesConciliacionItemDto.EstadoConciliacion) => "estado",
+            _ => null
+        };
+        return (key, parts.Length > 1 && parts[1].Equals("desc", StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static bool? ParseSeguimiento(string value) => value switch { "true" => true, "false" => false, _ => null };
+    private static string? NullIfEmpty(string value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+
+    public void Dispose() { loadCts?.Cancel(); loadCts?.Dispose(); searchCts?.Cancel(); searchCts?.Dispose(); }
+}

@@ -1,4 +1,4 @@
-namespace Ibr.Domain.Entities;
+﻿namespace Ibr.Domain.Entities;
 
 /// <summary>Cómo se disparó una ejecución. Los valores están replicados en el CHECK de la tabla.</summary>
 public static class IntegrationTrigger
@@ -14,9 +14,13 @@ public static class IntegrationRunStatus
 {
     public const string Running = "Running";
     public const string Success = "Success";
+
+    /// <summary>Terminó, pero algunos registros fallaron y otros se aplicaron correctamente.</summary>
+    public const string PartialSuccess = "PartialSuccess";
+
     public const string Failed = "Failed";
 
-    public static readonly string[] All = [Running, Success, Failed];
+    public static readonly string[] All = [Running, Success, PartialSuccess, Failed];
 }
 
 /// <summary>
@@ -45,6 +49,9 @@ public class IntegrationRun
     public int Updated { get; set; }
     public int Unchanged { get; set; }
     public int Missing { get; set; }
+
+    /// <summary>Registros que el job no pudo procesar. No se usa <see cref="Missing"/> para errores.</summary>
+    public int Failed { get; set; }
 
     public string? ErrorMessage { get; set; }
 

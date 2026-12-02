@@ -1,4 +1,4 @@
-namespace Ibr.Application.Vacations;
+﻿namespace Ibr.Application.Vacations;
 
 /// <summary>
 /// Lectura de referencia del <c>Vacaciones_LedgerFinal</c> para comparar la situación actual

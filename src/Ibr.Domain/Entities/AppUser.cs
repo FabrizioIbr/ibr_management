@@ -1,4 +1,4 @@
-namespace Ibr.Domain.Entities;
+﻿namespace Ibr.Domain.Entities;
 
 /// <summary>Cuenta de acceso a la aplicación, enlazada opcionalmente a un empleado de Buk.</summary>
 public class AppUser

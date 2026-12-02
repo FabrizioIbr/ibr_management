@@ -27,4 +27,26 @@
     <InternalsVisibleTo Include="Ibr.Tests" />
   </ItemGroup>
 
+  <ItemGroup>
+    <Content Remove="App_Data\**" />
+    <None Remove="App_Data\**" />
+    <Content Remove="**\App_Data\**" />
+    <None Remove="**\App_Data\**" />
+    <Content Remove="**\*.log" />
+    <None Remove="**\*.log" />
+    <Content Remove="**\*.tmp" />
+    <None Remove="**\*.tmp" />
+  </ItemGroup>
+
+  <Target Name="RemoveLocalRuntimeDataFromPublish" AfterTargets="ComputeFilesToPublish">
+    <ItemGroup>
+      <ResolvedFileToPublish Remove="@(ResolvedFileToPublish)"
+        Condition="$([System.String]::Copy('%(ResolvedFileToPublish.RelativePath)').Replace('\','/').StartsWith('App_Data/'))" />
+      <ResolvedFileToPublish Remove="@(ResolvedFileToPublish)"
+        Condition="$([System.String]::Copy('%(ResolvedFileToPublish.RelativePath)').EndsWith('.log'))" />
+      <ResolvedFileToPublish Remove="@(ResolvedFileToPublish)"
+        Condition="$([System.String]::Copy('%(ResolvedFileToPublish.RelativePath)').EndsWith('.tmp'))" />
+    </ItemGroup>
+  </Target>
+
 </Project>

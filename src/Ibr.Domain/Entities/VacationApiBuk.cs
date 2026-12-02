@@ -1,4 +1,4 @@
-namespace Ibr.Domain.Entities;
+﻿namespace Ibr.Domain.Entities;
 
 /// <summary>
 /// Capa 3 (API): devengo de vacaciones devuelto por Buk (<c>earned_vacations</c>). Espejo de la API,

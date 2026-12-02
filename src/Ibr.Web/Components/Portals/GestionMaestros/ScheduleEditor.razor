@@ -1,0 +1,291 @@
+@* Editor de programación en lenguaje natural. Guarda un cron estándar (CronExpression) para que
+   el planificador existente siga siendo la única fuente de verdad. *@
+@using Ibr.Web.Services
+
+<div class="auto-schedule">
+    <div class="auto-schedule__row">
+        <label class="auto-schedule__label">Frecuencia</label>
+        <RadzenDropDown TValue="ScheduleKind" Data="@KindOptions" TextProperty="@nameof(KindOption.Label)"
+                        ValueProperty="@nameof(KindOption.Kind)" Value="@kind"
+                        ValueChanged="@(value => ChangeKindAsync(value))" Style="flex:1" />
+    </div>
+
+    @switch (kind)
+    {
+        case ScheduleKind.EveryMinutes:
+            <div class="auto-schedule__row">
+                <label class="auto-schedule__label">Cada</label>
+                <RadzenNumeric TValue="int" Min="1" Max="59" Value="@minutes"
+                               ValueChanged="@(async value => { minutes = Math.Max(1, value); await EmitAsync(); })" Style="width:110px" />
+                <span class="auto-schedule__hint">minutos; si no divide 60, el intervalo se reinicia al inicio de cada hora</span>
+            </div>
+            break;
+
+        case ScheduleKind.EveryHours:
+            <div class="auto-schedule__row">
+                <label class="auto-schedule__label">Cada</label>
+                <RadzenNumeric TValue="int" Min="1" Max="23" Value="@hours"
+                               ValueChanged="@(async value => { hours = Math.Clamp(value, 1, 23); await EmitAsync(); })" Style="width:110px" />
+                <span class="auto-schedule__hint">horas (en punto; no son intervalos exactos desde la última ejecución)</span>
+            </div>
+            break;
+
+        case ScheduleKind.Daily:
+            <div class="auto-schedule__row">
+                <label class="auto-schedule__label">Hora</label>
+                <RadzenTextBox Value="@time" ValueChanged="@(async value => { time = value ?? "09:00"; await EmitAsync(); })" Style="width:120px" placeholder="HH:mm" />
+            </div>
+            break;
+
+        case ScheduleKind.MultipleHours:
+            <div class="auto-schedule__row auto-schedule__row--stack">
+                <label class="auto-schedule__label">Horas del día</label>
+                <RadzenTextBox Value="@multipleHours" ValueChanged="@(async value => { multipleHours = value ?? string.Empty; await EmitAsync(); })"
+                               placeholder="09:00, 13:00, 17:00" Style="width:100%" />
+                <span class="auto-schedule__hint">Separa las horas con comas. Todas usan el mismo minuto.</span>
+            </div>
+            break;
+
+        case ScheduleKind.Weekly:
+            <div class="auto-schedule__row">
+                <label class="auto-schedule__label">Día y hora</label>
+                <RadzenDropDown TValue="string" Data="@WeekDays" TextProperty="@nameof(DayOption.Label)"
+                                ValueProperty="@nameof(DayOption.Value)" Value="@weekDay"
+                                ValueChanged="@(async value => { weekDay = value ?? "1"; await EmitAsync(); })" Style="width:160px" />
+                <RadzenTextBox Value="@time" ValueChanged="@(async value => { time = value ?? "09:00"; await EmitAsync(); })" Style="width:110px" placeholder="HH:mm" />
+            </div>
+            break;
+
+        case ScheduleKind.Monthly:
+            <div class="auto-schedule__row">
+                <label class="auto-schedule__label">Día del mes y hora</label>
+                <RadzenNumeric TValue="int" Min="1" Max="31" Value="@monthDay"
+                               ValueChanged="@(async value => { monthDay = Math.Clamp(value, 1, 31); await EmitAsync(); })" Style="width:100px" />
+                <RadzenTextBox Value="@time" ValueChanged="@(async value => { time = value ?? "09:00"; await EmitAsync(); })" Style="width:110px" placeholder="HH:mm" />
+            </div>
+            break;
+
+        case ScheduleKind.Custom:
+            <div class="auto-schedule__row auto-schedule__row--stack">
+                <label class="auto-schedule__label">Expresión cron</label>
+                <RadzenTextBox Value="@custom" ValueChanged="@(async value => { custom = value ?? string.Empty; await EmitAsync(); })"
+                               placeholder="minuto hora día mes día-semana" Style="width:100%" />
+            </div>
+            break;
+
+        default:
+            <p class="auto-schedule__hint">El proceso solo se ejecutará a mano.</p>
+            break;
+    }
+
+    <div class="auto-schedule__summary">
+        <span class="auto-schedule__badge">@CronService.Describe(Expression)</span>
+        @if (!string.IsNullOrWhiteSpace(Expression))
+        {
+            <code>@Expression</code>
+        }
+    </div>
+
+    @if (!validation.IsValid)
+    {
+        <div class="auto-schedule__error" role="alert"><RadzenIcon Icon="error" /> @validation.Error</div>
+    }
+    else if (preview.Count > 0)
+    {
+        <div class="auto-schedule__preview">
+            <span>Próximas ejecuciones (hora de Perú)</span>
+            <ul>
+                @foreach (var run in preview)
+                {
+                    <li>@run.ToString("ddd d MMM yyyy, HH:mm")</li>
+                }
+            </ul>
+        </div>
+    }
+</div>
+
+@code {
+    public enum ScheduleKind
+    {
+        None,
+        EveryMinutes,
+        EveryHours,
+        Daily,
+        MultipleHours,
+        Weekly,
+        Monthly,
+        Custom
+    }
+
+    private sealed record KindOption(ScheduleKind Kind, string Label);
+    private sealed record DayOption(string Value, string Label);
+
+    private static readonly IReadOnlyList<KindOption> KindOptions =
+    [
+        new(ScheduleKind.None, "Sin programación"),
+        new(ScheduleKind.EveryMinutes, "Cada X minutos"),
+        new(ScheduleKind.EveryHours, "Cada X horas"),
+        new(ScheduleKind.Daily, "Diariamente"),
+        new(ScheduleKind.MultipleHours, "Varias horas durante el día"),
+        new(ScheduleKind.Weekly, "Semanalmente"),
+        new(ScheduleKind.Monthly, "Mensualmente"),
+        new(ScheduleKind.Custom, "Cron personalizado")
+    ];
+
+    private static readonly IReadOnlyList<DayOption> WeekDays =
+    [
+        new("1", "Lunes"), new("2", "Martes"), new("3", "Miércoles"), new("4", "Jueves"),
+        new("5", "Viernes"), new("6", "Sábado"), new("0", "Domingo")
+    ];
+
+    [Parameter] public string? Value { get; set; }
+    [Parameter] public EventCallback<string?> ValueChanged { get; set; }
+
+    private ScheduleKind kind = ScheduleKind.None;
+    private int minutes = 15;
+    private int hours = 2;
+    private string time = "09:00";
+    private string multipleHours = "09:00, 13:00";
+    private string weekDay = "1";
+    private int monthDay = 1;
+    private string custom = string.Empty;
+    private string lastEmitted = "\u0000";
+    private CronService.Validation validation = new(true, null);
+    private IReadOnlyList<DateTime> preview = [];
+
+    private string? Expression => kind switch
+    {
+        ScheduleKind.None => null,
+        ScheduleKind.EveryMinutes => $"*/{Math.Clamp(minutes, 1, 59)} * * * *",
+        ScheduleKind.EveryHours => $"0 */{Math.Clamp(hours, 1, 23)} * * *",
+        ScheduleKind.Daily => $"{ParseTime(time).Minute} {ParseTime(time).Hour} * * *",
+        ScheduleKind.MultipleHours => BuildMultipleHours(),
+        ScheduleKind.Weekly => $"{ParseTime(time).Minute} {ParseTime(time).Hour} * * {weekDay}",
+        ScheduleKind.Monthly => $"{ParseTime(time).Minute} {ParseTime(time).Hour} {Math.Clamp(monthDay, 1, 31)} * *",
+        ScheduleKind.Custom => string.IsNullOrWhiteSpace(custom) ? null : custom.Trim(),
+        _ => null
+    };
+
+    protected override void OnParametersSet()
+    {
+        var incoming = Value?.Trim() ?? string.Empty;
+        if (incoming == lastEmitted) return;
+
+        lastEmitted = incoming;
+        BuildFromCron(incoming);
+        Recompute();
+    }
+
+    private void BuildFromCron(string cron)
+    {
+        if (string.IsNullOrEmpty(cron))
+        {
+            kind = ScheduleKind.None;
+            return;
+        }
+
+        var tokens = cron.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (tokens.Length != 5)
+        {
+            kind = ScheduleKind.Custom;
+            custom = cron;
+            return;
+        }
+
+        if (tokens[0].StartsWith("*/", StringComparison.Ordinal)
+            && int.TryParse(tokens[0][2..], out var everyMinutes)
+            && tokens[1] == "*" && tokens[2] == "*" && tokens[3] == "*" && tokens[4] == "*")
+        {
+            kind = ScheduleKind.EveryMinutes;
+            minutes = everyMinutes;
+            return;
+        }
+
+        if (tokens[0] == "0" && tokens[1].StartsWith("*/", StringComparison.Ordinal)
+            && int.TryParse(tokens[1][2..], out var everyHours)
+            && tokens[2] == "*" && tokens[3] == "*" && tokens[4] == "*")
+        {
+            kind = ScheduleKind.EveryHours;
+            hours = everyHours;
+            return;
+        }
+
+        if (int.TryParse(tokens[0], out var minute) && tokens[3] == "*")
+        {
+            if (tokens[1].Contains(',') && tokens[2] == "*" && tokens[4] == "*")
+            {
+                kind = ScheduleKind.MultipleHours;
+                multipleHours = string.Join(", ", tokens[1].Split(',')
+                    .Select(hour => int.TryParse(hour, out var h) ? $"{h:00}:{minute:00}" : hour));
+                return;
+            }
+
+            if (int.TryParse(tokens[1], out var hour) && tokens[2] == "*" && tokens[4] == "*")
+            {
+                kind = ScheduleKind.Daily;
+                time = $"{hour:00}:{minute:00}";
+                return;
+            }
+
+            if (int.TryParse(tokens[1], out hour) && tokens[2] == "*")
+            {
+                kind = ScheduleKind.Weekly;
+                weekDay = tokens[4];
+                time = $"{hour:00}:{minute:00}";
+                return;
+            }
+
+            if (int.TryParse(tokens[1], out hour) && int.TryParse(tokens[2], out var day) && tokens[4] == "*")
+            {
+                kind = ScheduleKind.Monthly;
+                monthDay = day;
+                time = $"{hour:00}:{minute:00}";
+                return;
+            }
+        }
+
+        kind = ScheduleKind.Custom;
+        custom = cron;
+    }
+
+    private async Task ChangeKindAsync(ScheduleKind value)
+    {
+        kind = value;
+        await EmitAsync();
+    }
+
+    private async Task EmitAsync()
+    {
+        Recompute();
+        lastEmitted = Expression?.Trim() ?? string.Empty;
+        await ValueChanged.InvokeAsync(Expression);
+    }
+
+    private void Recompute()
+    {
+        validation = CronService.Validate(Expression);
+        preview = validation.IsValid ? CronService.NextRuns(Expression, 3) : [];
+    }
+
+    private string BuildMultipleHours()
+    {
+        var parsed = multipleHours
+            .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Select(value => ParseTime(value))
+            .ToList();
+
+        if (parsed.Count == 0) return "0 9 * * *";
+
+        var minutesPart = parsed[0].Minute;
+        var hoursPart = string.Join(",", parsed.Select(value => value.Hour).Distinct().OrderBy(value => value));
+        return $"{minutesPart} {hoursPart} * * *";
+    }
+
+    private static (int Hour, int Minute) ParseTime(string value)
+    {
+        var parts = value.Split(':', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        var hour = parts.Length > 0 && int.TryParse(parts[0], out var parsedHour) ? parsedHour : 9;
+        var minute = parts.Length > 1 && int.TryParse(parts[1], out var parsedMinute) ? parsedMinute : 0;
+        return (Math.Clamp(hour, 0, 23), Math.Clamp(minute, 0, 59));
+    }
+}

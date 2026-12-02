@@ -1,7 +1,8 @@
-using Ibr.Application.Integrations;
+﻿using Ibr.Application.Integrations;
 using Ibr.Application.Time;
 using Ibr.Domain.Entities;
 using Ibr.Infrastructure.Persistence;
+using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 
@@ -62,7 +63,18 @@ internal sealed class IntegrationRunner(
             StartedAt = clock.UtcStamp()
         };
         db.IntegrationRuns.Add(run);
-        await db.SaveChangesAsync(cancellationToken);
+        try
+        {
+            await db.SaveChangesAsync(cancellationToken);
+        }
+        catch (DbUpdateException exception) when (IsUniqueViolation(exception))
+        {
+            // La verificación previa y la inserción no son atómicas: el índice único filtrado
+            // UX_IntegrationRuns_Running es la garantía real entre procesos e instancias.
+            db.Entry(run).State = EntityState.Detached;
+            throw new InvalidOperationException(
+                $"El endpoint «{endpoint.Code}» ya tiene una ejecución en curso; espera a que termine.", exception);
+        }
 
         try
         {
@@ -77,15 +89,45 @@ internal sealed class IntegrationRunner(
                 endpoint.Code, endpoint.Path, endpoint.PageSize, endpoint.SettingsJson, documentNumbers);
 
             var counts = await job.RunAsync(context, cancellationToken);
-            return await CloseAsync(db, run, IntegrationRunStatus.Success, counts, error: null, cancellationToken);
+            // El trabajo ya terminó: la bitácora se cierra aunque el token de apagado se haya disparado.
+            return await CloseAsync(db, run, ResolveStatus(counts), counts, error: null, CancellationToken.None);
         }
         catch (Exception exception)
         {
             // El mensaje se guarda en la bitácora: los mensajes de integración nombran claves, nunca valores.
-            logger.LogError(exception, "Falló la ejecución #{RunId} del endpoint {EndpointId}.", run.RunId, endpointId);
+            if (IsCancellation(exception, cancellationToken))
+            {
+                logger.LogDebug(exception, "Ejecución #{RunId} del endpoint {EndpointId} cancelada.", run.RunId, endpointId);
+            }
+            else
+            {
+                logger.LogError(exception, "Falló la ejecución #{RunId} del endpoint {EndpointId}.", run.RunId, endpointId);
+            }
+
+            // Cierre con token independiente: la corrida nunca debe quedar permanentemente en Running.
             await CloseAsync(db, run, IntegrationRunStatus.Failed, new IntegrationJobResult(), Describe(exception), CancellationToken.None);
             throw;
         }
+    }
+
+    /// <summary>
+    /// Cancelación esperada: el token ya fue cancelado y la excepción es de cancelación
+    /// (OperationCanceledException o la SqlException que emite SqlClient al abortar el comando).
+    /// </summary>
+    private static bool IsCancellation(Exception exception, CancellationToken cancellationToken)
+    {
+        if (!cancellationToken.IsCancellationRequested) return false;
+
+        for (Exception? current = exception; current is not null; current = current.InnerException)
+        {
+            if (current is OperationCanceledException) return true;
+            if (current is SqlException && current.Message.Contains("cancel", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private async Task<IntegrationRunSummary> CloseAsync(
@@ -103,10 +145,44 @@ internal sealed class IntegrationRunner(
         run.Updated = counts.Updated;
         run.Unchanged = counts.Unchanged;
         run.Missing = counts.Missing;
+        run.Failed = counts.Failed;
         run.ErrorMessage = error ?? Truncate(counts.Notes);
         await db.SaveChangesAsync(cancellationToken);
 
         return new IntegrationRunSummary(run.RunId, run.EndpointId, run.Status, run.StartedAt, run.FinishedAt, counts, run.ErrorMessage);
+    }
+
+    /// <summary>
+    /// Un job sin fallos termina en <c>Success</c>. Si reporta fallos y además aplicó registros,
+    /// termina en <c>PartialSuccess</c>; si no aplicó ninguno, en <c>Failed</c>. <c>Missing</c> queda
+    /// reservado para registros ausentes en el origen, nunca para errores de procesamiento.
+    /// </summary>
+    private static string ResolveStatus(IntegrationJobResult counts)
+    {
+        if (counts.Failed <= 0) return IntegrationRunStatus.Success;
+
+        var applied = counts.Inserted + counts.Updated + counts.Unchanged;
+        return applied > 0 ? IntegrationRunStatus.PartialSuccess : IntegrationRunStatus.Failed;
+    }
+
+    private static bool IsUniqueViolation(DbUpdateException exception)
+    {
+        for (Exception? current = exception; current is not null; current = current.InnerException)
+        {
+            if (current is SqlException sql &&
+                (sql.Number == 2601 || sql.Number == 2627 ||
+                 sql.Message.Contains("UNIQUE", StringComparison.OrdinalIgnoreCase)))
+            {
+                return true;
+            }
+
+            if (current.Message.Contains("UNIQUE constraint failed", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /// <summary>La columna admite 1000 caracteres; se recorta sin perder el inicio del mensaje.</summary>

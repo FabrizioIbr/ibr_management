@@ -1,4 +1,4 @@
-namespace Ibr.Application.Auth;
+﻿namespace Ibr.Application.Auth;
 
 /// <summary>Cómo se llegó a la cuenta resuelta. Se registra en la auditoría de suplantación.</summary>
 public enum AppUserResolution

@@ -1,4 +1,4 @@
-namespace Ibr.Application.Integrations;
+﻿namespace Ibr.Application.Integrations;
 
 /// <summary>
 /// Nombres de header cuyo valor nunca debe aparecer en un log. El nombre del header de una

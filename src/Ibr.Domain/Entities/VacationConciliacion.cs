@@ -1,4 +1,4 @@
-namespace Ibr.Domain.Entities;
+﻿namespace Ibr.Domain.Entities;
 
 /// <summary>
 /// Auditoría: discrepancia detectada al cruzar C1 (Excel) vs C3 (API) vs C2 (Convenios/Compras).

@@ -85,7 +85,7 @@ public sealed class VacationDashboardClassificationTests : IAsyncLifetime
         Assert.Equal(49.5m, critical.DaysPending);
 
         var regularization = Assert.Single(balances, balance => balance.EmployeeId == 3);
-        Assert.Equal("critico", regularization.Priority);
+        Assert.Equal("regularizacion", regularization.Priority);
         Assert.Equal("vencido", regularization.RiskLevel);
         Assert.Equal(5m, regularization.DaysVencido);
 
@@ -100,7 +100,7 @@ public sealed class VacationDashboardClassificationTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Upcoming_expiration_column_adds_every_day_at_risk()
+    public async Task Upcoming_expiration_column_counts_only_current_bags()
     {
         var balances = await _service.GetBalancesAsync(1, unrestricted: false);
 
@@ -109,26 +109,27 @@ public sealed class VacationDashboardClassificationTests : IAsyncLifetime
         Assert.Equal(22m, critical.DiasPorVencer);
         Assert.Equal(22m, critical.UpcomingExpirationDays);
 
-        // Regularización: 5 días vencidos.
+        // Vencidos: no se suman a «Próx. a vencer».
         var regularization = Assert.Single(balances, balance => balance.EmployeeId == 3);
-        Assert.Equal(5m, regularization.UpcomingExpirationDays);
+        Assert.Equal(5m, regularization.DiasEnRiesgo);
+        Assert.Equal(0m, regularization.UpcomingExpirationDays);
 
-        // El peor caso manda: con días vencidos y días por vencer, la prioridad es Crítico
-        // y el número de la columna suma ambas bolsas (7 vencidos + 4 por vencer).
+        // Con vencidos y vigentes, «Próx. a vencer» solo muestra las bolsas vigentes (4).
         var mixed = Assert.Single(balances, balance => balance.EmployeeId == 6);
-        Assert.Equal("critico", mixed.Priority);
+        Assert.Equal("regularizacion", mixed.Priority);
         Assert.Equal(7m, mixed.DaysVencido);
         Assert.Equal(0m, mixed.DiasAcumulados);
         Assert.Equal(4m, mixed.DiasPorVencer);
-        Assert.Equal(11m, mixed.UpcomingExpirationDays);
+        Assert.Equal(4m, mixed.UpcomingExpirationDays);
         Assert.Equal(11m, mixed.DiasEnRiesgo);
 
-        // Acumulados por convenio: cuentan como Crítico y también en la columna de riesgo.
+        // Acumulados por convenio: siguen contando como riesgo, pero no como próximo vencimiento.
         var accumulated = Assert.Single(balances, balance => balance.EmployeeId == 7);
         Assert.Equal("critico", accumulated.Priority);
         Assert.Equal("critico", accumulated.RiskLevel);
         Assert.Equal(3m, accumulated.DiasAcumulados);
-        Assert.Equal(3m, accumulated.UpcomingExpirationDays);
+        Assert.Equal(0m, accumulated.UpcomingExpirationDays);
+        Assert.Equal(3m, accumulated.DiasEnRiesgo);
     }
 
     private static Employee Employee(int id, string name, int? bossId) => new()

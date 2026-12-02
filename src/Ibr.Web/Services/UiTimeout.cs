@@ -1,4 +1,4 @@
-namespace Ibr.Web.Services;
+﻿namespace Ibr.Web.Services;
 
 /// <summary>
 /// Presupuesto de espera de una pantalla. No reemplaza el CommandTimeout de EF (60 s): es el tope

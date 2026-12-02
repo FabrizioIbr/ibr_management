@@ -1,4 +1,5 @@
 ﻿using Ibr.Application.Vacations;
+using Ibr.Application.Vacations.Indicators;
 using Ibr.Application.Vacations.Planning;
 using Ibr.Domain.Entities;
 using Ibr.Infrastructure.Persistence;
@@ -22,7 +23,8 @@ public sealed class VacationPlanningDataSource(
     IDbContextFactory<IbrDbContext> dbContextFactory,
     IVacationTeamService team,
     ILogger<VacationPlanningDataSource>? logger = null,
-    IConfiguration? configuration = null) : IVacationPlanningDataSource
+    IConfiguration? configuration = null,
+    IExpiredDaysPolicyService? policyService = null) : IVacationPlanningDataSource
 {
     private bool DiagnosticoMpav => configuration?.GetValue<bool>("DiagnosticoMpav") == true;
 
@@ -70,7 +72,7 @@ public sealed class VacationPlanningDataSource(
                 row.PendingBalance,
                 row.TruncatedDays,
                 row.AccumulatedDays)).ToList(),
-            GlobalPolicy.ExpiredDaysPolicy);
+            policyService?.GetForMonth(YearMonth.Of(asOf)) ?? GlobalPolicy.ExpiredDaysPolicy);
     }
 
     /// <summary>

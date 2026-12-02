@@ -1,0 +1,32 @@
+.ext-access { max-width: 620px; margin: 1.5rem auto; }
+.ext-eyebrow { display: inline-block; padding: .2rem .55rem; border-radius: 999px; background: #ccfbf1; color: #115e59; font-size: .7rem; font-weight: 700; text-transform: uppercase; }
+.ext-access h1 { margin: .7rem 0 .4rem; font-size: clamp(1.8rem, 5vw, 2.6rem); }
+.ext-access > p { color: #475569; font-size: .9rem; line-height: 1.6; }
+.ext-access__card { margin-top: 1rem; padding: 1.1rem; border: 1px solid #e2e8f0; border-radius: .8rem; background: #fff; }
+.ext-access__card .rz-icon { color: #0F766E; font-size: 1.5rem; }
+.ext-access__card h2 { margin: .5rem 0 .25rem; font-size: .95rem; }
+.ext-access__card p { color: #64748b; font-size: .8rem; line-height: 1.5; }
+.ext-access__muted { color: #94a3b8 !important; }
+.ext-secondary { margin-top: .5rem; padding: .6rem .9rem; border: 1px solid #cbd5e1; border-radius: .55rem; background: #f8fafc; color: #64748b; font: inherit; font-size: .8rem; font-weight: 700; }
+.ext-back { display: inline-block; margin-top: 1rem; color: #0F766E; font-size: .8rem; font-weight: 700; }
+.ext-access__card form { display: grid; gap: .5rem; margin-top: .5rem; } .ext-access__card label { color: #475569; font-size: .76rem; font-weight: 700; } .ext-access__card input { padding: .55rem .65rem; border: 1px solid #cbd5e1; border-radius: .5rem; font: inherit; font-size: .9rem; }
+.ext-access__success { color: #0F766E !important; font-weight: 600; }
+.ext-access__error { color: #b91c1c !important; font-weight: 600; }
+.ext-access__resend { margin-top: .25rem; }
+.ext-link-button { padding: 0; border: 0; background: transparent; color: #0F766E; font: inherit; font-size: .8rem; font-weight: 700; text-decoration: underline; cursor: pointer; }
+@media (max-width: 480px) {
+    .ext-access { margin: 1rem auto; }
+    .ext-access__card { padding: .9rem; }
+    .ext-access__card input { font-size: 16px; min-height: 2.75rem; }
+    .ext-secondary { width: 100%; min-height: 2.75rem; }
+}
+.ext-access { max-width: min(620px, 100%); }
+.ext-access__card #ext-code {
+    width: 100%;
+    min-height: 3rem;
+    font-size: 1.25rem;
+    letter-spacing: .35em;
+    text-align: center;
+}
+.ext-access__card { overflow-wrap: anywhere; }
+.ext-link-button { min-height: 2.75rem; }

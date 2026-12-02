@@ -1,4 +1,4 @@
-namespace Ibr.Domain.Entities;
+﻿namespace Ibr.Domain.Entities;
 
 /// <summary>
 /// Cierre de saldo de un empleado en una fecha de corte (cese, fin de periodo o regularización).

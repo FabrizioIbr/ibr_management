@@ -1,0 +1,14 @@
+@* Lista completa de planificaciones de un mes. Se abre desde el indicador +N de la matriz
+   para consultar el resto sin aumentar la altura de la fila. *@
+@using Ibr.Application.Vacations
+
+<div class="ibr-month-blocks">
+    @foreach (var block in Blocks)
+    {
+        <MatrixBlock Block="@block" />
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired] public IReadOnlyList<VacationMatrizBlockDto> Blocks { get; set; } = [];
+}

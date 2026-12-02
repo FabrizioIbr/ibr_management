@@ -1,10 +1,15 @@
-﻿using Azure.Extensions.AspNetCore.Configuration.Secrets;
+using Azure.Extensions.AspNetCore.Configuration.Secrets;
 using Azure.Identity;
 using Ibr.Api.Controllers;
 using Ibr.Application;
 using Ibr.Application.Auth;
+using Ibr.Application.External.Ceses;
 using Ibr.Infrastructure;
 using Ibr.Web.Auth;
+using Ibr.Web.External;
+using Ibr.Web.External.Ceses;
+using Microsoft.AspNetCore.RateLimiting;
+using System.Threading.RateLimiting;
 using Ibr.Web.Components;
 using Ibr.Web.Services;
 using Microsoft.AspNetCore.Authentication.Cookies;
@@ -16,6 +21,7 @@ using Microsoft.Extensions.Logging.EventLog;
 using Radzen;
 
 var builder = WebApplication.CreateBuilder(args);
+var externalCeses = builder.Configuration.GetSection(ExternalCesesOptions.SectionName).Get<ExternalCesesOptions>() ?? new ExternalCesesOptions();
 
 // ClosedXML/OpenXml 3.x crea un archivo temporal incluso cuando solo lee el Excel. En algunas
 // máquinas la cuenta de la app no puede escribir en %TEMP% (Permission denied) y la validación
@@ -63,12 +69,22 @@ builder.Services
     .AddInteractiveServerComponents();
 
 builder.Services.AddApplication();
-builder.Services.AddInfrastructure(builder.Configuration, builder.Environment.ContentRootPath);
+var useAzureCliAccessToken = builder.Configuration.GetValue(
+    "Database:UseAzureCliAccessToken",
+    builder.Environment.IsDevelopment());
+builder.Services.AddInfrastructure(builder.Configuration, builder.Environment.ContentRootPath, useAzureCliAccessToken);
 // Los IHostedService arrancan en secuencia (ServicesStartConcurrently no está activo):
 // primero se calienta modelo/conexión, luego las consultas de portales, y al final el scheduler.
-builder.Services.AddHostedService<StaleIntegrationRunsCleanup>();
+if (builder.Configuration.GetValue("BackgroundServices:StaleIntegrationRunsCleanup:Enabled", true))
+{
+    builder.Services.AddHostedService<StaleIntegrationRunsCleanup>();
+}
 builder.Services.AddHostedService<DatabaseWarmupService>();
-builder.Services.AddHostedService<IntegrationSchedulerService>();
+builder.Services.AddSingleton<IntegrationSchedulerRuntime>();
+if (builder.Configuration.GetValue("BackgroundServices:IntegrationScheduler:Enabled", true))
+{
+    builder.Services.AddHostedService<IntegrationSchedulerService>();
+}
 builder.Services.AddScoped<DialogService>();
 builder.Services.AddScoped<NotificationService>();
 builder.Services.AddScoped<TooltipService>();
@@ -109,7 +125,7 @@ if (!entra.IsConfigured)
 builder.Services.Configure<EntraOptions>(builder.Configuration.GetSection(EntraOptions.SectionName));
 
 builder.Services
-    .AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme)
+    .AddAuthentication("DynamicAuth")
     .AddCookie(CookieAuthenticationDefaults.AuthenticationScheme, options =>
     {
         options.LoginPath = "/login";
@@ -130,6 +146,31 @@ builder.Services
         options.ExpireTimeSpan = TimeSpan.FromMinutes(Math.Max(1, security.IdleMinutes));
         options.SlidingExpiration = true;
         options.EventsType = typeof(ConfiguredCookieEvents);
+    })
+    .AddCookie(ExternalPortalAuth.Scheme, options =>
+    {
+        // Cookie compartida por los portales externos. La sesión se aísla por claims de portal,
+        // acceso y recurso; el Path la limita a /externo.
+        options.Cookie.Name = ExternalPortalAuth.CookieName;
+        options.Cookie.HttpOnly = true;
+        options.Cookie.Path = ExternalPortalAuth.CookiePath;
+        options.Cookie.SameSite = SameSiteMode.Lax;
+        options.Cookie.SecurePolicy = builder.Environment.IsDevelopment() ? CookieSecurePolicy.SameAsRequest : CookieSecurePolicy.Always;
+        options.ExpireTimeSpan = TimeSpan.FromMinutes(Math.Max(5, externalCeses.SessionMinutes));
+        options.SlidingExpiration = false;
+        options.LoginPath = "/externo/ceses/acceso";
+        options.Events.OnRedirectToLogin = context =>
+        {
+            context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+            return Task.CompletedTask;
+        };
+    })
+    .AddPolicyScheme("DynamicAuth", "Autenticación por entorno", options =>
+    {
+        options.ForwardDefaultSelector = context =>
+            context.Request.Path.StartsWithSegments("/externo/ceses", StringComparison.OrdinalIgnoreCase)
+                ? ExternalPortalAuth.Scheme
+                : CookieAuthenticationDefaults.AuthenticationScheme;
     })
     .AddOpenIdConnect(AuthSchemes.Entra, options =>
     {
@@ -165,7 +206,18 @@ builder.Services
     });
 
 builder.Services.AddHttpContextAccessor();
+builder.Services.AddRateLimiter(options =>
+{
+    options.AddFixedWindowLimiter("ExternalCeses", limiter =>
+    {
+        limiter.PermitLimit = 30;
+        limiter.Window = TimeSpan.FromMinutes(1);
+        limiter.QueueLimit = 0;
+    });
+});
 builder.Services.AddScoped<Ibr.Application.Auth.IImpersonationWriteGuard, Ibr.Web.Auth.ImpersonationWriteGuard>();
+builder.Services.AddScoped<Ibr.Application.Integrations.IAutomationAdminService, AutomationAdminService>();
+builder.Services.AddScoped<IExternalCesesSessionService, ExternalCesesSessionService>();
 builder.Services.AddScoped<Microsoft.AspNetCore.Authorization.IAuthorizationHandler, Ibr.Web.Auth.PortalAccessHandler>();
 builder.Services.AddScoped<Microsoft.AspNetCore.Authorization.IAuthorizationHandler, Ibr.Web.Auth.EffectiveRoleHandler>();
 builder.Services.AddScoped<Microsoft.AspNetCore.Authorization.IAuthorizationHandler, Ibr.Web.Auth.ActorCanImpersonateHandler>();
@@ -239,6 +291,7 @@ app.UseAntiforgery();
 app.MapStaticAssets().AllowAnonymous();
 
 app.MapControllers();
+app.MapExternalCesesEndpoints();
 
 // El hub de Blazor Server (/_blazor/*) DEBE ser anónimo a nivel de transporte: el cliente JS
 // lo necesita antes de que exista sesión para negociar el circuito. La autenticación real se hace
@@ -247,6 +300,7 @@ app.MapControllers();
 // deny-by-default de la aplicación.
 app.MapRazorComponents<App>()
     .AddInteractiveServerRenderMode()
+    .RestrictExternalCesesPagesToGet()
     .AllowBlazorHubAnonymous(app.Logger);
 
 // Señal temprana en despliegue: si un refactor elimina la convención, el conteo cae a 0.

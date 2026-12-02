@@ -1,4 +1,4 @@
-namespace Ibr.Infrastructure.Portals;
+﻿namespace Ibr.Infrastructure.Portals;
 
 /// <summary>
 /// Claves y vigencia de la caché de portales. Los menús cambian poco, así que se guardan cinco

@@ -1,4 +1,4 @@
-using System.Globalization;
+﻿using System.Globalization;
 using Ibr.Application.Auth;
 using Ibr.Application.Maestros;
 using Ibr.Infrastructure.Persistence;
@@ -65,13 +65,21 @@ public sealed class MaestrosService(
     public async Task<SaveResult> SaveAsync(string slug, IDictionary<string, object?> values, CancellationToken cancellationToken = default)
     {
         if (writeGuard is not null) await writeGuard.EnsureCanWriteAsync(cancellationToken);
+        var catalog = Catalog(slug);
+        // Los catálogos de Buk son de solo lectura salvo campos internos explícitamente habilitados
+        // (ej. el jefe interno BossIdMap de Empleados, que Buk nunca escribe).
+        if (catalog.SyncedFromBuk && (catalog.AdminEditableFields is null || catalog.AdminEditableFields.Count == 0))
+        {
+            return SaveResult.Fail("La información proviene de Buk y se actualiza por sincronización. No se edita manualmente desde Gestión Maestros.");
+        }
+
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
         if (slug == "empleados" && await ValidateEmployeeBossMapAsync(db, values, cancellationToken) is { } error)
         {
             return SaveResult.Fail(error);
         }
 
-        var result = await Catalog(slug).SaveAsync(new CatalogContext(db, services, cache), values, cancellationToken);
+        var result = await catalog.SaveAsync(new CatalogContext(db, services, cache), values, cancellationToken);
         if (result.Succeeded) PortalCache.Invalidate();
         return result;
     }
@@ -79,8 +87,14 @@ public sealed class MaestrosService(
     public async Task<SaveResult> DeleteAsync(string slug, object key, CancellationToken cancellationToken = default)
     {
         if (writeGuard is not null) await writeGuard.EnsureCanWriteAsync(cancellationToken);
+        var catalog = Catalog(slug);
+        if (catalog.SyncedFromBuk)
+        {
+            return SaveResult.Fail("La información proviene de Buk y se actualiza por sincronización. No se elimina manualmente desde Gestión Maestros.");
+        }
+
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
-        var result = await Catalog(slug).DeleteAsync(new CatalogContext(db, services, cache), key, cancellationToken);
+        var result = await catalog.DeleteAsync(new CatalogContext(db, services, cache), key, cancellationToken);
         if (result.Succeeded) PortalCache.Invalidate();
         return result;
     }

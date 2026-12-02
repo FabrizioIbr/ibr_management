@@ -1,4 +1,4 @@
-namespace Ibr.Application.Portals;
+﻿namespace Ibr.Application.Portals;
 
 /// <summary>Sección de un portal (tabla PortalSections): una tarjeta del inicio y un enlace del sidebar.</summary>
 public sealed record PortalSectionDto(

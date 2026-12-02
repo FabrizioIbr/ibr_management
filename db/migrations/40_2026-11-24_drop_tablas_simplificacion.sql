@@ -12,6 +12,24 @@
 --        Vacaciones_StgLote / Vacaciones_ReporteExcel (asistente de importación)
 --
 -- La app NO ejecuta migraciones sola. Este script se corre a mano.
+--
+-- ============================================================================
+-- RETIRADO EL 2026-11-30 — NO EJECUTAR. Ver db/migrations/RETIRADOS.md
+-- ----------------------------------------------------------------------------
+-- Este script está SUPERSEDIDO por la cadena 36/37/38 (libro de movimientos,
+-- borradores de asignación y staging de remapeo). Ejecutarlo hoy eliminaría
+-- tablas que la aplicación volvió a adoptar y que están en uso:
+--   * Vacaciones_ReporteExcel ........ importación de Base Maestra + consolidación C4
+--   * Vacaciones_AsignacionBorrador .. borradores de asignación (VacationDraftService)
+-- Además destruiría 4.271 filas de C1 sin crear respaldo (el propio encabezado
+-- lo advierte y no lo hace). Evidencia completa en
+-- docs/database/13-decisiones-arquitectonicas.md §5.
+--
+-- El contenido histórico se conserva intacto (git); solo se añade este aborto
+-- para que una ejecución manual o automatizada termine sin tocar la base.
+-- ============================================================================
+;THROW 51140, 'Script 40 RETIRADO y supersedido: elimina tablas en uso (Vacaciones_ReporteExcel, Vacaciones_AsignacionBorrador). Ver db/migrations/RETIRADOS.md y docs/database/13-decisiones-arquitectonicas.md §5. No ejecutar.', 1;
+
 SET NOCOUNT ON;
 SET XACT_ABORT ON;
 

@@ -1,0 +1,19 @@
+@using Ibr.Application.Time
+@inject TimeProvider Clock
+
+<RadzenDropDown TValue="string" id="@Id" Data="@options" TextProperty="Text" ValueProperty="Value"
+                Value="@Value" ValueChanged="@ValueChanged" AllowClear="false" style="width:100%" />
+
+@code {
+    [Parameter] public string? Id { get; set; }
+    [Parameter] public string Value { get; set; } = string.Empty;
+    [Parameter] public EventCallback<string?> ValueChanged { get; set; }
+    [Parameter] public bool IncludeAll { get; set; } = true;
+
+    private IReadOnlyList<CesesFilterOption> options = [];
+
+    protected override void OnInitialized()
+    {
+        options = CesesUi.PeriodOptions(Clock.PeruToday(), IncludeAll);
+    }
+}

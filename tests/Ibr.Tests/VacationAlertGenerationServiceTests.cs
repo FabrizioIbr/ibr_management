@@ -1,4 +1,5 @@
 using Ibr.Application.Auth;
+using Ibr.Application.Mail;
 using Ibr.Application.Portals;
 using Ibr.Application.Vacations.Alerts;
 using Ibr.Domain.Entities;
@@ -6,6 +7,7 @@ using Ibr.Infrastructure.Persistence;
 using Ibr.Infrastructure.Vacations.Alerts;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
 
 namespace Ibr.Tests;
 
@@ -19,6 +21,8 @@ public sealed class VacationAlertGenerationServiceTests : IAsyncLifetime
     private TestDbContextFactory _factory = null!;
     private VacationAlertGenerationService _service = null!;
     private VacationAlertQueryService _query = null!;
+    private RecordingMailService _mail = null!;
+    private VacationAlertsOptions _alertOptions = null!;
 
     public async Task InitializeAsync()
     {
@@ -70,6 +74,8 @@ public sealed class VacationAlertGenerationServiceTests : IAsyncLifetime
             new AllowAllPortalAccess(),
             new AllowAllWriteGuard());
         _query = new VacationAlertQueryService(_factory);
+        _mail = new RecordingMailService();
+        _alertOptions = new VacationAlertsOptions { EnvioHabilitado = false };
     }
 
     public async Task DisposeAsync()
@@ -172,6 +178,89 @@ public sealed class VacationAlertGenerationServiceTests : IAsyncLifetime
         var admin = await _query.GetPageAsync(new VacationAlertsQuery(Periodo), currentEmployeeId: 0, unrestricted: true);
         Assert.Equal(2, admin.Alertas.Count);
     }
+    [Fact]
+    public async Task El_despachador_previsualiza_sin_enviar_y_bloquea_si_el_envio_esta_apagado()
+    {
+        await _service.GenerateAsync(new VacationAlertGenerationRequest(Periodo, DryRun: false));
+        var dispatcher = Dispatcher();
+
+        var preview = await dispatcher.DispatchAsync(new VacationAlertDispatchRequest(DryRun: true));
+        Assert.Equal(2, preview.Eligible);
+        Assert.Equal(2, preview.Candidates.Count);
+        Assert.Empty(_mail.Sent);
+
+        var blocked = await dispatcher.DispatchAsync(new VacationAlertDispatchRequest(DryRun: false));
+        Assert.Equal(0, blocked.Sent);
+        Assert.Contains("deshabilitado", blocked.Notes!, StringComparison.OrdinalIgnoreCase);
+        Assert.Empty(_mail.Sent);
+    }
+
+    [Fact]
+    public async Task El_despachador_envia_una_sola_vez_por_notificacion_y_marca_Enviada()
+    {
+        await _service.GenerateAsync(new VacationAlertGenerationRequest(Periodo, DryRun: false));
+        _alertOptions.EnvioHabilitado = true;
+        var dispatcher = Dispatcher();
+
+        var first = await dispatcher.DispatchAsync(new VacationAlertDispatchRequest(DryRun: false));
+        Assert.Equal(2, first.Sent);
+        Assert.Equal(2, _mail.Sent.Count);
+
+        var second = await dispatcher.DispatchAsync(new VacationAlertDispatchRequest(DryRun: false));
+        Assert.Equal(0, second.Eligible);
+        Assert.Equal(2, _mail.Sent.Count);
+
+        await using var db = await _factory.CreateDbContextAsync();
+        var notifications = await db.VacationAlertNotifications.ToListAsync();
+        Assert.All(notifications, notification =>
+        {
+            Assert.Equal(VacationAlertNotificationState.Enviada, notification.Estado);
+            Assert.Equal(1, notification.Intentos);
+            Assert.NotNull(notification.EnviadaEl);
+        });
+    }
+
+    [Fact]
+    public async Task El_despachador_no_envia_alertas_cerradas_ni_notificaciones_antiguas()
+    {
+        await _service.GenerateAsync(new VacationAlertGenerationRequest(Periodo, DryRun: false));
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            foreach (var alert in await db.VacationAlerts.ToListAsync())
+            {
+                alert.Estado = VacationAlertState.Completada;
+            }
+
+            foreach (var notification in await db.VacationAlertNotifications.ToListAsync())
+            {
+                notification.ProgramadaEl = Now.UtcDateTime.AddDays(-30);
+            }
+
+            await db.SaveChangesAsync();
+        }
+
+        _alertOptions.EnvioHabilitado = true;
+        var dispatcher = Dispatcher();
+        var result = await dispatcher.DispatchAsync(new VacationAlertDispatchRequest(DryRun: false));
+
+        Assert.Equal(0, result.Sent);
+        Assert.Empty(_mail.Sent);
+    }
+
+    private VacationAlertNotificationDispatcher Dispatcher() =>
+        new(_factory, _mail, Options.Create(_alertOptions), new FixedClock(Now));
+
+    private sealed class RecordingMailService : IMailService
+    {
+        public List<MailRequest> Sent { get; } = [];
+
+        public Task SendAsync(MailRequest request, CancellationToken cancellationToken = default)
+        {
+            Sent.Add(request);
+            return Task.CompletedTask;
+        }
+    }
+
     [Fact]
     public async Task Employee_without_an_active_approver_is_reported_not_silently_dropped()
     {
