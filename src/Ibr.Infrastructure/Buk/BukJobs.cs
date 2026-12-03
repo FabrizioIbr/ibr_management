@@ -129,6 +129,13 @@ internal sealed class BukVacationsJob(IVacationSyncService sync) : IIntegrationJ
             notes.Add($"Fallidos: {result.Failed} de la nómina objetivo. IDs: {result.FailedIds}");
         }
 
+        if (result.BalancesOmittedByEligibility > 0)
+        {
+            notes.Add(
+                $"Saldos omitidos por ingreso futuro: {result.BalancesOmittedByEligibility}. " +
+                $"IDs: {result.BalancesOmittedIds}");
+        }
+
         notes.Add(
             $"Saldos Buk: {result.BalancesProcessed} procesados, {result.BalancesUpdated} actualizados, " +
             $"{result.BalancesSkipped} omitidos, {result.BalancesFailed} fallidos.");

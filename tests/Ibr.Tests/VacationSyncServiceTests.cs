@@ -876,7 +876,67 @@ public sealed class VacationSyncServiceTests : IAsyncLifetime
         Assert.Equal(callsAfterMorning, _client.AvailableCalls.Count);
     }
 
-    private async Task AddActiveEmployeeAsync(int employeeId, string fullName)
+    [Fact]
+    public async Task SyncAsync_omits_future_hire_from_balance_sync_without_failing()
+    {
+        const int normalId = 7147;
+        const int futureId = 7010;
+        await SeedEmployeeAsync(normalId, "Angel Alfredo Peñalver Elias");
+        await AddActiveEmployeeAsync(futureId, "Ingreso Futuro", new DateOnly(2026, 12, 17));
+        _client.Available[normalId] = Available(normalId, ("legales", 10.00m));
+        _client.Available[futureId] = Available(futureId, ("legales", 20.00m));
+
+        var morning = new FixedClock(new DateTimeOffset(2026, 12, 3, 8, 0, 0, TimeSpan.Zero)); // 03:00 Lima
+        var result = await CreateService(morning).SyncAsync(connectionId: 1);
+
+        // El ingreso futuro no se consulta, no es fallido y queda registrado como omitido.
+        Assert.Equal(0, result.BalancesFailed);
+        Assert.Equal(1, result.BalancesOmittedByEligibility);
+        Assert.NotNull(result.BalancesOmittedIds);
+        Assert.Contains(futureId.ToString(), result.BalancesOmittedIds);
+        Assert.DoesNotContain(futureId, _client.AvailableCalls);
+        Assert.Equal(1, result.BalancesProcessed);
+        Assert.Equal(1, result.BalancesUpdated);
+
+        await using var db = new IbrDbContext(_options);
+        var future = await db.Employees.SingleAsync(candidate => candidate.EmployeeId == futureId);
+        Assert.Null(future.SaldosBukSyncAt);
+    }
+
+    [Fact]
+    public async Task SyncAsync_includes_future_hire_in_balance_sync_when_hire_date_arrives()
+    {
+        const int futureId = 7011;
+        await SeedEmployeeAsync(futureId, "Ingreso Programado", new DateOnly(2026, 12, 17));
+        _client.Available[futureId] = Available(futureId, ("legales", 15.00m));
+
+        // 2026-12-16 12:00 en Lima: todavía no es elegible para saldos.
+        var clock = new FixedClock(new DateTimeOffset(2026, 12, 16, 17, 0, 0, TimeSpan.Zero));
+        var service = CreateService(clock);
+
+        var before = await service.SyncAsync(connectionId: 1);
+        Assert.Equal(1, before.BalancesOmittedByEligibility);
+        Assert.Equal(0, before.BalancesProcessed);
+        Assert.Equal(0, before.BalancesFailed);
+        Assert.DoesNotContain(futureId, _client.AvailableCalls);
+
+        // Al llegar la fecha de ingreso (2026-12-17 en Lima) entra solo al flujo de saldos.
+        clock.Advance(TimeSpan.FromDays(1));
+        var onHireDate = await service.SyncAsync(connectionId: 1);
+
+        Assert.Equal(0, onHireDate.BalancesOmittedByEligibility);
+        Assert.Equal(0, onHireDate.BalancesFailed);
+        Assert.Equal(1, onHireDate.BalancesProcessed);
+        Assert.Equal(1, onHireDate.BalancesUpdated);
+        Assert.Contains(futureId, _client.AvailableCalls);
+
+        await using var db = new IbrDbContext(_options);
+        var employee = await db.Employees.SingleAsync(candidate => candidate.EmployeeId == futureId);
+        Assert.Equal(15.00m, employee.SaldoActualBuk);
+        Assert.NotNull(employee.SaldosBukSyncAt);
+    }
+
+    private async Task AddActiveEmployeeAsync(int employeeId, string fullName, DateOnly? hireDate = null)
     {
         await using var db = new IbrDbContext(_options);
         if (!await db.Employees.AnyAsync(candidate => candidate.EmployeeId == employeeId))
@@ -888,6 +948,7 @@ public sealed class VacationSyncServiceTests : IAsyncLifetime
                 FullName = fullName,
                 Email = $"{employeeId}@example.test",
                 Status = "activo",
+                HireDate = hireDate,
                 LastSyncAt = DateTime.UtcNow,
             });
             await db.SaveChangesAsync();
@@ -920,7 +981,7 @@ public sealed class VacationSyncServiceTests : IAsyncLifetime
             clock ?? Clock);
     }
 
-    private async Task SeedEmployeeAsync(int employeeId, string fullName)
+    private async Task SeedEmployeeAsync(int employeeId, string fullName, DateOnly? hireDate = null)
     {
         await using var db = new IbrDbContext(_options);
         db.Employees.Add(new Employee
@@ -930,6 +991,7 @@ public sealed class VacationSyncServiceTests : IAsyncLifetime
             FullName = fullName,
             Email = $"{employeeId}@example.test",
             Status = "activo",
+            HireDate = hireDate,
             LastSyncAt = DateTime.Now,
         });
         await db.SaveChangesAsync();

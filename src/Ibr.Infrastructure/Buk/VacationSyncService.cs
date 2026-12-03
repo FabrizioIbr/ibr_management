@@ -208,13 +208,14 @@ internal sealed class VacationSyncService(
             : string.Join(", ", failed.Take(100)) + (failed.Count > 100 ? $" … (+{failed.Count - 100} más)" : string.Empty);
 
         logger.LogInformation(
-            "Sincronización de vacaciones completada. Objetivo: {Targets} activos. Procesados: {Processed}. Fallidos: {Failed} [{FailedIds}]. Truncas ApiBuk: {Periods}. Solicitudes nuevas: {Requests}. C4 actualizados: {Ledger}. Planes: {Created} creados, {Adjusted} ajustados, {Confirmed} confirmados, {Deleted} eliminados, {Reopened} reabiertos. Saldos Buk: {BalancesProcessed} procesados, {BalancesUpdated} actualizados, {BalancesSkipped} omitidos, {BalancesFailed} fallidos.",
+            "Sincronización de vacaciones completada. Objetivo: {Targets} activos. Procesados: {Processed}. Fallidos: {Failed} [{FailedIds}]. Truncas ApiBuk: {Periods}. Solicitudes nuevas: {Requests}. C4 actualizados: {Ledger}. Planes: {Created} creados, {Adjusted} ajustados, {Confirmed} confirmados, {Deleted} eliminados, {Reopened} reabiertos. Saldos Buk: {BalancesProcessed} procesados, {BalancesUpdated} actualizados, {BalancesSkipped} omitidos, {BalancesFailed} fallidos, {BalancesOmitted} omitidos por ingreso futuro.",
             targetIds.Count, processed, failed.Count, failedIds, periods, requests, ledgerUpdated,
             reconciliation.Created, reconciliation.Adjusted, reconciliation.Confirmed, reconciliation.Deleted, reconciliation.Reopened,
-            balances.Processed, balances.Updated, balances.Skipped, balances.Failed);
+            balances.Processed, balances.Updated, balances.Skipped, balances.Failed, balances.OmittedFutureHire);
         return new VacationSyncResult(
             periods, requests, 0, ledgerUpdated, failed.Count, failedIds,
-            balances.Processed, balances.Updated, balances.Skipped, balances.Failed);
+            balances.Processed, balances.Updated, balances.Skipped, balances.Failed,
+            balances.OmittedFutureHire, balances.OmittedFutureHireIds);
     }
 
     /// <summary>
@@ -336,30 +337,41 @@ internal sealed class VacationSyncService(
         if (targetIds.Count == 0) return new BalanceSyncResult(0, 0, 0, 0);
 
         var targets = targetIds.ToHashSet();
-        var dayStartUtc = DayStartUtc(clock.PeruToday());
+        var today = clock.PeruToday();
+        var dayStartUtc = DayStartUtc(today);
         var states = await db.Employees
             .AsNoTracking()
             .Where(employee => targets.Contains(employee.EmployeeId))
-            .Select(employee => new { employee.EmployeeId, employee.SaldosBukSyncAt })
+            .Select(employee => new { employee.EmployeeId, employee.SaldosBukSyncAt, employee.HireDate })
             .ToListAsync(cancellationToken);
 
+        // Ingresos futuros: todavía no tienen saldo que sincronizar. Se excluyen de la nómina
+        // elegible y se registran como omitidos por elegibilidad (no como fallidos). Como la
+        // comparación usa la fecha de Lima de cada corrida, entran solos el día de su ingreso.
+        var futureHireIds = states
+            .Where(state => state.HireDate is { } hireDate && hireDate > today)
+            .Select(state => state.EmployeeId)
+            .ToHashSet();
+        var eligibleTargets = targets.Where(employeeId => !futureHireIds.Contains(employeeId)).ToHashSet();
+
         var pending = states
+            .Where(state => !futureHireIds.Contains(state.EmployeeId))
             .Where(state => state.SaldosBukSyncAt is null || state.SaldosBukSyncAt < dayStartUtc)
             .Select(state => state.EmployeeId);
 
         // La corrida de la mañana es completa por definición, aunque un escaneo manual anterior
         // haya actualizado uno o más empleados. Las corridas de 12:00/17:00 son incrementales.
         var isMorningFullPass = clock.PeruNow().Hour < 12;
-        var balanceTargets = isMorningFullPass ? targets : pending.ToHashSet();
+        var balanceTargets = isMorningFullPass ? eligibleTargets : pending.ToHashSet();
         if (!isMorningFullPass)
         {
             foreach (var employeeId in changedEmployeeIds)
             {
-                if (targets.Contains(employeeId)) balanceTargets.Add(employeeId);
+                if (eligibleTargets.Contains(employeeId)) balanceTargets.Add(employeeId);
             }
         }
 
-        var skipped = targets.Count - balanceTargets.Count;
+        var skipped = eligibleTargets.Count - balanceTargets.Count;
         var processed = 0;
         var updated = 0;
         var failed = 0;
@@ -416,11 +428,16 @@ internal sealed class VacationSyncService(
                 });
         }
 
-        logger.LogInformation(
-            "Saldos Buk: nómina elegible {Eligible}, procesados {Processed}, actualizados {Updated}, omitidos {Skipped}, fallidos {Failed}.",
-            targets.Count, processed, updated, skipped, failed);
+        var omittedIds = futureHireIds.Count == 0
+            ? null
+            : string.Join(", ", futureHireIds.Take(100))
+                + (futureHireIds.Count > 100 ? $" … (+{futureHireIds.Count - 100} más)" : string.Empty);
 
-        return new BalanceSyncResult(processed, updated, skipped, failed);
+        logger.LogInformation(
+            "Saldos Buk: nómina elegible {Eligible}, procesados {Processed}, actualizados {Updated}, omitidos {Skipped}, omitidos por ingreso futuro {OmittedFuture}, fallidos {Failed}.",
+            eligibleTargets.Count, processed, updated, skipped, futureHireIds.Count, failed);
+
+        return new BalanceSyncResult(processed, updated, skipped, failed, futureHireIds.Count, omittedIds);
     }
 
     /// <summary>
@@ -1101,6 +1118,8 @@ internal sealed class VacationSyncService(
         int Processed,
         int Updated,
         int Skipped,
-        int Failed);
+        int Failed,
+        int OmittedFutureHire = 0,
+        string? OmittedFutureHireIds = null);
 }
 

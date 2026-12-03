@@ -5,6 +5,9 @@
 /// locales que ya no vienen de Buk (fueron eliminadas), no las rechazadas. <see cref="LedgerUpdated"/>
 /// cuenta los colaboradores cuyo C4 (<c>Vacaciones_LedgerFinal</c>) se refrescó con las truncas
 /// y compensaciones vigentes de la API (con el Saldo recalculado).
+/// <see cref="BalancesOmittedByEligibility"/> cuenta los ingresos futuros (<c>HireDate</c>
+/// posterior a hoy en Lima) excluidos de la sincronización de saldos; no son fallidos y entran
+/// automáticamente cuando llega su fecha de ingreso.
 /// </summary>
 public sealed record VacationSyncResult(
     int Periods,
@@ -16,4 +19,6 @@ public sealed record VacationSyncResult(
     int BalancesProcessed = 0,
     int BalancesUpdated = 0,
     int BalancesSkipped = 0,
-    int BalancesFailed = 0);
+    int BalancesFailed = 0,
+    int BalancesOmittedByEligibility = 0,
+    string? BalancesOmittedIds = null);
