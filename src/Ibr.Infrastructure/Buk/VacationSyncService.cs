@@ -318,10 +318,13 @@ internal sealed class VacationSyncService(
     }
 
     /// <summary>
-    /// Refresca <c>vacations_available</c> en <c>Empleados</c>. La primera pasada del día sincroniza
-    /// toda la nómina elegible; las siguientes solo empleados con solicitudes modificadas o con
-    /// <c>SaldosBukSyncAt</c> pendiente (nulo o anterior al inicio del día en Lima). Una respuesta
-    /// vacía no se interpreta como cero: se conserva el saldo previo y queda pendiente.
+    /// Refresca <c>vacations_available</c> en <c>Empleados</c>. La pasada de la mañana (antes de las
+    /// 12:00 de Lima, donde corre el cron de las 03:00) sincroniza toda la nómina elegible aunque
+    /// un escaneo manual haya dejado marcas frescas. Las pasadas de 12:00/17:00 solo procesan
+    /// empleados con solicitudes modificadas o con <c>SaldosBukSyncAt</c> pendiente (nulo o anterior
+    /// al inicio del día en Lima). Una respuesta vacía no se interpreta como cero: se conserva el
+    /// saldo previo y queda pendiente. La decisión se toma con la hora y la BD, no con memoria del
+    /// proceso, por lo que un reinicio conserva el comportamiento.
     /// </summary>
     private async Task<BalanceSyncResult> SyncBalancesAsync(
         IbrDbContext db,
@@ -340,14 +343,15 @@ internal sealed class VacationSyncService(
             .Select(employee => new { employee.EmployeeId, employee.SaldosBukSyncAt })
             .ToListAsync(cancellationToken);
 
-        var freshToday = states.Any(state =>
-            state.SaldosBukSyncAt is { } stamp && stamp >= dayStartUtc);
         var pending = states
             .Where(state => state.SaldosBukSyncAt is null || state.SaldosBukSyncAt < dayStartUtc)
             .Select(state => state.EmployeeId);
 
-        var balanceTargets = freshToday ? pending.ToHashSet() : targets;
-        if (freshToday)
+        // La corrida de la mañana es completa por definición, aunque un escaneo manual anterior
+        // haya actualizado uno o más empleados. Las corridas de 12:00/17:00 son incrementales.
+        var isMorningFullPass = clock.PeruNow().Hour < 12;
+        var balanceTargets = isMorningFullPass ? targets : pending.ToHashSet();
+        if (!isMorningFullPass)
         {
             foreach (var employeeId in changedEmployeeIds)
             {

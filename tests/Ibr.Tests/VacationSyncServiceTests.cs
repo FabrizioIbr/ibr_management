@@ -789,6 +789,113 @@ public sealed class VacationSyncServiceTests : IAsyncLifetime
         Assert.Equal(1, result.BalancesUpdated);
     }
 
+    [Fact]
+    public async Task SyncAsync_morning_full_pass_runs_even_after_manual_scan()
+    {
+        const int manualId = 7147;
+        const int otherId = 6761;
+        await SeedEmployeeAsync(manualId, "Angel Alfredo Peñalver Elias");
+        await AddActiveEmployeeAsync(otherId, "Jenni Chuctaya Vasquez");
+        _client.Available[manualId] = Available(manualId, ("legales", 10.00m));
+        _client.Available[otherId] = Available(otherId, ("legales", 20.00m));
+
+        // Escaneo manual a las 02:00 Lima del mismo día.
+        var early = new FixedClock(new DateTimeOffset(2026, 12, 3, 7, 0, 0, TimeSpan.Zero));
+        await CreateService(early).SyncEmployeeAsync(connectionId: 1, manualId);
+
+        // El cron de las 03:00 debe seguir haciendo la pasada completa.
+        var morning = new FixedClock(new DateTimeOffset(2026, 12, 3, 8, 0, 0, TimeSpan.Zero));
+        var result = await CreateService(morning).SyncAsync(connectionId: 1);
+
+        Assert.Equal(2, result.BalancesProcessed);
+        Assert.Equal(2, result.BalancesUpdated);
+        Assert.Equal(0, result.BalancesSkipped);
+        Assert.Equal(2, _client.AvailableCalls.Count(id => id == manualId));
+    }
+
+    [Fact]
+    public async Task SyncAsync_partial_morning_failure_retries_at_noon_and_stays_clean_at_17()
+    {
+        const int firstId = 7147;
+        const int failingId = 6761;
+        await SeedEmployeeAsync(firstId, "Angel Alfredo Peñalver Elias");
+        await AddActiveEmployeeAsync(failingId, "Jenni Chuctaya Vasquez");
+        _client.Available[firstId] = Available(firstId, ("legales", 10.00m));
+        _client.Available[failingId] = Available(failingId, ("legales", 20.00m));
+        _client.AvailableFailures.Add(failingId);
+
+        var morning = new FixedClock(new DateTimeOffset(2026, 12, 3, 8, 0, 0, TimeSpan.Zero));
+        var first = await CreateService(morning).SyncAsync(connectionId: 1);
+        Assert.Equal(2, first.BalancesProcessed);
+        Assert.Equal(1, first.BalancesUpdated);
+        Assert.Equal(1, first.BalancesFailed);
+
+        await using (var db = new IbrDbContext(_options))
+        {
+            Assert.NotNull((await db.Employees.SingleAsync(candidate => candidate.EmployeeId == firstId)).SaldosBukSyncAt);
+            Assert.Null((await db.Employees.SingleAsync(candidate => candidate.EmployeeId == failingId)).SaldosBukSyncAt);
+        }
+
+        // A las 12:00 se reintenta solo el pendiente.
+        _client.AvailableFailures.Remove(failingId);
+        var noon = new FixedClock(new DateTimeOffset(2026, 12, 3, 17, 0, 0, TimeSpan.Zero));
+        var second = await CreateService(noon).SyncAsync(connectionId: 1);
+        Assert.Equal(1, second.BalancesProcessed);
+        Assert.Equal(1, second.BalancesUpdated);
+        Assert.Equal(1, second.BalancesSkipped);
+        Assert.Equal(0, second.BalancesFailed);
+
+        // A las 17:00 no queda nada pendiente.
+        var evening = new FixedClock(new DateTimeOffset(2026, 12, 3, 22, 0, 0, TimeSpan.Zero));
+        var third = await CreateService(evening).SyncAsync(connectionId: 1);
+        Assert.Equal(0, third.BalancesProcessed);
+        Assert.Equal(2, third.BalancesSkipped);
+    }
+
+    [Fact]
+    public async Task SyncAsync_after_restart_uses_persisted_timestamps()
+    {
+        const int firstId = 7147;
+        const int secondId = 6761;
+        await SeedEmployeeAsync(firstId, "Angel Alfredo Peñalver Elias");
+        await AddActiveEmployeeAsync(secondId, "Jenni Chuctaya Vasquez");
+        _client.Available[firstId] = Available(firstId, ("legales", 10.00m));
+        _client.Available[secondId] = Available(secondId, ("legales", 20.00m));
+
+        var morning = new FixedClock(new DateTimeOffset(2026, 12, 3, 8, 0, 0, TimeSpan.Zero));
+        var first = await CreateService(morning).SyncAsync(connectionId: 1);
+        Assert.Equal(2, first.BalancesProcessed);
+        var callsAfterMorning = _client.AvailableCalls.Count;
+
+        // Nueva instancia del servicio: simula reinicio del proceso de Azure sin memoria previa.
+        var noon = new FixedClock(new DateTimeOffset(2026, 12, 3, 17, 0, 0, TimeSpan.Zero));
+        var second = await CreateService(noon).SyncAsync(connectionId: 1);
+
+        Assert.Equal(0, second.BalancesProcessed);
+        Assert.Equal(2, second.BalancesSkipped);
+        Assert.Equal(callsAfterMorning, _client.AvailableCalls.Count);
+    }
+
+    private async Task AddActiveEmployeeAsync(int employeeId, string fullName)
+    {
+        await using var db = new IbrDbContext(_options);
+        if (!await db.Employees.AnyAsync(candidate => candidate.EmployeeId == employeeId))
+        {
+            db.Employees.Add(new Employee
+            {
+                EmployeeId = employeeId,
+                CompanyId = 2,
+                FullName = fullName,
+                Email = $"{employeeId}@example.test",
+                Status = "activo",
+                LastSyncAt = DateTime.UtcNow,
+            });
+            await db.SaveChangesAsync();
+        }
+
+        _client.Active.Add(new BukEmployee { Id = employeeId, FullName = fullName });
+    }
+
     private static BukVacationsAvailable Available(
         int employeeId,
         params (string Name, decimal Stock)[] stocks) => new()
@@ -918,6 +1025,9 @@ public sealed class VacationSyncServiceTests : IAsyncLifetime
         /// <summary>EmployeeIDs consultados en <c>vacations_available</c>, en orden de llamada.</summary>
         public List<int> AvailableCalls { get; } = [];
 
+        /// <summary>EmployeeIDs que fallan de forma transitoria en <c>vacations_available</c>.</summary>
+        public HashSet<int> AvailableFailures { get; } = [];
+
         /// <summary>Respuestas de la consulta individual (GET vacations/{id}); simula huecos de paginación.</summary>
         public Dictionary<int, BukVacationRequest> IndividualRequests { get; } = [];
 
@@ -986,6 +1096,12 @@ public sealed class VacationSyncServiceTests : IAsyncLifetime
             int connectionId, int employeeId, CancellationToken cancellationToken)
         {
             AvailableCalls.Add(employeeId);
+            if (AvailableFailures.Contains(employeeId))
+            {
+                return Task.FromException<BukVacationsAvailable?>(
+                    new HttpRequestException("fallo transitorio simulado de vacations_available"));
+            }
+
             return Task.FromResult(Available.TryGetValue(employeeId, out var available)
                 ? available
                 : null);
