@@ -260,6 +260,25 @@ internal sealed class BukVacationRequest
     public DateTime? ApprovedAt { get; set; }
 }
 
+internal sealed class BukVacationRequestResponse
+{
+    [JsonPropertyName("data")]
+    public BukVacationRequest? Data { get; set; }
+}
+
+/// <summary>
+/// Filtros oficiales de <c>GET vacations/requested</c>. Todos son opcionales y filtran por las
+/// fechas del periodo de goce (no por <c>requested_at</c>). El servicio aplica la relevancia por
+/// <c>RequestedAt</c> después de descargar, por eso el cron solo usa <see cref="EndAfter"/> como
+/// cota inferior y nunca <see cref="StartBefore"/> (limitaría el goce futuro).
+/// </summary>
+internal sealed record BukVacationRequestFilter(
+    DateOnly? Date = null,
+    DateOnly? EndDate = null,
+    DateOnly? EndAfter = null,
+    DateOnly? StartBefore = null,
+    string? Status = null);
+
 internal sealed class BukEmployeeJob
 {
     [JsonPropertyName("company_id")]

@@ -365,8 +365,12 @@ public sealed class CesesFlujoCompletoSqlServerTests
             Task.FromResult<IReadOnlyList<BukEarnedVacation>>([]);
 
         public Task<IReadOnlyList<BukVacationRequest>> GetRequestedVacationsAsync(
-            int connectionId, CancellationToken cancellationToken) =>
+            int connectionId, BukVacationRequestFilter? filter, CancellationToken cancellationToken) =>
             Task.FromResult<IReadOnlyList<BukVacationRequest>>([]);
+
+        public Task<BukVacationRequest?> GetRequestedVacationAsync(
+            int connectionId, int vacationId, CancellationToken cancellationToken) =>
+            Task.FromResult<BukVacationRequest?>(null);
 
         public Task<IReadOnlyList<BukCompany>> GetCompaniesAsync(int connectionId, CancellationToken cancellationToken) =>
             Task.FromResult<IReadOnlyList<BukCompany>>([]);

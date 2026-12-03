@@ -48,4 +48,11 @@ public sealed class BukOptions
     /// este valor (0.05 = 5 %), no se marca ninguna baja en esa corrida.
     /// </summary>
     public double MaxMissingRatio { get; set; } = 0.05;
+
+    /// <summary>
+    /// Meses de antigüedad (según <c>RequestedAt</c>) que se consideran relevantes en el cron.
+    /// Las solicitudes con goce futuro o locales pendientes/en auditoría se siguen vigilando
+    /// aunque hayan sido solicitadas antes de esta ventana.
+    /// </summary>
+    public int VacationRequestLookbackMonths { get; set; } = 3;
 }

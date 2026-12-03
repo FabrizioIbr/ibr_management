@@ -142,8 +142,32 @@ internal sealed class VacationSyncService(
         var reconciliation = default(PlanReconciliationResult);
         try
         {
-            var requested = await bukApiClient.GetRequestedVacationsAsync(connectionId, cancellationToken);
-            var upsert = await UpsertPendingRequestsAsync(db, requested, localIds, cutoff, cancellationToken);
+            // La relevancia se decide por RequestedAt (últimos N meses) más las excepciones
+            // locales (pendientes, auditoría y goce futuro). No se usa end_after: el endpoint
+            // filtra por fechas de goce, no por RequestedAt, y una solicitud reciente con goce
+            // antiguo quedaría excluida. Tampoco start_before, que recortaría el goce futuro.
+            var relevanceFrom = RequestRelevanceFrom(today);
+            var requested = new List<BukVacationRequest>(
+                await bukApiClient.GetRequestedVacationsAsync(connectionId, filter: null, cancellationToken));
+
+            // El feed principal puede no incluir las aprobadas según el tenant/estado. Se consulta
+            // siempre el estado approved para garantizar su recuperación; el upsert deduplica por
+            // Id, así que una solicitud presente en ambos feeds se procesa una sola vez.
+            requested.AddRange(await bukApiClient.GetRequestedVacationsAsync(
+                connectionId,
+                new BukVacationRequestFilter(Status: "approved"),
+                cancellationToken));
+
+            var upsert = await UpsertRequestsAsync(
+                db,
+                connectionId,
+                requested,
+                localIds,
+                cutoff,
+                today,
+                relevanceFrom,
+                verifyMissingAgainstBuk: true,
+                cancellationToken);
             requests = upsert.Changed;
 
             // Las solicitudes nuevas se planifican y el motor FIFO les asigna su bolsa.
@@ -232,8 +256,17 @@ internal sealed class VacationSyncService(
         }
         await db.SaveChangesAsync(cancellationToken);
 
-        var requested = await bukApiClient.GetRequestedVacationsAsync(connectionId, cancellationToken);
-        var upsert = await UpsertRequestsAsync(db, requested, new HashSet<int> { employeeId }, cancellationToken);
+        var requested = await bukApiClient.GetRequestedVacationsAsync(connectionId, filter: null, cancellationToken);
+        var upsert = await UpsertRequestsAsync(
+            db,
+            connectionId,
+            requested,
+            new HashSet<int> { employeeId },
+            insertCutoff: null,
+            today: clock.PeruToday(),
+            relevanceFrom: null,
+            verifyMissingAgainstBuk: true,
+            cancellationToken);
 
         // El escaneo manual también deja los planes alineados con Buk en el mismo instante.
         var reconciliation = await VacationPlanReconciler.ReconcileAsync(db, [employeeId], clock, cancellationToken);
@@ -614,39 +647,65 @@ internal sealed class VacationSyncService(
     }
 
     /// <summary>
-    /// Cron: trae solo las solicitudes nuevas/pendientes de Buk (<c>submitted</c>, <c>pre_approved</c>)
-    /// posteriores al corte. Si una pendiente con plan desaparece de Buk, se marca para auditoría y
-    /// se devuelve su empleado para que la conciliación elimine el plan. No toca el histórico cerrado.
+    /// Sincroniza las solicitudes de Buk aplicando relevancia por <c>RequestedAt</c>: el cron
+    /// procesa lo solicitado en los últimos meses y, además, toda solicitud local pendiente,
+    /// en auditoría o con goce futuro. Procesa todos los estados, de modo que las transiciones
+    /// a aprobada, rechazada o cancelada se reflejan sobre la fila local. La ausencia solo se
+    /// confirma con una consulta individual: un filtro/ventana de la API, un hueco de paginación
+    /// o un fallo transitorio nunca marcan auditoría.
     /// </summary>
-    private async Task<RequestUpsertResult> UpsertPendingRequestsAsync(
+    private async Task<RequestUpsertResult> UpsertRequestsAsync(
         IbrDbContext db,
+        int connectionId,
         IReadOnlyList<BukVacationRequest> source,
         IReadOnlySet<int> localEmployeeIds,
-        DateOnly? cutoff,
+        DateOnly? insertCutoff,
+        DateOnly today,
+        DateOnly? relevanceFrom,
+        bool verifyMissingAgainstBuk,
         CancellationToken cancellationToken)
     {
-        var filtered = source
+        // La paginación paralela puede repetir filas si el feed cambia entre páginas: deduplicar.
+        var inScope = source
             .Where(request => localEmployeeIds.Contains(request.EmployeeId))
-            .Where(request => IsPendingStatus(request.Status))
-            .Where(request => cutoff is not { } corte
-                || (ParseDate(request.StartDate) is { } start && start >= corte))
+            .GroupBy(request => request.Id)
+            .Select(group => group.Last())
             .ToList();
 
-        if (source.Count == 0) return new RequestUpsertResult(0, 0, [], []);
+        var localRequests = await db.VacationRequests
+            .Where(request => localEmployeeIds.Contains(request.EmployeeId))
+            .ToListAsync(cancellationToken);
+        var existing = localRequests.ToDictionary(request => request.VacationId);
 
-        var scopeIds = filtered.Select(request => request.EmployeeId).Distinct().ToArray();
+        // Excepciones a la ventana por RequestedAt: lo que ya seguimos localmente no se abandona.
+        var exceptionalIds = localRequests
+            .Where(request => request.RequiereAuditoria == true || IsPendingStatus(request.Status))
+            .Select(request => request.VacationId)
+            .ToHashSet();
 
-        var existing = (await db.VacationRequests
-                .Where(request => scopeIds.Contains(request.EmployeeId))
-                .ToListAsync(cancellationToken))
-            .ToDictionary(request => request.VacationId);
+        // Una fila del feed es relevante si se solicitó dentro de la ventana, si su goce es
+        // futuro/vigente, o si corresponde a una solicitud local que ya estamos siguiendo.
+        var relevantLocalIds = localRequests
+            .Where(request => IsRelevant(request, today, relevanceFrom))
+            .Select(request => request.VacationId)
+            .ToHashSet();
+
+        var selected = inScope
+            .Where(request => relevanceFrom is null
+                              || exceptionalIds.Contains(request.Id)
+                              || relevantLocalIds.Contains(request.Id)
+                              || IsRelevant(request, today, relevanceFrom.Value))
+            .ToList();
+        var presentIds = selected.Select(request => request.Id).ToHashSet();
 
         var changed = 0;
+        var missing = 0;
         var employeeIds = new HashSet<int>();
         var months = new HashSet<(int Year, int Month)>();
         var pendientes = 0;
+        var detectedAt = clock.UtcStamp();
 
-        foreach (var sourceRequest in filtered)
+        foreach (var sourceRequest in selected)
         {
             var start = ParseDate(sourceRequest.StartDate);
             var end = ParseDate(sourceRequest.EndDate);
@@ -654,27 +713,26 @@ internal sealed class VacationSyncService(
 
             if (!existing.TryGetValue(sourceRequest.Id, out var request))
             {
-                request = new VacationRequest { VacationId = sourceRequest.Id };
+                if (insertCutoff is { } corte && start.Value < corte) continue;
+
+                // Nunca importar historia antigua que no sea relevante (solicitud vieja y goce pasado).
+                if (!IsRelevant(sourceRequest, today, relevanceFrom)) continue;
+
+                request = new VacationRequest
+                {
+                    VacationId = sourceRequest.Id,
+                    CreatedAt = clock.UtcStamp(),
+                };
                 db.VacationRequests.Add(request);
+                existing[request.VacationId] = request;
             }
 
-            request.EmployeeId = sourceRequest.EmployeeId;
-            request.StartDate = start.Value;
-            request.EndDate = end.Value;
-            request.CalendarDays = sourceRequest.CalendarDays;
-            request.WorkingDays = sourceRequest.WorkingDays;
-            request.Status = sourceRequest.Status?.Trim() ?? string.Empty;
-            request.VacationTypeId = sourceRequest.VacationTypeId;
-            request.RequestedAt = sourceRequest.RequestedAt;
-            request.ApprovedAt = sourceRequest.ApprovedAt;
-            request.RequiereAuditoria = false;
-            request.FechaDeteccionAnulacion = null;
+            if (!ApplyBukRequest(request, sourceRequest, start.Value, end.Value)) continue;
 
+            changed++;
             employeeIds.Add(request.EmployeeId);
             AddMonths(months, start.Value, end.Value);
-            changed++;
             pendientes++;
-
             if (pendientes >= SaveBatchSize)
             {
                 await db.SaveChangesAsync(cancellationToken);
@@ -684,114 +742,75 @@ internal sealed class VacationSyncService(
 
         if (pendientes > 0) await db.SaveChangesAsync(cancellationToken);
 
-        // Auto-limpieza del plan: si una solicitud pendiente que ya tenía plan desapareció de Buk,
-        // se marca para auditoría y se concilia el empleado para que el plan se elimine. No se toca
-        // el histórico cerrado ni solicitudes sin plan.
-        var presentIds = source
-            .Where(request => localEmployeeIds.Contains(request.EmployeeId))
-            .Select(request => request.Id)
-            .ToHashSet();
-
-        var localPending = await db.VacationRequests
-            .Where(request => localEmployeeIds.Contains(request.EmployeeId)
-                              && request.VacationId > 0
-                              && request.RequiereAuditoria != true
-                              && (request.Status == "submitted" || request.Status == "pre_approved"))
-            .ToListAsync(cancellationToken);
-
-        if (localPending.Count > 0)
+        // Verificación de ausencias para lo que seguimos localmente. No se toca el histórico
+        // cerrado (rechazadas/canceladas) ni solicitudes fuera de la relevancia.
+        foreach (var local in localRequests)
         {
-            var plannedKeys = (await db.VacationPlans
-                    .Where(plan => localEmployeeIds.Contains(plan.EmployeeId))
-                    .Select(plan => new
+            if (presentIds.Contains(local.VacationId)) continue;
+            if (IsClosedStatus(local.Status)) continue;
+            if (!IsRelevant(local, today, relevanceFrom)) continue;
+
+            if (verifyMissingAgainstBuk)
+            {
+                BukVacationRequest? confirmed;
+                try
+                {
+                    confirmed = await bukApiClient.GetRequestedVacationAsync(
+                        connectionId, local.VacationId, cancellationToken);
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception exception)
+                {
+                    // Fallo transitorio: se conserva la solicitud y se reintenta en la próxima corrida.
+                    logger.LogWarning(
+                        exception,
+                        "No se pudo verificar en Buk la solicitud {VacationId}; se conserva sin cambios.",
+                        local.VacationId);
+                    continue;
+                }
+
+                if (confirmed is not null && confirmed.EmployeeId == local.EmployeeId)
+                {
+                    // Aparece en la consulta individual: era un hueco de paginación/filtro.
+                    var confirmedStart = ParseDate(confirmed.StartDate);
+                    var confirmedEnd = ParseDate(confirmed.EndDate);
+                    if (confirmedStart is not null && confirmedEnd is not null
+                        && ApplyBukRequest(local, confirmed, confirmedStart.Value, confirmedEnd.Value))
                     {
-                        plan.EmployeeId,
-                        plan.FechaInicioPropuesta,
-                        plan.FechaFinPropuesta
-                    })
-                    .ToListAsync(cancellationToken))
-                .Select(plan => (plan.EmployeeId, plan.FechaInicioPropuesta, plan.FechaFinPropuesta))
-                .ToHashSet();
+                        changed++;
+                        employeeIds.Add(local.EmployeeId);
+                        AddMonths(months, confirmedStart.Value, confirmedEnd.Value);
+                        pendientes++;
+                        if (pendientes >= SaveBatchSize)
+                        {
+                            await db.SaveChangesAsync(cancellationToken);
+                            pendientes = 0;
+                        }
+                    }
+                    continue;
+                }
 
-            var detectedAt = clock.UtcStamp();
-            var missing = 0;
-            foreach (var request in localPending)
-            {
-                if (presentIds.Contains(request.VacationId)) continue;
-                if (!plannedKeys.Contains((request.EmployeeId, request.StartDate, request.EndDate))) continue;
-
-                request.RequiereAuditoria = true;
-                request.FechaDeteccionAnulacion = detectedAt;
-                employeeIds.Add(request.EmployeeId);
-                AddMonths(months, request.StartDate, request.EndDate);
-                missing++;
+                if (confirmed is not null)
+                {
+                    // Existe, pero para otro colaborador: no es una ausencia confirmada.
+                    logger.LogWarning(
+                        "Buk devolvió la solicitud {VacationId} para el empleado {EmployeeId}, distinto del local {LocalEmployeeId}.",
+                        local.VacationId, confirmed.EmployeeId, local.EmployeeId);
+                    continue;
+                }
             }
 
-            if (missing > 0)
-            {
-                await db.SaveChangesAsync(cancellationToken);
-            }
+            // Ausencia confirmada (404) o feed completo sin verificación individual.
+            missing++;
+            if (local.RequiereAuditoria == true) continue;
 
-            return new RequestUpsertResult(changed, missing, employeeIds, months);
-        }
-
-        return new RequestUpsertResult(changed, 0, employeeIds, months);
-    }
-
-    private static bool IsPendingStatus(string? status) =>
-        status is not null
-        && (status.Trim().Equals("submitted", StringComparison.OrdinalIgnoreCase)
-            || status.Trim().Equals("pre_approved", StringComparison.OrdinalIgnoreCase));
-
-    private async Task<RequestUpsertResult> UpsertRequestsAsync(
-        IbrDbContext db,
-        IReadOnlyList<BukVacationRequest> source,
-        IReadOnlySet<int> localEmployeeIds,
-        CancellationToken cancellationToken)
-    {
-        var filtered = source
-            .Where(request => localEmployeeIds.Contains(request.EmployeeId))
-            .ToList();
-        var presentIds = filtered.Select(request => request.Id).ToHashSet();
-        var scopeIds = localEmployeeIds.ToArray();
-
-        var localRequests = await db.VacationRequests
-            .Where(request => scopeIds.Contains(request.EmployeeId))
-            .ToListAsync(cancellationToken);
-        var existing = localRequests.ToDictionary(request => request.VacationId);
-        var changed = 0;
-        var employeeIds = new HashSet<int>();
-        var months = new HashSet<(int Year, int Month)>();
-        var pendientes = 0;
-
-        foreach (var sourceRequest in filtered)
-        {
-            var start = ParseDate(sourceRequest.StartDate);
-            var end = ParseDate(sourceRequest.EndDate);
-            if (start is null || end is null) continue;
-
-            if (!existing.TryGetValue(sourceRequest.Id, out var request))
-            {
-                request = new VacationRequest { VacationId = sourceRequest.Id };
-                db.VacationRequests.Add(request);
-            }
-
-            request.EmployeeId = sourceRequest.EmployeeId;
-            request.StartDate = start.Value;
-            request.EndDate = end.Value;
-            request.CalendarDays = sourceRequest.CalendarDays;
-            request.WorkingDays = sourceRequest.WorkingDays;
-            request.Status = sourceRequest.Status?.Trim() ?? string.Empty;
-            request.VacationTypeId = sourceRequest.VacationTypeId;
-            request.RequestedAt = sourceRequest.RequestedAt;
-            request.ApprovedAt = sourceRequest.ApprovedAt;
-
-            request.RequiereAuditoria = false;
-            request.FechaDeteccionAnulacion = null;
-            employeeIds.Add(request.EmployeeId);
-            AddMonths(months, start.Value, end.Value);
-            changed++;
-
+            local.RequiereAuditoria = true;
+            local.FechaDeteccionAnulacion = detectedAt;
+            employeeIds.Add(local.EmployeeId);
+            AddMonths(months, local.StartDate, local.EndDate);
             pendientes++;
             if (pendientes >= SaveBatchSize)
             {
@@ -800,38 +819,73 @@ internal sealed class VacationSyncService(
             }
         }
 
-        var missing = 0;
-        if (source.Count > 0)
-        {
-            var detectedAt = clock.UtcStamp();
-            foreach (var request in localRequests)
-            {
-                if (presentIds.Contains(request.VacationId) || IsClosedStatus(request.Status)) continue;
-
-                missing++;
-                if (request.RequiereAuditoria == true) continue;
-
-                request.RequiereAuditoria = true;
-                request.FechaDeteccionAnulacion = detectedAt;
-                employeeIds.Add(request.EmployeeId);
-                AddMonths(months, request.StartDate, request.EndDate);
-
-                pendientes++;
-                if (pendientes >= SaveBatchSize)
-                {
-                    await db.SaveChangesAsync(cancellationToken);
-                    pendientes = 0;
-                }
-            }
-        }
-
-        if (pendientes > 0)
-        {
-            await db.SaveChangesAsync(cancellationToken);
-        }
+        if (pendientes > 0) await db.SaveChangesAsync(cancellationToken);
 
         return new RequestUpsertResult(changed, missing, employeeIds, months);
     }
+
+    private static bool IsPendingStatus(string? status) =>
+        status is not null
+        && (status.Trim().Equals("submitted", StringComparison.OrdinalIgnoreCase)
+            || status.Trim().Equals("pre_approved", StringComparison.OrdinalIgnoreCase)
+            || status.Trim().Equals("signature_required", StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>
+    /// Copia los campos de Buk sobre la fila local y devuelve true solo si algo cambió. La
+    /// auditoría se limpia siempre que la solicitud exista en Buk, también en rechazos/cancelaciones.
+    /// </summary>
+    private static bool ApplyBukRequest(
+        VacationRequest target,
+        BukVacationRequest source,
+        DateOnly start,
+        DateOnly end)
+    {
+        var status = source.Status?.Trim() ?? string.Empty;
+        var changed = false;
+
+        if (target.EmployeeId != source.EmployeeId) { target.EmployeeId = source.EmployeeId; changed = true; }
+        if (target.StartDate != start) { target.StartDate = start; changed = true; }
+        if (target.EndDate != end) { target.EndDate = end; changed = true; }
+        if (target.CalendarDays != source.CalendarDays) { target.CalendarDays = source.CalendarDays; changed = true; }
+        if (target.WorkingDays != source.WorkingDays) { target.WorkingDays = source.WorkingDays; changed = true; }
+        if (!string.Equals(target.Status, status, StringComparison.Ordinal)) { target.Status = status; changed = true; }
+        if (target.VacationTypeId != source.VacationTypeId) { target.VacationTypeId = source.VacationTypeId; changed = true; }
+        if (target.RequestedAt != source.RequestedAt) { target.RequestedAt = source.RequestedAt; changed = true; }
+        if (target.ApprovedAt != source.ApprovedAt) { target.ApprovedAt = source.ApprovedAt; changed = true; }
+        if (target.RequiereAuditoria != false) { target.RequiereAuditoria = false; changed = true; }
+        if (target.FechaDeteccionAnulacion is not null) { target.FechaDeteccionAnulacion = null; changed = true; }
+
+        return changed;
+    }
+
+    /// <summary>Fecha mínima de <c>RequestedAt</c> que se considera relevante en el cron.</summary>
+    private DateOnly RequestRelevanceFrom(DateOnly today) =>
+        today.AddMonths(-Math.Max(1, options.Value.VacationRequestLookbackMonths));
+
+    /// <summary>Relevancia de una fila del feed de Buk.</summary>
+    private static bool IsRelevant(BukVacationRequest request, DateOnly today, DateOnly? relevanceFrom)
+    {
+        if (relevanceFrom is null) return true;
+        if (HasFutureEnjoyment(ParseDate(request.EndDate), today)) return true;
+        return IsRequestedOnOrAfter(request.RequestedAt, relevanceFrom.Value);
+    }
+
+    /// <summary>
+    /// Relevancia de una solicitud local ya conocida. Se conserva el seguimiento de pendientes,
+    /// auditoría y goce futuro aunque hayan sido solicitadas antes de la ventana.
+    /// </summary>
+    private static bool IsRelevant(VacationRequest request, DateOnly today, DateOnly? relevanceFrom)
+    {
+        if (relevanceFrom is null) return true;
+        if (request.RequiereAuditoria == true || IsPendingStatus(request.Status)) return true;
+        if (HasFutureEnjoyment(request.EndDate, today)) return true;
+        return IsRequestedOnOrAfter(request.RequestedAt, relevanceFrom.Value);
+    }
+
+    private static bool HasFutureEnjoyment(DateOnly? end, DateOnly today) => end is { } value && value >= today;
+
+    private static bool IsRequestedOnOrAfter(DateTime? requestedAt, DateOnly from) =>
+        requestedAt is { } value && DateOnly.FromDateTime(value) >= from;
 
     private static bool IsClosedStatus(string? status) =>
         status is not null

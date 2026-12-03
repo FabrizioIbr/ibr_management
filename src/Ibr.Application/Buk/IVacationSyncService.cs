@@ -4,10 +4,12 @@
 public interface IVacationSyncService
 {
     /// <summary>
-    /// Pasada general (cron): sincroniza SOLO el presente. Refresca el periodo trunco actual
-    /// (<c>proportional</c>) en <c>Vacaciones_ApiBuk</c> y en el ledger vigente (C4), trae las
-    /// solicitudes nuevas de Buk (<c>submitted</c> y <c>pre_approved</c>) y las planifica ejecutando
-    /// el motor FIFO. Nunca toca periodos históricos: se ignora todo lo anterior a la
+    /// Pasada general (cron): refresca el periodo trunco actual (<c>proportional</c>) en
+    /// <c>Vacaciones_ApiBuk</c> y en el ledger vigente (C4). Sincroniza las solicitudes de Buk
+    /// considerando como relevantes las de <c>RequestedAt</c> de los últimos meses, sin limitar
+    /// el goce futuro, y conserva el seguimiento de las locales pendientes, en auditoría o con
+    /// goce futuro. Procesa todos los estados para reflejar aprobaciones, rechazos y
+    /// cancelaciones. Nunca toca periodos históricos: se ignora todo lo anterior a la
     /// <c>FechaCorte</c> del último lote de importación publicado.
     /// </summary>
     Task<VacationSyncResult> SyncAsync(int connectionId, CancellationToken cancellationToken = default);

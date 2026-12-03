@@ -32,7 +32,16 @@ internal interface IBukApiClient
 
     Task<IReadOnlyList<BukEarnedVacation>> GetEarnedVacationsAsync(int connectionId, int employeeId, CancellationToken cancellationToken);
 
-    Task<IReadOnlyList<BukVacationRequest>> GetRequestedVacationsAsync(int connectionId, CancellationToken cancellationToken);
+    Task<IReadOnlyList<BukVacationRequest>> GetRequestedVacationsAsync(
+        int connectionId,
+        BukVacationRequestFilter? filter,
+        CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Consulta puntual de una solicitud. Devuelve <c>null</c> cuando Buk responde 404: es la
+    /// comprobación fuerte de ausencia antes de marcar una solicitud para auditoría.
+    /// </summary>
+    Task<BukVacationRequest?> GetRequestedVacationAsync(int connectionId, int vacationId, CancellationToken cancellationToken);
 
     Task<IReadOnlyList<BukCompany>> GetCompaniesAsync(int connectionId, CancellationToken cancellationToken);
 
@@ -95,8 +104,40 @@ internal sealed class BukApiClient(IIntegrationClientFactory clients, IOptions<B
     public Task<IReadOnlyList<BukEarnedVacation>> GetEarnedVacationsAsync(int connectionId, int employeeId, CancellationToken cancellationToken) =>
         GetAllAsync<BukEarnedVacation>(connectionId, $"employees/{employeeId}/earned_vacations", cancellationToken);
 
-    public Task<IReadOnlyList<BukVacationRequest>> GetRequestedVacationsAsync(int connectionId, CancellationToken cancellationToken) =>
-        GetAllAsync<BukVacationRequest>(connectionId, "vacations/requested", cancellationToken);
+    public Task<IReadOnlyList<BukVacationRequest>> GetRequestedVacationsAsync(
+        int connectionId,
+        BukVacationRequestFilter? filter,
+        CancellationToken cancellationToken)
+    {
+        var query = new List<string>();
+        if (filter?.Date is { } date) query.Add($"date={Format(date)}");
+        if (filter?.EndDate is { } endDate) query.Add($"end_date={Format(endDate)}");
+        if (filter?.EndAfter is { } endAfter) query.Add($"end_after={Format(endAfter)}");
+        if (filter?.StartBefore is { } startBefore) query.Add($"start_before={Format(startBefore)}");
+        if (!string.IsNullOrWhiteSpace(filter?.Status)) query.Add($"status={Uri.EscapeDataString(filter.Status.Trim())}");
+
+        var path = query.Count == 0
+            ? "vacations/requested"
+            : $"vacations/requested?{string.Join('&', query)}";
+
+        return GetAllAsync<BukVacationRequest>(connectionId, path, cancellationToken);
+    }
+
+    public async Task<BukVacationRequest?> GetRequestedVacationAsync(
+        int connectionId,
+        int vacationId,
+        CancellationToken cancellationToken)
+    {
+        var client = await GetClientAsync(connectionId, cancellationToken);
+        using var request = new HttpRequestMessage(HttpMethod.Get, $"vacations/{vacationId}");
+        using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+
+        if (response.StatusCode == HttpStatusCode.NotFound) return null;
+        await EnsureSuccessAsync(response, $"vacations/{vacationId}", cancellationToken);
+
+        var payload = await response.Content.ReadFromJsonAsync<BukVacationRequestResponse>(JsonOptions, cancellationToken);
+        return payload?.Data;
+    }
 
     public Task<IReadOnlyList<BukCompany>> GetCompaniesAsync(int connectionId, CancellationToken cancellationToken) =>
         GetAllAsync<BukCompany>(connectionId, "companies", cancellationToken);
@@ -173,6 +214,9 @@ internal sealed class BukApiClient(IIntegrationClientFactory clients, IOptions<B
                 ?? throw new InvalidOperationException("Buk devolvió una respuesta vacía o inválida.");
         }
     }
+
+    private static string Format(DateOnly date) =>
+        date.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
 
     private async Task<HttpClient> GetClientAsync(int connectionId, CancellationToken cancellationToken)
     {

@@ -318,12 +318,404 @@ public sealed class VacationSyncServiceTests : IAsyncLifetime
         Assert.Single(rows, row => row.BagType == VacationLedgerCategory.LegalesVencidas);
     }
 
-    private VacationSyncService CreateService() => new(
-        new TestDbContextFactory(_options),
-        _client,
-        Options.Create(new BukOptions { CompanyId = 2 }),
-        NullLogger<VacationSyncService>.Instance,
-        Clock);
+    [Fact]
+    public async Task SyncAsync_promotes_submitted_request_to_approved_and_clears_audit()
+    {
+        const int employeeId = 7147;
+        await SeedEmployeeAsync(employeeId, "Angel Alfredo Peñalver Elias");
+
+        await using (var seed = new IbrDbContext(_options))
+        {
+            seed.VacationRequests.Add(Request(35340, employeeId, "2026-11-23", "2026-11-29", 7m, "submitted", audit: true));
+            await seed.SaveChangesAsync();
+        }
+
+        _client.Requests.Add(new BukVacationRequest
+        {
+            Id = 35340,
+            EmployeeId = employeeId,
+            StartDate = "2026-11-23",
+            EndDate = "2026-11-29",
+            CalendarDays = 7m,
+            WorkingDays = 7m,
+            Status = "approved",
+            VacationTypeId = 4,
+            ApprovedAt = new DateTime(2026, 11, 28, 23, 10, 4, DateTimeKind.Local),
+        });
+
+        var service = CreateService(new FixedClock(new DateTimeOffset(2026, 12, 2, 17, 0, 0, TimeSpan.Zero)));
+        var result = await service.SyncAsync(connectionId: 1);
+
+        Assert.Equal(1, result.Requests);
+
+        await using (var db = new IbrDbContext(_options))
+        {
+            var request = await db.VacationRequests.SingleAsync(candidate => candidate.VacationId == 35340);
+            Assert.Equal("approved", request.Status);
+            Assert.NotNull(request.ApprovedAt);
+            Assert.False(request.RequiereAuditoria);
+            Assert.Null(request.FechaDeteccionAnulacion);
+        }
+
+        // Segunda corrida: mismo feed, cero cambios.
+        var again = await service.SyncAsync(connectionId: 1);
+        Assert.Equal(0, again.Requests);
+    }
+
+    [Fact]
+    public async Task SyncAsync_promotes_pre_approved_request_to_approved_and_clears_audit()
+    {
+        const int employeeId = 6761;
+        await SeedEmployeeAsync(employeeId, "Jenni Chuctaya Vasquez");
+
+        await using (var seed = new IbrDbContext(_options))
+        {
+            seed.VacationRequests.Add(Request(35109, employeeId, "2026-11-18", "2026-11-18", 1m, "pre_approved", audit: true));
+            await seed.SaveChangesAsync();
+        }
+
+        _client.Requests.Add(new BukVacationRequest
+        {
+            Id = 35109,
+            EmployeeId = employeeId,
+            StartDate = "2026-11-18",
+            EndDate = "2026-11-18",
+            CalendarDays = 1m,
+            WorkingDays = 1m,
+            Status = "approved",
+            VacationTypeId = 4,
+            ApprovedAt = new DateTime(2026, 11, 23, 18, 32, 37, DateTimeKind.Local),
+        });
+
+        var service = CreateService(new FixedClock(new DateTimeOffset(2026, 12, 2, 17, 0, 0, TimeSpan.Zero)));
+        await service.SyncAsync(connectionId: 1);
+
+        await using var db = new IbrDbContext(_options);
+        var request = await db.VacationRequests.SingleAsync(candidate => candidate.VacationId == 35109);
+        Assert.Equal("approved", request.Status);
+        Assert.NotNull(request.ApprovedAt);
+        Assert.False(request.RequiereAuditoria);
+        Assert.Null(request.FechaDeteccionAnulacion);
+    }
+
+    [Fact]
+    public async Task SyncAsync_does_not_audit_when_page_omits_request_but_individual_get_finds_it()
+    {
+        const int employeeId = 7147;
+        await SeedEmployeeAsync(employeeId, "Angel Alfredo Peñalver Elias");
+
+        await using (var seed = new IbrDbContext(_options))
+        {
+            seed.VacationRequests.Add(Request(35340, employeeId, "2026-11-23", "2026-11-29", 7m, "submitted", audit: false));
+            await seed.SaveChangesAsync();
+        }
+
+        // El feed paginado trae otra solicitud; la 35340 solo aparece en la consulta individual.
+        _client.Requests.Add(new BukVacationRequest
+        {
+            Id = 9001,
+            EmployeeId = employeeId,
+            StartDate = "2027-01-11",
+            EndDate = "2027-01-15",
+            CalendarDays = 5m,
+            WorkingDays = 5m,
+            Status = "submitted",
+        });
+        _client.IndividualRequests[35340] = new BukVacationRequest
+        {
+            Id = 35340,
+            EmployeeId = employeeId,
+            StartDate = "2026-11-23",
+            EndDate = "2026-11-29",
+            CalendarDays = 7m,
+            WorkingDays = 7m,
+            Status = "approved",
+            VacationTypeId = 4,
+            ApprovedAt = new DateTime(2026, 11, 28, 23, 10, 4, DateTimeKind.Local),
+        };
+
+        await CreateService(new FixedClock(new DateTimeOffset(2026, 12, 2, 17, 0, 0, TimeSpan.Zero)))
+            .SyncAsync(connectionId: 1);
+
+        await using var db = new IbrDbContext(_options);
+        var request = await db.VacationRequests.SingleAsync(candidate => candidate.VacationId == 35340);
+        Assert.Equal("approved", request.Status);
+        Assert.False(request.RequiereAuditoria);
+        Assert.Null(request.FechaDeteccionAnulacion);
+    }
+
+    [Fact]
+    public async Task SyncAsync_does_not_audit_on_transient_individual_lookup_failure()
+    {
+        const int employeeId = 6761;
+        await SeedEmployeeAsync(employeeId, "Jenni Chuctaya Vasquez");
+
+        await using (var seed = new IbrDbContext(_options))
+        {
+            seed.VacationRequests.Add(Request(35109, employeeId, "2026-11-18", "2026-11-18", 1m, "pre_approved", audit: false));
+            await seed.SaveChangesAsync();
+        }
+
+        _client.Requests.Add(new BukVacationRequest
+        {
+            Id = 9002,
+            EmployeeId = employeeId,
+            StartDate = "2027-02-01",
+            EndDate = "2027-02-01",
+            CalendarDays = 1m,
+            WorkingDays = 1m,
+            Status = "submitted",
+        });
+        _client.IndividualFailure = vacationId =>
+            vacationId == 35109 ? new HttpRequestException("timeout simulado") : null;
+
+        await CreateService(new FixedClock(new DateTimeOffset(2026, 12, 2, 17, 0, 0, TimeSpan.Zero)))
+            .SyncAsync(connectionId: 1);
+
+        await using var db = new IbrDbContext(_options);
+        var request = await db.VacationRequests.SingleAsync(candidate => candidate.VacationId == 35109);
+        Assert.Equal("pre_approved", request.Status);
+        Assert.NotEqual(true, request.RequiereAuditoria);
+        Assert.Null(request.FechaDeteccionAnulacion);
+    }
+
+    [Fact]
+    public async Task SyncAsync_uses_requested_at_window_and_preserves_future_or_tracked_requests()
+    {
+        const int employeeId = 7147;
+        await SeedEmployeeAsync(employeeId, "Angel Alfredo Peñalver Elias");
+
+        // Hoy 2026-12-02 con lookback de 3 meses => RequestedAt mínimo 2026-09-02.
+        _client.Requests.AddRange(
+        [
+            BukRequest(1, employeeId, "2026-08-10", "2026-08-10", "submitted", requestedAt: "2026-08-01"), // vieja + goce pasado
+            BukRequest(2, employeeId, "2026-09-02", "2026-09-02", "submitted", requestedAt: "2026-09-02"), // borde de ventana
+            BukRequest(3, employeeId, "2027-12-31", "2027-12-31", "submitted", requestedAt: "2026-08-01"), // vieja + goce futuro
+            BukRequest(4, employeeId, "2026-01-01", "2026-01-01", "submitted", requestedAt: "2026-08-01"), // vieja + goce pasado
+            BukRequest(5, employeeId, "2028-06-01", "2028-06-05", "submitted", requestedAt: "2026-11-01"), // futura lejana
+            BukRequest(11, employeeId, "2026-01-10", "2026-01-10", "approved", requestedAt: "2026-01-01"), // local pendiente en auditoría
+            BukRequest(12, employeeId, "2026-01-01", "2026-01-01", "approved", requestedAt: "2026-01-01"), // local cerrada
+        ]);
+
+        await using (var seed = new IbrDbContext(_options))
+        {
+            seed.VacationRequests.Add(Request(11, employeeId, "2026-01-10", "2026-01-10", 1m, "submitted", audit: true));
+            seed.VacationRequests.Add(Request(12, employeeId, "2026-01-01", "2026-01-01", 1m, "rejected", audit: false));
+            await seed.SaveChangesAsync();
+        }
+
+        var service = CreateService(new FixedClock(new DateTimeOffset(2026, 12, 2, 17, 0, 0, TimeSpan.Zero)));
+        await service.SyncAsync(connectionId: 1);
+
+        // No se usan filtros de fecha de goce: end_after podría excluir una solicitud reciente
+        // con goce antiguo y start_before recortaría el goce futuro.
+        Assert.All(_client.Filters, filter => Assert.Null(filter?.EndAfter));
+        Assert.All(_client.Filters, filter => Assert.Null(filter?.StartBefore));
+        Assert.All(_client.Filters, filter => Assert.Null(filter?.Date));
+        Assert.All(_client.Filters, filter => Assert.Null(filter?.EndDate));
+
+        // El respaldo de aprobadas se consulta siempre para no dejar transiciones sin recuperar.
+        Assert.Contains(_client.Filters, filter => filter?.Status == "approved");
+
+        await using var db = new IbrDbContext(_options);
+        var ids = await db.VacationRequests
+            .Where(request => request.EmployeeId == employeeId)
+            .Select(request => request.VacationId)
+            .ToListAsync();
+
+        Assert.DoesNotContain(1, ids);
+        Assert.Contains(2, ids);
+        Assert.Contains(3, ids);
+        Assert.DoesNotContain(4, ids);
+        Assert.Contains(5, ids);
+
+        // La pendiente antigua se refresca aunque haya quedado fuera de la ventana.
+        var outsidePending = await db.VacationRequests.SingleAsync(request => request.VacationId == 11);
+        Assert.Equal("approved", outsidePending.Status);
+        Assert.False(outsidePending.RequiereAuditoria);
+
+        // La cerrada histórica no se toca.
+        var outsideClosed = await db.VacationRequests.SingleAsync(request => request.VacationId == 12);
+        Assert.Equal("rejected", outsideClosed.Status);
+    }
+
+    [Fact]
+    public async Task SyncAsync_honors_configured_request_lookback()
+    {
+        const int employeeId = 7147;
+        await SeedEmployeeAsync(employeeId, "Angel Alfredo Peñalver Elias");
+
+        // Hoy 2026-12-02 con lookback de 1 mes => RequestedAt mínimo 2026-11-02.
+        _client.Requests.AddRange(
+        [
+            BukRequest(21, employeeId, "2026-11-15", "2026-11-15", "submitted", requestedAt: "2026-11-01"),
+            BukRequest(22, employeeId, "2026-11-20", "2026-11-20", "submitted", requestedAt: "2026-11-02"),
+            BukRequest(23, employeeId, "2027-03-01", "2027-03-01", "submitted", requestedAt: "2025-01-01"),
+        ]);
+
+        await CreateService(
+                new FixedClock(new DateTimeOffset(2026, 12, 2, 17, 0, 0, TimeSpan.Zero)),
+                options => options.VacationRequestLookbackMonths = 1)
+            .SyncAsync(connectionId: 1);
+
+        await using var db = new IbrDbContext(_options);
+        var ids = await db.VacationRequests
+            .Where(request => request.EmployeeId == employeeId)
+            .Select(request => request.VacationId)
+            .ToListAsync();
+
+        Assert.DoesNotContain(21, ids);
+        Assert.Contains(22, ids);
+        Assert.Contains(23, ids);
+    }
+
+    [Fact]
+    public async Task SyncAsync_applies_rejection_and_cancellation_transitions()
+    {
+        const int employeeId = 7147;
+        await SeedEmployeeAsync(employeeId, "Angel Alfredo Peñalver Elias");
+
+        await using (var seed = new IbrDbContext(_options))
+        {
+            seed.VacationRequests.Add(Request(30, employeeId, "2026-12-10", "2026-12-12", 3m, "submitted", audit: false));
+            seed.VacationRequests.Add(Request(31, employeeId, "2026-12-15", "2026-12-16", 2m, "submitted", audit: false));
+            seed.VacationRequests.Add(Request(32, employeeId, "2026-12-20", "2026-12-21", 2m, "approved", audit: false,
+                requestedAt: "2026-11-25", approvedAt: "2026-11-26"));
+            await seed.SaveChangesAsync();
+        }
+
+        _client.Requests.AddRange(
+        [
+            BukRequest(30, employeeId, "2026-12-10", "2026-12-12", "rejected", requestedAt: "2026-11-20"),
+            BukRequest(31, employeeId, "2026-12-15", "2026-12-16", "cancelled", requestedAt: "2026-11-20"),
+            BukRequest(32, employeeId, "2026-12-20", "2026-12-21", "cancelled", requestedAt: "2026-11-25"),
+        ]);
+
+        await CreateService(new FixedClock(new DateTimeOffset(2026, 12, 2, 17, 0, 0, TimeSpan.Zero)))
+            .SyncAsync(connectionId: 1);
+
+        await using var db = new IbrDbContext(_options);
+        var rejected = await db.VacationRequests.SingleAsync(request => request.VacationId == 30);
+        var cancelled = await db.VacationRequests.SingleAsync(request => request.VacationId == 31);
+        var approvedToCancelled = await db.VacationRequests.SingleAsync(request => request.VacationId == 32);
+
+        Assert.Equal("rejected", rejected.Status);
+        Assert.Equal("cancelled", cancelled.Status);
+        Assert.Equal("cancelled", approvedToCancelled.Status);
+        Assert.Null(approvedToCancelled.ApprovedAt);
+        Assert.False(approvedToCancelled.RequiereAuditoria);
+    }
+
+    [Fact]
+    public async Task SyncAsync_imports_approved_request_even_when_main_feed_omits_it()
+    {
+        const int employeeId = 7147;
+        await SeedEmployeeAsync(employeeId, "Angel Alfredo Peñalver Elias");
+
+        // El feed principal (sin status) no trae la aprobada; solo aparece al pedir status=approved.
+        _client.Requests.Add(BukRequest(9003, employeeId, "2027-01-05", "2027-01-05", "submitted",
+            requestedAt: "2026-11-20"));
+        _client.ApprovedFeed.Add(new BukVacationRequest
+        {
+            Id = 35340,
+            EmployeeId = employeeId,
+            StartDate = "2026-11-23",
+            EndDate = "2026-11-29",
+            CalendarDays = 7m,
+            WorkingDays = 7m,
+            Status = "approved",
+            VacationTypeId = 4,
+            RequestedAt = new DateTime(2026, 11, 20, 9, 0, 0, DateTimeKind.Local),
+            ApprovedAt = new DateTime(2026, 11, 28, 23, 10, 4, DateTimeKind.Local),
+        });
+
+        await CreateService(new FixedClock(new DateTimeOffset(2026, 12, 2, 17, 0, 0, TimeSpan.Zero)))
+            .SyncAsync(connectionId: 1);
+
+        await using var db = new IbrDbContext(_options);
+        var approved = await db.VacationRequests.SingleAsync(request => request.VacationId == 35340);
+        Assert.Equal("approved", approved.Status);
+        Assert.NotNull(approved.ApprovedAt);
+        Assert.False(approved.RequiereAuditoria);
+    }
+
+    private VacationSyncService CreateService(
+        TimeProvider? clock = null,
+        Action<BukOptions>? configure = null)
+    {
+        var options = new BukOptions { CompanyId = 2 };
+        configure?.Invoke(options);
+        return new VacationSyncService(
+            new TestDbContextFactory(_options),
+            _client,
+            Options.Create(options),
+            NullLogger<VacationSyncService>.Instance,
+            clock ?? Clock);
+    }
+
+    private async Task SeedEmployeeAsync(int employeeId, string fullName)
+    {
+        await using var db = new IbrDbContext(_options);
+        db.Employees.Add(new Employee
+        {
+            EmployeeId = employeeId,
+            CompanyId = 2,
+            FullName = fullName,
+            Email = $"{employeeId}@example.test",
+            Status = "activo",
+            LastSyncAt = DateTime.Now,
+        });
+        await db.SaveChangesAsync();
+
+        _client.Active.Clear();
+        _client.Active.Add(new BukEmployee { Id = employeeId, FullName = fullName });
+        _client.Earned = [];
+    }
+
+    private static VacationRequest Request(
+        int id,
+        int employeeId,
+        string start,
+        string end,
+        decimal days,
+        string status,
+        bool audit,
+        string? requestedAt = null,
+        string? approvedAt = null) => new()
+        {
+            VacationId = id,
+            EmployeeId = employeeId,
+            StartDate = DateOnly.Parse(start),
+            EndDate = DateOnly.Parse(end),
+            CalendarDays = days,
+            WorkingDays = days,
+            Status = status,
+            VacationTypeId = 4,
+            CreatedAt = DateTime.UtcNow,
+            RequestedAt = requestedAt is null ? null : DateTime.Parse(requestedAt),
+            ApprovedAt = approvedAt is null ? null : DateTime.Parse(approvedAt),
+            RequiereAuditoria = audit,
+            FechaDeteccionAnulacion = audit ? DateTime.UtcNow : null,
+        };
+
+    private static BukVacationRequest BukRequest(
+        int id,
+        int employeeId,
+        string start,
+        string end,
+        string status,
+        string? requestedAt = null) => new()
+        {
+            Id = id,
+            EmployeeId = employeeId,
+            StartDate = start,
+            EndDate = end,
+            CalendarDays = DateOnly.Parse(end).DayNumber - DateOnly.Parse(start).DayNumber + 1,
+            WorkingDays = DateOnly.Parse(end).DayNumber - DateOnly.Parse(start).DayNumber + 1,
+            Status = status,
+            VacationTypeId = 4,
+            RequestedAt = requestedAt is null ? null : DateTime.Parse(requestedAt),
+        };
 
     private static BukEarnedVacation Earned(
         int definitionId,
@@ -355,7 +747,16 @@ public sealed class VacationSyncServiceTests : IAsyncLifetime
 
         public List<BukEarnedVacation> Earned { get; set; } = [];
 
-    public List<BukVacationRequest> Requests { get; set; } = [];
+        public List<BukVacationRequest> Requests { get; set; } = [];
+
+        /// <summary>Solicitudes que solo aparecen al consultar explícitamente status=approved.</summary>
+        public List<BukVacationRequest> ApprovedFeed { get; } = [];
+
+        /// <summary>Respuestas de la consulta individual (GET vacations/{id}); simula huecos de paginación.</summary>
+        public Dictionary<int, BukVacationRequest> IndividualRequests { get; } = [];
+
+        /// <summary>Si devuelve una excepción, la consulta individual falla de forma transitoria.</summary>
+        public Func<int, Exception?>? IndividualFailure { get; set; }
 
         public Task<IReadOnlyList<BukArea>> GetAreasAsync(int connectionId, CancellationToken cancellationToken) =>
             Task.FromResult<IReadOnlyList<BukArea>>([]);
@@ -382,9 +783,35 @@ public sealed class VacationSyncServiceTests : IAsyncLifetime
             int connectionId, int employeeId, CancellationToken cancellationToken) =>
             Task.FromResult<IReadOnlyList<BukEarnedVacation>>(Earned);
 
+        public BukVacationRequestFilter? LastFilter { get; private set; }
+
+        public List<BukVacationRequestFilter?> Filters { get; } = [];
+
         public Task<IReadOnlyList<BukVacationRequest>> GetRequestedVacationsAsync(
-            int connectionId, CancellationToken cancellationToken) =>
-            Task.FromResult<IReadOnlyList<BukVacationRequest>>(Requests);
+            int connectionId, BukVacationRequestFilter? filter, CancellationToken cancellationToken)
+        {
+            LastFilter = filter;
+            Filters.Add(filter);
+            if (string.Equals(filter?.Status, "approved", StringComparison.OrdinalIgnoreCase))
+            {
+                return Task.FromResult<IReadOnlyList<BukVacationRequest>>(
+                    Requests.Where(request => request.Status == "approved").Concat(ApprovedFeed).ToList());
+            }
+
+            return Task.FromResult<IReadOnlyList<BukVacationRequest>>(Requests);
+        }
+
+        public Task<BukVacationRequest?> GetRequestedVacationAsync(
+            int connectionId, int vacationId, CancellationToken cancellationToken)
+        {
+            if (IndividualFailure?.Invoke(vacationId) is { } exception) throw exception;
+            if (IndividualRequests.TryGetValue(vacationId, out var individual))
+            {
+                return Task.FromResult<BukVacationRequest?>(individual);
+            }
+
+            return Task.FromResult(Requests.SingleOrDefault(request => request.Id == vacationId));
+        }
 
         public Task<IReadOnlyList<BukCompany>> GetCompaniesAsync(int connectionId, CancellationToken cancellationToken) =>
             Task.FromResult<IReadOnlyList<BukCompany>>([]);
