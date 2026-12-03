@@ -123,16 +123,22 @@ internal sealed class BukVacationsJob(IVacationSyncService sync) : IIntegrationJ
 
         // Los empleados que fallaron no abortan la corrida: viajan en Notes y quedan en la
         // bitácora (IntegrationRuns.ErrorMessage) para reintentarlos con «vacation-employee».
-        var notes = result.Failed > 0
-            ? $"Fallidos: {result.Failed} de la nómina objetivo. IDs: {result.FailedIds}"
-            : null;
+        var notes = new List<string>();
+        if (result.Failed > 0)
+        {
+            notes.Add($"Fallidos: {result.Failed} de la nómina objetivo. IDs: {result.FailedIds}");
+        }
+
+        notes.Add(
+            $"Saldos Buk: {result.BalancesProcessed} procesados, {result.BalancesUpdated} actualizados, " +
+            $"{result.BalancesSkipped} omitidos, {result.BalancesFailed} fallidos.");
 
         return new IntegrationJobResult(
             Fetched: result.Periods + result.Requests,
             Updated: result.Periods + result.Requests,
             Missing: result.Missing,
             Failed: result.Failed,
-            Notes: notes);
+            Notes: string.Join(" ", notes));
     }
 }
 

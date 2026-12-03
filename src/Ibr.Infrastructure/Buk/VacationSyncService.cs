@@ -140,6 +140,7 @@ internal sealed class VacationSyncService(
             });
 
         var reconciliation = default(PlanReconciliationResult);
+        var changedRequestEmployeeIds = new HashSet<int>();
         try
         {
             // La relevancia se decide por RequestedAt (últimos N meses) más las excepciones
@@ -169,6 +170,7 @@ internal sealed class VacationSyncService(
                 verifyMissingAgainstBuk: true,
                 cancellationToken);
             requests = upsert.Changed;
+            changedRequestEmployeeIds.UnionWith(upsert.EmployeeIds);
 
             // Las solicitudes nuevas se planifican y el motor FIFO les asigna su bolsa.
             if (upsert.EmployeeIds.Count > 0)
@@ -181,16 +183,38 @@ internal sealed class VacationSyncService(
         {
             logger.LogError(exception, "Error sincronizando solicitudes nuevas y sus planes.");
         }
+
+        // Saldos Buk: la primera pasada del día (03:00) cubre toda la nómina; las pasadas
+        // posteriores (12:00/17:00) solo los empleados con solicitudes modificadas o saldos
+        // pendientes de sincronizar.
+        var balances = new BalanceSyncResult(0, 0, 0, 0);
+        try
+        {
+            balances = await SyncBalancesAsync(
+                db,
+                connectionId,
+                targetIds,
+                changedRequestEmployeeIds,
+                cancellationToken);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            logger.LogError(exception, "Error sincronizando saldos Buk de vacaciones.");
+        }
+
         // Un fallido por empleado queda aislado: se registra, se cuenta y la corrida sigue.
         var failedIds = failed.Count == 0
             ? null
             : string.Join(", ", failed.Take(100)) + (failed.Count > 100 ? $" … (+{failed.Count - 100} más)" : string.Empty);
 
         logger.LogInformation(
-            "Sincronización de vacaciones completada. Objetivo: {Targets} activos. Procesados: {Processed}. Fallidos: {Failed} [{FailedIds}]. Truncas ApiBuk: {Periods}. Solicitudes nuevas: {Requests}. C4 actualizados: {Ledger}. Planes: {Created} creados, {Adjusted} ajustados, {Confirmed} confirmados, {Deleted} eliminados, {Reopened} reabiertos.",
+            "Sincronización de vacaciones completada. Objetivo: {Targets} activos. Procesados: {Processed}. Fallidos: {Failed} [{FailedIds}]. Truncas ApiBuk: {Periods}. Solicitudes nuevas: {Requests}. C4 actualizados: {Ledger}. Planes: {Created} creados, {Adjusted} ajustados, {Confirmed} confirmados, {Deleted} eliminados, {Reopened} reabiertos. Saldos Buk: {BalancesProcessed} procesados, {BalancesUpdated} actualizados, {BalancesSkipped} omitidos, {BalancesFailed} fallidos.",
             targetIds.Count, processed, failed.Count, failedIds, periods, requests, ledgerUpdated,
-            reconciliation.Created, reconciliation.Adjusted, reconciliation.Confirmed, reconciliation.Deleted, reconciliation.Reopened);
-        return new VacationSyncResult(periods, requests, 0, ledgerUpdated, failed.Count, failedIds);
+            reconciliation.Created, reconciliation.Adjusted, reconciliation.Confirmed, reconciliation.Deleted, reconciliation.Reopened,
+            balances.Processed, balances.Updated, balances.Skipped, balances.Failed);
+        return new VacationSyncResult(
+            periods, requests, 0, ledgerUpdated, failed.Count, failedIds,
+            balances.Processed, balances.Updated, balances.Skipped, balances.Failed);
     }
 
     /// <summary>
@@ -248,11 +272,19 @@ internal sealed class VacationSyncService(
             db, employeeId, clock.PeruToday(), clock.UtcStamp(), cancellationToken);
 
         var available = availableTask.Result;
-        if (available?.Vacations is { Count: > 0 } stocks)
+        var balanceApplied = TryMapBalances(available, out var saldoActual, out var saldoLegales, out var saldoVencidas);
+        if (balanceApplied)
         {
-            employee.SaldoActualBuk = stocks.Sum(item => item.Stock);
-            employee.SaldoLegalesBuk = Stock(stocks, VacationDefinition.TipoLegales);
-            employee.SaldoLegalesVencidasBuk = Stock(stocks, VacationDefinition.TipoLegalesVencidas);
+            employee.SaldoActualBuk = saldoActual;
+            employee.SaldoLegalesBuk = saldoLegales;
+            employee.SaldoLegalesVencidasBuk = saldoVencidas;
+            employee.SaldosBukSyncAt = clock.UtcStamp();
+        }
+        else if (available is not null)
+        {
+            logger.LogWarning(
+                "EmployeeID {EmployeeId}: vacations_available sin bolsas; se conserva el saldo previo.",
+                employeeId);
         }
         await db.SaveChangesAsync(cancellationToken);
 
@@ -275,7 +307,116 @@ internal sealed class VacationSyncService(
         logger.LogInformation(
             "Sincronización del colaborador {EmployeeId}: periodos ApiBuk {Periods}, saldo {Saldo}, solicitudes {Requests}, C4 {Ledger}, planes ajustados {Reconciled}.",
             employeeId, periods, employee.SaldoActualBuk, upsert.Changed, ledgerUpdated, reconciliation.Total);
-        return new VacationSyncResult(periods, upsert.Changed, upsert.Missing, ledgerUpdated);
+        return new VacationSyncResult(
+            periods,
+            upsert.Changed,
+            upsert.Missing,
+            ledgerUpdated,
+            BalancesProcessed: 1,
+            BalancesUpdated: balanceApplied ? 1 : 0,
+            BalancesSkipped: balanceApplied ? 0 : 1);
+    }
+
+    /// <summary>
+    /// Refresca <c>vacations_available</c> en <c>Empleados</c>. La primera pasada del día sincroniza
+    /// toda la nómina elegible; las siguientes solo empleados con solicitudes modificadas o con
+    /// <c>SaldosBukSyncAt</c> pendiente (nulo o anterior al inicio del día en Lima). Una respuesta
+    /// vacía no se interpreta como cero: se conserva el saldo previo y queda pendiente.
+    /// </summary>
+    private async Task<BalanceSyncResult> SyncBalancesAsync(
+        IbrDbContext db,
+        int connectionId,
+        IReadOnlyCollection<int> targetIds,
+        IReadOnlySet<int> changedEmployeeIds,
+        CancellationToken cancellationToken)
+    {
+        if (targetIds.Count == 0) return new BalanceSyncResult(0, 0, 0, 0);
+
+        var targets = targetIds.ToHashSet();
+        var dayStartUtc = DayStartUtc(clock.PeruToday());
+        var states = await db.Employees
+            .AsNoTracking()
+            .Where(employee => targets.Contains(employee.EmployeeId))
+            .Select(employee => new { employee.EmployeeId, employee.SaldosBukSyncAt })
+            .ToListAsync(cancellationToken);
+
+        var freshToday = states.Any(state =>
+            state.SaldosBukSyncAt is { } stamp && stamp >= dayStartUtc);
+        var pending = states
+            .Where(state => state.SaldosBukSyncAt is null || state.SaldosBukSyncAt < dayStartUtc)
+            .Select(state => state.EmployeeId);
+
+        var balanceTargets = freshToday ? pending.ToHashSet() : targets;
+        if (freshToday)
+        {
+            foreach (var employeeId in changedEmployeeIds)
+            {
+                if (targets.Contains(employeeId)) balanceTargets.Add(employeeId);
+            }
+        }
+
+        var skipped = targets.Count - balanceTargets.Count;
+        var processed = 0;
+        var updated = 0;
+        var failed = 0;
+
+        if (balanceTargets.Count > 0)
+        {
+            var concurrency = Math.Clamp(options.Value.MaxDegreeOfParallelism, 1, 16);
+            await Parallel.ForEachAsync(
+                balanceTargets,
+                new ParallelOptions { MaxDegreeOfParallelism = concurrency, CancellationToken = cancellationToken },
+                async (employeeId, token) =>
+                {
+                    Interlocked.Increment(ref processed);
+                    try
+                    {
+                        await using var worker = await dbContextFactory.CreateDbContextAsync(token);
+                        var employee = await worker.Employees.FirstOrDefaultAsync(
+                            candidate => candidate.EmployeeId == employeeId, token);
+                        if (employee is null)
+                        {
+                            Interlocked.Increment(ref failed);
+                            return;
+                        }
+
+                        var available = await bukApiClient.GetAvailableVacationsAsync(connectionId, employeeId, token);
+                        if (!TryMapBalances(available, out var saldoActual, out var saldoLegales, out var saldoVencidas))
+                        {
+                            logger.LogWarning(
+                                "EmployeeID {EmployeeId}: vacations_available vacío o inválido; se conserva el saldo previo y queda pendiente.",
+                                employeeId);
+                            Interlocked.Increment(ref failed);
+                            return;
+                        }
+
+                        employee.SaldoActualBuk = saldoActual;
+                        employee.SaldoLegalesBuk = saldoLegales;
+                        employee.SaldoLegalesVencidasBuk = saldoVencidas;
+                        employee.SaldosBukSyncAt = clock.UtcStamp();
+                        await worker.SaveChangesAsync(token);
+                        Interlocked.Increment(ref updated);
+                    }
+                    catch (OperationCanceledException) when (token.IsCancellationRequested)
+                    {
+                        throw;
+                    }
+                    catch (Exception exception)
+                    {
+                        logger.LogError(
+                            exception,
+                            "EmployeeID {EmployeeId}: error sincronizando saldos Buk (vacations_available).",
+                            employeeId);
+                        Interlocked.Increment(ref failed);
+                    }
+                });
+        }
+
+        logger.LogInformation(
+            "Saldos Buk: nómina elegible {Eligible}, procesados {Processed}, actualizados {Updated}, omitidos {Skipped}, fallidos {Failed}.",
+            targets.Count, processed, updated, skipped, failed);
+
+        return new BalanceSyncResult(processed, updated, skipped, failed);
     }
 
     /// <summary>
@@ -910,6 +1051,37 @@ internal sealed class VacationSyncService(
         }
     }
 
+    /// <summary>
+    /// Traduce <c>vacations_available</c> a los tres campos de <c>Empleados</c> conservando los
+    /// valores originales de Buk (incluidos negativos). Una respuesta sin bolsas no se considera
+    /// un cero válido: devuelve false y quien llama mantiene el saldo previo.
+    /// </summary>
+    private static bool TryMapBalances(
+        BukVacationsAvailable? available,
+        out decimal saldoActual,
+        out decimal saldoLegales,
+        out decimal saldoVencidas)
+    {
+        saldoActual = 0m;
+        saldoLegales = 0m;
+        saldoVencidas = 0m;
+
+        var stocks = available?.Vacations;
+        if (stocks is null || stocks.Count == 0) return false;
+
+        saldoActual = stocks.Sum(stock => stock.Stock);
+        saldoLegales = Stock(stocks, VacationDefinition.TipoLegales);
+        saldoVencidas = Stock(stocks, VacationDefinition.TipoLegalesVencidas);
+        return true;
+    }
+
+    /// <summary>Inicio del día calendario de Lima expresado en UTC.</summary>
+    private static DateTime DayStartUtc(DateOnly peruDate)
+    {
+        var localMidnight = peruDate.ToDateTime(TimeOnly.MinValue);
+        return TimeZoneInfo.ConvertTimeToUtc(localMidnight, PeruTime.Zone);
+    }
+
     /// <summary>Stock exacto de una bolsa de <c>vacations_available</c> por su nombre.</summary>
     private static decimal Stock(IReadOnlyList<BukVacationStock> stocks, string name) =>
         stocks.Where(stock => string.Equals(stock.Name?.Trim(), name, StringComparison.OrdinalIgnoreCase))
@@ -920,5 +1092,11 @@ internal sealed class VacationSyncService(
         int Missing,
         IReadOnlyCollection<int> EmployeeIds,
         IReadOnlyCollection<(int Year, int Month)> Months);
+
+    private readonly record struct BalanceSyncResult(
+        int Processed,
+        int Updated,
+        int Skipped,
+        int Failed);
 }
 

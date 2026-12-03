@@ -91,6 +91,8 @@ Scripts SQL idempotentes y transaccionales. Se ejecutan a mano, en orden, **ante
 
 | 81 | 81_2026-12-02_clasificacion_procesos_persistida.sql | Clasificación administrativa persistida: `Category`, `DisplayOrder`, `DisplayName`, `Description` y backfill de los diez procesos. **NO EJECUTAR todavía; requiere autorización.** |
 
+| 82 | 82_2026-12-03_empleados_saldos_buk_sync.sql | `Empleados.SaldosBukSyncAt` (DATETIME2 UTC): marca independiente de la última sincronización exitosa de saldos Buk. **NO EJECUTAR todavía; requiere autorización.** |
+
 > Estado de ejecucion: verificar contra el entorno destino. Los scripts 3A/3B/3C de esta rama son los pendientes habituales.
 >
 > **Lista roja (no ejecutar):** `40` está retirado y aborta por diseño. Ver [`RETIRADOS.md`](RETIRADOS.md) para el motivo, la evidencia y el reemplazo.

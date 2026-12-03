@@ -42,6 +42,7 @@ public class EmployeeConfiguration : IEntityTypeConfiguration<Employee>
         builder.Property(employee => employee.SaldoActualBuk).HasColumnType("decimal(10,2)");
         builder.Property(employee => employee.SaldoLegalesBuk).HasColumnType("decimal(10,2)");
         builder.Property(employee => employee.SaldoLegalesVencidasBuk).HasColumnType("decimal(10,2)");
+        builder.Property(employee => employee.SaldosBukSyncAt).HasColumnType("datetime2");
 
         // Buscador del modo Camaleón (ImpersonationService.SearchAsync): WHERE CompanyID + LIKE sobre
         // FullName/Email ordenado por FullName. El índice cubre las tres columnas del SELECT y evita

@@ -52,6 +52,12 @@ public class Employee
     /// <summary>Saldo exacto de la bolsa <c>legales_vencidas</c> en <c>vacations_available</c>.</summary>
     public decimal? SaldoLegalesVencidasBuk { get; set; }
 
+    /// <summary>
+    /// Marca UTC de la última lectura y persistencia exitosa de <c>vacations_available</c>.
+    /// Es independiente de <see cref="LastSyncAt"/>, que pertenece al sync general del empleado.
+    /// </summary>
+    public DateTime? SaldosBukSyncAt { get; set; }
+
     public Employee? Boss { get; set; }
     public Employee? BossMap { get; set; }
     public Company? Company { get; set; }

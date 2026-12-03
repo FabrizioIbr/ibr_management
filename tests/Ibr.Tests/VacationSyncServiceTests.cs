@@ -639,6 +639,166 @@ public sealed class VacationSyncServiceTests : IAsyncLifetime
         Assert.False(approved.RequiereAuditoria);
     }
 
+    [Fact]
+    public async Task SyncAsync_updates_balances_and_sets_independent_timestamp()
+    {
+        const int employeeId = 7147;
+        await SeedEmployeeAsync(employeeId, "Angel Alfredo Peñalver Elias");
+        var lastSync = new DateTime(2026, 1, 15, 0, 0, 0, DateTimeKind.Utc);
+
+        await using (var seed = new IbrDbContext(_options))
+        {
+            var seededEmployee = await seed.Employees.SingleAsync(candidate => candidate.EmployeeId == employeeId);
+            seededEmployee.SaldoActualBuk = 63.00m;
+            seededEmployee.SaldoLegalesBuk = 63.00m;
+            seededEmployee.SaldoLegalesVencidasBuk = 0m;
+            seededEmployee.LastSyncAt = lastSync;
+            await seed.SaveChangesAsync();
+        }
+
+        _client.Available[employeeId] = Available(employeeId, ("legales", 56.00m), ("legales_vencidas", 0m));
+
+        var clock = new FixedClock(new DateTimeOffset(2026, 12, 3, 8, 0, 0, TimeSpan.Zero)); // 03:00 Lima
+        var result = await CreateService(clock).SyncAsync(connectionId: 1);
+
+        await using var db = new IbrDbContext(_options);
+        var updated = await db.Employees.SingleAsync(candidate => candidate.EmployeeId == employeeId);
+        Assert.Equal(56.00m, updated.SaldoActualBuk);
+        Assert.Equal(56.00m, updated.SaldoLegalesBuk);
+        Assert.Equal(0m, updated.SaldoLegalesVencidasBuk);
+        Assert.Equal(clock.GetUtcNow().UtcDateTime, updated.SaldosBukSyncAt);
+        Assert.Equal(lastSync, updated.LastSyncAt);
+        Assert.Equal(1, result.BalancesProcessed);
+        Assert.Equal(1, result.BalancesUpdated);
+        Assert.Equal(0, result.BalancesSkipped);
+    }
+
+    [Fact]
+    public async Task SyncAsync_preserves_negative_balances_from_buk()
+    {
+        const int employeeId = 7147;
+        await SeedEmployeeAsync(employeeId, "Angel Alfredo Peñalver Elias");
+        _client.Available[employeeId] = Available(employeeId, ("legales", -3.50m), ("legales_vencidas", 2.00m));
+
+        await CreateService(new FixedClock(new DateTimeOffset(2026, 12, 3, 8, 0, 0, TimeSpan.Zero)))
+            .SyncAsync(connectionId: 1);
+
+        await using var db = new IbrDbContext(_options);
+        var employee = await db.Employees.SingleAsync(candidate => candidate.EmployeeId == employeeId);
+        Assert.Equal(-1.50m, employee.SaldoActualBuk);
+        Assert.Equal(-3.50m, employee.SaldoLegalesBuk);
+        Assert.Equal(2.00m, employee.SaldoLegalesVencidasBuk);
+    }
+
+    [Fact]
+    public async Task SyncAsync_does_not_zero_balances_on_empty_available_response()
+    {
+        const int employeeId = 7147;
+        await SeedEmployeeAsync(employeeId, "Angel Alfredo Peñalver Elias");
+
+        await using (var seed = new IbrDbContext(_options))
+        {
+            var seededEmployee = await seed.Employees.SingleAsync(candidate => candidate.EmployeeId == employeeId);
+            seededEmployee.SaldoActualBuk = 10.00m;
+            seededEmployee.SaldoLegalesBuk = 10.00m;
+            seededEmployee.SaldoLegalesVencidasBuk = 0m;
+            await seed.SaveChangesAsync();
+        }
+
+        _client.Available[employeeId] = new BukVacationsAvailable { EmployeeId = employeeId, Vacations = [] };
+
+        var result = await CreateService(new FixedClock(new DateTimeOffset(2026, 12, 3, 8, 0, 0, TimeSpan.Zero)))
+            .SyncAsync(connectionId: 1);
+
+        await using var db = new IbrDbContext(_options);
+        var employee = await db.Employees.SingleAsync(candidate => candidate.EmployeeId == employeeId);
+        Assert.Equal(10.00m, employee.SaldoActualBuk);
+        Assert.Equal(10.00m, employee.SaldoLegalesBuk);
+        Assert.Null(employee.SaldosBukSyncAt);
+        Assert.Equal(1, result.BalancesFailed);
+        Assert.Equal(0, result.BalancesUpdated);
+    }
+
+    [Fact]
+    public async Task SyncAsync_full_first_pass_then_only_changed_or_pending_incremental()
+    {
+        const int firstId = 7147;
+        const int secondId = 6761;
+        await SeedEmployeeAsync(firstId, "Angel Alfredo Peñalver Elias");
+
+        await using (var seed = new IbrDbContext(_options))
+        {
+            seed.Employees.Add(new Employee
+            {
+                EmployeeId = secondId,
+                CompanyId = 2,
+                FullName = "Jenni Chuctaya Vasquez",
+                Email = $"{secondId}@example.test",
+                Status = "activo",
+                LastSyncAt = DateTime.UtcNow,
+            });
+            await seed.SaveChangesAsync();
+        }
+
+        _client.Active.Add(new BukEmployee { Id = secondId, FullName = "Jenni Chuctaya Vasquez" });
+        _client.Available[firstId] = Available(firstId, ("legales", 10.00m));
+        _client.Available[secondId] = Available(secondId, ("legales", 20.00m));
+
+        var morning = new FixedClock(new DateTimeOffset(2026, 12, 3, 8, 0, 0, TimeSpan.Zero)); // 03:00 Lima
+        var first = await CreateService(morning).SyncAsync(connectionId: 1);
+
+        Assert.Equal(2, first.BalancesProcessed);
+        Assert.Equal(2, first.BalancesUpdated);
+        Assert.Equal(0, first.BalancesSkipped);
+        var callsAfterFirst = _client.AvailableCalls.Count;
+
+        // 12:00 Lima del mismo día: sin solicitudes nuevas, no se vuelve a pedir saldo.
+        var noon = new FixedClock(new DateTimeOffset(2026, 12, 3, 17, 0, 0, TimeSpan.Zero));
+        var second = await CreateService(noon).SyncAsync(connectionId: 1);
+
+        Assert.Equal(0, second.BalancesProcessed);
+        Assert.Equal(2, second.BalancesSkipped);
+        Assert.Equal(callsAfterFirst, _client.AvailableCalls.Count);
+
+        // Una solicitud modificada del primer empleado obliga a refrescar solo su saldo.
+        _client.Requests.Add(BukRequest(7001, firstId, "2027-01-10", "2027-01-12", "submitted",
+            requestedAt: "2026-12-02"));
+        var third = await CreateService(noon).SyncAsync(connectionId: 1);
+
+        Assert.Equal(1, third.BalancesProcessed);
+        Assert.Equal(1, third.BalancesSkipped);
+        Assert.Equal(callsAfterFirst + 1, _client.AvailableCalls.Count);
+        Assert.Equal(firstId, _client.AvailableCalls[^1]);
+    }
+
+    [Fact]
+    public async Task SyncEmployeeAsync_keeps_individual_balance_update()
+    {
+        const int employeeId = 7147;
+        await SeedEmployeeAsync(employeeId, "Angel Alfredo Peñalver Elias");
+        _client.Available[employeeId] = Available(employeeId, ("legales", 56.00m));
+
+        var clock = new FixedClock(new DateTimeOffset(2026, 12, 3, 8, 0, 0, TimeSpan.Zero));
+        var result = await CreateService(clock).SyncEmployeeAsync(connectionId: 1, employeeId);
+
+        await using var db = new IbrDbContext(_options);
+        var employee = await db.Employees.SingleAsync(candidate => candidate.EmployeeId == employeeId);
+        Assert.Equal(56.00m, employee.SaldoActualBuk);
+        Assert.Equal(clock.GetUtcNow().UtcDateTime, employee.SaldosBukSyncAt);
+        Assert.Equal(1, result.BalancesProcessed);
+        Assert.Equal(1, result.BalancesUpdated);
+    }
+
+    private static BukVacationsAvailable Available(
+        int employeeId,
+        params (string Name, decimal Stock)[] stocks) => new()
+        {
+            EmployeeId = employeeId,
+            Vacations = stocks
+                .Select(stock => new BukVacationStock { Name = stock.Name, Stock = stock.Stock })
+                .ToList(),
+        };
+
     private VacationSyncService CreateService(
         TimeProvider? clock = null,
         Action<BukOptions>? configure = null)
@@ -752,6 +912,12 @@ public sealed class VacationSyncServiceTests : IAsyncLifetime
         /// <summary>Solicitudes que solo aparecen al consultar explícitamente status=approved.</summary>
         public List<BukVacationRequest> ApprovedFeed { get; } = [];
 
+        /// <summary>Respuestas de <c>vacations_available</c> por EmployeeID.</summary>
+        public Dictionary<int, BukVacationsAvailable> Available { get; } = [];
+
+        /// <summary>EmployeeIDs consultados en <c>vacations_available</c>, en orden de llamada.</summary>
+        public List<int> AvailableCalls { get; } = [];
+
         /// <summary>Respuestas de la consulta individual (GET vacations/{id}); simula huecos de paginación.</summary>
         public Dictionary<int, BukVacationRequest> IndividualRequests { get; } = [];
 
@@ -817,8 +983,13 @@ public sealed class VacationSyncServiceTests : IAsyncLifetime
             Task.FromResult<IReadOnlyList<BukCompany>>([]);
 
         public Task<BukVacationsAvailable?> GetAvailableVacationsAsync(
-            int connectionId, int employeeId, CancellationToken cancellationToken) =>
-            Task.FromResult<BukVacationsAvailable?>(null);
+            int connectionId, int employeeId, CancellationToken cancellationToken)
+        {
+            AvailableCalls.Add(employeeId);
+            return Task.FromResult(Available.TryGetValue(employeeId, out var available)
+                ? available
+                : null);
+        }
 
         public Task<IReadOnlyList<BukVacationDefinition>> GetVacationDefinitionsAsync(
             int connectionId, CancellationToken cancellationToken) =>

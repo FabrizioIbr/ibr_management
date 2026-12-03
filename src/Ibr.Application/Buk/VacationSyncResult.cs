@@ -12,4 +12,8 @@ public sealed record VacationSyncResult(
     int Missing = 0,
     int LedgerUpdated = 0,
     int Failed = 0,
-    string? FailedIds = null);
+    string? FailedIds = null,
+    int BalancesProcessed = 0,
+    int BalancesUpdated = 0,
+    int BalancesSkipped = 0,
+    int BalancesFailed = 0);
