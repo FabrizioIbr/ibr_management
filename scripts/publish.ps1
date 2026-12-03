@@ -37,7 +37,11 @@ param(
     [string]$ArchiveDirectory,
     [string]$ZipName,
     [switch]$ChecksOnly,
-    [switch]$KeepPublishDirectory
+    [switch]$KeepPublishDirectory,
+    [Alias('Branch','Ref')]
+    [string]$Commit,
+    [switch]$WorkingTree,
+    [switch]$KeepReleaseWorktree
 )
 
 $ErrorActionPreference = 'Stop'
@@ -120,15 +124,115 @@ function New-LinuxCompatibleZip {
 }
 
 # ---------------------------------------------------------------------------
-# Rutas base
+# Rutas base y seleccion del arbol a publicar
 # ---------------------------------------------------------------------------
 $repoRoot = Split-Path -Parent $PSScriptRoot
-if ([string]::IsNullOrWhiteSpace($ProjectPath)) {
-    $ProjectPath = Join-Path $repoRoot 'src\Ibr.Web\Ibr.Web.csproj'
+$sourceRepoRoot = $repoRoot
+$script:ReleaseWorktreePath = $null
+$script:ReleaseCommitFull = $null
+$script:ReleaseCommitShort = $null
+
+function Invoke-GitQuiet {
+    param([string[]]$Arguments)
+    $previous = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $raw = & git @Arguments 2>&1
+        return [pscustomobject]@{ ExitCode = $LASTEXITCODE; Output = (@($raw) -join "`n") }
+    }
+    finally { $ErrorActionPreference = $previous }
 }
-if ([string]::IsNullOrWhiteSpace($ArchiveDirectory)) {
-    $ArchiveDirectory = Join-Path (Join-Path $env:USERPROFILE 'Desktop') 'ibr-deploy'
+
+function Remove-ReleaseWorktree {
+    if ([string]::IsNullOrWhiteSpace($script:ReleaseWorktreePath)) { return }
+    if ($KeepReleaseWorktree) {
+        Write-Host ("[INFO] Worktree temporal conservado: {0}" -f $script:ReleaseWorktreePath) -ForegroundColor Gray
+        return
+    }
+    $removed = $false
+    $removeCode = -1
+    for ($attempt = 1; $attempt -le 3; $attempt++) {
+        $result = Invoke-GitQuiet -Arguments @('-C', $sourceRepoRoot, 'worktree', 'remove', '--force', $script:ReleaseWorktreePath)
+        $removeCode = $result.ExitCode
+        if ($removeCode -eq 0) { $removed = $true; break }
+        Start-Sleep -Seconds 1
+    }
+    if (-not $removed) {
+        Write-Host ("[WARN] git worktree remove fallo (exit {0}); worktree conservado en {1}. Limpieza manual: git -C `"{2}`" worktree remove --force `"{1}`"" -f $removeCode, $script:ReleaseWorktreePath, $sourceRepoRoot) -ForegroundColor Yellow
+        return
+    }
+    Write-Host ("[OK] Worktree temporal eliminado: {0}" -f $script:ReleaseWorktreePath) -ForegroundColor Green
+    $script:ReleaseWorktreePath = $null
 }
+
+try {
+    # Resolver el commit/rama (por defecto main) en un worktree temporal limpio.
+    $gitTool = Get-Command git -ErrorAction SilentlyContinue
+    if ($WorkingTree -and -not [string]::IsNullOrWhiteSpace($Commit)) {
+        Add-Check 'BLOCK' 'Commit' 'No se pueden combinar -WorkingTree con -Commit.'
+    }
+    elseif (-not $WorkingTree) {
+        if ([string]::IsNullOrWhiteSpace($Commit)) { $Commit = 'main' }
+        if (-not $gitTool) {
+            Add-Check 'BLOCK' 'Commit' 'git no esta en PATH; no se puede preparar el worktree del commit.'
+        }
+        else {
+            $revResult = Invoke-GitQuiet -Arguments @('-C', $sourceRepoRoot, 'rev-parse', '--verify', ("{0}^{{commit}}" -f $Commit))
+            $resolved = ([string]$revResult.Output).Trim()
+            $revParseCode = $revResult.ExitCode
+            if ($revParseCode -ne 0 -or [string]::IsNullOrWhiteSpace($resolved)) {
+                Add-Check 'BLOCK' 'Commit' ("No se pudo resolver el commit/rama '{0}' (exit {1})." -f $Commit, $revParseCode)
+            }
+            else {
+                $short = $resolved.Substring(0, 7)
+                $unique = [Guid]::NewGuid().ToString('N').Substring(0, 8)
+                $wt = Join-Path $env:TEMP ("ibr_release_{0}_{1}_{2}" -f $short, (Get-Date -Format 'yyyyMMddHHmmss'), $unique)
+                $addResult = Invoke-GitQuiet -Arguments @('-C', $sourceRepoRoot, 'worktree', 'add', '--detach', $wt, $resolved)
+                $addCode = $addResult.ExitCode
+                if ($addCode -ne 0 -or -not (Test-Path -LiteralPath $wt)) {
+                    Add-Check 'BLOCK' 'Commit' ("No se pudo crear el worktree temporal para {0} (exit {1})." -f $resolved, $addCode)
+                    if (Test-Path -LiteralPath $wt) { Remove-Item -LiteralPath $wt -Recurse -Force -ErrorAction SilentlyContinue }
+                }
+                else {
+                    $script:ReleaseWorktreePath = $wt
+                    $script:ReleaseCommitFull = $resolved
+                    $script:ReleaseCommitShort = $short
+                    $repoRoot = $wt
+                    Add-Check 'INFO' 'Commit' ("Commit completo: {0}" -f $resolved)
+                    Add-Check 'INFO' 'Commit' ("Worktree temporal limpio: {0}" -f $wt)
+                }
+            }
+        }
+    }
+    else {
+        if ($gitTool) {
+            $headResult = Invoke-GitQuiet -Arguments @('-C', $sourceRepoRoot, 'rev-parse', 'HEAD')
+            $head = ([string]$headResult.Output).Trim()
+            if ($headResult.ExitCode -eq 0 -and -not [string]::IsNullOrWhiteSpace($head)) {
+                $script:ReleaseCommitFull = $head
+                $script:ReleaseCommitShort = $head.Substring(0, 7)
+            }
+        }
+        Add-Check 'WARN' 'Commit' 'Publicando el arbol de trabajo local (-WorkingTree); puede incluir cambios sin confirmar.'
+    }
+
+    if ((Get-LevelCount 'BLOCK') -gt 0) { Show-Summary; exit 1 }
+
+    if ([string]::IsNullOrWhiteSpace($ProjectPath)) {
+        $ProjectPath = Join-Path $repoRoot 'src\Ibr.Web\Ibr.Web.csproj'
+    }
+    if ([string]::IsNullOrWhiteSpace($ArchiveDirectory)) {
+        $ArchiveDirectory = Join-Path (Join-Path $env:USERPROFILE 'Desktop') 'ibr-deploy'
+    }
+
+    # El proyecto debe pertenecer al arbol seleccionado (worktree o repo local).
+    $rootFull = [System.IO.Path]::GetFullPath($repoRoot).TrimEnd([char[]]@('\', '/'))
+    $projectFull = [System.IO.Path]::GetFullPath($ProjectPath)
+    $sep = [System.IO.Path]::DirectorySeparatorChar
+    if (-not ($projectFull.Equals($rootFull, [System.StringComparison]::OrdinalIgnoreCase) -or
+              $projectFull.StartsWith($rootFull + $sep, [System.StringComparison]::OrdinalIgnoreCase))) {
+        Add-Check 'BLOCK' 'Proyecto' ("ProjectPath no pertenece al arbol seleccionado ({0}): {1}" -f $repoRoot, $ProjectPath)
+    }
 
 Write-Host ''
 Write-Host 'iBr Management - Publicacion de produccion' -ForegroundColor Cyan
@@ -377,7 +481,8 @@ Add-Check 'OK' 'Publicacion' 'dotnet publish (Release, framework-dependent) comp
 # ---------------------------------------------------------------------------
 [void](New-Item -ItemType Directory -Path $ArchiveDirectory -Force)
 if ([string]::IsNullOrWhiteSpace($ZipName)) {
-    $ZipName = "ibr_management_deploy_$timestamp.zip"
+    $shaSuffix = if ($script:ReleaseCommitShort) { "_$($script:ReleaseCommitShort)" } else { '' }
+    $ZipName = "ibr_management_deploy$shaSuffix`_$timestamp.zip"
 }
 $zipPath = Join-Path $ArchiveDirectory $ZipName
 if (Test-Path -LiteralPath $zipPath) { Remove-Item -LiteralPath $zipPath -Force }
@@ -394,6 +499,12 @@ $zipItem = Get-Item -LiteralPath $zipPath
 $hash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash
 $sidecar = "$zipPath.sha256.txt"
 Set-Content -LiteralPath $sidecar -Value ("{0}  {1}" -f $hash, $zipItem.Name) -Encoding ASCII
+
+if (-not [string]::IsNullOrWhiteSpace($script:ReleaseCommitFull)) {
+    $commitInfoPath = "$zipPath.commit.txt"
+    $sourceKind = if ($WorkingTree) { 'working-tree' } else { 'commit' }
+    Set-Content -LiteralPath $commitInfoPath -Value ("commit={0}`nsource={1}`nzip={2}" -f $script:ReleaseCommitFull, $sourceKind, $zipItem.Name) -Encoding ASCII
+}
 
 # ---------------------------------------------------------------------------
 # 10. Verificacion del contenido del ZIP
@@ -501,6 +612,9 @@ Write-Host '================ PAQUETE DE PRODUCCION ================' -Foreground
 Write-Host ("Ruta      : {0}" -f $zipPath)
 Write-Host ("Tamano    : {0:N2} MB ({1:N0} bytes)" -f ($zipItem.Length / 1MB), $zipItem.Length)
 Write-Host ("Fecha     : {0}" -f $zipItem.LastWriteTime.ToString('yyyy-MM-dd HH:mm:ss'))
+if (-not [string]::IsNullOrWhiteSpace($script:ReleaseCommitFull)) {
+    Write-Host ("Commit    : {0} ({1})" -f $script:ReleaseCommitFull, $script:ReleaseCommitShort)
+}
 Write-Host ("SHA256    : {0}" -f $hash)
 Write-Host ("Hash file : {0}" -f $sidecar)
 Write-Host '======================================================' -ForegroundColor Cyan
@@ -511,3 +625,7 @@ if ($finalBlocks -gt 0) {
 }
 Write-Host 'Paquete listo para despliegue (revisar advertencias, si las hay).' -ForegroundColor Green
 exit 0
+}
+finally {
+    Remove-ReleaseWorktree
+}
