@@ -1,4 +1,4 @@
-﻿using System.Data;
+using System.Data;
 using Ibr.Application.Auth;
 using Ibr.Application.Time;
 using Ibr.Application.Vacations;
@@ -19,11 +19,11 @@ public sealed class VacationMovementService(
     IImpersonationWriteGuard writeGuard,
     TimeProvider clock) : IVacationMovementService
 {
-    private const string OpeningNetComponent = "Opening:Neto";
-    private const string OpeningRightsComponent = "Opening:Derechos";
-    private const string OpeningTruncasComponent = "Opening:Truncas";
-    private const string OpeningGoceComponent = "Opening:Goce";
-    private const string OpeningCompensationComponent = "Opening:Compensaciones";
+    private const string OpeningNetComponent = VacationOpeningComponent.Neto;
+    private const string OpeningRightsComponent = VacationOpeningComponent.Derechos;
+    private const string OpeningTruncasComponent = VacationOpeningComponent.Truncas;
+    private const string OpeningGoceComponent = VacationOpeningComponent.Goce;
+    private const string OpeningCompensationComponent = VacationOpeningComponent.Compensaciones;
 
     public async Task<VacationMovementBalanceDto> GetBalanceAsync(
         int employeeId,
@@ -129,7 +129,8 @@ public sealed class VacationMovementService(
             try
             {
                 await EnsureConsumptionAsync(db, input.EmployeeId, input.VinculoLaboralId, input.Period,
-                    input.Bag, input.Days, cancellationToken);
+                    input.Bag, input.Days, cancellationToken,
+                    excludeReservationForVacationId: input.VacationId);
 
                 var request = await db.VacationRequests
                     .AsNoTracking()
@@ -165,12 +166,20 @@ public sealed class VacationMovementService(
         if (input.Allocations.Count == 0) throw new InvalidOperationException("El goce no tiene asignaciones.");
         EnsureV2Identity("goce asignado", input.PostingKey, input.VinculoLaboralId, input.EarningPeriodId);
 
-        var total = input.Allocations.Sum(allocation => allocation.Days);
+        var grouped = input.Allocations
+            .GroupBy(allocation => (allocation.Bag, allocation.Period))
+            .Select(group => new VacationAssignedGoceAllocation(
+                group.Key.Bag,
+                group.Key.Period,
+                group.Sum(item => item.Days)))
+            .ToList();
+
+        var total = grouped.Sum(allocation => allocation.Days);
         if (Math.Abs(total - input.Days) > 0.01m)
             throw new InvalidOperationException(
                 $"Las asignaciones suman {total:0.##} y el goce {input.Days:0.##}.");
 
-        foreach (var allocation in input.Allocations)
+        foreach (var allocation in grouped)
         {
             ValidateMagnitude(allocation.Days, "goce asignado");
             EnsureBag(allocation.Bag);
@@ -181,8 +190,8 @@ public sealed class VacationMovementService(
         {
             EmployeeId = input.EmployeeId,
             Type = VacationMovementType.Goce,
-            Bag = input.Allocations.Count == 1 ? input.Allocations[0].Bag : null,
-            Period = input.Allocations.Count == 1 ? input.Allocations[0].Period : null,
+            Bag = grouped.Count == 1 ? grouped[0].Bag : null,
+            Period = grouped.Count == 1 ? grouped[0].Period : null,
             Date = input.Date,
             Days = -input.Days,
             ReferenceType = VacationMovementReference.Solicitud,
@@ -211,20 +220,156 @@ public sealed class VacationMovementService(
                 if (await HasActiveGoceAsync(db, input.EmployeeId, input.VacationId, cancellationToken))
                     throw new InvalidOperationException($"La solicitud {input.VacationId} ya tiene un Goce vigente.");
 
-                foreach (var allocation in input.Allocations)
+                foreach (var allocation in grouped)
                 {
                     await EnsureConsumptionAsync(db, input.EmployeeId, input.VinculoLaboralId,
-                        allocation.Period, allocation.Bag, allocation.Days, cancellationToken);
+                        allocation.Period, allocation.Bag, allocation.Days, cancellationToken,
+                        excludeReservationForVacationId: input.VacationId);
                 }
 
                 db.VacationMovements.Add(movement);
                 await db.SaveChangesAsync(cancellationToken);
 
-                foreach (var allocation in input.Allocations)
+                foreach (var allocation in grouped)
                 {
                     db.VacationRequestAssignments.Add(new VacationRequestAssignment
                     {
                         VacationId = input.VacationId,
+                        MovementId = movement.Id,
+                        Bag = allocation.Bag,
+                        Period = allocation.Period,
+                        Days = allocation.Days,
+                        CreatedAt = now,
+                    });
+                }
+
+                await db.SaveChangesAsync(cancellationToken);
+                await transaction.CommitAsync(cancellationToken);
+                return ToDto(movement);
+            }
+            catch
+            {
+                await transaction.RollbackAsync(cancellationToken);
+                throw;
+            }
+        });
+    }
+
+    public async Task<VacationMovementDto> ReemplazarGoceAsignadoAsync(
+        VacationReplaceGoceInput input,
+        CancellationToken cancellationToken = default)
+    {
+        await writeGuard.EnsureCanWriteAsync(cancellationToken);
+        var replacement = input.Replacement;
+        if (replacement.Days <= 0m) throw new InvalidOperationException("El goce debe ser mayor que cero.");
+        if (replacement.Allocations.Count == 0) throw new InvalidOperationException("El goce no tiene asignaciones.");
+        EnsureV2Identity("reemplazo de goce", replacement.PostingKey, replacement.VinculoLaboralId, replacement.EarningPeriodId);
+        if (string.IsNullOrWhiteSpace(input.ReversalPostingKey))
+            throw new InvalidOperationException("El reemplazo exige PostingKey de reverso.");
+
+        var grouped = replacement.Allocations
+            .GroupBy(allocation => (allocation.Bag, allocation.Period))
+            .Select(group => new VacationAssignedGoceAllocation(
+                group.Key.Bag,
+                group.Key.Period,
+                group.Sum(item => item.Days)))
+            .ToList();
+
+        var total = grouped.Sum(allocation => allocation.Days);
+        if (Math.Abs(total - replacement.Days) > 0.01m)
+            throw new InvalidOperationException(
+                $"Las asignaciones suman {total:0.##} y el goce {replacement.Days:0.##}.");
+
+        foreach (var allocation in grouped)
+        {
+            ValidateMagnitude(allocation.Days, "reemplazo de goce");
+            EnsureBag(allocation.Bag);
+        }
+
+        var now = clock.UtcStamp();
+        await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
+
+        return await db.Database.CreateExecutionStrategy().ExecuteAsync(async () =>
+        {
+            await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, cancellationToken);
+            try
+            {
+                var original = await db.VacationMovements
+                    .FirstOrDefaultAsync(movement => movement.Id == input.OriginalMovementId, cancellationToken)
+                    ?? throw new InvalidOperationException($"El movimiento {input.OriginalMovementId} no existe.");
+
+                if (original.State != VacationMovementState.Vigente)
+                    throw new InvalidOperationException("El goce original no está vigente.");
+                if (original.ReversalOfMovementId is not null)
+                    throw new InvalidOperationException("No se reemplaza una contrapartida.");
+
+                var alreadyReversed = await db.VacationMovements
+                    .AnyAsync(movement => movement.ReversalOfMovementId == original.Id
+                                          && movement.State == VacationMovementState.Vigente,
+                        cancellationToken);
+                if (alreadyReversed)
+                    throw new InvalidOperationException("El goce original ya tiene una contrapartida vigente.");
+
+                foreach (var allocation in grouped)
+                {
+                    await EnsureConsumptionAsync(db, replacement.EmployeeId, replacement.VinculoLaboralId,
+                        allocation.Period, allocation.Bag, allocation.Days, cancellationToken,
+                        excludeMovementId: original.Id,
+                        excludeReservationForVacationId: replacement.VacationId);
+                }
+
+                var reversal = new VacationMovement
+                {
+                    EmployeeId = original.EmployeeId,
+                    Type = original.Type,
+                    Bag = original.Bag,
+                    Period = original.Period,
+                    Date = input.Date,
+                    Days = -original.Days,
+                    ReferenceType = original.ReferenceType,
+                    ReferenceId = original.ReferenceId,
+                    Reason = input.Reason,
+                    State = VacationMovementState.Vigente,
+                    CreatedBy = input.Actor,
+                    CreatedAt = now,
+                    VinculoLaboralId = original.VinculoLaboralId,
+                    EarningPeriodId = original.EarningPeriodId,
+                    PostingKey = input.ReversalPostingKey,
+                    ReversalOfMovementId = original.Id,
+                    SourceSystem = original.SourceSystem ?? VacationMovementSource.Buk,
+                    SourceRecordKey = original.SourceRecordKey,
+                    SourceHash = original.SourceHash,
+                    OpeningRunId = original.OpeningRunId,
+                };
+                db.VacationMovements.Add(reversal);
+
+                var movement = new VacationMovement
+                {
+                    EmployeeId = replacement.EmployeeId,
+                    Type = VacationMovementType.Goce,
+                    Bag = grouped.Count == 1 ? grouped[0].Bag : null,
+                    Period = grouped.Count == 1 ? grouped[0].Period : null,
+                    Date = replacement.Date,
+                    Days = -replacement.Days,
+                    ReferenceType = VacationMovementReference.Solicitud,
+                    ReferenceId = replacement.VacationId,
+                    State = VacationMovementState.Vigente,
+                    CreatedBy = "BukLedger",
+                    CreatedAt = now,
+                    PreviousMovementId = original.Id,
+                };
+                ApplyTrace(movement, replacement.VinculoLaboralId, replacement.EarningPeriodId,
+                    replacement.PostingKey, VacationMovementSource.Buk,
+                    $"BukRequest:{replacement.VacationId}", null, null);
+
+                db.VacationMovements.Add(movement);
+                await db.SaveChangesAsync(cancellationToken);
+
+                foreach (var allocation in grouped)
+                {
+                    db.VacationRequestAssignments.Add(new VacationRequestAssignment
+                    {
+                        VacationId = replacement.VacationId,
                         MovementId = movement.Id,
                         Bag = allocation.Bag,
                         Period = allocation.Period,
@@ -1227,6 +1372,7 @@ public sealed class VacationMovementService(
                 var recognized = Round(Math.Max(0m, regularRights + apertureRights));
                 var consumed = Round(Math.Max(0m, regularConsumed + apertureConsumed));
                 var compensated = Round(Math.Max(0m, regularCompensated + apertureCompensated));
+                var closingBalance = Round(input.TargetRight - consumed - compensated);
 
                 var plan = VacationEarningClosePlanner.Plan(new VacationEarningCloseInput(
                     input.VinculoLaboralId.Trim(),
@@ -1295,7 +1441,7 @@ public sealed class VacationMovementService(
                         || existingClosure.TakenDays != consumed
                         || existingClosure.RecognizedRights != recognized
                         || existingClosure.CompensatedDays != compensated
-                        || existingClosure.ClosingBalance != plan.PendingAfter)
+                        || existingClosure.ClosingBalance != closingBalance)
                     {
                         throw new InvalidOperationException(
                             $"Ya existe un cierre para {input.VinculoLaboralId}/{input.Period} con evidencia diferente.");
@@ -1323,7 +1469,7 @@ public sealed class VacationMovementService(
                     TakenDays = consumed,
                     RecognizedRights = recognized,
                     CompensatedDays = compensated,
-                    ClosingBalance = plan.PendingAfter,
+                    ClosingBalance = closingBalance,
                     ClosedBy = input.Actor,
                     ClosedAt = clock.UtcStamp(),
                 };
@@ -1680,7 +1826,9 @@ public sealed class VacationMovementService(
         string? period,
         string? bag,
         decimal days,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        int? excludeMovementId = null,
+        int? excludeReservationForVacationId = null)
     {
         if (string.IsNullOrWhiteSpace(vinculoLaboralId) || string.IsNullOrWhiteSpace(period))
             return;
@@ -1688,7 +1836,8 @@ public sealed class VacationMovementService(
         var movements = await db.VacationMovements
             .AsNoTracking()
             .Where(movement => movement.EmployeeId == employeeId
-                               && movement.State == VacationMovementState.Vigente)
+                               && movement.State == VacationMovementState.Vigente
+                               && (excludeMovementId == null || movement.Id != excludeMovementId))
             .ToListAsync(cancellationToken);
 
         var entries = movements
@@ -1719,7 +1868,8 @@ public sealed class VacationMovementService(
                 assignment.Days))
             .ToList();
 
-        var reservations = await BuildFutureReservationsAsync(db, employeeId, vinculoLaboralId, cancellationToken);
+        var reservations = await BuildFutureReservationsAsync(
+            db, employeeId, vinculoLaboralId, cancellationToken, excludeReservationForVacationId);
         var summary = VacationLedgerAccounts.Build(entries, allocations, reservations);
         var check = summary.PuedeConsumir(employeeId, vinculoLaboralId, period, days);
 
@@ -1743,42 +1893,72 @@ public sealed class VacationMovementService(
         IbrDbContext db,
         int employeeId,
         string vinculoLaboralId,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        int? excludeReservationForVacationId = null)
     {
         var today = clock.PeruToday();
-        var goceIds = await db.VacationMovements
+
+        var goceRows = await db.VacationMovements
             .AsNoTracking()
             .Where(movement => movement.EmployeeId == employeeId
                                && movement.Type == VacationMovementType.Goce
                                && movement.ReferenceType == VacationMovementReference.Solicitud
                                && movement.ReferenceId != null
                                && movement.State == VacationMovementState.Vigente)
-            .Select(movement => movement.ReferenceId!.Value)
+            .Select(movement => new { movement.Id, movement.ReferenceId, movement.Days, movement.ReversalOfMovementId })
             .ToListAsync(cancellationToken);
 
-        var goceSet = goceIds.ToHashSet();
+        var reversedIds = goceRows
+            .Where(row => row.ReversalOfMovementId is not null)
+            .Select(row => row.ReversalOfMovementId!.Value)
+            .ToHashSet();
+
+        var goceDaysByRequest = goceRows
+            .Where(row => row.ReversalOfMovementId is null && !reversedIds.Contains(row.Id) && row.Days < 0m)
+            .GroupBy(row => row.ReferenceId!.Value)
+            .ToDictionary(group => group.Key, group => group.Sum(row => -row.Days));
 
         var requests = await db.VacationRequests
             .AsNoTracking()
             .Where(request => request.EmployeeId == employeeId
                               && request.Status == "approved"
                               && request.RequiereAuditoria != true
-                              && request.StartDate > today)
+                              && (excludeReservationForVacationId == null
+                                  || request.VacationId != excludeReservationForVacationId))
             .ToListAsync(cancellationToken);
 
         var reservations = new List<VacationReservationDay>();
-        foreach (var request in requests.Where(request => !goceSet.Contains(request.VacationId)))
+        foreach (var request in requests)
         {
-            for (var date = request.StartDate; date <= request.EndDate; date = date.AddDays(1))
+            var goceDays = goceDaysByRequest.GetValueOrDefault(request.VacationId);
+            var pending = Math.Max(0m, request.CalendarDays - goceDays);
+            if (pending <= 0m) continue;
+
+            var dates = new List<DateOnly>();
+            for (var date = request.StartDate > today ? request.StartDate : today.AddDays(1);
+                 date <= request.EndDate;
+                 date = date.AddDays(1))
             {
+                dates.Add(date);
+            }
+
+            // Si aún falta goce efectivo (solicitud en curso), retener también desde el inicio
+            // para no sobrestimar disponibilidad antes de que se publique.
+            for (var date = request.StartDate; date <= request.EndDate && dates.Count < pending;
+                 date = date.AddDays(1))
+            {
+                if (!dates.Contains(date)) dates.Add(date);
+            }
+
+            var remaining = pending;
+            foreach (var date in dates.OrderBy(date => date))
+            {
+                if (remaining <= 0m) break;
+                var take = Math.Min(1m, remaining);
                 reservations.Add(new VacationReservationDay(
-                    request.VacationId,
-                    date,
-                    1m,
-                    vinculoLaboralId,
-                    Period: null,
-                    Bag: null,
-                    employeeId));
+                    request.VacationId, date, take, vinculoLaboralId,
+                    Period: null, Bag: null, employeeId));
+                remaining -= take;
             }
         }
 
@@ -1843,7 +2023,12 @@ public sealed class VacationMovementService(
         {
             EmployeeId = input.EmployeeId,
             Type = VacationMovementType.Ajuste,
-            Bag = line.Bag,
+            Bag = component switch
+            {
+                OpeningTruncasComponent => VacationMovementBag.Truncas,
+                OpeningCompensationComponent => VacationMovementBag.Legales,
+                _ => line.Bag,
+            },
             Period = line.Period,
             Date = input.CutoffDate,
             Days = days,
@@ -1981,6 +2166,7 @@ public sealed class VacationMovementService(
         VacationRequest Request,
         List<VacationAssignmentDraft> Lines);
 }
+
 
 
 

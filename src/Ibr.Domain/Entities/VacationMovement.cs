@@ -120,6 +120,16 @@ public static class VacationMovementState
     public const string Anulado = "Anulado";
 }
 
+/// <summary>Componentes de evidencia de una línea de apertura (en <c>SourceRecordKey</c>).</summary>
+public static class VacationOpeningComponent
+{
+    public const string Neto = "Opening:Neto";
+    public const string Derechos = "Opening:Derechos";
+    public const string Truncas = "Opening:Truncas";
+    public const string Goce = "Opening:Goce";
+    public const string Compensaciones = "Opening:Compensaciones";
+}
+
 /// <summary>Valores de <c>Vacaciones_Movimientos.SourceSystem</c>.</summary>
 public static class VacationMovementSource
 {

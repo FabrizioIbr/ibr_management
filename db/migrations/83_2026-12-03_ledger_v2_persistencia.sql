@@ -95,6 +95,17 @@ BEGIN
         ON dbo.Vacaciones_Movimientos (ReferenciaTipo, ReferenciaID, TipoMovimiento, Bolsa, Periodo);
 END
 GO
+IF NOT EXISTS (
+    SELECT 1 FROM sys.indexes
+    WHERE name = 'UX_Mov_Idempotencia_Legacy'
+      AND object_id = OBJECT_ID('dbo.Vacaciones_Movimientos'))
+BEGIN
+    CREATE UNIQUE INDEX UX_Mov_Idempotencia_Legacy
+        ON dbo.Vacaciones_Movimientos (ReferenciaTipo, ReferenciaID, TipoMovimiento, Bolsa, Periodo)
+        WHERE ReferenciaID IS NOT NULL AND Estado = 'Vigente'
+          AND PostingKey IS NULL AND ReversalOfMovementId IS NULL;
+END
+GO
 
 /* 3b. Idempotencia por hecho de negocio. Los históricos sin PostingKey quedan fuera. */
 IF NOT EXISTS (
@@ -239,8 +250,9 @@ SELECT
     i.has_filter
 FROM sys.indexes i
 WHERE i.object_id IN (OBJECT_ID('dbo.Vacaciones_Movimientos'), OBJECT_ID('dbo.Vacaciones_Cierres'))
-  AND i.name IN ('UX_Mov_PostingKey','UX_Mov_Reverso','IX_Mov_Referencia','UX_Mov_Vinculo_Periodo_Bolsa',
-                 'IX_Mov_Source','UX_Cierre_Empleado_Vinculo_Periodo','IX_Cierre_Empleado_Fecha')
+  AND i.name IN ('UX_Mov_PostingKey','UX_Mov_Reverso','IX_Mov_Referencia','UX_Mov_Idempotencia_Legacy',
+                 'UX_Mov_Vinculo_Periodo_Bolsa','IX_Mov_Source',
+                 'UX_Cierre_Empleado_Vinculo_Periodo','IX_Cierre_Empleado_Fecha')
 ORDER BY Tabla, Indice;
 GO
 

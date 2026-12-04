@@ -1,5 +1,6 @@
 ﻿using Ibr.Application.Buk;
 using Ibr.Application.Integrations;
+using Ibr.Application.Vacations;
 using Ibr.Domain.Entities;
 using System.Text.Json;
 
@@ -236,5 +237,34 @@ internal sealed class BukVacationEmployeeJob(IVacationSyncService sync) : IInteg
 
         throw new InvalidOperationException(
             "«Opciones del endpoint (JSON)» debe traer un «employeeId» entero mayor que 0, ej. {\"employeeId\": 1234}.");
+    }
+}
+
+/// <summary>
+/// Consumidor Buk → Ledger V2. Se ejecuta después de la sync de solicitudes, pero permanece
+/// inactivo para escrituras reales mientras <c>Vacations:BukLedger:Enabled</c> sea false.
+/// </summary>
+internal sealed class BukVacationLedgerJob(IVacationBukLedgerPostingService posting) : IIntegrationJob
+{
+    public const string JobCode = "vacation-ledger";
+
+    public string Provider => IntegrationProvider.Buk;
+
+    public string Code => JobCode;
+
+    public async Task<IntegrationJobResult> RunAsync(IntegrationJobContext context, CancellationToken cancellationToken)
+    {
+        var result = await posting.ProcessAsync(cancellationToken: cancellationToken);
+        var notes = result.Enabled
+            ? $"Buk→Ledger: posted={result.Posted}, reversed={result.Reversed}, reserved={result.Reserved}, review={result.Review}, dryRun={result.DryRun}."
+            : "Buk→Ledger V2 desactivado por configuración; no se escribió ningún asiento.";
+
+        return new IntegrationJobResult(
+            Fetched: result.Evaluated,
+            Inserted: result.Posted,
+            Updated: result.Reversed,
+            Unchanged: result.Skipped,
+            Failed: result.Review,
+            Notes: notes);
     }
 }

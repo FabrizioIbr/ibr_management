@@ -355,6 +355,57 @@ public sealed class VacationLedgerProjectorTests
             VacationMovementState.Vigente,
             ReversalOfMovementId: reversalOf);
 
+    [Fact]
+    public void Proyecta_los_componentes_de_apertura_por_categoria_y_su_reverso()
+    {
+        var entries = new[]
+        {
+            new VacationLedgerEntry(1, 1, VacationMovementType.Ajuste, VacationMovementBag.Legales,
+                "2026-2027", new DateOnly(2026, 1, 1), 20m,
+                SourceRecordKey: VacationOpeningComponent.Derechos,
+                ReferenceType: VacationMovementReference.Apertura),
+            new VacationLedgerEntry(2, 1, VacationMovementType.Ajuste, VacationMovementBag.Truncas,
+                "2026-2027", new DateOnly(2026, 1, 1), 10m,
+                SourceRecordKey: VacationOpeningComponent.Truncas,
+                ReferenceType: VacationMovementReference.Apertura),
+            new VacationLedgerEntry(3, 1, VacationMovementType.Ajuste, VacationMovementBag.Legales,
+                "2026-2027", new DateOnly(2026, 1, 1), -4m,
+                SourceRecordKey: VacationOpeningComponent.Goce,
+                ReferenceType: VacationMovementReference.Apertura),
+            new VacationLedgerEntry(4, 1, VacationMovementType.Ajuste, VacationMovementBag.Legales,
+                "2026-2027", new DateOnly(2026, 1, 1), -2m,
+                SourceRecordKey: VacationOpeningComponent.Compensaciones,
+                ReferenceType: VacationMovementReference.Apertura),
+        };
+
+        var row = Assert.Single(VacationLedgerProjector.Build(entries));
+
+        Assert.Equal(20m, row.Ganadas);
+        Assert.Equal(10m, row.Truncas);
+        Assert.Equal(4m, row.Tomadas);
+        Assert.Equal(2m, row.Compensadas);
+        Assert.Equal(24m, row.Saldo);
+    }
+
+    [Fact]
+    public void El_reverso_de_un_componente_de_apertura_no_duplica_la_categoria()
+    {
+        var entries = new[]
+        {
+            new VacationLedgerEntry(1, 1, VacationMovementType.Ajuste, VacationMovementBag.Legales,
+                "2026-2027", new DateOnly(2026, 1, 1), 20m,
+                SourceRecordKey: VacationOpeningComponent.Derechos,
+                ReferenceType: VacationMovementReference.Apertura),
+            new VacationLedgerEntry(2, 1, VacationMovementType.Ajuste, VacationMovementBag.Legales,
+                "2026-2027", new DateOnly(2026, 1, 2), -20m,
+                SourceRecordKey: VacationOpeningComponent.Derechos,
+                ReferenceType: VacationMovementReference.Apertura,
+                ReversalOfMovementId: 1),
+        };
+
+        Assert.Empty(VacationLedgerProjector.Build(entries));
+    }
+
     private static VacationMovement Movement(
         string type,
         string? bag,

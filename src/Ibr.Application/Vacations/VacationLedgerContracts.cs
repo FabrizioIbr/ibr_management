@@ -23,7 +23,8 @@ public sealed record VacationLedgerEntry(
     int? ReversalOfMovementId = null,
     string? PostingKey = null,
     string? ReferenceType = null,
-    int? ReferenceId = null)
+    int? ReferenceId = null,
+    string? SourceRecordKey = null)
 {
     public bool IsActive =>
         string.Equals(State, VacationMovementState.Vigente, StringComparison.OrdinalIgnoreCase);
@@ -52,7 +53,8 @@ public sealed record VacationLedgerEntry(
             reversalOfMovementId,
             postingKey,
             movement.ReferenceType,
-            movement.ReferenceId);
+            movement.ReferenceId,
+            movement.SourceRecordKey);
     }
 }
 

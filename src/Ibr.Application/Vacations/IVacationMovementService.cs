@@ -106,6 +106,11 @@ public interface IVacationMovementService
     Task<VacationMovementDto> RegistrarGoceAsignadoAsync(
         VacationAssignedGoceInput input,
         CancellationToken cancellationToken = default);
+
+    /// <summary>Reverso y nueva publicación del goce en una única transacción.</summary>
+    Task<VacationMovementDto> ReemplazarGoceAsignadoAsync(
+        VacationReplaceGoceInput input,
+        CancellationToken cancellationToken = default);
 }
 
 /// <summary>Saldo total y su desglose. <c>Total</c> = suma de todas las líneas vigentes.</summary>
@@ -372,3 +377,11 @@ public sealed record VacationAssignedGoceAllocation(
     string Bag,
     string? Period,
     decimal Days);
+
+public sealed record VacationReplaceGoceInput(
+    int OriginalMovementId,
+    string ReversalPostingKey,
+    string Reason,
+    string Actor,
+    DateOnly Date,
+    VacationAssignedGoceInput Replacement);

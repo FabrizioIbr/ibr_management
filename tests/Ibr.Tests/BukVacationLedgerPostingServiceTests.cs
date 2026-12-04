@@ -194,6 +194,90 @@ public sealed class BukVacationLedgerPostingServiceTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Reaprobacion_con_las_mismas_fechas_republica_con_nueva_identidad()
+    {
+        await SeedAccrualAsync(10m, "2026-2027");
+        await SeedRequestAsync(RequestId, new DateOnly(2026, 2, 1), new DateOnly(2026, 2, 5), 5m);
+        var now = new DateTimeOffset(2026, 3, 1, 12, 0, 0, TimeSpan.Zero);
+
+        await CreateService(now, enabled: true, dryRun: false).ProcessAsync();
+
+        var request = await _db.VacationRequests.SingleAsync(row => row.VacationId == RequestId);
+        request.Status = "cancelled";
+        await _db.SaveChangesAsync();
+        _db.ChangeTracker.Clear();
+        await CreateService(now, enabled: true, dryRun: false).ProcessAsync();
+
+        request = await _db.VacationRequests.SingleAsync(row => row.VacationId == RequestId);
+        request.Status = "approved";
+        await _db.SaveChangesAsync();
+        _db.ChangeTracker.Clear();
+
+        var result = await CreateService(now, enabled: true, dryRun: false).ProcessAsync();
+
+        var item = Assert.Single(result.Items);
+        Assert.True(item.Action == VacationBukPostingAction.Posted, item.Detail);
+        Assert.Equal(-5m, await _db.VacationMovements
+            .Where(row => row.Type == VacationMovementType.Goce && row.State == VacationMovementState.Vigente)
+            .SumAsync(row => row.Days));
+        Assert.Equal(1, await _db.VacationMovements.CountAsync(row => row.ReversalOfMovementId != null));
+        Assert.Equal(2, await _db.VacationMovements.CountAsync(row =>
+            row.Type == VacationMovementType.Goce && row.ReversalOfMovementId == null));
+    }
+
+    [Fact]
+    public async Task Si_falla_el_reemplazo_se_conserva_el_goce_anterior()
+    {
+        await SeedAccrualAsync(10m, "2026-2027");
+        await SeedRequestAsync(RequestId, new DateOnly(2026, 2, 1), new DateOnly(2026, 2, 10), 10m);
+
+        var first = await CreateService(new DateTimeOffset(2026, 2, 2, 12, 0, 0, TimeSpan.Zero),
+            enabled: true, dryRun: false).ProcessAsync();
+        Assert.Equal(VacationBukPostingAction.Posted, Assert.Single(first.Items).Action);
+
+        await SeedRequestAsync(RequestId + 1, new DateOnly(2027, 1, 1), new DateOnly(2027, 1, 10), 10m);
+
+        var result = await CreateService(new DateTimeOffset(2026, 2, 10, 12, 0, 0, TimeSpan.Zero),
+            enabled: true, dryRun: false).ProcessAsync();
+
+        var target = Assert.Single(result.Items, item => item.VacationId == RequestId);
+        Assert.Equal(VacationBukPostingAction.Review, target.Action);
+        Assert.Equal(0, await _db.VacationMovements.CountAsync(row => row.ReversalOfMovementId != null));
+        Assert.True(await _db.VacationMovements.AnyAsync(row =>
+            row.Type == VacationMovementType.Goce
+            && row.State == VacationMovementState.Vigente
+            && row.ReversalOfMovementId == null));
+    }
+
+    [Fact]
+    public async Task Procesa_todas_las_paginas_sin_quedarse_en_los_primeros_ids()
+    {
+        await SeedAccrualAsync(30m, "2026-2027");
+        await SeedRequestAsync(RequestId, new DateOnly(2026, 2, 1), new DateOnly(2026, 2, 5), 5m);
+        await SeedRequestAsync(RequestId + 1, new DateOnly(2026, 3, 1), new DateOnly(2026, 3, 5), 5m);
+        await SeedRequestAsync(RequestId + 2, new DateOnly(2026, 4, 1), new DateOnly(2026, 4, 5), 5m);
+
+        var result = await CreateService(new DateTimeOffset(2026, 5, 1, 12, 0, 0, TimeSpan.Zero),
+            enabled: true, dryRun: false, maxRequests: 1).ProcessAsync();
+
+        Assert.Equal(3, result.Posted);
+        Assert.Equal(3, await _db.VacationMovements.CountAsync(row => row.Type == VacationMovementType.Goce));
+    }
+
+    [Fact]
+    public async Task CalendarDays_inconsistente_va_a_revision_sin_usar_WorkingDays()
+    {
+        await SeedAccrualAsync(10m, "2026-2027");
+        await SeedRequestAsync(RequestId, new DateOnly(2026, 2, 1), new DateOnly(2026, 2, 5), 4m);
+
+        var result = await CreateService(new DateTimeOffset(2026, 3, 1, 12, 0, 0, TimeSpan.Zero),
+            enabled: true, dryRun: false).ProcessAsync();
+
+        Assert.Equal(VacationBukPostingAction.Review, Assert.Single(result.Items).Action);
+        Assert.Equal(0, await _db.VacationMovements.CountAsync(row => row.Type == VacationMovementType.Goce));
+    }
+
+    [Fact]
     public async Task Sin_vinculo_resoluble_requiere_revision()
     {
         var employee = await _db.Employees.SingleAsync(row => row.EmployeeId == EmployeeId);
@@ -241,7 +325,11 @@ public sealed class BukVacationLedgerPostingServiceTests : IAsyncLifetime
     private VacationMovementService CreateMovementService(DateTimeOffset now) =>
         new(new TestDbContextFactory(_options), new AllowAllWriteGuard(), new FixedClock(now));
 
-    private BukVacationLedgerPostingService CreateService(DateTimeOffset now, bool enabled, bool dryRun)
+    private BukVacationLedgerPostingService CreateService(
+        DateTimeOffset now,
+        bool enabled,
+        bool dryRun,
+        int maxRequests = 50)
     {
         var clock = new FixedClock(now);
         var factory = new TestDbContextFactory(_options);
@@ -254,7 +342,7 @@ public sealed class BukVacationLedgerPostingServiceTests : IAsyncLifetime
             {
                 Enabled = enabled,
                 DryRun = dryRun,
-                MaxRequests = 50,
+                MaxRequests = maxRequests,
             }));
     }
 }

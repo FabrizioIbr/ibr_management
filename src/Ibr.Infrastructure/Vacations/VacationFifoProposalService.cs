@@ -26,7 +26,8 @@ public sealed class VacationFifoProposalService(
 
     public async Task<VacationFifoProposalDto> ProposeAsync(
         int employeeId,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        int? excludeGoceForVacationId = null)
     {
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
 
@@ -73,6 +74,10 @@ public sealed class VacationFifoProposalService(
             .ToHashSet();
         var effectiveMovements = movements
             .Where(movement => movement.ReversalOfMovementId is null && !reversedIds.Contains(movement.Id))
+            .Where(movement => excludeGoceForVacationId is null
+                               || movement.Type != VacationMovementType.Goce
+                               || movement.ReferenceType != VacationMovementReference.Solicitud
+                               || movement.ReferenceId != excludeGoceForVacationId)
             .ToList();
 
         var cutoff = effectiveMovements

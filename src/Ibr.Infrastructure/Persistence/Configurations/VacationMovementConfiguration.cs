@@ -54,6 +54,12 @@ public class VacationMovementConfiguration : IEntityTypeConfiguration<VacationMo
         builder.HasIndex(e => new { e.ReferenceType, e.ReferenceId, e.Type, e.Bag, e.Period })
             .HasDatabaseName("IX_Mov_Referencia");
 
+        // Los movimientos legacy sin PostingKey conservan su protección de unicidad.
+        builder.HasIndex(e => new { e.ReferenceType, e.ReferenceId, e.Type, e.Bag, e.Period })
+            .IsUnique()
+            .HasFilter("ReferenciaID IS NOT NULL AND Estado = 'Vigente' AND PostingKey IS NULL AND ReversalOfMovementId IS NULL")
+            .HasDatabaseName("UX_Mov_Idempotencia_Legacy");
+
         builder.HasIndex(e => e.PreviousMovementId).HasDatabaseName("IX_Mov_MovimientoAnterior");
 
         // Idempotencia por hecho de negocio. Los históricos sin clave quedan fuera del filtro.

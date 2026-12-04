@@ -6,7 +6,10 @@
 /// </summary>
 public interface IVacationFifoProposalService
 {
-    Task<VacationFifoProposalDto> ProposeAsync(int employeeId, CancellationToken cancellationToken = default);
+    Task<VacationFifoProposalDto> ProposeAsync(
+        int employeeId,
+        CancellationToken cancellationToken = default,
+        int? excludeGoceForVacationId = null);
 }
 
 public sealed record VacationFifoProposalDto(

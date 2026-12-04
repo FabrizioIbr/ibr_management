@@ -227,6 +227,7 @@ public static class DependencyInjection
         services.AddScoped<IIntegrationJob, BukCompaniesJob>();
         services.AddScoped<IIntegrationJob, BukVacationDefinitionsJob>();
         services.AddScoped<IIntegrationJob, BukVacationEmployeeJob>();
+        services.AddScoped<IIntegrationJob, BukVacationLedgerJob>();
         services.AddScoped<IVacationSyncService, VacationSyncService>();
         services.AddScoped<IVacationAdminService, VacationAdminService>();
         services.AddScoped<IRemuneracionesService, RemuneracionesService>();

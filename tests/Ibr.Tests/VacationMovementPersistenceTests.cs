@@ -44,29 +44,17 @@ public sealed class VacationMovementPersistenceTests : IAsyncLifetime
             HireDate = new DateOnly(2026, 1, 1),
             Status = "activo",
         });
-        _db.VacationRequests.AddRange(
-            new VacationRequest
-            {
-                VacationId = RequestId,
-                EmployeeId = EmployeeId,
-                StartDate = new DateOnly(2026, 2, 1),
-                EndDate = new DateOnly(2026, 2, 6),
-                CalendarDays = 6m,
-                WorkingDays = 6m,
-                Status = "approved",
-                RequestedAt = Now.UtcDateTime,
-            },
-            new VacationRequest
-            {
-                VacationId = RequestId + 1,
-                EmployeeId = EmployeeId,
-                StartDate = new DateOnly(2026, 3, 1),
-                EndDate = new DateOnly(2026, 3, 6),
-                CalendarDays = 6m,
-                WorkingDays = 6m,
-                Status = "approved",
-                RequestedAt = Now.UtcDateTime,
-            });
+        _db.VacationRequests.Add(new VacationRequest
+        {
+            VacationId = RequestId,
+            EmployeeId = EmployeeId,
+            StartDate = new DateOnly(2026, 2, 1),
+            EndDate = new DateOnly(2026, 2, 6),
+            CalendarDays = 6m,
+            WorkingDays = 6m,
+            Status = "approved",
+            RequestedAt = Now.UtcDateTime,
+        });
         await _db.SaveChangesAsync();
         _db.ChangeTracker.Clear();
 
@@ -379,7 +367,7 @@ public sealed class VacationMovementPersistenceTests : IAsyncLifetime
         Assert.Equal(30m, closure.RecognizedRights);
         Assert.Equal(10m, closure.TakenDays);
         Assert.Equal(2m, closure.CompensatedDays);
-        Assert.Equal(20m, closure.ClosingBalance);
+        Assert.Equal(18m, closure.ClosingBalance);
     }
 
     [Fact]
@@ -480,6 +468,8 @@ public sealed class VacationMovementPersistenceTests : IAsyncLifetime
             EarningPeriodId: "EP-2026",
             PostingKey: "Goce:debit:1"));
 
+        await SeedSecondRequestAsync();
+
         await Assert.ThrowsAsync<InvalidOperationException>(() =>
             _service.RegistrarGoceAsync(new VacationGoceInput(
                 EmployeeId, RequestId + 1, 6m, D(2026, 3, 1), Period, VacationMovementBag.Legales,
@@ -517,12 +507,66 @@ public sealed class VacationMovementPersistenceTests : IAsyncLifetime
         await _db.SaveChangesAsync();
         _db.ChangeTracker.Clear();
 
+        await SeedSecondRequestAsync();
+
         await Assert.ThrowsAsync<InvalidOperationException>(() =>
             _service.RegistrarGoceAsync(new VacationGoceInput(
                 EmployeeId, RequestId + 1, 6m, D(2026, 3, 1), Period, VacationMovementBag.Legales,
                 VinculoLaboralId: Vinculo,
                 EarningPeriodId: "EP-2026",
                 PostingKey: "Goce:split:2")));
+    }
+
+    [Fact]
+    public async Task El_goce_asignado_agrupa_bolsa_y_periodo_antes_de_validar()
+    {
+        await _service.RegistrarDevengoAsync(new VacationAccrualInput(
+            EmployeeId, 10m, VacationMovementBag.Legales, Period, D(2026, 1, 1),
+            VinculoLaboralId: Vinculo,
+            EarningPeriodId: "EP-2026",
+            PostingKey: "Accrual:group:1"));
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            _service.RegistrarGoceAsignadoAsync(new VacationAssignedGoceInput(
+                EmployeeId,
+                RequestId,
+                D(2026, 2, 1),
+                Vinculo,
+                "EP-2026",
+                "Goce:group:1",
+                12m,
+                [
+                    new VacationAssignedGoceAllocation(VacationMovementBag.Legales, Period, 6m),
+                    new VacationAssignedGoceAllocation(VacationMovementBag.Legales, Period, 6m),
+                ])));
+    }
+
+    [Fact]
+    public async Task La_apertura_imputa_truncas_a_su_bolsa()
+    {
+        await _service.RegistrarAperturaAsync(new VacationOpeningInput(
+            EmployeeId,
+            D(2026, 1, 1),
+            "Apertura con truncas",
+            "tester",
+            [
+                new VacationOpeningLineInput(
+                    VacationMovementBag.Legales,
+                    Period,
+                    Days: 26m,
+                    PostingKey: "Opening:bag:1",
+                    VinculoLaboralId: Vinculo,
+                    DerechosGenerados: 20m,
+                    TruncasGeneradas: 10m,
+                    GoceEfectivo: 4m,
+                    Compensaciones: 0m),
+            ],
+            OpeningRunId: 30));
+
+        var truncas = await _db.VacationMovements.AsNoTracking()
+            .SingleAsync(row => row.SourceRecordKey == "Opening:Truncas");
+        Assert.Equal(VacationMovementBag.Truncas, truncas.Bag);
+        Assert.Equal(10m, truncas.Days);
     }
 
     [Fact]
@@ -645,6 +689,23 @@ public sealed class VacationMovementPersistenceTests : IAsyncLifetime
         await Assert.ThrowsAsync<ImpersonationWriteDeniedException>(() =>
             denied.RegistrarCierrePeriodoAsync(new VacationEarningCloseCommand(
                 EmployeeId, Vinculo, "EP-2026", Period, 30m, 10m, 4m, D(2026, 12, 31), "tester")));
+    }
+
+    private async Task SeedSecondRequestAsync()
+    {
+        _db.VacationRequests.Add(new VacationRequest
+        {
+            VacationId = RequestId + 1,
+            EmployeeId = EmployeeId,
+            StartDate = new DateOnly(2026, 3, 1),
+            EndDate = new DateOnly(2026, 3, 6),
+            CalendarDays = 6m,
+            WorkingDays = 6m,
+            Status = "approved",
+            RequestedAt = Now.UtcDateTime,
+        });
+        await _db.SaveChangesAsync();
+        _db.ChangeTracker.Clear();
     }
 
     private static DateOnly D(int year, int month, int day) => new(year, month, day);

@@ -1,4 +1,4 @@
-﻿using Ibr.Domain.Entities;
+using Ibr.Domain.Entities;
 
 namespace Ibr.Application.Vacations;
 
@@ -50,7 +50,8 @@ public static class VacationLedgerProjector
                 NormalizeLegacySign(movement.Type, movement.Bag, movement.Days),
                 movement.EsAcumulada,
                 IsOpening(movement.ReferenceType),
-                IsActive(movement.State)));
+                IsActive(movement.State),
+                movement.SourceRecordKey));
 
         return BuildCore(views, allocations);
     }
@@ -78,7 +79,8 @@ public static class VacationLedgerProjector
                 NormalizeEntryDays(entry, byId),
                 entry.EsAcumulada,
                 IsOpening(entry.ReferenceType),
-                entry.IsActive));
+                entry.IsActive,
+                entry.SourceRecordKey));
 
         return BuildCore(views, allocations);
     }
@@ -108,7 +110,7 @@ public static class VacationLedgerProjector
                     cells[key] = cell;
                 }
 
-                Apply(cell, movement.Type, bag, days, esAcumulada, movement.IsOpening);
+                Apply(cell, movement.Type, bag, days, esAcumulada, movement.IsOpening, movement.SourceRecordKey);
             }
         }
 
@@ -261,7 +263,8 @@ public static class VacationLedgerProjector
         string bag,
         decimal days,
         bool esAcumulada,
-        bool isOpening)
+        bool isOpening,
+        string? sourceRecordKey)
     {
         var normalizedType = NormalizeType(type);
         var normalizedBag = NormalizeBag(bag);
@@ -275,9 +278,22 @@ public static class VacationLedgerProjector
         else if (normalizedType == VacationMovementType.Ajuste)
         {
             // El ajuste conserva su signo: positivo suma derecho, negativo lo reduce.
-            // (Antes se usaba Math.Abs y un ajuste negativo terminaba sumando.)
-            if (isOpening) cell.Apertura += days;
-            else cell.Ganadas += days;
+            if (isOpening)
+            {
+                if (IsComponent(sourceRecordKey, VacationOpeningComponent.Truncas))
+                    cell.Truncas += days;
+                else if (IsComponent(sourceRecordKey, VacationOpeningComponent.Goce))
+                    cell.Tomadas += -days;
+                else if (IsComponent(sourceRecordKey, VacationOpeningComponent.Compensaciones))
+                    cell.Compensadas += -days;
+                else
+                    cell.Apertura += days;
+            }
+            else
+            {
+                cell.Ganadas += days;
+            }
+
             cell.Saldo += days;
         }
         else if (normalizedType == VacationMovementType.Tomadas
@@ -481,6 +497,9 @@ public static class VacationLedgerProjector
     private static bool IsOpening(string? referenceType) =>
         string.Equals(referenceType, VacationMovementReference.Apertura, StringComparison.OrdinalIgnoreCase);
 
+    private static bool IsComponent(string? sourceRecordKey, string component) =>
+        string.Equals(sourceRecordKey, component, StringComparison.OrdinalIgnoreCase);
+
     private static bool IsActive(string state) =>
         string.Equals(state, VacationMovementState.Vigente, StringComparison.OrdinalIgnoreCase);
 
@@ -498,7 +517,8 @@ public static class VacationLedgerProjector
         decimal Days,
         bool EsAcumulada,
         bool IsOpening,
-        bool IsActive);
+        bool IsActive,
+        string? SourceRecordKey);
 
     private sealed class Cell
     {
