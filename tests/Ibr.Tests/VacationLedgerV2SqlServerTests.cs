@@ -134,6 +134,127 @@ public sealed class VacationLedgerV2SqlServerTests
         }
     }
 
+    [SqlServerFact]
+    public async Task Cierres_concurrentes_por_vinculo_periodo_son_idempotentes_y_sin_deadlock()
+    {
+        var baseConnection = Environment.GetEnvironmentVariable("IBR_SQLSERVER_TEST_CONNECTION")!;
+        var databaseName = $"ibr_close_it_{Guid.NewGuid():N}";
+        var masterConnection = new SqlConnectionStringBuilder(baseConnection) { InitialCatalog = "master" };
+        var testConnection = new SqlConnectionStringBuilder(baseConnection) { InitialCatalog = databaseName };
+
+        await ExecuteAsync(masterConnection.ConnectionString, $"CREATE DATABASE [{databaseName}];");
+        try
+        {
+            var options = new DbContextOptionsBuilder<IbrDbContext>()
+                .UseSqlServer(testConnection.ConnectionString, sql => sql.EnableRetryOnFailure(maxRetryCount: 3))
+                .Options;
+            var factory = new TestDbContextFactory(options);
+            var clock = new FixedClock(Now);
+            var employees = Enumerable.Range(9910, 5).ToArray();
+            const string period = "2025-2026";
+            var hireDate = new DateOnly(2025, 8, 1);
+
+            await using (var db = new IbrDbContext(options))
+            {
+                await CreateSchemaAsync(db);
+                db.Companies.Add(new Company { CompanyId = 2, Name = "IBR", IsActive = true });
+                foreach (var employeeId in employees)
+                {
+                    var vinculo = $"BUK:{employeeId}:2025-08-01";
+                    db.Employees.Add(new Employee
+                    {
+                        EmployeeId = employeeId,
+                        CompanyId = 2,
+                        FullName = $"Cierre concurrente {employeeId}",
+                        Email = $"{employeeId}@example.test",
+                        DocumentType = "DNI",
+                        DocumentNumber = $"99{employeeId}",
+                        HireDate = hireDate,
+                        Status = "activo",
+                    });
+                    db.VacationMovements.AddRange(
+                        OpeningMovement(employeeId, vinculo, "Derechos", VacationMovementBag.Legales, 20m),
+                        OpeningMovement(employeeId, vinculo, "Truncas", VacationMovementBag.Truncas, 10m),
+                        OpeningMovement(employeeId, vinculo, "Goce", VacationMovementBag.Legales, -4m));
+                }
+
+                await db.SaveChangesAsync();
+            }
+
+            var service = new VacationMovementService(factory, new AllowAllWriteGuard(), clock);
+            VacationEarningCloseCommand Command(int employeeId) => new(
+                employeeId,
+                $"BUK:{employeeId}:2025-08-01",
+                period,
+                period,
+                TargetRight: 30m,
+                RecognizedRights: 0m,
+                ConsumedDays: 0m,
+                ClosureDate: new DateOnly(2026, 7, 31),
+                Actor: "ConcurrencyTest",
+                PostingKeyPrefix: $"Close:concurrent:{employeeId}");
+
+            // Misma clave: debe crear un cierre y dos piernas, y las demás ejecuciones deben
+            // reutilizar exactamente el mismo resultado.
+            var sameKey = Enumerable.Range(0, 8)
+                .Select(_ => service.RegistrarCierrePeriodoAsync(Command(employees[0])))
+                .ToArray();
+            var sameResults = await Task.WhenAll(sameKey);
+            var expectedIds = sameResults[0].Select(row => row.MovementId).OrderBy(id => id).ToArray();
+            Assert.All(sameResults, rows =>
+                Assert.Equal(expectedIds, rows.Select(row => row.MovementId).OrderBy(id => id)));
+
+            // Claves distintas: todas deben terminar sin deadlock ni duplicar su propio cierre.
+            var differentResults = await Task.WhenAll(
+                employees.Select(employeeId => service.RegistrarCierrePeriodoAsync(Command(employeeId))));
+            Assert.All(differentResults, rows => Assert.Equal(2, rows.Count));
+
+            await using var verify = new IbrDbContext(options);
+            Assert.Equal(employees.Length, await verify.VacationClosures
+                .CountAsync(row => row.EmployeeId >= 9910 && row.EmployeeId < 9915));
+            Assert.Equal(1, await verify.VacationClosures
+                .CountAsync(row => row.EmployeeId == employees[0]));
+            Assert.Equal(employees.Length * 2, await verify.VacationMovements
+                .CountAsync(row => row.EmployeeId >= 9910 && row.EmployeeId < 9915
+                                   && row.ReferenceType == VacationMovementReference.Cierre));
+        }
+        finally
+        {
+            await DropDatabaseAsync(masterConnection.ConnectionString, databaseName);
+        }
+    }
+
+    private static VacationMovement OpeningMovement(
+        int employeeId,
+        string vinculo,
+        string component,
+        string bag,
+        decimal days) =>
+        new()
+        {
+            EmployeeId = employeeId,
+            Type = VacationMovementType.Ajuste,
+            Bag = bag,
+            Period = "2025-2026",
+            Date = new DateOnly(2025, 8, 1),
+            Days = days,
+            ReferenceType = VacationMovementReference.Apertura,
+            State = VacationMovementState.Vigente,
+            CreatedBy = "test",
+            CreatedAt = Now.UtcDateTime,
+            VinculoLaboralId = vinculo,
+            EarningPeriodId = "2025-2026",
+            PostingKey = $"Opening:concurrent:{employeeId}:{component}",
+            SourceSystem = VacationMovementSource.Opening,
+            SourceRecordKey = component switch
+            {
+                "Derechos" => VacationOpeningComponent.Derechos,
+                "Truncas" => VacationOpeningComponent.Truncas,
+                "Goce" => VacationOpeningComponent.Goce,
+                _ => component,
+            },
+        };
+
     private static async Task SeedAsync(IbrDbContext db)
     {
         db.Companies.Add(new Company { CompanyId = 2, Name = "IBR", IsActive = true });

@@ -5,6 +5,7 @@ using Ibr.Application.Vacations;
 using Ibr.Domain.Entities;
 using Ibr.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 
 namespace Ibr.Infrastructure.Vacations;
 
@@ -1351,6 +1352,8 @@ public sealed class VacationMovementService(
             await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, cancellationToken);
             try
             {
+                await AcquireClosureLockAsync(db, input, cancellationToken);
+
                 var persisted = await db.VacationMovements
                     .AsNoTracking()
                     .Where(movement => movement.EmployeeId == input.EmployeeId
@@ -2197,6 +2200,51 @@ public sealed class VacationMovementService(
             movement.PostingKey,
             movement.ReversalOfMovementId,
             movement.SourceSystem);
+
+    private static async Task AcquireClosureLockAsync(
+        IbrDbContext db,
+        VacationEarningCloseCommand input,
+        CancellationToken cancellationToken)
+    {
+        // SQL Server no garantiza exclusión por clave bajo inserciones concurrentes en un
+        // índice único. El orden global + vínculo/período serializa el cierre antes de leer
+        // la evidencia, evitando duplicados y los deadlocks de rango de Serializable.
+        if (!db.Database.IsSqlServer()) return;
+
+        var transaction = db.Database.CurrentTransaction?.GetDbTransaction()
+            ?? throw new InvalidOperationException("El cierre requiere una transacción activa.");
+        var resources = new[]
+        {
+            "VacationClose:Global",
+            $"VacationClose:{input.EmployeeId}:{input.VinculoLaboralId.Trim()}:{input.EarningPeriodId.Trim()}",
+        };
+
+        var connection = db.Database.GetDbConnection();
+        foreach (var resource in resources)
+        {
+            await using var command = connection.CreateCommand();
+            command.Transaction = transaction;
+            command.CommandTimeout = 120;
+            command.CommandText =
+                "DECLARE @resultado INT; " +
+                "EXEC @resultado = sp_getapplock " +
+                " @Resource = @recurso, @LockMode = 'Exclusive', " +
+                " @LockOwner = 'Transaction', @LockTimeout = 60000; " +
+                "SELECT @resultado;";
+            var parameter = command.CreateParameter();
+            parameter.ParameterName = "@recurso";
+            parameter.Value = resource;
+            command.Parameters.Add(parameter);
+
+            var result = await command.ExecuteScalarAsync(cancellationToken);
+            if (result is null || result == DBNull.Value || Convert.ToInt32(result) < 0)
+            {
+                throw new InvalidOperationException(
+                    $"No se pudo adquirir el bloqueo de cierre '{resource}' " +
+                    $"para {input.VinculoLaboralId}/{input.Period} (código {result}).");
+            }
+        }
+    }
 
     private async Task EnsureOpeningCertifiedAsync(int employeeId, CancellationToken cancellationToken)
     {
