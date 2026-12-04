@@ -1,0 +1,133 @@
+using Ibr.Domain.Entities;
+
+namespace Ibr.Application.Vacations;
+
+/// <summary>
+/// Vista pura de un asiento del Ledger con las dimensiones que la especificación exige y que la
+/// entidad persistida todavía no expone (vínculo, período de devengo, reverso y clave idempotente).
+/// <see cref="FromMovement"/> permite proyectar los datos actuales sin tocar el esquema: las
+/// dimensiones nuevas se llenan en la fase de persistencia (4), no en esta.
+/// </summary>
+public sealed record VacationLedgerEntry(
+    int Id,
+    int EmployeeId,
+    string Type,
+    string? Bag,
+    string? Period,
+    DateOnly Date,
+    decimal Days,
+    string State = VacationMovementState.Vigente,
+    bool EsAcumulada = false,
+    string? VinculoLaboralId = null,
+    string? EarningPeriodId = null,
+    int? ReversalOfMovementId = null,
+    string? PostingKey = null,
+    string? ReferenceType = null,
+    int? ReferenceId = null)
+{
+    public bool IsActive =>
+        string.Equals(State, VacationMovementState.Vigente, StringComparison.OrdinalIgnoreCase);
+
+    public static VacationLedgerEntry FromMovement(
+        VacationMovement movement,
+        string? vinculoLaboralId = null,
+        string? earningPeriodId = null,
+        int? reversalOfMovementId = null,
+        string? postingKey = null)
+    {
+        ArgumentNullException.ThrowIfNull(movement);
+
+        return new VacationLedgerEntry(
+            movement.Id,
+            movement.EmployeeId,
+            movement.Type,
+            movement.Bag,
+            movement.Period,
+            movement.Date,
+            movement.Days,
+            movement.State,
+            movement.EsAcumulada,
+            vinculoLaboralId,
+            earningPeriodId,
+            reversalOfMovementId,
+            postingKey,
+            movement.ReferenceType,
+            movement.ReferenceId);
+    }
+}
+
+/// <summary>
+/// Día de reserva aprobada. La reserva no es un asiento: resta disponibilidad, no saldo pendiente.
+/// El mismo día de calendario no se descuenta dos veces aunque lo aporten solicitudes distintas;
+/// los IDs se conservan para mostrar el conflicto.
+/// </summary>
+public sealed record VacationReservationDay(
+    int VacationId,
+    DateOnly Date,
+    decimal Days = 1m,
+    string? VinculoLaboralId = null,
+    string? Period = null,
+    string? Bag = null)
+{
+    public bool IsAssigned =>
+        !string.IsNullOrWhiteSpace(Period) || !string.IsNullOrWhiteSpace(Bag);
+}
+
+/// <summary>Solicitudes que reservan el mismo día: se conservan todas y se reporta el conflicto.</summary>
+public sealed record VacationReservationConflict(DateOnly Date, IReadOnlyList<int> VacationIds);
+
+/// <summary>
+/// Documento de convenio AC-VN. Es metadato: no crea derechos ni devuelve consumos pasados. Solo
+/// permite rescatar días documentados y no consumidos del período de origen.
+/// </summary>
+public sealed record VacationConvention(
+    int EmployeeId,
+    string? VinculoLaboralId,
+    string OriginPeriod,
+    decimal DocumentedDays,
+    decimal AvailableNonConsumedDays,
+    DateOnly ExpirationDate);
+
+/// <summary>
+/// Cuenta por vínculo/período/bolsa con las dimensiones contables separadas. El saldo pendiente no
+/// incluye reservas; el disponible descuenta la reserva asignada al período.
+/// </summary>
+public sealed record VacationLedgerAccountRow(
+    string? VinculoLaboralId,
+    string Period,
+    string BagType,
+    decimal DerechosGenerados,
+    decimal TruncasGeneradas,
+    decimal GoceEfectivo,
+    decimal Compensaciones,
+    decimal VencimientosTraspasos,
+    decimal SaldoPendiente,
+    decimal ReservasAprobadas,
+    decimal SaldoDisponible,
+    decimal SaldoEnSuspense);
+
+/// <summary>
+/// Resumen global del Ledger. <c>TotalDisponible = TotalSaldoPendiente − TotalReservas − TotalSuspense</c>.
+/// Las reservas y el suspense se descuentan una sola vez en el global; las filas por período ya
+/// muestran su propio descuento y no se agregan entre sí para volver a restar holds.
+/// </summary>
+public sealed record VacationLedgerAccountSummary(
+    IReadOnlyList<VacationLedgerAccountRow> Rows,
+    decimal TotalSaldoPendiente,
+    decimal TotalReservas,
+    decimal TotalSuspense,
+    decimal TotalDisponible,
+    IReadOnlyList<VacationReservationConflict> Conflicts)
+{
+    public IReadOnlyList<VacationLedgerAccountRow> SuspenseRows =>
+        Rows.Where(row => row.SaldoEnSuspense != 0m).ToList();
+}
+
+/// <summary>Pierna de un asiento propuesto por la contabilidad pura (aún no persistida).</summary>
+public sealed record VacationLedgerDraftLeg(
+    string Type,
+    string? Bag,
+    string? Period,
+    decimal Days,
+    bool EsAcumulada = false,
+    string? PostingKey = null);
