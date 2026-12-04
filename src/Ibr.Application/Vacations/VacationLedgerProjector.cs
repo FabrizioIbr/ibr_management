@@ -294,7 +294,9 @@ public static class VacationLedgerProjector
             {
                 if (IsComponent(sourceRecordKey, VacationOpeningComponent.Truncas))
                     cell.Truncas += days;
-                else if (IsComponent(sourceRecordKey, VacationOpeningComponent.Goce))
+                else if (IsComponent(sourceRecordKey, VacationOpeningComponent.Goce)
+                         || IsComponent(sourceRecordKey, VacationOpeningComponent.GoceMacro)
+                         || IsComponent(sourceRecordKey, VacationOpeningComponent.GoceSolicitud))
                     cell.Tomadas += -days;
                 else if (IsComponent(sourceRecordKey, VacationOpeningComponent.Compensaciones))
                     cell.Compensadas += -days;

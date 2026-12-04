@@ -2617,7 +2617,7 @@ public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContex
 		{
 			riskLevel = "normal";
 		}
-		decimal num8 = ((list.Count > 0) ? list.Sum((VacationLedgerFinal row) => row.PendingBalance + row.AccumulatedDays) : num3);
+		decimal num8 = ((list.Count > 0) ? list.Sum((VacationLedgerFinal row) => Math.Max(Math.Max(0m, row.PendingBalance), Math.Max(0m, row.AccumulatedDays))) : num3);
 		decimal diasNormales = ledger.Where((VacationLedgerFinal row) => string.Equals(row.BagType, "Legales", StringComparison.OrdinalIgnoreCase)).Sum((VacationLedgerFinal row) => row.PendingBalance);
 		decimal diasTruncas = ledger.Where((VacationLedgerFinal row) => string.Equals(row.BagType, "Legales", StringComparison.OrdinalIgnoreCase)).Sum((VacationLedgerFinal row) => row.TruncatedDays);
 		decimal diasHistoricosPrioritarios = list.Sum((VacationLedgerFinal row) => row.EarnedDays);

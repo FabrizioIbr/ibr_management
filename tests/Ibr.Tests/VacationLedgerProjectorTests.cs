@@ -364,6 +364,36 @@ public sealed class VacationLedgerProjectorTests
         Assert.Equal(1m, row.Saldo);
     }
 
+    [Fact]
+    public void Los_consumos_macro_y_de_solicitud_de_apertura_quedan_en_la_misma_bolsa()
+    {
+        var entries = new[]
+        {
+            new VacationLedgerEntry(1, 1, VacationMovementType.Ajuste, VacationMovementBag.Legales,
+                "2024-2025", new DateOnly(2026, 11, 30), 30m,
+                SourceRecordKey: VacationOpeningComponent.Derechos,
+                ReferenceType: VacationMovementReference.Apertura,
+                ClassificationBag: VacationLedgerCategory.LegalesVencidas),
+            new VacationLedgerEntry(2, 1, VacationMovementType.Ajuste, VacationMovementBag.Legales,
+                "2024-2025", new DateOnly(2026, 11, 30), -26m,
+                SourceRecordKey: VacationOpeningComponent.GoceMacro,
+                ReferenceType: VacationMovementReference.Apertura,
+                ClassificationBag: VacationLedgerCategory.LegalesVencidas),
+            new VacationLedgerEntry(3, 1, VacationMovementType.Ajuste, VacationMovementBag.Legales,
+                "2024-2025", new DateOnly(2026, 11, 30), -3m,
+                SourceRecordKey: VacationOpeningComponent.GoceSolicitud,
+                ReferenceType: VacationMovementReference.Apertura,
+                ClassificationBag: VacationLedgerCategory.LegalesVencidas),
+        };
+
+        var row = Assert.Single(VacationLedgerProjector.Build(entries));
+
+        Assert.Equal(VacationLedgerCategory.LegalesVencidas, row.BagType);
+        Assert.Equal(30m, row.Ganadas);
+        Assert.Equal(29m, row.Tomadas);
+        Assert.Equal(1m, row.Saldo);
+    }
+
     private static VacationLedgerEntry Entry(
         int id,
         string type,

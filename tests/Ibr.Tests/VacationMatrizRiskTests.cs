@@ -44,7 +44,8 @@ public sealed class VacationMatrizRiskTests : IAsyncLifetime
             Employee(12, "Luis Plan Tardío"),
             Employee(13, "Ana Cobertura"),
             Employee(14, "Eva Convenio"),
-            Employee(15, "Sofi Primer Periodo", hire: new DateOnly(2026, 1, 1)));
+            Employee(15, "Sofi Primer Periodo", hire: new DateOnly(2026, 1, 1)),
+            Employee(16, "Convenio con disponible"));
 
         // 10: 4 días vencidos (prioritaria caducada) → tramo en el mes actual.
         _db.LedgerFinales.Add(Ledger(10, "2023-2024", VacationLedgerCategory.LegalesVencidas,
@@ -96,6 +97,15 @@ public sealed class VacationMatrizRiskTests : IAsyncLifetime
         // 14: prioritaria con convenio: 5 pendientes de los que 3 son acumulados → 2 vencidos puros.
         _db.LedgerFinales.Add(Ledger(14, "2023-2024", VacationLedgerCategory.LegalesVencidas,
             pending: 5m, start: new DateOnly(2023, 8, 1), expires: new DateOnly(2027, 5, 1), accumulated: 3m));
+
+        // 16: 1 día AC-VN dentro de una fila vencida y 30 días normales. La tarjeta no debe
+        // descontar dos veces el acumulado al calcular el disponible.
+        _db.LedgerFinales.AddRange(
+            Ledger(16, "2024-2025", VacationLedgerCategory.LegalesVencidas,
+                pending: 1m, start: new DateOnly(2024, 2, 1), expires: new DateOnly(2027, 5, 1),
+                accumulated: 1m),
+            Ledger(16, "2025-2026", VacationLedgerCategory.Legales,
+                pending: 30m, start: new DateOnly(2025, 2, 1), expires: new DateOnly(2028, 1, 31)));
 
         // 15: ingreso 01-ene-2026 → a hoy (19-nov-2026) está en su PRIMER periodo (Ganadas = 0):
         // gozó 5 días en marzo (adelanto) y tiene un plan pendiente de 3 días en diciembre.
@@ -182,6 +192,21 @@ public sealed class VacationMatrizRiskTests : IAsyncLifetime
         // Desglose del popover: la suma de las cinco bolsas cuadra exacta con el saldo total.
         Assert.Equal(10m, row.DiasDisponibles + row.DaysPorVencer + row.DaysAlerta + row.DiasAcumulados + row.DaysVencido);
         Assert.Equal(10m, row.SaldoTotalBuk);
+    }
+
+    [Fact]
+    public async Task El_acumulado_no_se_resta_dos_veces_en_el_total_de_la_tarjeta()
+    {
+        var matriz = await _service.GetMatrizAsync(1, unrestricted: false);
+        var row = matriz.Rows.Single(item => item.EmployeeId == 16);
+
+        Assert.Equal(0m, row.DaysVencido);
+        Assert.Equal(1m, row.DiasAcumulados);
+        Assert.Equal(30m, row.DaysPending);
+        Assert.Equal(31m, row.SaldoTotalBuk);
+        Assert.Equal(
+            row.SaldoTotalBuk,
+            row.DiasDisponibles + row.DaysPorVencer + row.DaysAlerta + row.DiasAcumulados + row.DaysVencido);
     }
 
     [Fact]
