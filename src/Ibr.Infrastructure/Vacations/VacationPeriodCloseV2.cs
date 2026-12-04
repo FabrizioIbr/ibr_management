@@ -189,6 +189,10 @@ internal static class VacationPeriodCloseV2
         decimal fallback,
         CancellationToken cancellationToken)
     {
+        var definitions = await db.VacationDefinitions
+            .AsNoTracking()
+            .ToDictionaryAsync(definition => definition.DefinitionId, cancellationToken);
+
         var persisted = await db.PeriodosApiBuk
             .AsNoTracking()
             .Where(row => row.EmployeeId == employeeId
@@ -196,7 +200,7 @@ internal static class VacationPeriodCloseV2
                           && !row.IsProportional
                           && !row.Compensated
                           && row.EarnedDays > 0m)
-            .SumAsync(row => row.EarnedDays, cancellationToken);
+            .ToListAsync(cancellationToken);
 
         var pending = db.ChangeTracker
             .Entries<VacationApiBuk>()
@@ -206,11 +210,37 @@ internal static class VacationPeriodCloseV2
                             && !entry.Entity.IsProportional
                             && !entry.Entity.Compensated
                             && entry.Entity.EarnedDays > 0m)
-            .Sum(entry => entry.Entity.EarnedDays);
+            .Select(entry => entry.Entity)
+            .ToList();
 
-        var target = persisted + pending;
+        // El derecho anual solo se compone de la bolsa Legales normal. Las vencidas y las
+        // truncas son bolsas separadas y no pueden sumarse como un segundo derecho anual.
+        var target = persisted
+            .Where(row => IsAnnualLegal(row.VacationDefinitionId, row.IsProportional, row.Compensated, row.EarnedDays, definitions))
+            .Sum(row => row.EarnedDays)
+            + pending
+            .Where(row => IsAnnualLegal(row.VacationDefinitionId, row.IsProportional, row.Compensated, row.EarnedDays, definitions))
+            .Sum(row => row.EarnedDays);
+
         return target > 0m ? Round(target) : fallback;
     }
+
+    private static bool IsAnnualLegal(
+        int? definitionId,
+        bool isProportional,
+        bool compensated,
+        decimal earnedDays,
+        IReadOnlyDictionary<int, VacationDefinition> definitions) =>
+        earnedDays > 0m
+        && !isProportional
+        && !compensated
+        && string.Equals(
+            BukDefinitionBag.Of(
+                definitionId,
+                isProportional,
+                definitionId is { } id ? definitions.GetValueOrDefault(id) : null),
+            BukDefinitionBag.Legales,
+            StringComparison.Ordinal);
 
     private static async Task EnsureCurrentPeriodRowsAsync(
         IbrDbContext db,

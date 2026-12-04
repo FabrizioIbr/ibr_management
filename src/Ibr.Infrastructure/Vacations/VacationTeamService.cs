@@ -729,8 +729,33 @@ public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContex
 				row.PeriodEndDate)).ToListAsync(cancellationToken);
 	}
 
-	private static async Task<IReadOnlyList<VacationLedgerRowDto>> GetLedgerAuditRowsAsync(IbrDbContext db, int employeeId, CancellationToken cancellationToken)
+	private async Task<IReadOnlyList<VacationLedgerRowDto>> GetLedgerAuditRowsAsync(IbrDbContext db, int employeeId, CancellationToken cancellationToken)
 	{
+		if (planningLedgerReader is OfficialV2PlanningLedgerReader)
+		{
+			var snapshot = await planningLedgerReader.LoadAsync(
+				db, [employeeId], clock.PeruToday(), cancellationToken);
+			return snapshot.Rows
+				.Where(row => row.EmployeeId == employeeId && row.IsCurrent)
+				.Select(row => new VacationLedgerRowDto(
+					row.Id,
+					row.Period,
+					row.BagType,
+					row.EarnedDays,
+					row.TakenDays,
+					row.ExpiredDays,
+					row.TruncatedDays,
+					row.AccumulatedDays,
+					row.PendingBalance,
+					row.MaxUseDate,
+					row.PeriodStartDate,
+					row.PeriodEndDate))
+				.OrderBy(row => row.InicioPeriodo ?? DateOnly.MaxValue)
+				.ThenBy(row => row.Periodo, StringComparer.OrdinalIgnoreCase)
+				.ThenBy(row => row.Tipo, StringComparer.OrdinalIgnoreCase)
+				.ToList();
+		}
+
 		var raw = await (from row in db.LedgerFinales.AsNoTracking()
 			where row.EmployeeId == employeeId
 			select new

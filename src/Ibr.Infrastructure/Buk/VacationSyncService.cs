@@ -60,6 +60,7 @@ internal sealed class VacationSyncService(
         var ledgerUpdated = 0;
         var processed = 0;
         var failed = new ConcurrentQueue<int>();
+        var projectionIds = new ConcurrentDictionary<int, byte>();
         var concurrency = Math.Clamp(options.Value.MaxDegreeOfParallelism, 1, 16);
         // Ya no existe el lote de Excel publicado: se sincroniza toda la información que devuelve Buk.
         DateOnly? cutoff = null;
@@ -115,6 +116,7 @@ internal sealed class VacationSyncService(
                                 worker, closeService!, employeeId, today, clock.UtcStamp(), token);
                             LogCloseResult(employeeId, close);
                             earned = ExcludeClosedProportional(onboardingEvidence, close.ClosedPeriods);
+                            var v2Changed = onboarding.Onboarded || close.Closed > 0;
 
                             if (!onboarding.Onboarded && onboarding.Kind == "Ingreso futuro")
                             {
@@ -126,12 +128,16 @@ internal sealed class VacationSyncService(
                                     worker, closeService!, employeeId, onboardingEvidence,
                                     today, token);
                                 LogTruncasResult(employeeId, truncas);
+                                v2Changed |= truncas.Posted;
                             }
+
+                            if (v2Changed) projectionIds.TryAdd(employeeId, 0);
                         }
 
                         // C4 vigente: actualiza Truncas del periodo actual y recalcula el Saldo.
                         stagedLedger = await ActualizarC4DesdeApiAsync(
                             worker, employeeId, earned!, saveChanges: false, syncCompensations: false, cutoff, token);
+                        if (ledgerV2Enabled && stagedLedger) projectionIds.TryAdd(employeeId, 0);
                     }
                     catch (Exception exception) when (exception is not OperationCanceledException)
                     {
@@ -221,12 +227,19 @@ internal sealed class VacationSyncService(
                 ? await ProcessAllBukPostingAsync(cancellationToken)
                 : [];
 
-            var snapshotEmployeeIds = upsert.EmployeeIds
+            var projectionTargets = projectionIds.Keys
+                .Concat(upsert.EmployeeIds)
                 .Concat(postingEmployeeIds)
                 .Distinct()
                 .ToList();
-            if (snapshotEmployeeIds.Count > 0)
-                await RefreshSnapshotsAsync(snapshotEmployeeIds, upsert.Months, cancellationToken);
+            if (ledgerV2Enabled && projectionTargets.Count > 0)
+            {
+                await VacationOfficialLedgerProjection.SynchronizeAsync(
+                    db, projectionTargets, today, clock, cancellationToken);
+            }
+
+            if (projectionTargets.Count > 0)
+                await RefreshSnapshotsAsync(projectionTargets, upsert.Months, cancellationToken);
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
@@ -387,7 +400,11 @@ internal sealed class VacationSyncService(
         // El escaneo manual también deja los planes alineados con Buk en el mismo instante.
         var reconciliation = await VacationPlanReconciler.ReconcileAsync(db, [employeeId], clock, cancellationToken);
         if (ledgerV2Enabled)
+        {
             await ProcessBukPostingAsync([employeeId], cancellationToken);
+            await VacationOfficialLedgerProjection.SynchronizeAsync(
+                db, [employeeId], today, clock, cancellationToken);
+        }
         await RefreshSnapshotsAsync([employeeId], upsert.Months, cancellationToken);
 
         logger.LogInformation(

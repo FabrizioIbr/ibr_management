@@ -135,6 +135,158 @@ public sealed class VacationLedgerV2SqlServerTests
     }
 
     [SqlServerFact]
+    public async Task Cierre_no_suma_vencidas_como_derecho_anual()
+    {
+        var baseConnection = Environment.GetEnvironmentVariable("IBR_SQLSERVER_TEST_CONNECTION")!;
+        var databaseName = $"ibr_close_target_{Guid.NewGuid():N}";
+        var masterConnection = new SqlConnectionStringBuilder(baseConnection) { InitialCatalog = "master" };
+        var testConnection = new SqlConnectionStringBuilder(baseConnection) { InitialCatalog = databaseName };
+
+        await ExecuteAsync(masterConnection.ConnectionString, $"CREATE DATABASE [{databaseName}];");
+        try
+        {
+            var options = new DbContextOptionsBuilder<IbrDbContext>()
+                .UseSqlServer(testConnection.ConnectionString, sql => sql.EnableRetryOnFailure(maxRetryCount: 3))
+                .Options;
+            var clock = new FixedClock(Now);
+            var factory = new TestDbContextFactory(options);
+            const int employeeId = 6887;
+            const string period = "2021-2022";
+            const string vinculo = "BUK:6887:2020-01-01";
+            var periodStart = new DateOnly(2021, 1, 1);
+
+            await using (var db = new IbrDbContext(options))
+            {
+                await CreateSchemaAsync(db);
+                db.Companies.Add(new Company { CompanyId = 2, Name = "IBR", IsActive = true });
+                db.Employees.Add(new Employee
+                {
+                    EmployeeId = employeeId,
+                    CompanyId = 2,
+                    FullName = "Erick Raul Escalante",
+                    Email = "erick@example.test",
+                    DocumentType = "DNI",
+                    DocumentNumber = "68870001",
+                    HireDate = new DateOnly(2020, 1, 1),
+                    Status = "activo",
+                });
+                db.VacationDefinitions.AddRange(
+                    new VacationDefinition { DefinitionId = 8, Code = "general", Name = "General" },
+                    new VacationDefinition
+                    {
+                        DefinitionId = 16,
+                        Code = "politica_legales_vencidas",
+                        Name = "Política Legales vencidas",
+                        VacationTypeCode = "legales_vencidas",
+                        VacationTypeName = "Legales vencidas",
+                    });
+                db.PeriodosApiBuk.AddRange(
+                    new VacationApiBuk
+                    {
+                        EmployeeId = employeeId,
+                        VacationDefinitionId = 16,
+                        PeriodStartDate = periodStart,
+                        EarnedDays = 12m,
+                        IsProportional = false,
+                        SyncedAt = Now.UtcDateTime,
+                    },
+                    new VacationApiBuk
+                    {
+                        EmployeeId = employeeId,
+                        VacationDefinitionId = 8,
+                        PeriodStartDate = periodStart,
+                        EarnedDays = 30m,
+                        IsProportional = false,
+                        SyncedAt = Now.UtcDateTime,
+                    });
+                db.VacationMovements.AddRange(
+                    new VacationMovement
+                    {
+                        EmployeeId = employeeId,
+                        Type = VacationMovementType.Ajuste,
+                        Bag = VacationMovementBag.Legales,
+                        Period = period,
+                        Date = new DateOnly(2026, 11, 30),
+                        Days = 30m,
+                        ReferenceType = VacationMovementReference.Apertura,
+                        State = VacationMovementState.Vigente,
+                        CreatedBy = "test",
+                        CreatedAt = Now.UtcDateTime,
+                        VinculoLaboralId = vinculo,
+                        EarningPeriodId = period,
+                        PostingKey = "Opening:6887:2021-2022:Derechos",
+                        SourceSystem = VacationMovementSource.Opening,
+                        SourceRecordKey = VacationOpeningComponent.Derechos,
+                    },
+                    new VacationMovement
+                    {
+                        EmployeeId = employeeId,
+                        Type = VacationMovementType.Ajuste,
+                        Bag = VacationMovementBag.Legales,
+                        Period = period,
+                        Date = new DateOnly(2026, 11, 30),
+                        Days = -30m,
+                        ReferenceType = VacationMovementReference.Apertura,
+                        State = VacationMovementState.Vigente,
+                        CreatedBy = "test",
+                        CreatedAt = Now.UtcDateTime,
+                        VinculoLaboralId = vinculo,
+                        EarningPeriodId = period,
+                        PostingKey = "Opening:6887:2021-2022:GoceMacro",
+                        SourceSystem = VacationMovementSource.Opening,
+                        SourceRecordKey = VacationOpeningComponent.GoceMacro,
+                    });
+                await db.SaveChangesAsync();
+            }
+
+            var service = new VacationMovementService(factory, new AllowAllWriteGuard(), clock);
+            await using (var db = new IbrDbContext(options))
+            {
+                var result = await VacationPeriodCloseV2.ApplyAsync(
+                    db, service, employeeId, new DateOnly(2026, 11, 19), Now.UtcDateTime);
+                Assert.Equal(1, result.Closed);
+            }
+
+            await using (var db = new IbrDbContext(options))
+            {
+                var closure = await db.VacationClosures.SingleAsync(row =>
+                    row.EmployeeId == employeeId && row.Period == period);
+                Assert.Equal(30m, closure.EarnedDays);
+                Assert.Equal(0m, closure.ClosingBalance);
+                Assert.False(await db.VacationMovements.AnyAsync(row =>
+                    row.EmployeeId == employeeId
+                    && row.ReferenceType == VacationMovementReference.Cierre
+                    && row.Days == 12m));
+
+                db.LedgerFinales.Add(new VacationLedgerFinal
+                {
+                    EmployeeId = employeeId,
+                    Period = period,
+                    BagType = VacationLedgerCategory.Legales,
+                    IsCurrent = true,
+                    PendingBalance = 12m,
+                    VinculoLaboralId = vinculo,
+                    EarningPeriodId = period,
+                    CalculatedAt = Now.UtcDateTime,
+                });
+                await db.SaveChangesAsync();
+
+                await VacationOfficialLedgerProjection.SynchronizeAsync(
+                    db, [employeeId], new DateOnly(2026, 11, 19), clock);
+                Assert.False(await db.LedgerFinales.AnyAsync(row =>
+                    row.EmployeeId == employeeId
+                    && row.Period == period
+                    && row.BagType == VacationLedgerCategory.Legales
+                    && row.IsCurrent));
+            }
+        }
+        finally
+        {
+            await DropDatabaseAsync(masterConnection.ConnectionString, databaseName);
+        }
+    }
+
+    [SqlServerFact]
     public async Task Cierres_concurrentes_por_vinculo_periodo_son_idempotentes_y_sin_deadlock()
     {
         var baseConnection = Environment.GetEnvironmentVariable("IBR_SQLSERVER_TEST_CONNECTION")!;
