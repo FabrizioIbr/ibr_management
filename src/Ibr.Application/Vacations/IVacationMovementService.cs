@@ -13,6 +13,14 @@ public interface IVacationMovementService
     /// <summary>Registra días ganados (suma) en una bolsa/periodo.</summary>
     Task<VacationMovementDto> RegistrarDevengoAsync(VacationAccrualInput input, CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// Ajusta las truncas reconocidas de un vínculo/período con un delta firmado. Es idempotente
+    /// por <c>PostingKey</c> y no toca la bolsa Legales.
+    /// </summary>
+    Task<VacationMovementDto> RegistrarTruncaAjusteAsync(
+        VacationTruncaInput input,
+        CancellationToken cancellationToken = default);
+
     /// <summary>Registra el único Goce de una solicitud (resta).</summary>
     Task<VacationMovementDto> RegistrarGoceAsync(VacationGoceInput input, CancellationToken cancellationToken = default);
 
@@ -165,6 +173,19 @@ public sealed record VacationAccrualInput(
     string? SourceRecordKey = null,
     string? SourceHash = null,
     int? OpeningRunId = null);
+
+public sealed record VacationTruncaInput(
+    int EmployeeId,
+    decimal Days,
+    string Period,
+    DateOnly Date,
+    string? Reason = null,
+    string? CreatedBy = null,
+    string? VinculoLaboralId = null,
+    string? EarningPeriodId = null,
+    string? PostingKey = null,
+    string? SourceSystem = null,
+    string? SourceRecordKey = null);
 
 public sealed record VacationGoceInput(
     int EmployeeId,

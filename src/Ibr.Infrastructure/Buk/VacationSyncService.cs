@@ -20,7 +20,9 @@ internal sealed class VacationSyncService(
     TimeProvider clock,
     IIndicatorSnapshotService? snapshots = null,
     IOptions<VacationLedgerV2Options>? ledgerV2 = null,
-    IVacationMovementService? movementService = null) : IVacationSyncService
+    IVacationMovementService? movementService = null,
+    IOptions<VacationBukLedgerOptions>? bukLedger = null,
+    IVacationBukLedgerPostingService? bukPosting = null) : IVacationSyncService
 {
     /// <summary>Solicitudes por transacción para no bloquear <c>Solicitudes_Vacaciones</c> toda la corrida.</summary>
     private const int SaveBatchSize = 100;
@@ -104,17 +106,27 @@ internal sealed class VacationSyncService(
                         if (ledgerV2Enabled)
                         {
                             var onboardingEvidence = earned!;
+                            var onboarding = await VacationEmployeeLedgerOnboarding.ApplyAsync(
+                                worker, closeService!, employeeId, onboardingEvidence,
+                                today, clock.UtcStamp(), token);
+                            LogOnboardingResult(employeeId, onboarding);
+
                             var close = await VacationPeriodCloseV2.ApplyAsync(
                                 worker, closeService!, employeeId, today, clock.UtcStamp(), token);
                             LogCloseResult(employeeId, close);
                             earned = ExcludeClosedProportional(onboardingEvidence, close.ClosedPeriods);
 
-                            var onboarding = await VacationEmployeeLedgerOnboarding.ApplyAsync(
-                                worker, closeService!, employeeId, onboardingEvidence,
-                                today, clock.UtcStamp(), token);
-                            LogOnboardingResult(employeeId, onboarding);
                             if (!onboarding.Onboarded && onboarding.Kind == "Ingreso futuro")
+                            {
                                 earned = [];
+                            }
+                            else
+                            {
+                                var truncas = await VacationBukTruncasPosting.ApplyAsync(
+                                    worker, closeService!, employeeId, onboardingEvidence,
+                                    today, token);
+                                LogTruncasResult(employeeId, truncas);
+                            }
                         }
 
                         // C4 vigente: actualiza Truncas del periodo actual y recalcula el Saldo.
@@ -201,10 +213,20 @@ internal sealed class VacationSyncService(
 
             // Las solicitudes nuevas se planifican y el motor FIFO les asigna su bolsa.
             if (upsert.EmployeeIds.Count > 0)
-            {
                 reconciliation = await VacationPlanReconciler.ReconcileAsync(db, upsert.EmployeeIds, clock, cancellationToken);
-                await RefreshSnapshotsAsync(upsert.EmployeeIds, upsert.Months, cancellationToken);
-            }
+
+            // El posting revisa todo el universo pendiente: así clasifica también las
+            // solicitudes que ya estaban en la base antes de habilitar esta integración.
+            var postingEmployeeIds = ledgerV2Enabled
+                ? await ProcessAllBukPostingAsync(cancellationToken)
+                : [];
+
+            var snapshotEmployeeIds = upsert.EmployeeIds
+                .Concat(postingEmployeeIds)
+                .Distinct()
+                .ToList();
+            if (snapshotEmployeeIds.Count > 0)
+                await RefreshSnapshotsAsync(snapshotEmployeeIds, upsert.Months, cancellationToken);
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
@@ -301,17 +323,26 @@ internal sealed class VacationSyncService(
         if (ledgerV2Enabled)
         {
             var onboardingEvidence = earned;
+            var onboarding = await VacationEmployeeLedgerOnboarding.ApplyAsync(
+                db, closeService!, employeeId, onboardingEvidence,
+                today, clock.UtcStamp(), cancellationToken);
+            LogOnboardingResult(employeeId, onboarding);
+
             var close = await VacationPeriodCloseV2.ApplyAsync(
                 db, closeService!, employeeId, today, clock.UtcStamp(), cancellationToken);
             LogCloseResult(employeeId, close);
             earned = ExcludeClosedProportional(onboardingEvidence, close.ClosedPeriods);
 
-            var onboarding = await VacationEmployeeLedgerOnboarding.ApplyAsync(
-                db, closeService!, employeeId, onboardingEvidence,
-                today, clock.UtcStamp(), cancellationToken);
-            LogOnboardingResult(employeeId, onboarding);
             if (!onboarding.Onboarded && onboarding.Kind == "Ingreso futuro")
+            {
                 earned = [];
+            }
+            else
+            {
+                var truncas = await VacationBukTruncasPosting.ApplyAsync(
+                    db, closeService!, employeeId, onboardingEvidence, today, cancellationToken);
+                LogTruncasResult(employeeId, truncas);
+            }
         }
 
         // C4: truncas y compensaciones vigentes de la API al periodo actual + Saldo recalculado.
@@ -355,6 +386,8 @@ internal sealed class VacationSyncService(
 
         // El escaneo manual también deja los planes alineados con Buk en el mismo instante.
         var reconciliation = await VacationPlanReconciler.ReconcileAsync(db, [employeeId], clock, cancellationToken);
+        if (ledgerV2Enabled)
+            await ProcessBukPostingAsync([employeeId], cancellationToken);
         await RefreshSnapshotsAsync([employeeId], upsert.Months, cancellationToken);
 
         logger.LogInformation(
@@ -1149,6 +1182,76 @@ internal sealed class VacationSyncService(
         }
     }
 
+    private async Task<IReadOnlyCollection<int>> ProcessAllBukPostingAsync(CancellationToken cancellationToken)
+    {
+        if (bukPosting is null || bukLedger?.Value.Enabled != true) return [];
+
+        try
+        {
+            var result = await bukPosting.ProcessAsync(employeeId: null, cancellationToken);
+            if (!result.Enabled) return [];
+
+            logger.LogInformation(
+                "Posting Buk V2 (todos): evaluadas {Evaluated}, publicadas {Posted}, " +
+                "reversos {Reversed}, reservas {Reserved}, revisión {Review}, omitidas {Skipped}.",
+                result.Evaluated,
+                result.Posted,
+                result.Reversed,
+                result.Reserved,
+                result.Review,
+                result.Skipped);
+
+            return result.Items
+                .Where(item => item.Action is VacationBukPostingAction.Posted
+                    or VacationBukPostingAction.Reversed
+                    or VacationBukPostingAction.Reserved)
+                .Select(item => item.EmployeeId)
+                .Distinct()
+                .ToList();
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            logger.LogError(
+                exception,
+                "Error publicando solicitudes Buk en el Ledger V2 (todos).");
+            return [];
+        }
+    }
+
+    private async Task ProcessBukPostingAsync(
+        IReadOnlyCollection<int> employeeIds,
+        CancellationToken cancellationToken)
+    {
+        if (bukPosting is null || bukLedger?.Value.Enabled != true) return;
+
+        foreach (var employeeId in employeeIds.Distinct())
+        {
+            try
+            {
+                var result = await bukPosting.ProcessAsync(employeeId, cancellationToken);
+                if (!result.Enabled) continue;
+
+                logger.LogInformation(
+                    "EmployeeID {EmployeeId}: posting Buk V2 evaluado {Evaluated}, publicados {Posted}, " +
+                    "reversos {Reversed}, reservas {Reserved}, revisión {Review}, omitidos {Skipped}.",
+                    employeeId,
+                    result.Evaluated,
+                    result.Posted,
+                    result.Reversed,
+                    result.Reserved,
+                    result.Review,
+                    result.Skipped);
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                logger.LogError(
+                    exception,
+                    "EmployeeID {EmployeeId}: error publicando solicitudes Buk en el Ledger V2.",
+                    employeeId);
+            }
+        }
+    }
+
     private void LogOnboardingResult(int employeeId, VacationEmployeeLedgerOnboardingResult result)
     {
         if (!result.Onboarded)
@@ -1176,6 +1279,20 @@ internal sealed class VacationSyncService(
                 employeeId,
                 warning);
         }
+    }
+
+    private void LogTruncasResult(int employeeId, VacationBukTruncasResult result)
+    {
+        if (!result.Posted) return;
+
+        logger.LogInformation(
+            "EmployeeID {EmployeeId}: truncas V2 {Period} ajustadas en {Delta:0.##} " +
+            "(Buk {Expected:0.##}, reconocidas {Recognized:0.##}).",
+            employeeId,
+            result.Period,
+            result.Delta,
+            result.Expected,
+            result.PreviouslyRecognized);
     }
 
     private static DateOnly? ParseDate(string? value) =>

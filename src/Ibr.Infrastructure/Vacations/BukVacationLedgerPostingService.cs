@@ -49,13 +49,15 @@ public sealed class BukVacationLedgerPostingService(
         var existingGoce = await LoadExistingGoceAsync(db, requests, cancellationToken);
         var blockedEmployees = await VacationOpeningReviewPolicy.GetBlockedEmployeeIdsAsync(
             db, requests.Select(request => request.EmployeeId).Distinct().ToArray(), cancellationToken);
+        var openingCutoffs = await LoadOpeningCutoffsAsync(
+            db, requests.Select(request => request.EmployeeId).Distinct().ToArray(), cancellationToken);
 
         foreach (var request in requests)
         {
             cancellationToken.ThrowIfCancellationRequested();
             var item = await EvaluateAsync(
                 request, today, existingGoce, proposalCache, employeeCache, blockedEmployees,
-                cancellationToken);
+                openingCutoffs, cancellationToken);
             items.Add(item);
         }
 
@@ -79,6 +81,7 @@ public sealed class BukVacationLedgerPostingService(
         Dictionary<(int EmployeeId, int? Exclude), VacationFifoProposalDto?> proposalCache,
         Dictionary<int, EmployeeContext?> employeeCache,
         IReadOnlySet<int> blockedEmployees,
+        IReadOnlyDictionary<int, DateOnly> openingCutoffs,
         CancellationToken cancellationToken)
     {
         existingGoce.TryGetValue(request.VacationId, out var currentGoce);
@@ -101,12 +104,28 @@ public sealed class BukVacationLedgerPostingService(
         }
 
         if (currentGoce is not null
-            && options.Value.OpeningRunId is { } openingRunId
-            && currentGoce.OpeningRunId == openingRunId
+            && currentGoce.OpeningRunId is { } openingRunId
+            && (options.Value.OpeningRunId is null || options.Value.OpeningRunId == openingRunId)
             && Math.Abs(Math.Abs(currentGoce.Days) - effectiveDays) <= 0.01m)
         {
             return Item(request, currentGoce.VinculoLaboralId, VacationBukPostingAction.Skipped, effectiveDays,
                 currentGoce.Period, [], "Ya incluido en la apertura oficial; sin cambio en Buk.");
+        }
+
+        if (openingCutoffs.TryGetValue(request.EmployeeId, out var openingCutoff))
+        {
+            if (currentGoce is null && request.EndDate <= openingCutoff)
+            {
+                return Item(request, null, VacationBukPostingAction.Skipped, effectiveDays, null, [],
+                    $"Cubierta por la apertura {options.Value.OpeningRunId?.ToString() ?? "oficial"} " +
+                    $"al {openingCutoff:yyyy-MM-dd}; no es un consumo nuevo.");
+            }
+
+            if (request.StartDate <= openingCutoff && request.EndDate > openingCutoff)
+            {
+                return Item(request, null, VacationBukPostingAction.Review, effectiveDays, null, [],
+                    $"La solicitud cruza el corte de apertura {openingCutoff:yyyy-MM-dd}; requiere revisión.");
+            }
         }
 
         if (request.RequiereAuditoria == true
@@ -451,6 +470,29 @@ public sealed class BukVacationLedgerPostingService(
             .ToListAsync(cancellationToken);
 
         return all;
+    }
+
+    private async Task<Dictionary<int, DateOnly>> LoadOpeningCutoffsAsync(
+        IbrDbContext db,
+        IReadOnlyCollection<int> employeeIds,
+        CancellationToken cancellationToken)
+    {
+        if (employeeIds.Count == 0) return [];
+
+        var ids = employeeIds.ToArray();
+        var openingRunId = options.Value.OpeningRunId;
+        var rows = await db.VacationMovements
+            .AsNoTracking()
+            .Where(movement => ids.Contains(movement.EmployeeId)
+                               && movement.State == VacationMovementState.Vigente
+                               && (movement.ReferenceType == VacationMovementReference.Apertura
+                                   || movement.SourceSystem == VacationMovementSource.Opening
+                                   || (openingRunId != null && movement.OpeningRunId == openingRunId)))
+            .GroupBy(movement => movement.EmployeeId)
+            .Select(group => new { EmployeeId = group.Key, Cutoff = group.Max(movement => movement.Date) })
+            .ToListAsync(cancellationToken);
+
+        return rows.ToDictionary(row => row.EmployeeId, row => row.Cutoff);
     }
 
     private async Task<Dictionary<int, VacationMovement>> LoadExistingGoceAsync(

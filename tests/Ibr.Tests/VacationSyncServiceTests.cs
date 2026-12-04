@@ -5,6 +5,7 @@ using Ibr.Infrastructure.Persistence;
 using Ibr.Infrastructure.Vacations;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 
@@ -286,6 +287,124 @@ public sealed class VacationSyncServiceTests : IAsyncLifetime
         Assert.False(await db.VacationMovements.AnyAsync(row => row.EmployeeId == employeeId));
         Assert.Equal(2, await db.LedgerFinales.CountAsync(row =>
             row.EmployeeId == employeeId && row.Period == "2026-2027"));
+    }
+
+    [Fact]
+    public async Task SyncAsync_actualiza_truncas_V2_por_delta_sin_duplicar()
+    {
+        const int employeeId = 7321;
+        await SeedEmployeeAsync(employeeId, "Truncas V2", new DateOnly(2026, 8, 1));
+        await using (var seed = new IbrDbContext(_options))
+        {
+            seed.VacationMovements.Add(new VacationMovement
+            {
+                EmployeeId = employeeId,
+                Type = VacationMovementType.Ajuste,
+                Bag = VacationMovementBag.Truncas,
+                Period = "2026-2027",
+                Date = new DateOnly(2026, 8, 1),
+                Days = 10m,
+                ReferenceType = VacationMovementReference.Apertura,
+                State = VacationMovementState.Vigente,
+                CreatedBy = "tester",
+                CreatedAt = new DateTime(2026, 8, 1, 0, 0, 0, DateTimeKind.Utc),
+                VinculoLaboralId = "BUK:7321:2026-08-01",
+                EarningPeriodId = "2026-2027",
+                PostingKey = "Opening:7321:Truncas",
+                SourceSystem = VacationMovementSource.Opening,
+                SourceRecordKey = VacationOpeningComponent.Truncas,
+            });
+            await seed.SaveChangesAsync();
+        }
+
+        _client.Earned = [Earned(8, "2026-08-01", 12.5m, proportional: true)];
+
+        var service = CreateService(ledgerV2: new VacationLedgerV2Options { OfficialEnabled = true });
+        await service.SyncAsync(connectionId: 1);
+
+        await using (var db = new IbrDbContext(_options))
+        {
+            var truncas = await db.VacationMovements
+                .Where(row => row.EmployeeId == employeeId
+                              && row.State == VacationMovementState.Vigente
+                              && row.Bag == VacationMovementBag.Truncas)
+                .ToListAsync();
+            Assert.Equal(12.5m, truncas.Sum(row => row.Days));
+            Assert.Single(truncas, row => row.SourceRecordKey!.StartsWith("BukTruncas:"));
+        }
+
+        await service.SyncAsync(connectionId: 1);
+        await using var replay = new IbrDbContext(_options);
+        Assert.Equal(12.5m, await replay.VacationMovements
+            .Where(row => row.EmployeeId == employeeId
+                          && row.State == VacationMovementState.Vigente
+                          && row.Bag == VacationMovementBag.Truncas)
+            .SumAsync(row => row.Days));
+        Assert.Equal(1, await replay.VacationMovements.CountAsync(row =>
+            row.EmployeeId == employeeId
+            && row.SourceRecordKey!.StartsWith("BukTruncas:")));
+
+        // Buk corrige la trunca a la baja: se publica el delta negativo, no un segundo derecho.
+        _client.Earned = [Earned(8, "2026-08-01", 8m, proportional: true)];
+        await service.SyncAsync(connectionId: 1);
+        await using var corrected = new IbrDbContext(_options);
+        Assert.Equal(8m, await corrected.VacationMovements
+            .Where(row => row.EmployeeId == employeeId
+                          && row.State == VacationMovementState.Vigente
+                          && row.Bag == VacationMovementBag.Truncas)
+            .SumAsync(row => row.Days));
+        Assert.Equal(2, await corrected.VacationMovements.CountAsync(row =>
+            row.EmployeeId == employeeId
+            && row.SourceRecordKey!.StartsWith("BukTruncas:")));
+    }
+
+    [Fact]
+    public async Task SyncAsync_integra_publicacion_de_solicitudes_Buk_al_Ledger_V2()
+    {
+        const int employeeId = 7331;
+        const int requestId = 9331;
+        await SeedEmployeeAsync(employeeId, "Posting Buk V2", new DateOnly(2026, 8, 1));
+        _client.Earned = [Earned(8, "2026-08-01", 30m)];
+        _client.Requests.Add(BukRequest(
+            requestId, employeeId, "2026-11-02", "2026-11-06", "approved", requestedAt: "2026-10-15"));
+
+        var clock = new FixedClock(new DateTimeOffset(2026, 11, 19, 17, 0, 0, TimeSpan.Zero));
+        var factory = new TestDbContextFactory(_options);
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["Vacations:PriorizarLegales"] = "true",
+            })
+            .Build();
+        var posting = new BukVacationLedgerPostingService(
+            factory,
+            new VacationFifoProposalService(factory, configuration, clock),
+            new VacationMovementService(factory, new AllowAllWriteGuard(), clock),
+            clock,
+            Options.Create(new VacationBukLedgerOptions
+            {
+                Enabled = true,
+                DryRun = false,
+                MaxRequests = 50,
+            }));
+
+        var service = CreateService(
+            clock,
+            ledgerV2: new VacationLedgerV2Options { OfficialEnabled = true },
+            bukLedger: new VacationBukLedgerOptions { Enabled = true, DryRun = false, MaxRequests = 50 },
+            bukPosting: posting);
+
+        await service.SyncAsync(connectionId: 1);
+
+        await using var db = new IbrDbContext(_options);
+        var goce = await db.VacationMovements.SingleAsync(row =>
+            row.EmployeeId == employeeId
+            && row.Type == VacationMovementType.Goce
+            && row.ReferenceId == requestId);
+        Assert.Equal(-5m, goce.Days);
+        Assert.Equal("BUK:7331:2026-08-01", goce.VinculoLaboralId);
+        Assert.Equal(1, await db.VacationRequestAssignments.CountAsync(row =>
+            row.VacationId == requestId));
     }
 
     [Fact]
@@ -1205,7 +1324,9 @@ public sealed class VacationSyncServiceTests : IAsyncLifetime
     private VacationSyncService CreateService(
         TimeProvider? clock = null,
         Action<BukOptions>? configure = null,
-        VacationLedgerV2Options? ledgerV2 = null)
+        VacationLedgerV2Options? ledgerV2 = null,
+        VacationBukLedgerOptions? bukLedger = null,
+        IVacationBukLedgerPostingService? bukPosting = null)
     {
         var options = new BukOptions { CompanyId = 2 };
         configure?.Invoke(options);
@@ -1215,7 +1336,9 @@ public sealed class VacationSyncServiceTests : IAsyncLifetime
             Options.Create(options),
             NullLogger<VacationSyncService>.Instance,
             clock ?? Clock,
-            ledgerV2: ledgerV2 is null ? null : Options.Create(ledgerV2));
+            ledgerV2: ledgerV2 is null ? null : Options.Create(ledgerV2),
+            bukLedger: bukLedger is null ? null : Options.Create(bukLedger),
+            bukPosting: bukPosting);
     }
 
     private async Task SeedV2OpeningAsync(int employeeId, DateOnly hireDate, bool blocked)

@@ -1,0 +1,210 @@
+using Ibr.Application.Vacations;
+using Ibr.Domain.Entities;
+using Ibr.Infrastructure.Buk;
+using Ibr.Infrastructure.Persistence;
+using Ibr.Infrastructure.Vacations;
+using Microsoft.Data.SqlClient;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Options;
+using System.Text.RegularExpressions;
+
+namespace Ibr.Tests;
+
+/// <summary>
+/// Escenarios contables del Ledger V2 sobre SQL Server físico: ajuste de truncas por delta y
+/// publicación idempotente de solicitudes Buk. Usa una base temporal aislada.
+/// </summary>
+[Collection("SqlServerIntegration")]
+public sealed class VacationLedgerV2SqlServerTests
+{
+    private const int EmployeeId = 9901;
+    private const int RequestId = 99011;
+    private const string Vinculo = "BUK:9901:2026-08-01";
+    private const string Period = "2026-2027";
+    private static readonly DateOnly HireDate = new(2026, 8, 1);
+    private static readonly DateOnly Today = new(2026, 11, 19);
+    private static readonly DateTimeOffset Now = new(2026, 11, 19, 17, 0, 0, TimeSpan.Zero);
+
+    [SqlServerFact]
+    public async Task Truncas_y_solicitudes_Buk_son_idempotentes_en_sqlserver()
+    {
+        var baseConnection = Environment.GetEnvironmentVariable("IBR_SQLSERVER_TEST_CONNECTION")!;
+        var builder = new SqlConnectionStringBuilder(baseConnection);
+        var databaseName = $"ibr_ledger_v2_it_{Guid.NewGuid():N}";
+        var masterConnection = new SqlConnectionStringBuilder(baseConnection) { InitialCatalog = "master" };
+        var testConnection = new SqlConnectionStringBuilder(baseConnection) { InitialCatalog = databaseName };
+
+        await ExecuteAsync(masterConnection.ConnectionString, $"CREATE DATABASE [{databaseName}];");
+        try
+        {
+            var options = new DbContextOptionsBuilder<IbrDbContext>()
+                .UseSqlServer(testConnection.ConnectionString, sql => sql.EnableRetryOnFailure(maxRetryCount: 3))
+                .Options;
+            var factory = new TestDbContextFactory(options);
+            var clock = new FixedClock(Now);
+
+            await using (var db = new IbrDbContext(options))
+            {
+                await CreateSchemaAsync(db);
+                await SeedAsync(db);
+            }
+
+            var movementService = new VacationMovementService(factory, new AllowAllWriteGuard(), clock);
+            await movementService.RegistrarDevengoAsync(new VacationAccrualInput(
+                EmployeeId, 30m, VacationMovementBag.Legales, Period, HireDate,
+                VinculoLaboralId: Vinculo, EarningPeriodId: Period, PostingKey: "SqlV2:Accrual"));
+            await movementService.RegistrarTruncaAjusteAsync(new VacationTruncaInput(
+                EmployeeId, 10m, Period, HireDate,
+                Reason: "Apertura SQL", CreatedBy: "test", VinculoLaboralId: Vinculo,
+                EarningPeriodId: Period, PostingKey: "SqlV2:OpeningTruncas",
+                SourceSystem: VacationMovementSource.Opening));
+
+            var evidence = new List<BukEarnedVacation>
+            {
+                new()
+                {
+                    VacationDefinitionId = 8,
+                    PeriodStartDate = "2026-08-01",
+                    EarnedDays = 12.5m,
+                    Proportional = true,
+                },
+            };
+
+            await using (var db = new IbrDbContext(options))
+            {
+                var first = await VacationBukTruncasPosting.ApplyAsync(
+                    db, movementService, EmployeeId, evidence, Today);
+                Assert.True(first.Posted);
+                Assert.Equal(2.5m, first.Delta);
+
+                var replay = await VacationBukTruncasPosting.ApplyAsync(
+                    db, movementService, EmployeeId, evidence, Today);
+                Assert.False(replay.Posted);
+            }
+
+            await using (var db = new IbrDbContext(options))
+            {
+                Assert.Equal(12.5m, await db.VacationMovements
+                    .Where(row => row.EmployeeId == EmployeeId
+                                  && row.State == VacationMovementState.Vigente
+                                  && row.Type == VacationMovementType.Truncas)
+                    .SumAsync(row => row.Days));
+                Assert.Equal(2, await db.VacationMovements.CountAsync(row =>
+                    row.EmployeeId == EmployeeId && row.Type == VacationMovementType.Truncas));
+            }
+
+            var configuration = new ConfigurationBuilder()
+                .AddInMemoryCollection(new Dictionary<string, string?>
+                {
+                    ["Vacations:PriorizarLegales"] = "true",
+                })
+                .Build();
+            var posting = new BukVacationLedgerPostingService(
+                factory,
+                new VacationFifoProposalService(factory, configuration, clock),
+                movementService,
+                clock,
+                Options.Create(new VacationBukLedgerOptions
+                {
+                    Enabled = true,
+                    DryRun = false,
+                    MaxRequests = 50,
+                }));
+
+            var firstPosting = await posting.ProcessAsync(EmployeeId);
+            Assert.Equal(1, firstPosting.Posted);
+            var secondPosting = await posting.ProcessAsync(EmployeeId);
+            Assert.Equal(0, secondPosting.Posted);
+            Assert.Equal(1, secondPosting.Skipped);
+
+            await using (var db = new IbrDbContext(options))
+            {
+                Assert.Equal(1, await db.VacationMovements.CountAsync(row =>
+                    row.EmployeeId == EmployeeId
+                    && row.Type == VacationMovementType.Goce
+                    && row.ReferenceId == RequestId));
+                Assert.Equal(1, await db.VacationRequestAssignments.CountAsync(row =>
+                    row.VacationId == RequestId));
+            }
+        }
+        finally
+        {
+            await DropDatabaseAsync(masterConnection.ConnectionString, databaseName);
+        }
+    }
+
+    private static async Task SeedAsync(IbrDbContext db)
+    {
+        db.Companies.Add(new Company { CompanyId = 2, Name = "IBR", IsActive = true });
+        db.Employees.Add(new Employee
+        {
+            EmployeeId = EmployeeId,
+            CompanyId = 2,
+            FullName = "Ledger V2 SQL",
+            Email = "ledger.v2.sql@example.test",
+            DocumentType = "DNI",
+            DocumentNumber = "99010001",
+            HireDate = HireDate,
+            Status = "activo",
+        });
+        db.VacationRequests.Add(new VacationRequest
+        {
+            VacationId = RequestId,
+            EmployeeId = EmployeeId,
+            StartDate = new DateOnly(2026, 11, 2),
+            EndDate = new DateOnly(2026, 11, 6),
+            CalendarDays = 5m,
+            WorkingDays = 5m,
+            Status = "approved",
+            RequestedAt = Now.UtcDateTime,
+            ApprovedAt = Now.UtcDateTime,
+        });
+        await db.SaveChangesAsync();
+    }
+
+    private static async Task CreateSchemaAsync(IbrDbContext db)
+    {
+        // EnsureCreated falla por una FK histórica Rol/Pórtico con tipos distintos. Para este
+        // escenario contable alcanza con materializar las tablas (sin FKs ni índices accesorios).
+        var script = db.Database.GenerateCreateScript();
+        var connection = db.Database.GetDbConnection();
+        if (connection.State != System.Data.ConnectionState.Open)
+            await connection.OpenAsync();
+
+        var sanitized = Regex.Replace(
+            script,
+            @",\s*CONSTRAINT \[FK_Portals_Roles_RoleID\][\s\S]*?\)\r?\n",
+            "\r\n",
+            RegexOptions.IgnoreCase);
+        var tablesOnly = Regex.Replace(
+            sanitized,
+            @"ALTER TABLE[\s\S]*?;",
+            string.Empty,
+            RegexOptions.IgnoreCase);
+        var batches = Regex.Split(
+            tablesOnly, @"^\s*GO\s*$", RegexOptions.Multiline | RegexOptions.IgnoreCase);
+        foreach (var batch in batches)
+        {
+            if (string.IsNullOrWhiteSpace(batch)) continue;
+            await using var command = connection.CreateCommand();
+            command.CommandText = batch;
+            command.CommandTimeout = 120;
+            await command.ExecuteNonQueryAsync();
+        }
+    }
+
+    private static async Task ExecuteAsync(string connectionString, string command)
+    {
+        await using var connection = new SqlConnection(connectionString);
+        await connection.OpenAsync();
+        await using var sql = new SqlCommand(command, connection) { CommandTimeout = 120 };
+        await sql.ExecuteNonQueryAsync();
+    }
+
+    private static async Task DropDatabaseAsync(string masterConnection, string databaseName)
+    {
+        await ExecuteAsync(masterConnection,
+            $"ALTER DATABASE [{databaseName}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [{databaseName}];");
+    }
+}

@@ -180,6 +180,57 @@ public sealed class BukVacationLedgerPostingServiceTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Clasifica_cobertura_de_apertura_y_solo_publica_consumos_posteriores()
+    {
+        const int coveredId = 97001;
+        const int crossingId = 97002;
+        const int newId = 97003;
+        await SeedAccrualAsync(30m, "2026-2027");
+        _db.VacationMovements.Add(new VacationMovement
+        {
+            EmployeeId = EmployeeId,
+            Type = VacationMovementType.Ajuste,
+            Bag = VacationMovementBag.Legales,
+            Period = "2026-2027",
+            Date = new DateOnly(2026, 1, 1),
+            Days = 1m,
+            ReferenceType = VacationMovementReference.Apertura,
+            State = VacationMovementState.Vigente,
+            CreatedBy = "tester",
+            CreatedAt = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc),
+            VinculoLaboralId = Vinculo,
+            EarningPeriodId = "2026-2027",
+            PostingKey = $"Opening:{EmployeeId}:coverage",
+            SourceSystem = VacationMovementSource.Opening,
+            SourceRecordKey = VacationOpeningComponent.Derechos,
+        });
+        await _db.SaveChangesAsync();
+        _db.ChangeTracker.Clear();
+
+        await SeedRequestAsync(coveredId, new DateOnly(2025, 12, 1), new DateOnly(2025, 12, 5), 5m);
+        await SeedRequestAsync(crossingId, new DateOnly(2025, 12, 30), new DateOnly(2026, 1, 2), 4m);
+        await SeedRequestAsync(newId, new DateOnly(2026, 1, 15), new DateOnly(2026, 1, 20), 6m);
+
+        var result = await CreateService(new DateTimeOffset(2026, 1, 25, 12, 0, 0, TimeSpan.Zero),
+            enabled: true, dryRun: false).ProcessAsync();
+
+        var covered = Assert.Single(result.Items, item => item.VacationId == coveredId);
+        Assert.Equal(VacationBukPostingAction.Skipped, covered.Action);
+        Assert.Contains("Cubierta por la apertura", covered.Detail);
+
+        var crossing = Assert.Single(result.Items, item => item.VacationId == crossingId);
+        Assert.Equal(VacationBukPostingAction.Review, crossing.Action);
+        Assert.Contains("cruza el corte", crossing.Detail);
+
+        var current = Assert.Single(result.Items, item => item.VacationId == newId);
+        Assert.Equal(VacationBukPostingAction.Posted, current.Action);
+
+        // La cubierta no crea goce; sólo la solicitud posterior.
+        Assert.Equal(1, await _db.VacationMovements.CountAsync(row =>
+            row.Type == VacationMovementType.Goce && row.ReferenceId == newId));
+    }
+
+    [Fact]
     public async Task Solicitud_solapada_requiere_revision()
     {
         await SeedAccrualAsync(20m, "2026-2027");

@@ -94,6 +94,45 @@ public sealed class VacationMovementService(
         return await SaveSingleAsync(movement, cancellationToken);
     }
 
+    public async Task<VacationMovementDto> RegistrarTruncaAjusteAsync(
+        VacationTruncaInput input,
+        CancellationToken cancellationToken = default)
+    {
+        await writeGuard.EnsureCanWriteAsync(cancellationToken);
+        await EnsureOpeningCertifiedAsync(input.EmployeeId, cancellationToken);
+        if (input.Days == 0m)
+            throw new InvalidOperationException("El ajuste de truncas no puede ser cero.");
+        if (string.IsNullOrWhiteSpace(input.Period))
+            throw new InvalidOperationException("El ajuste de truncas exige un período.");
+        EnsureV2Identity("truncas", input.PostingKey, input.VinculoLaboralId, input.Period, input.EarningPeriodId);
+
+        var movement = new VacationMovement
+        {
+            EmployeeId = input.EmployeeId,
+            Type = VacationMovementType.Truncas,
+            Bag = VacationMovementBag.Truncas,
+            Period = input.Period,
+            Date = input.Date,
+            Days = input.Days,
+            ReferenceType = VacationMovementReference.Manual,
+            Reason = input.Reason,
+            State = VacationMovementState.Vigente,
+            CreatedBy = input.CreatedBy,
+            CreatedAt = clock.UtcStamp(),
+        };
+        ApplyTrace(movement, input.VinculoLaboralId, input.EarningPeriodId, input.PostingKey,
+            input.SourceSystem, input.SourceRecordKey, sourceHash: null, openingRunId: null);
+
+        var existing = await FindByPostingKeyAsync(input.PostingKey, cancellationToken);
+        if (existing is not null)
+        {
+            EnsureSinglePostingMatches(existing, movement, "truncas");
+            return existing;
+        }
+
+        return await SaveSingleAsync(movement, cancellationToken);
+    }
+
     public async Task<VacationMovementDto> RegistrarGoceAsync(
         VacationGoceInput input,
         CancellationToken cancellationToken = default)
