@@ -1,5 +1,6 @@
 ﻿using Ibr.Application.Buk;
 using Ibr.Application.Time;
+using Ibr.Application.Vacations;
 using Ibr.Application.Vacations.Indicators;
 using Ibr.Domain.Entities;
 using Ibr.Infrastructure.Persistence;
@@ -18,7 +19,8 @@ internal sealed class VacationSyncService(
     ILogger<VacationSyncService> logger,
     TimeProvider clock,
     IIndicatorSnapshotService? snapshots = null,
-    IOptions<VacationLedgerV2Options>? ledgerV2 = null) : IVacationSyncService
+    IOptions<VacationLedgerV2Options>? ledgerV2 = null,
+    IVacationMovementService? movementService = null) : IVacationSyncService
 {
     /// <summary>Solicitudes por transacción para no bloquear <c>Solicitudes_Vacaciones</c> toda la corrida.</summary>
     private const int SaveBatchSize = 100;
@@ -59,6 +61,11 @@ internal sealed class VacationSyncService(
         var concurrency = Math.Clamp(options.Value.MaxDegreeOfParallelism, 1, 16);
         // Ya no existe el lote de Excel publicado: se sincroniza toda la información que devuelve Buk.
         DateOnly? cutoff = null;
+        var ledgerV2Enabled = ledgerV2?.Value.OfficialEnabled == true;
+        var closeService = ledgerV2Enabled
+            ? movementService ?? new VacationMovementService(
+                dbContextFactory, VacationSystemWriteGuard.Instance, clock)
+            : null;
 
         logger.LogInformation(
             "Vacaciones: refrescando {Count} empleados activos de Buk (concurrencia {Concurrency}).",
@@ -94,6 +101,14 @@ internal sealed class VacationSyncService(
                         stagedPeriods = await UpsertApiPeriodsAsync(
                             worker, employeeId, FilterCronRows(earned!, cutoff), incremental: true, saveChanges: false, token);
 
+                        if (ledgerV2Enabled)
+                        {
+                            var close = await VacationPeriodCloseV2.ApplyAsync(
+                                worker, closeService!, employeeId, today, clock.UtcStamp(), token);
+                            LogCloseResult(employeeId, close);
+                            earned = ExcludeClosedProportional(earned!, close.ClosedPeriods);
+                        }
+
                         // C4 vigente: actualiza Truncas del periodo actual y recalcula el Saldo.
                         stagedLedger = await ActualizarC4DesdeApiAsync(
                             worker, employeeId, earned!, saveChanges: false, syncCompensations: false, cutoff, token);
@@ -109,8 +124,11 @@ internal sealed class VacationSyncService(
                 // cierre convierte el valor más reciente y no uno desactualizado.
                 try
                 {
-                    await VacationPeriodRollover.ApplyAsync(
-                        worker, employeeId, clock.PeruToday(), clock.UtcStamp(), token);
+                    if (!ledgerV2Enabled)
+                    {
+                        await VacationPeriodRollover.ApplyAsync(
+                            worker, employeeId, clock.PeruToday(), clock.UtcStamp(), token);
+                    }
                 }
                 catch (Exception exception) when (exception is not OperationCanceledException)
                 {
@@ -263,15 +281,32 @@ internal sealed class VacationSyncService(
         var availableTask = bukApiClient.GetAvailableVacationsAsync(connectionId, employeeId, cancellationToken);
         await Task.WhenAll(earnedTask, availableTask);
         var earned = earnedTask.Result;
+        var today = clock.PeruToday();
+        var ledgerV2Enabled = ledgerV2?.Value.OfficialEnabled == true;
+        var closeService = ledgerV2Enabled
+            ? movementService ?? new VacationMovementService(
+                dbContextFactory, VacationSystemWriteGuard.Instance, clock)
+            : null;
 
         var periods = await UpsertApiPeriodsAsync(db, employeeId, earned, incremental: false, saveChanges: false, cancellationToken);
+
+        if (ledgerV2Enabled)
+        {
+            var close = await VacationPeriodCloseV2.ApplyAsync(
+                db, closeService!, employeeId, today, clock.UtcStamp(), cancellationToken);
+            LogCloseResult(employeeId, close);
+            earned = ExcludeClosedProportional(earned, close.ClosedPeriods);
+        }
 
         // C4: truncas y compensaciones vigentes de la API al periodo actual + Saldo recalculado.
         var ledgerUpdated = await ActualizarC4DesdeApiAsync(
             db, employeeId, earned, saveChanges: false, syncCompensations: true, cutoff: null, cancellationToken) ? 1 : 0;
 
-        await VacationPeriodRollover.ApplyAsync(
-            db, employeeId, clock.PeruToday(), clock.UtcStamp(), cancellationToken);
+        if (!ledgerV2Enabled)
+        {
+            await VacationPeriodRollover.ApplyAsync(
+                db, employeeId, clock.PeruToday(), clock.UtcStamp(), cancellationToken);
+        }
 
         var available = availableTask.Result;
         var balanceApplied = TryMapBalances(available, out var saldoActual, out var saldoLegales, out var saldoVencidas);
@@ -1062,6 +1097,41 @@ internal sealed class VacationSyncService(
         && (status.Equals("rejected", StringComparison.OrdinalIgnoreCase)
             || status.Equals("cancelled", StringComparison.OrdinalIgnoreCase)
             || status.Equals("canceled", StringComparison.OrdinalIgnoreCase));
+
+    private static IReadOnlyList<BukEarnedVacation> ExcludeClosedProportional(
+        IReadOnlyList<BukEarnedVacation> source,
+        IReadOnlySet<string> closedPeriods)
+    {
+        if (closedPeriods.Count == 0) return source;
+
+        return source
+            .Where(item =>
+            {
+                if (item.Proportional != true) return true;
+                var start = ParseDate(item.PeriodStartDate);
+                if (start is null) return true;
+                return !closedPeriods.Contains($"{start.Value.Year}-{start.Value.Year + 1}");
+            })
+            .ToList();
+    }
+
+    private void LogCloseResult(int employeeId, VacationPeriodCloseV2Result close)
+    {
+        if (close.SkippedByConfidence > 0)
+        {
+            logger.LogInformation(
+                "EmployeeID {EmployeeId}: cierre V2 omitido por baja confianza/revisión.",
+                employeeId);
+        }
+
+        foreach (var warning in close.Warnings)
+        {
+            logger.LogWarning(
+                "EmployeeID {EmployeeId}: cierre V2 no aplicado: {Warning}",
+                employeeId,
+                warning);
+        }
+    }
 
     private static DateOnly? ParseDate(string? value) =>
         DateOnly.TryParse(value, out var date) ? date : null;

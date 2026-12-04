@@ -2,6 +2,7 @@ using Ibr.Application.Vacations;
 using Ibr.Domain.Entities;
 using Ibr.Infrastructure.Buk;
 using Ibr.Infrastructure.Persistence;
+using Ibr.Infrastructure.Vacations;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -145,6 +146,79 @@ public sealed class VacationSyncServiceTests : IAsyncLifetime
             && movement.Type == VacationMovementType.Truncas
             && movement.Bag == VacationMovementBag.Truncas));
     }
+    [Fact]
+    public async Task SyncAsync_cierra_el_aniversario_con_V2_y_genera_el_siguiente_periodo()
+    {
+        const int employeeId = 7301;
+        var hireDate = new DateOnly(2025, 8, 1);
+        await SeedV2OpeningAsync(employeeId, hireDate, blocked: false);
+
+        var service = CreateService(ledgerV2: new VacationLedgerV2Options { OfficialEnabled = true });
+        await service.SyncAsync(connectionId: 1);
+
+        await using var db = new IbrDbContext(_options);
+        var closure = await db.VacationClosures.SingleAsync(row => row.EmployeeId == employeeId);
+        Assert.Equal(30m, closure.EarnedDays);
+        Assert.Equal(30m, closure.RecognizedRights);
+        Assert.Equal(4m, closure.TakenDays);
+        Assert.Equal(26m, closure.ClosingBalance);
+
+        var closingMovements = await db.VacationMovements
+            .Where(row => row.EmployeeId == employeeId
+                          && row.ReferenceType == VacationMovementReference.Cierre)
+            .ToListAsync();
+        Assert.Equal(2, closingMovements.Count);
+        Assert.All(closingMovements, row => Assert.Equal(VacationMovementType.Traspaso, row.Type));
+
+        var openingTruncas = await db.VacationMovements.SingleAsync(row =>
+            row.EmployeeId == employeeId
+            && row.SourceRecordKey == VacationOpeningComponent.Truncas);
+        Assert.Equal(VacationMovementType.Ajuste, openingTruncas.Type);
+        Assert.Equal(VacationMovementBag.Truncas, openingTruncas.Bag);
+        Assert.Equal(10m, openingTruncas.Days);
+
+        var nextLegales = await db.LedgerFinales.SingleAsync(row =>
+            row.EmployeeId == employeeId
+            && row.Period == "2026-2027"
+            && row.BagType == VacationLedgerCategory.Legales);
+        Assert.Equal(2.5m, nextLegales.TruncatedDays);
+        Assert.Equal(new DateOnly(2026, 8, 1), nextLegales.PeriodStartDate);
+        Assert.Single(await db.LedgerFinales
+            .Where(row => row.EmployeeId == employeeId
+                          && row.Period == "2026-2027"
+                          && row.BagType == VacationLedgerCategory.LegalesVencidas)
+            .ToListAsync());
+
+        Assert.False(await db.VacationMovements.AnyAsync(row =>
+            row.EmployeeId == employeeId
+            && row.Type == VacationMovementType.Devengo
+            && row.Reason == "Cierre por aniversario"));
+
+        // Repetir la sincronización no duplica cierre ni asientos.
+        await service.SyncAsync(connectionId: 1);
+        await using var replay = new IbrDbContext(_options);
+        Assert.Equal(1, await replay.VacationClosures.CountAsync(row => row.EmployeeId == employeeId));
+        Assert.Equal(2, await replay.VacationMovements.CountAsync(row =>
+            row.EmployeeId == employeeId
+            && row.ReferenceType == VacationMovementReference.Cierre));
+    }
+
+    [Fact]
+    public async Task SyncAsync_no_cierra_automaticamente_una_apertura_de_baja_confianza()
+    {
+        const int employeeId = 7302;
+        await SeedV2OpeningAsync(employeeId, new DateOnly(2025, 8, 1), blocked: true);
+
+        var service = CreateService(ledgerV2: new VacationLedgerV2Options { OfficialEnabled = true });
+        await service.SyncAsync(connectionId: 1);
+
+        await using var db = new IbrDbContext(_options);
+        Assert.False(await db.VacationClosures.AnyAsync(row => row.EmployeeId == employeeId));
+        Assert.False(await db.VacationMovements.AnyAsync(row =>
+            row.EmployeeId == employeeId
+            && row.ReferenceType == VacationMovementReference.Cierre));
+    }
+
     [Fact]
     public async Task SyncEmployeeAsync_keeps_the_full_history_scan_without_cron_optimization()
     {
@@ -969,7 +1043,8 @@ public sealed class VacationSyncServiceTests : IAsyncLifetime
 
     private VacationSyncService CreateService(
         TimeProvider? clock = null,
-        Action<BukOptions>? configure = null)
+        Action<BukOptions>? configure = null,
+        VacationLedgerV2Options? ledgerV2 = null)
     {
         var options = new BukOptions { CompanyId = 2 };
         configure?.Invoke(options);
@@ -978,7 +1053,102 @@ public sealed class VacationSyncServiceTests : IAsyncLifetime
             _client,
             Options.Create(options),
             NullLogger<VacationSyncService>.Instance,
-            clock ?? Clock);
+            clock ?? Clock,
+            ledgerV2: ledgerV2 is null ? null : Options.Create(ledgerV2));
+    }
+
+    private async Task SeedV2OpeningAsync(int employeeId, DateOnly hireDate, bool blocked)
+    {
+        const string period = "2025-2026";
+        var vinculo = $"BUK:{employeeId}:{hireDate:yyyy-MM-dd}";
+        var createdAt = new DateTime(2026, 8, 1, 0, 0, 0, DateTimeKind.Utc);
+
+        await using var db = new IbrDbContext(_options);
+        db.Employees.Add(new Employee
+        {
+            EmployeeId = employeeId,
+            CompanyId = 2,
+            FullName = "Cierre V2",
+            Email = $"{employeeId}@example.test",
+            Status = "activo",
+            HireDate = hireDate,
+            LastSyncAt = DateTime.UtcNow,
+        });
+        db.LedgerFinales.Add(new VacationLedgerFinal
+        {
+            EmployeeId = employeeId,
+            Period = period,
+            PeriodStartDate = hireDate,
+            PeriodEndDate = hireDate.AddYears(1).AddDays(-1),
+            BagType = VacationLedgerCategory.Legales,
+            EarnedDays = 0m,
+            TakenDays = 4m,
+            TruncatedDays = 10m,
+            PendingBalance = 26m,
+            IsCurrent = true,
+            Confidence = blocked ? "Baja" : null,
+            CalculatedAt = createdAt,
+        });
+        db.VacationMovements.AddRange(
+            new VacationMovement
+            {
+                EmployeeId = employeeId,
+                Type = VacationMovementType.Ajuste,
+                Bag = VacationMovementBag.Legales,
+                Period = period,
+                Date = hireDate,
+                Days = 20m,
+                ReferenceType = VacationMovementReference.Apertura,
+                State = VacationMovementState.Vigente,
+                CreatedBy = "tester",
+                CreatedAt = createdAt,
+                VinculoLaboralId = vinculo,
+                EarningPeriodId = period,
+                PostingKey = $"Opening:{employeeId}:Derechos",
+                SourceSystem = VacationMovementSource.Opening,
+                SourceRecordKey = VacationOpeningComponent.Derechos,
+            },
+            new VacationMovement
+            {
+                EmployeeId = employeeId,
+                Type = VacationMovementType.Ajuste,
+                Bag = VacationMovementBag.Truncas,
+                Period = period,
+                Date = hireDate,
+                Days = 10m,
+                ReferenceType = VacationMovementReference.Apertura,
+                State = VacationMovementState.Vigente,
+                CreatedBy = "tester",
+                CreatedAt = createdAt,
+                VinculoLaboralId = vinculo,
+                EarningPeriodId = period,
+                PostingKey = $"Opening:{employeeId}:Truncas",
+                SourceSystem = VacationMovementSource.Opening,
+                SourceRecordKey = VacationOpeningComponent.Truncas,
+            },
+            new VacationMovement
+            {
+                EmployeeId = employeeId,
+                Type = VacationMovementType.Goce,
+                Bag = null,
+                Period = null,
+                Date = hireDate,
+                Days = -4m,
+                ReferenceType = VacationMovementReference.Apertura,
+                State = VacationMovementState.Vigente,
+                CreatedBy = "tester",
+                CreatedAt = createdAt,
+                VinculoLaboralId = vinculo,
+                EarningPeriodId = period,
+                PostingKey = $"Opening:{employeeId}:GoceSolicitud",
+                SourceSystem = VacationMovementSource.Opening,
+                SourceRecordKey = VacationOpeningComponent.GoceSolicitud,
+            });
+        await db.SaveChangesAsync();
+
+        _client.Active.Clear();
+        _client.Active.Add(new BukEmployee { Id = employeeId, FullName = "Cierre V2" });
+        _client.Earned = [Earned(8, "2026-08-01", 2.5m, proportional: true)];
     }
 
     private async Task SeedEmployeeAsync(int employeeId, string fullName, DateOnly? hireDate = null)

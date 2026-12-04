@@ -23,7 +23,10 @@ public sealed class VacationMovementService(
     private const string OpeningRightsComponent = VacationOpeningComponent.Derechos;
     private const string OpeningTruncasComponent = VacationOpeningComponent.Truncas;
     private const string OpeningGoceComponent = VacationOpeningComponent.Goce;
+    private const string OpeningGoceMacroComponent = VacationOpeningComponent.GoceMacro;
+    private const string OpeningGoceSolicitudComponent = VacationOpeningComponent.GoceSolicitud;
     private const string OpeningCompensationComponent = VacationOpeningComponent.Compensaciones;
+    private const string OpeningSuspenseComponent = VacationOpeningComponent.Suspense;
 
     public async Task<VacationMovementBalanceDto> GetBalanceAsync(
         int employeeId,
@@ -1325,7 +1328,10 @@ public sealed class VacationMovementService(
                     OpeningRightsComponent,
                     OpeningTruncasComponent,
                     OpeningGoceComponent,
+                    OpeningGoceMacroComponent,
+                    OpeningGoceSolicitudComponent,
                     OpeningCompensationComponent,
+                    OpeningSuspenseComponent,
                 };
 
                 if (apertureMovements.Any(movement =>
@@ -1356,7 +1362,9 @@ public sealed class VacationMovementService(
                     .Sum(movement => -movement.Days);
 
                 var apertureConsumed = apertureMovements
-                    .Where(movement => SameText(movement.SourceRecordKey, OpeningGoceComponent))
+                    .Where(movement => SameText(movement.SourceRecordKey, OpeningGoceComponent)
+                                       || SameText(movement.SourceRecordKey, OpeningGoceMacroComponent)
+                                       || SameText(movement.SourceRecordKey, OpeningGoceSolicitudComponent))
                     .Sum(movement => -movement.Days);
 
                 var regularCompensated = regularMovements

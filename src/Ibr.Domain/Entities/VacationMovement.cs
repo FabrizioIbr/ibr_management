@@ -133,7 +133,10 @@ public static class VacationOpeningComponent
     public const string Derechos = "Opening:Derechos";
     public const string Truncas = "Opening:Truncas";
     public const string Goce = "Opening:Goce";
+    public const string GoceMacro = "Opening:GoceMacro";
+    public const string GoceSolicitud = "Opening:GoceSolicitud";
     public const string Compensaciones = "Opening:Compensaciones";
+    public const string Suspense = "Opening:Suspense";
 }
 
 /// <summary>Valores de <c>Vacaciones_Movimientos.SourceSystem</c>.</summary>
