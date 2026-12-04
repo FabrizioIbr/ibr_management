@@ -41,35 +41,42 @@ public sealed class VacationOpeningPromotionService(
             var tempEmployees = await ScalarAsync(connection, dbTransaction,
                 "SELECT COUNT(DISTINCT EmployeeID) FROM dbo.Vacaciones_LedgerFinal_Temp WHERE OpeningRunId = @run;",
                 P("@run", openingRunId));
-            var tempTotal = await ScalarAsync(connection, dbTransaction,
-                "SELECT COUNT(*) FROM dbo.Vacaciones_LedgerFinal_Temp WHERE OpeningRunId = @run;",
-                P("@run", openingRunId));
-            var tempApproved = await ScalarAsync(connection, dbTransaction,
-                "SELECT COUNT(*) FROM dbo.Vacaciones_LedgerFinal_Temp WHERE OpeningRunId = @run " +
-                "AND EstadoTemp IN ('Aprobado', 'Revisado');",
-                P("@run", openingRunId));
             var stagingLotes = await ScalarAsync(connection, dbTransaction,
                 "SELECT COUNT(*) FROM dbo.Remapeo_Lotes WHERE Alcance LIKE @prefix AND Estado = 'Abierto';",
                 P("@prefix", prefix));
             if (tempEmployees <= 0)
                 return Fail($"La corrida {openingRunId} no tiene Ledger Temp.");
-            if (tempApproved != tempTotal)
-                return Fail($"La corrida {openingRunId} tiene Ledger Temp sin aprobar.");
+            // La aprobación es del lote completo (todos los lotes Abierto). El EstadoTemp
+            // individual (Borrador/Aprobado/Revisado) no se eleva ni se certifica aquí.
             if (stagingLotes != tempEmployees)
                 return Fail($"La corrida {openingRunId} no tiene un lote Abierto por cada empleado.");
+
+            var postCutoffBuk = await ScalarAsync(connection, dbTransaction,
+                "SELECT COUNT(*) FROM dbo.Vacaciones_Movimientos " +
+                "WHERE Estado = 'Vigente' AND SourceSystem IN ('BUK', 'BukLedger') " +
+                "AND (Fecha > @cutoff OR CreadoEl > @cutoff) AND EmployeeID IN " +
+                "(SELECT DISTINCT EmployeeID FROM dbo.Vacaciones_LedgerFinal_Temp WHERE OpeningRunId = @run);",
+                P("@run", openingRunId), P("@cutoff", cutoffDate.ToDateTime(TimeOnly.MinValue)));
+            if (postCutoffBuk > 0)
+                return Fail($"La corrida {openingRunId} tiene {postCutoffBuk} movimientos Buk posteriores al corte; " +
+                            "deben conciliarse antes de promover.");
 
             var reason = $"Apertura oficial {openingRunId}";
             await ExecuteAsync(connection, dbTransaction,
                 "INSERT INTO dbo.Vacaciones_Apertura_Reemplazos (OpeningRunId, MovimientoID, Tipo) " +
-                "SELECT @run, MovimientoID, 'Movimiento' FROM dbo.Vacaciones_Movimientos " +
-                "WHERE Estado = 'Vigente' AND EmployeeID IN " +
-                "(SELECT DISTINCT EmployeeID FROM dbo.Vacaciones_LedgerFinal_Temp WHERE OpeningRunId = @run);",
+                "SELECT @run, m.MovimientoID, 'Movimiento' FROM dbo.Vacaciones_Movimientos m " +
+                "WHERE m.Estado = 'Vigente' AND m.EmployeeID IN " +
+                "(SELECT DISTINCT EmployeeID FROM dbo.Vacaciones_LedgerFinal_Temp WHERE OpeningRunId = @run) " +
+                "AND NOT EXISTS (SELECT 1 FROM dbo.Vacaciones_Apertura_Reemplazos r " +
+                "                WHERE r.OpeningRunId = @run AND r.MovimientoID = m.MovimientoID);",
                 P("@run", openingRunId));
             await ExecuteAsync(connection, dbTransaction,
                 "INSERT INTO dbo.Vacaciones_Apertura_Reemplazos (OpeningRunId, LedgerID, Tipo) " +
-                "SELECT @run, LedgerID, 'Ledger' FROM dbo.Vacaciones_LedgerFinal " +
-                "WHERE EsVigente = 1 AND EmployeeID IN " +
-                "(SELECT DISTINCT EmployeeID FROM dbo.Vacaciones_LedgerFinal_Temp WHERE OpeningRunId = @run);",
+                "SELECT @run, l.LedgerID, 'Ledger' FROM dbo.Vacaciones_LedgerFinal l " +
+                "WHERE l.EsVigente = 1 AND l.EmployeeID IN " +
+                "(SELECT DISTINCT EmployeeID FROM dbo.Vacaciones_LedgerFinal_Temp WHERE OpeningRunId = @run) " +
+                "AND NOT EXISTS (SELECT 1 FROM dbo.Vacaciones_Apertura_Reemplazos r " +
+                "                WHERE r.OpeningRunId = @run AND r.LedgerID = l.LedgerID);",
                 P("@run", openingRunId));
 
             var annulled = await ExecuteAsync(connection, dbTransaction,
@@ -105,7 +112,10 @@ public sealed class VacationOpeningPromotionService(
                 " CASE WHEN SourceRecordKey = 'Opening:Suspense' THEN 'Legales' ELSE Bolsa END, " +
                 " CASE WHEN SourceRecordKey = 'Opening:Suspense' THEN NULL ELSE Periodo END, " +
                 " Fecha, Dias, 'Apertura', NULL, @reason, 'Vigente', @actor, SYSUTCDATETIME(), VinculoLaboralId, " +
-                " EarningPeriodId, PostingKey, 'Opening', SourceRecordKey, SourceHash, OpeningRunId, Confianza, EstadoRevision " +
+                " EarningPeriodId, PostingKey, 'Opening', SourceRecordKey, SourceHash, OpeningRunId, Confianza, " +
+                " CASE WHEN Confianza = 'Baja' THEN 'Revision' " +
+                "      WHEN EstadoRevision IN ('Aprobado', 'Revision') THEN EstadoRevision " +
+                "      ELSE 'Aprobado' END " +
                 "FROM dbo.Vacaciones_Movimientos_Temp " +
                 "WHERE OpeningRunId = @run AND SourceRecordKey <> 'Opening:Goce' " +
                 "AND EstadoTemp IN ('Aprobado', 'Revisado');",
@@ -204,9 +214,6 @@ public sealed class VacationOpeningPromotionService(
                 "WHERE r.OpeningRunId = @run AND r.Tipo = 'Ledger';",
                 P("@run", openingRunId));
 
-            await ExecuteAsync(connection, dbTransaction,
-                "DELETE FROM dbo.Vacaciones_Apertura_Reemplazos WHERE OpeningRunId = @run;",
-                P("@run", openingRunId));
             await ExecuteAsync(connection, dbTransaction,
                 "UPDATE dbo.Remapeo_Lotes SET Estado = 'Abierto', CerradoEl = NULL " +
                 "WHERE Alcance LIKE @prefix AND Estado = 'Promovido';",

@@ -73,4 +73,5 @@ public static class VacationProposalCaseKind
     public const string AdelantoSugerido = "AdelantoSugerido";
     public const string SolicitudHistorica = "SolicitudHistorica";
     public const string Reasignada = "Reasignada";
+    public const string ConfianzaBaja = "ConfianzaBaja";
 }

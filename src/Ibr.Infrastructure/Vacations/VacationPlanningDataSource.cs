@@ -64,6 +64,11 @@ public sealed class VacationPlanningDataSource(
             snapshot = await planningLedgerReader.LoadAsync(db, [employeeId], asOf, cancellationToken);
         }
 
+        if (snapshot.BlockedEmployees.Contains(employeeId))
+        {
+            return null;
+        }
+
         var ledgerRows = snapshot.Rows
             .Where(row => row.EmployeeId == employeeId && row.IsCurrent)
             .Select(row => new LedgerBalanceRow(

@@ -56,6 +56,7 @@ public sealed class VacationMovementService(
         CancellationToken cancellationToken = default)
     {
         await writeGuard.EnsureCanWriteAsync(cancellationToken);
+        await EnsureOpeningCertifiedAsync(input.EmployeeId, cancellationToken);
         EnsureBag(input.Bag);
         if (input.Days <= 0) throw new InvalidOperationException("El devengo debe ser mayor que cero.");
         EnsureV2Identity("devengo", input.PostingKey, input.VinculoLaboralId, input.Period, input.EarningPeriodId);
@@ -93,6 +94,7 @@ public sealed class VacationMovementService(
         CancellationToken cancellationToken = default)
     {
         await writeGuard.EnsureCanWriteAsync(cancellationToken);
+        await EnsureOpeningCertifiedAsync(input.EmployeeId, cancellationToken);
         if (input.Days <= 0) throw new InvalidOperationException("El goce debe ser mayor que cero.");
         if (input.Bag is not null) EnsureBag(input.Bag);
         EnsureV2Identity("goce", input.PostingKey, input.VinculoLaboralId, input.Period, input.EarningPeriodId);
@@ -162,6 +164,7 @@ public sealed class VacationMovementService(
         CancellationToken cancellationToken = default)
     {
         await writeGuard.EnsureCanWriteAsync(cancellationToken);
+        await EnsureOpeningCertifiedAsync(input.EmployeeId, cancellationToken);
         if (input.Days <= 0m) throw new InvalidOperationException("El goce debe ser mayor que cero.");
         if (input.Allocations.Count == 0) throw new InvalidOperationException("El goce no tiene asignaciones.");
         EnsureV2Identity("goce asignado", input.PostingKey, input.VinculoLaboralId, input.EarningPeriodId);
@@ -261,6 +264,7 @@ public sealed class VacationMovementService(
         CancellationToken cancellationToken = default)
     {
         await writeGuard.EnsureCanWriteAsync(cancellationToken);
+        await EnsureOpeningCertifiedAsync(input.Replacement.EmployeeId, cancellationToken);
         var replacement = input.Replacement;
         if (replacement.Days <= 0m) throw new InvalidOperationException("El goce debe ser mayor que cero.");
         if (replacement.Allocations.Count == 0) throw new InvalidOperationException("El goce no tiene asignaciones.");
@@ -397,6 +401,7 @@ public sealed class VacationMovementService(
         CancellationToken cancellationToken = default)
     {
         await writeGuard.EnsureCanWriteAsync(cancellationToken);
+        await EnsureOpeningCertifiedAsync(input.EmployeeId, cancellationToken);
         ValidateMagnitude(input.Days, "traspaso");
         EnsureBag(input.OriginBag);
         EnsureBag(input.DestinationBag);
@@ -483,6 +488,7 @@ public sealed class VacationMovementService(
         CancellationToken cancellationToken = default)
     {
         await writeGuard.EnsureCanWriteAsync(cancellationToken);
+        await EnsureOpeningCertifiedAsync(input.EmployeeId, cancellationToken);
         ValidateMagnitude(input.Days, "vencimiento");
         if (!string.Equals(input.OriginPeriod, input.DestinationPeriod, StringComparison.Ordinal))
             throw new InvalidOperationException(
@@ -562,6 +568,7 @@ public sealed class VacationMovementService(
         CancellationToken cancellationToken = default)
     {
         await writeGuard.EnsureCanWriteAsync(cancellationToken);
+        await EnsureOpeningCertifiedAsync(input.EmployeeId, cancellationToken);
         ValidateMagnitude(input.Days, "compensación");
         if (!string.Equals(input.Bag, VacationMovementBag.Legales, StringComparison.Ordinal))
             throw new InvalidOperationException("La compensación solo se admite en la bolsa Legales.");
@@ -855,6 +862,7 @@ public sealed class VacationMovementService(
         CancellationToken cancellationToken = default)
     {
         await writeGuard.EnsureCanWriteAsync(cancellationToken);
+        await EnsureOpeningCertifiedAsync(input.EmployeeId, cancellationToken);
         if (string.IsNullOrWhiteSpace(input.Actor))
             throw new InvalidOperationException("Aceptar la sugerencia exige autor.");
         if (input.Allocations.Count == 0)
@@ -940,6 +948,7 @@ public sealed class VacationMovementService(
         CancellationToken cancellationToken = default)
     {
         await writeGuard.EnsureCanWriteAsync(cancellationToken);
+        await EnsureOpeningCertifiedAsync(employeeId, cancellationToken);
         if (string.IsNullOrWhiteSpace(actor))
             throw new InvalidOperationException("Confirmar el borrador exige el correo del usuario.");
 
@@ -1208,7 +1217,11 @@ public sealed class VacationMovementService(
                     throw new InvalidOperationException("No se revierte una contrapartida.");
                 if (VacationLedgerProjector.RequiresReview(original))
                     throw new InvalidOperationException(
-                        "El movimiento histórico es ambiguo y requiere revisión; no se revierte automáticamente.");
+                        "El movimiento hist�rico es ambiguo y requiere revisi�n; no se revierte autom�ticamente.");
+                if (await VacationOpeningReviewPolicy.IsBlockedAsync(db, original.EmployeeId, cancellationToken))
+                    throw new InvalidOperationException(
+                        $"La apertura del empleado {original.EmployeeId} está pendiente de revisión de Remuneraciones; " +
+                        "no se revierte automáticamente.");
 
                 var existingByKey = await db.VacationMovements
                     .FirstOrDefaultAsync(movement => movement.PostingKey == input.PostingKey
@@ -1279,6 +1292,7 @@ public sealed class VacationMovementService(
         CancellationToken cancellationToken = default)
     {
         await writeGuard.EnsureCanWriteAsync(cancellationToken);
+        await EnsureOpeningCertifiedAsync(input.EmployeeId, cancellationToken);
         if (string.IsNullOrWhiteSpace(input.Actor))
             throw new InvalidOperationException("El cierre exige el autor.");
         if (string.IsNullOrWhiteSpace(input.VinculoLaboralId))
@@ -1553,6 +1567,7 @@ public sealed class VacationMovementService(
         CancellationToken cancellationToken = default)
     {
         await writeGuard.EnsureCanWriteAsync(cancellationToken);
+        await EnsureOpeningCertifiedAsync(input.EmployeeId, cancellationToken);
         if (string.IsNullOrWhiteSpace(input.Actor))
             throw new InvalidOperationException("El convenio exige el autor.");
         if (string.IsNullOrWhiteSpace(input.PostingKey))
@@ -1648,6 +1663,7 @@ public sealed class VacationMovementService(
         CancellationToken cancellationToken = default)
     {
         await writeGuard.EnsureCanWriteAsync(cancellationToken);
+        await EnsureOpeningCertifiedAsync(input.EmployeeId, cancellationToken);
         if (input.Days <= 0m)
             throw new InvalidOperationException("El adelanto debe ser mayor que cero.");
         if (string.IsNullOrWhiteSpace(input.FuturePeriod))
@@ -2132,6 +2148,17 @@ public sealed class VacationMovementService(
             movement.PostingKey,
             movement.ReversalOfMovementId,
             movement.SourceSystem);
+
+    private async Task EnsureOpeningCertifiedAsync(int employeeId, CancellationToken cancellationToken)
+    {
+        await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
+        if (await VacationOpeningReviewPolicy.IsBlockedAsync(db, employeeId, cancellationToken))
+        {
+            throw new InvalidOperationException(
+                $"La apertura del empleado {employeeId} está pendiente de revisión de Remuneraciones; " +
+                "la operación automática requiere certificación contable individual.");
+        }
+    }
 
     private static void ValidateMagnitude(decimal days, string operation)
     {

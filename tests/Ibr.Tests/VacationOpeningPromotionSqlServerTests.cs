@@ -86,12 +86,66 @@ public sealed class VacationOpeningPromotionSqlServerTests
             var afterRollback = await SnapshotAsync(admin, fixtures.EmployeeId);
             Assert.Equal(beforeLegacy.LegacyMovementsVigentes, afterRollback.LegacyMovementsVigentes);
             Assert.Equal(beforeLegacy.LegacyLedgerVigentes, afterRollback.LegacyLedgerVigentes);
-            Assert.Equal(0, afterRollback.TraceMovements);
-            Assert.Equal(0, afterRollback.TraceLedger);
+            Assert.True(afterRollback.TraceMovements > 0);
+            Assert.True(afterRollback.TraceLedger > 0);
             Assert.Equal(0, afterRollback.OpeningMovementsVigentes);
             Assert.Equal(0, afterRollback.OpeningLedgerVigentes);
             Assert.Equal("Abierto", await ScalarStringAsync(admin,
                 "SELECT Estado FROM dbo.Remapeo_Lotes WHERE LoteID=@lote;", ("@lote", fixtures.LoteId)));
+        }
+        finally
+        {
+            await CleanupAsync(admin, fixtures);
+        }
+    }
+
+    [AzureOpeningFact]
+    public async Task Promocion_baja_confianza_queda_pendiente_y_bloquea_lectores_sin_frenar_la_apertura()
+    {
+        var connectionString = Environment.GetEnvironmentVariable(TestConnectionVariable);
+        Assert.False(string.IsNullOrWhiteSpace(connectionString));
+        EnsureIsolatedDatabase(connectionString);
+
+        await using var admin = new SqlConnection(connectionString);
+        await admin.OpenAsync();
+
+        var fixtures = await InsertSyntheticFixturesAsync(admin, "Baja");
+        try
+        {
+            var options = new DbContextOptionsBuilder<IbrDbContext>()
+                .UseSqlServer(connectionString)
+                .Options;
+            var service = new VacationOpeningPromotionService(new TestDbContextFactory(options));
+
+            var promotion = await service.PromoteAsync(
+                fixtures.RunId, new DateOnly(2026, 11, 30), "PromotionTest", CancellationToken.None);
+            Assert.True(promotion.Succeeded, promotion.Error);
+            Assert.Equal(1, promotion.Employees);
+            Assert.Equal(1, promotion.LedgerInserted);
+
+            Assert.Equal(1, await ScalarIntAsync(admin,
+                "SELECT COUNT(*) FROM dbo.Vacaciones_LedgerFinal WHERE OpeningRunId=@run AND EsVigente=1 AND Confianza='Baja';",
+                ("@run", fixtures.RunId)));
+            Assert.True(await ScalarIntAsync(admin,
+                "SELECT COUNT(*) FROM dbo.Vacaciones_Movimientos WHERE OpeningRunId=@run AND Estado='Vigente' AND EstadoRevision='Revision';",
+                ("@run", fixtures.RunId)) > 0);
+
+            await using (var db = new IbrDbContext(options))
+            {
+                var reader = new OfficialV2PlanningLedgerReader(new FixedClock(
+                    new DateTimeOffset(2026, 12, 4, 12, 0, 0, TimeSpan.Zero)));
+                var snapshot = await reader.LoadAsync(db, [fixtures.EmployeeId], new DateOnly(2026, 12, 4));
+                Assert.Contains(fixtures.EmployeeId, snapshot.BlockedEmployees);
+            }
+
+            var rollback = await service.RollbackAsync(fixtures.RunId, "PromotionTest", CancellationToken.None);
+            Assert.True(rollback.Succeeded, rollback.Error);
+
+            var afterRollback = await SnapshotAsync(admin, fixtures.EmployeeId);
+            Assert.True(afterRollback.TraceMovements > 0);
+            Assert.True(afterRollback.TraceLedger > 0);
+            Assert.Equal(0, afterRollback.OpeningMovementsVigentes);
+            Assert.Equal(0, afterRollback.OpeningLedgerVigentes);
         }
         finally
         {
@@ -129,7 +183,7 @@ public sealed class VacationOpeningPromotionSqlServerTests
             traceMovements, traceLedger, openingMovements, openingLedger);
     }
 
-    private static async Task<Fixtures> InsertSyntheticFixturesAsync(SqlConnection connection)
+    private static async Task<Fixtures> InsertSyntheticFixturesAsync(SqlConnection connection, string confidence = "Alta")
     {
         var companyId = await NextIdAsync(connection, "Companies", "CompanyID");
         var employeeId = await NextIdAsync(connection, "Empleados", "EmployeeID");
@@ -171,18 +225,18 @@ public sealed class VacationOpeningPromotionSqlServerTests
         // Temp validada de la corrida.
         await ExecuteAsync(connection, null,
             "INSERT INTO Vacaciones_LedgerFinal_Temp (LoteID, EmployeeID, Periodo, Tipo, Ganadas, Tomadas, Compensadas, Adelantadas, Vencidas, Truncas, Acumuladas, SaldoPendiente, EstadoTemp, CalculadoEl, VinculoLaboralId, EarningPeriodId, OpeningRunId, Confianza, ReservasAprobadas, Suspense) " +
-            "VALUES (@lote, @employee, '2025-2026', 'Legales', 10, 2, 0, 0, 0, 2, 0, 8, 'Aprobado', SYSUTCDATETIME(), @vinculo, @earning, @run, 'Alta', 1, 3);",
+            "VALUES (@lote, @employee, '2025-2026', 'Legales', 10, 2, 0, 0, 0, 2, 0, 8, 'Aprobado', SYSUTCDATETIME(), @vinculo, @earning, @run, @confidence, 1, 3);",
             ("@lote", loteId), ("@employee", employeeId), ("@vinculo", "SYNTH-VINCULO"),
-            ("@earning", "EP-2026"), ("@run", runId));
+            ("@earning", "EP-2026"), ("@run", runId), ("@confidence", confidence));
 
         var goceTempId = await InsertTempMovementAsync(connection, loteId, employeeId, "Goce",
-            "Legales", "2025-2026", 2, "Opening:Goce", runId, "Alta", "Aprobado");
+            "Legales", "2025-2026", 2, "Opening:Goce", runId, confidence, confidence == "Baja" ? "Revision" : "Aprobado");
         await InsertTempMovementAsync(connection, loteId, employeeId, "Ajuste",
-            "Legales", "2025-2026", 8, "Opening:Derechos", runId, "Alta", "Aprobado");
+            "Legales", "2025-2026", 8, "Opening:Derechos", runId, confidence, confidence == "Baja" ? "Revision" : "Aprobado");
         await InsertTempMovementAsync(connection, loteId, employeeId, "Ajuste",
-            "Truncas", "2025-2026", 2, "Opening:Truncas", runId, "Alta", "Aprobado");
+            "Truncas", "2025-2026", 2, "Opening:Truncas", runId, confidence, confidence == "Baja" ? "Revision" : "Aprobado");
         await InsertTempMovementAsync(connection, loteId, employeeId, "Compensacion",
-            "Legales", null, -3, "Opening:Suspense", runId, "Alta", "Aprobado");
+            "Legales", null, -3, "Opening:Suspense", runId, confidence, confidence == "Baja" ? "Revision" : "Aprobado");
 
         await ExecuteAsync(connection, null,
             "INSERT INTO Solicitud_Asignaciones_Temp (LoteID, VacationID, TempMovimientoID, Bolsa, Periodo, Dias, EstadoTemp, VinculoLaboralId, EarningPeriodId) " +

@@ -38,6 +38,27 @@ public sealed class VacationFifoProposalService(
                                          && item.Status == "activo", cancellationToken)
             ?? throw new InvalidOperationException($"El empleado {employeeId} no existe o no está activo.");
 
+        if (await VacationOpeningReviewPolicy.IsBlockedAsync(db, employeeId, cancellationToken))
+        {
+            var (blockedPriorizar, _) = ReadOrderSwitch();
+            return new VacationFifoProposalDto(
+                employeeId,
+                clock.PeruToday(),
+                blockedPriorizar ? VacationOrderMode.LegalesPrimero : VacationOrderMode.VencidasPrimero,
+                AperturaCutoff: null,
+                Bolsas: [],
+                Solicitudes: [],
+                Casos:
+                [
+                    new VacationProposalCaseDto(
+                        null,
+                        VacationProposalCaseKind.ConfianzaBaja,
+                        "La apertura del empleado está pendiente de revisión de Remuneraciones; " +
+                        "no se proponen asignaciones ni adelantos.",
+                        null)
+                ]);
+        }
+
         var employeePeriods = await db.EmployeePeriods
             .AsNoTracking()
             .Where(period => period.EmployeeId == employeeId)

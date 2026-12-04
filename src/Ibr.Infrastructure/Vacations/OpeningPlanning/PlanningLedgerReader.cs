@@ -8,6 +8,9 @@ public sealed record PlanningLedgerSnapshot(
     IReadOnlyList<VacationLedgerFinal> Rows,
     IReadOnlyDictionary<int, decimal> SuspenseByEmployee)
 {
+    /// <summary>Empleados con apertura pendiente de revisión: no son operables por FIFO/planificación.</summary>
+    public IReadOnlySet<int> BlockedEmployees { get; init; } = new HashSet<int>();
+
     public static PlanningLedgerSnapshot Empty { get; } =
         new([], new Dictionary<int, decimal>());
 }
@@ -40,7 +43,12 @@ public sealed class OfficialPlanningLedgerReader : IPlanningLedgerReader
             .AsNoTracking()
             .Where(row => employeeIds.Contains(row.EmployeeId))
             .ToListAsync(cancellationToken);
+        var blocked = await VacationOpeningReviewPolicy.GetBlockedEmployeeIdsAsync(
+            db, employeeIds, cancellationToken);
 
-        return new PlanningLedgerSnapshot(rows, new Dictionary<int, decimal>());
+        return new PlanningLedgerSnapshot(rows, new Dictionary<int, decimal>())
+        {
+            BlockedEmployees = blocked,
+        };
     }
 }

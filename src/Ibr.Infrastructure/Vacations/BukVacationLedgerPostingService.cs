@@ -26,6 +26,7 @@ public sealed class BukVacationLedgerPostingService(
         VacationProposalCaseKind.CruzaCorteApertura,
         VacationProposalCaseKind.SolicitudHistorica,
         VacationProposalCaseKind.Reasignada,
+        VacationProposalCaseKind.ConfianzaBaja,
     ];
 
     public async Task<VacationBukPostingResult> ProcessAsync(
@@ -46,12 +47,15 @@ public sealed class BukVacationLedgerPostingService(
         var proposalCache = new Dictionary<(int EmployeeId, int? Exclude), VacationFifoProposalDto?>();
         var employeeCache = new Dictionary<int, EmployeeContext?>();
         var existingGoce = await LoadExistingGoceAsync(db, requests, cancellationToken);
+        var blockedEmployees = await VacationOpeningReviewPolicy.GetBlockedEmployeeIdsAsync(
+            db, requests.Select(request => request.EmployeeId).Distinct().ToArray(), cancellationToken);
 
         foreach (var request in requests)
         {
             cancellationToken.ThrowIfCancellationRequested();
             var item = await EvaluateAsync(
-                request, today, existingGoce, proposalCache, employeeCache, cancellationToken);
+                request, today, existingGoce, proposalCache, employeeCache, blockedEmployees,
+                cancellationToken);
             items.Add(item);
         }
 
@@ -74,12 +78,19 @@ public sealed class BukVacationLedgerPostingService(
         IReadOnlyDictionary<int, VacationMovement> existingGoce,
         Dictionary<(int EmployeeId, int? Exclude), VacationFifoProposalDto?> proposalCache,
         Dictionary<int, EmployeeContext?> employeeCache,
+        IReadOnlySet<int> blockedEmployees,
         CancellationToken cancellationToken)
     {
         existingGoce.TryGetValue(request.VacationId, out var currentGoce);
         var effectiveDays = EffectiveDays(request, today);
         var reservedDays = Math.Max(0m, request.CalendarDays - effectiveDays);
         var approved = string.Equals(request.Status, "approved", StringComparison.OrdinalIgnoreCase);
+
+        if (blockedEmployees.Contains(request.EmployeeId))
+        {
+            return Item(request, null, VacationBukPostingAction.Review, effectiveDays, null, [],
+                "La apertura del empleado está pendiente de revisión de Remuneraciones; no se publica en Buk V2.");
+        }
 
         if (!approved)
         {
@@ -184,7 +195,8 @@ public sealed class BukVacationLedgerPostingService(
                 "No se pudo calcular la propuesta FIFO.");
 
         var reviewCase = proposal.Casos.FirstOrDefault(item =>
-            item.VacationId == request.VacationId && ReviewKinds.Contains(item.Kind));
+            (item.VacationId == request.VacationId || item.VacationId is null)
+            && ReviewKinds.Contains(item.Kind));
         if (reviewCase is not null)
         {
             return Item(request, link.VinculoLaboralId, VacationBukPostingAction.Review, effectiveDays,

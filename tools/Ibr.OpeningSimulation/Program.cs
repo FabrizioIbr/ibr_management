@@ -1,10 +1,69 @@
+using System.Data.Common;
 using System.Globalization;
+using Azure.Core;
+using Azure.Identity;
 using Ibr.Application.Vacations;
 using Ibr.Domain.Entities;
 using Ibr.Infrastructure.Persistence;
 using Ibr.Infrastructure.Vacations;
+using Microsoft.Data.SqlClient;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
+
+var promoteRunText = GetOption(args, "--promote");
+var rollbackRunText = GetOption(args, "--rollback");
+if (!string.IsNullOrWhiteSpace(promoteRunText) || !string.IsNullOrWhiteSpace(rollbackRunText))
+{
+    var promotionStageConnection = GetOption(args, "--stage-connection");
+    if (string.IsNullOrWhiteSpace(promotionStageConnection))
+    {
+        Console.Error.WriteLine("Falta --stage-connection para promoción/rollback.");
+        return 2;
+    }
+
+    var actor = GetOption(args, "--actor") ?? "OpeningPromotion";
+    var sqlOptions = BuildSqlServerOptions(promotionStageConnection);
+    var promotion = new VacationOpeningPromotionService(new SqlServerFactory(sqlOptions));
+
+    if (!string.IsNullOrWhiteSpace(promoteRunText))
+    {
+        if (!int.TryParse(promoteRunText, out var promoteRunId) || promoteRunId <= 0)
+        {
+            Console.Error.WriteLine("--promote requiere un OpeningRunId válido.");
+            return 2;
+        }
+
+        if (!args.Contains("--confirm-promote"))
+        {
+            Console.Error.WriteLine("Promoción bloqueada: agrega --confirm-promote para escribir en el Ledger oficial.");
+            return 3;
+        }
+
+        var promotionCutoff = DateOnly.TryParse(GetOption(args, "--cutoff"), CultureInfo.InvariantCulture, out var promotionParsedCutoff)
+            ? promotionParsedCutoff
+            : new DateOnly(2026, 11, 30);
+        var promotionResult = await promotion.PromoteAsync(promoteRunId, promotionCutoff, actor);
+        PrintPromotionResult("promoción", promotionResult);
+        return promotionResult.Succeeded ? 0 : 1;
+    }
+
+    if (!int.TryParse(rollbackRunText, out var rollbackRunId) || rollbackRunId <= 0)
+    {
+        Console.Error.WriteLine("--rollback requiere un OpeningRunId válido.");
+        return 2;
+    }
+
+    if (!args.Contains("--confirm-rollback"))
+    {
+        Console.Error.WriteLine("Rollback bloqueado: agrega --confirm-rollback para revertir el Ledger oficial.");
+        return 3;
+    }
+
+    var rollback = await promotion.RollbackAsync(rollbackRunId, actor);
+    PrintPromotionResult("rollback", rollback);
+    return rollback.Succeeded ? 0 : 1;
+}
 
 var source = GetOption(args, "--source");
 if (string.IsNullOrWhiteSpace(source))
@@ -436,6 +495,31 @@ static HashSet<(int EmployeeId, string Period)> LoadAcVnProtectedPeriods(string 
     return result;
 }
 
+static DbContextOptions<IbrDbContext> BuildSqlServerOptions(string connectionString)
+{
+    var builder = new SqlConnectionStringBuilder(connectionString);
+    builder.Remove("Authentication");
+    builder.IntegratedSecurity = false;
+    var options = new DbContextOptionsBuilder<IbrDbContext>();
+    options.UseSqlServer(builder.ConnectionString);
+    options.AddInterceptors(new AzureCliSqlTokenInterceptor());
+    return options.Options;
+}
+
+static void PrintPromotionResult(string operation, VacationOpeningPromotionResult result)
+{
+    Console.WriteLine($"Operación: {operation}");
+    Console.WriteLine($"Resultado: {(result.Succeeded ? "OK" : "BLOQUEADA")}");
+    if (!string.IsNullOrWhiteSpace(result.Error))
+        Console.WriteLine($"Error: {result.Error}");
+    Console.WriteLine($"Empleados: {result.Employees}");
+    Console.WriteLine($"Movimientos insertados: {result.MovementsInserted}");
+    Console.WriteLine($"Ledger insertado: {result.LedgerInserted}");
+    Console.WriteLine($"Asignaciones insertadas: {result.AssignmentsInserted}");
+    Console.WriteLine($"Movimientos legacy anulados: {result.LegacyMovementsAnnulled}");
+    Console.WriteLine($"Ledger legacy cerrado: {result.LegacyLedgerClosed}");
+}
+
 static string? GetOption(string[] args, string name)
 {
     var index = Array.IndexOf(args, name);
@@ -460,4 +544,39 @@ file sealed class SqlServerFactory(DbContextOptions<IbrDbContext> options) : IDb
 
     public Task<IbrDbContext> CreateDbContextAsync(CancellationToken cancellationToken = default) =>
         Task.FromResult(new IbrDbContext(options));
+}
+
+file sealed class AzureCliSqlTokenInterceptor : DbConnectionInterceptor
+{
+    private static readonly TokenRequestContext SqlScope = new(["https://database.windows.net/.default"]);
+    private readonly AzureCliCredential credential = new();
+
+    public override ValueTask<InterceptionResult> ConnectionOpeningAsync(
+        DbConnection connection,
+        ConnectionEventData eventData,
+        InterceptionResult result,
+        CancellationToken cancellationToken = default)
+    {
+        Configure(connection);
+        return ValueTask.FromResult(result);
+    }
+
+    public override InterceptionResult ConnectionOpening(
+        DbConnection connection,
+        ConnectionEventData eventData,
+        InterceptionResult result)
+    {
+        Configure(connection);
+        return result;
+    }
+
+    private void Configure(DbConnection connection)
+    {
+        if (connection is not SqlConnection sqlConnection) return;
+        sqlConnection.AccessTokenCallback = async (_, cancellationToken) =>
+        {
+            var token = await credential.GetTokenAsync(SqlScope, cancellationToken);
+            return new SqlAuthenticationToken(token.Token, token.ExpiresOn);
+        };
+    }
 }

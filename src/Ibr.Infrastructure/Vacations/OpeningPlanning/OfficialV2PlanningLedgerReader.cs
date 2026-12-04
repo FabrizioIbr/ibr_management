@@ -57,6 +57,13 @@ public sealed class OfficialV2PlanningLedgerReader(TimeProvider clock) : IPlanni
             .AsNoTracking()
             .Where(row => ids.Contains(row.EmployeeId) && row.IsCurrent)
             .ToListAsync(cancellationToken);
+        var blockedEmployees = movements
+            .Where(movement => movement.ReviewState == VacationOpeningReviewPolicy.ReviewState)
+            .Select(movement => movement.EmployeeId)
+            .Concat(ledger
+                .Where(row => row.Confidence == VacationOpeningReviewPolicy.LowConfidence)
+                .Select(row => row.EmployeeId))
+            .ToHashSet();
         var ledgerByKey = ledger
             .GroupBy(row => (row.EmployeeId, row.Period))
             .ToDictionary(group => group.Key, group => group.OrderByDescending(row => row.CalculatedAt).First());
@@ -132,7 +139,10 @@ public sealed class OfficialV2PlanningLedgerReader(TimeProvider clock) : IPlanni
                 CalculatedAt = calculatedAt,
             });
         }
-        return new PlanningLedgerSnapshot(rows, suspenseByEmployee);
+        return new PlanningLedgerSnapshot(rows, suspenseByEmployee)
+        {
+            BlockedEmployees = blockedEmployees,
+        };
     }
 
     private static bool IsSuspenseCompensation(VacationLedgerEntry entry) =>
