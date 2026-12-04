@@ -21,7 +21,7 @@ using Microsoft.Extensions.Options;
 
 namespace Ibr.Infrastructure.Vacations;
 
-public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContextFactory, IVacationSettingsService settings, IVacationAdminService adminService, TimeProvider clock, IMemoryCache cache, IServiceScopeFactory scopeFactory, ILogger<VacationTeamService> logger, bool enableRegularizacion = true, IImpersonationWriteGuard? writeGuard = null, IOptions<PlanificacionControlOptions>? controlOptions = null, IExpiredDaysPolicyService? policyService = null, IPlanningLedgerReader? planningLedgerReader = null) : IVacationTeamService
+public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContextFactory, IVacationSettingsService settings, IVacationAdminService adminService, TimeProvider clock, IMemoryCache cache, IServiceScopeFactory scopeFactory, ILogger<VacationTeamService> logger, bool enableRegularizacion = true, IImpersonationWriteGuard? writeGuard = null, IOptions<PlanificacionControlOptions>? controlOptions = null, IExpiredDaysPolicyService? policyService = null, IPlanningLedgerReader? planningLedgerReader = null, bool openingPlanningValidation = false) : IVacationTeamService
 {
 	private readonly DateOnly planningControlStart = controlOptions?.Value.FechaInicioControlPlanificacion ?? PlanificacionControlOptions.DefaultStart;
 
@@ -72,7 +72,7 @@ public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContex
 	/// las escrituras de planificación quedan bloqueadas. La fuente oficial no se toca.
 	/// </summary>
 	private VacationPlanResult? PlanningWriteBlocked() =>
-		planningLedgerReader is OpeningPlanningLedgerReader
+		openingPlanningValidation
 			? new VacationPlanResult(
 				false,
 				null,
@@ -322,6 +322,8 @@ public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContex
 					{
 						List<VacationRequest> valueOrDefault = requestsByEmployee.GetValueOrDefault(employee.EmployeeId, new List<VacationRequest>());
 						IReadOnlyList<VacationLedgerFinal> value;
+						if (planningLedger.BlockedEmployees.Contains(employee.EmployeeId))
+							return ComputeBalanceFromLedger(employee, Array.Empty<VacationLedgerFinal>(), valueOrDefault, true, bosses, today, CarryEnabled);
 						return (ledgerByEmployee.TryGetValue(employee.EmployeeId, out value) && value.Count > 0) ? ComputeBalanceFromLedger(employee, value, valueOrDefault, requiresAudit.Contains(employee.EmployeeId), bosses, today, CarryEnabled) : ComputeBalance(employee, new List<VacationPeriod>(), valueOrDefault, requiresAudit.Contains(employee.EmployeeId), bosses, config.AlertDays, config.CriticalDays, today, definitions, CarryEnabled, cutoff);
 					})
 					orderby balance.FullName
@@ -1616,7 +1618,7 @@ public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContex
 			logger.LogInformation("[DIAG-COVERAGE] GetMatriz: {EmployeeCount} colaboradores; inicio reconciliación.", employeeIds.Length);
 			try
 			{
-				await VacationPlanReconciler.ReconcileAsync(db, employeeIds, clock, cancellationToken);
+				await VacationPlanReconciler.ReconcileAsync(db, employeeIds, clock, cancellationToken, planningLedgerReader);
 			}
 			catch (Exception exception)
 			{

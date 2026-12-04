@@ -269,13 +269,11 @@ public static class DependencyInjection
 
         // Flag global de regularización: por defecto activo. Se apaga con "Vacations:EnableRegularizacion" = 0/false
         // cuando Buk no permita regularizar y esos días deban pagarse.
-        // Fase 7: fuente de solo lectura del OpeningRun cargado en Temp. Deshabilitada por defecto.
+        // Temp conserva evidencia de apertura y no se registra como fuente operativa.
         services.Configure<VacationOpeningPlanningOptions>(configuration.GetSection("Vacations:OpeningPlanning"));
         services.Configure<VacationLedgerV2Options>(configuration.GetSection("Vacations:LedgerV2"));
         services.AddScoped<IPlanningLedgerReader>(provider =>
         {
-            var opening = provider.GetRequiredService<IOptions<VacationOpeningPlanningOptions>>().Value;
-            if (opening.Enabled) return new OpeningPlanningLedgerReader(opening);
             var v2 = provider.GetRequiredService<IOptions<VacationLedgerV2Options>>().Value;
             return v2.OfficialEnabled
                 ? new OfficialV2PlanningLedgerReader(provider.GetRequiredService<TimeProvider>())
@@ -301,7 +299,8 @@ public static class DependencyInjection
                 provider.GetService<IImpersonationWriteGuard>(),
                 provider.GetService<IOptions<PlanificacionControlOptions>>(),
                 provider.GetService<IExpiredDaysPolicyService>(),
-                provider.GetRequiredService<IPlanningLedgerReader>());
+                provider.GetRequiredService<IPlanningLedgerReader>(),
+                provider.GetRequiredService<IOptions<VacationOpeningPlanningOptions>>().Value.Enabled);
         });
 
         // Motor MPAV: planificación adaptativa con bloques, secuencia y auditoría.
@@ -319,7 +318,8 @@ public static class DependencyInjection
             provider.GetRequiredService<IOptions<PlanificacionEnvioOptions>>(),
             contentRootPath,
             provider.GetService<IOptions<PlanificacionControlOptions>>(),
-            provider.GetService<IOptions<VacationOpeningPlanningOptions>>()));
+            provider.GetService<IOptions<VacationOpeningPlanningOptions>>(),
+            provider.GetRequiredService<IPlanningLedgerReader>()));
         services.AddScoped<IVacationConciliationService, VacationConciliationService>();
 
         services.AddScoped<IVacationPlanningDataSource, VacationPlanningDataSource>();

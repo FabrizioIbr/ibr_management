@@ -13,7 +13,8 @@ public sealed record LedgerBalanceRow(
     string BagType,
     decimal PendingBalance,
     decimal TruncatedDays,
-    decimal AccumulatedDays);
+    decimal AccumulatedDays,
+    decimal ReservedDays = 0m);
 
 /// <summary>
 /// Adaptador C4 -> motor MPAV. No calcula reglas: solo clasifica los saldos reales
@@ -43,6 +44,16 @@ public sealed class VacationPlanningDataSource(
         bool unrestricted,
         DateOnly asOf,
         CancellationToken cancellationToken = default)
+        => await GetAvailabilityCoreAsync(
+            bossEmployeeId, employeeId, unrestricted, asOf, includeReservations: true, cancellationToken);
+
+    private async Task<AvailabilityBucketsInput?> GetAvailabilityCoreAsync(
+        int bossEmployeeId,
+        int employeeId,
+        bool unrestricted,
+        DateOnly asOf,
+        bool includeReservations,
+        CancellationToken cancellationToken)
     {
         if (!await IsInScopeAsync(bossEmployeeId, employeeId, unrestricted, cancellationToken))
         {
@@ -75,7 +86,8 @@ public sealed class VacationPlanningDataSource(
                 row.BagType,
                 row.PendingBalance,
                 row.TruncatedDays,
-                row.AccumulatedDays))
+                row.AccumulatedDays,
+                includeReservations ? row.ReservasAprobadas : 0m))
             .ToList();
 
         if (ledgerRows.Count == 0)
@@ -105,22 +117,24 @@ public sealed class VacationPlanningDataSource(
     {
         var legalCurrent = rows
             .Where(row => row.BagType == VacationLedgerCategory.Legales)
-            .Sum(row => Math.Max(0m, row.PendingBalance - row.TruncatedDays));
+            .Sum(row => Math.Max(0m, row.PendingBalance - row.TruncatedDays - row.ReservedDays));
         var truncasCurrent = rows
             .Where(row => row.BagType == VacationLedgerCategory.Legales)
-            .Sum(row => Math.Max(0m, Math.Min(row.PendingBalance, row.TruncatedDays)));
+            .Sum(row => Math.Max(0m, Math.Min(row.PendingBalance, row.TruncatedDays)
+                - Math.Max(0m, row.ReservedDays - Math.Max(0m, row.PendingBalance - row.TruncatedDays))));
         var acumuladasCurrent = rows
             .Where(row => row.BagType == VacationLedgerCategory.Legales)
             .Sum(row => Math.Max(0m, row.AccumulatedDays));
         var legalExpired = rows
             .Where(row => row.BagType == VacationLedgerCategory.LegalesVencidas)
-            .Sum(row => Math.Max(0m, row.PendingBalance - row.AccumulatedDays));
+            .Sum(row => Math.Max(0m, row.PendingBalance - row.AccumulatedDays - row.ReservedDays));
         var acumuladasExpired = rows
             .Where(row => row.BagType == VacationLedgerCategory.LegalesVencidas)
-            .Sum(row => Math.Max(0m, row.AccumulatedDays))
+            .Sum(row => Math.Max(0m, row.AccumulatedDays
+                - Math.Max(0m, row.ReservedDays - Math.Max(0m, row.PendingBalance - row.AccumulatedDays))))
             + rows
                 .Where(row => row.BagType == VacationLedgerCategory.LegalesAcumuladas)
-                .Sum(row => Math.Max(0m, row.PendingBalance));
+                .Sum(row => Math.Max(0m, row.PendingBalance - row.ReservedDays));
 
         return new AvailabilityBucketsInput(
             PlanningCents.FromDays(legalCurrent),
@@ -179,8 +193,10 @@ public sealed class VacationPlanningDataSource(
         int? excludePlanId = null,
         CancellationToken cancellationToken = default)
     {
-        var availability = await GetAvailabilityAsync(
-            bossEmployeeId, employeeId, unrestricted, asOf, cancellationToken);
+        // Las solicitudes aprobadas ya aparecen como bloques únicos en Existentes. No volver a
+        // descontar sus reservas del saldo que alimenta el ritmo.
+        var availability = await GetAvailabilityCoreAsync(
+            bossEmployeeId, employeeId, unrestricted, asOf, includeReservations: false, cancellationToken);
         if (availability is null) return null;
 
         var matrix = await team.GetMatrizAsync(bossEmployeeId, unrestricted, horizonMonths, cancellationToken);

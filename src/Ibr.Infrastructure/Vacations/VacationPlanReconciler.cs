@@ -38,12 +38,13 @@ internal static class VacationPlanReconciler
         IbrDbContext db,
         IReadOnlyCollection<int> employeeIds,
         TimeProvider clock,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        IPlanningLedgerReader? planningLedgerReader = null)
     {
         await Gate.WaitAsync(cancellationToken);
         try
         {
-            return await ReconcileCoreAsync(db, employeeIds, clock, cancellationToken);
+            return await ReconcileCoreAsync(db, employeeIds, clock, cancellationToken, planningLedgerReader);
         }
         finally
         {
@@ -55,7 +56,8 @@ internal static class VacationPlanReconciler
         IbrDbContext db,
         IReadOnlyCollection<int> employeeIds,
         TimeProvider clock,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        IPlanningLedgerReader? planningLedgerReader = null)
     {
         if (employeeIds.Count == 0) return default;
 
@@ -275,10 +277,14 @@ internal static class VacationPlanReconciler
 
         // 4) Desglose FIFO de las cuatro bolsas (Opción A). Si a un plan le falta el desglose o su
         //    suma no cuadra con DiasPropuestos, se recalcula toda la cadena cronológica del C4.
-        var ledgerByEmployee = (await db.LedgerFinales
-                .AsNoTracking()
-                .Where(row => ids.Contains(row.EmployeeId))
-                .ToListAsync(cancellationToken))
+        var planningLedger = planningLedgerReader is null
+            ? new PlanningLedgerSnapshot(
+                await db.LedgerFinales.AsNoTracking()
+                    .Where(row => ids.Contains(row.EmployeeId))
+                    .ToListAsync(cancellationToken),
+                new Dictionary<int, decimal>())
+            : await planningLedgerReader.LoadAsync(db, ids, clock.PeruToday(), cancellationToken);
+        var ledgerByEmployee = planningLedger.Rows
             .GroupBy(row => row.EmployeeId)
             .ToDictionary(
                 group => group.Key,
@@ -286,6 +292,8 @@ internal static class VacationPlanReconciler
 
         foreach (var group in plans.GroupBy(plan => plan.EmployeeId))
         {
+            if (planningLedger.BlockedEmployees.Contains(group.Key)) continue;
+
             var cadena = group
                 .OrderBy(plan => plan.FechaInicioPropuesta)
                 .ThenBy(plan => plan.Id)

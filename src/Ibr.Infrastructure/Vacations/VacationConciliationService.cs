@@ -21,7 +21,8 @@ public sealed class VacationConciliationService(
     IVacationTeamService teamService,
     IImpersonationWriteGuard? writeGuard,
     TimeProvider clock,
-    IOptions<PlanificacionControlOptions>? controlOptions = null) : IVacationConciliationService
+    IOptions<PlanificacionControlOptions>? controlOptions = null,
+    IPlanningLedgerReader? planningLedgerReader = null) : IVacationConciliationService
 {
     private readonly DateOnly planningControlStart = controlOptions?.Value.FechaInicioControlPlanificacion ?? PlanificacionControlOptions.DefaultStart;
     private static readonly string[] ClosedStatuses = ["rejected", "cancelled", "canceled"];
@@ -37,7 +38,7 @@ public sealed class VacationConciliationService(
             return null;
 
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
-        await VacationPlanReconciler.ReconcileAsync(db, [employeeId], clock, cancellationToken);
+        await VacationPlanReconciler.ReconcileAsync(db, [employeeId], clock, cancellationToken, planningLedgerReader);
 
         var employee = await db.Employees.AsNoTracking()
             .FirstOrDefaultAsync(row => row.EmployeeId == employeeId, cancellationToken);

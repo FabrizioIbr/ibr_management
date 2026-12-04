@@ -139,6 +139,12 @@ public sealed class OfficialV2PlanningLedgerReader(TimeProvider clock) : IPlanni
                 CalculatedAt = calculatedAt,
             });
         }
+        // Un saldo C4 sin movimientos V2 no puede convertirse silenciosamente en saldo Buk.
+        // Se conserva para revisión y los consumidores operativos lo bloquean.
+        var employeesWithMovements = entries.Select(entry => entry.EmployeeId).ToHashSet();
+        foreach (var employeeId in ids.Where(id => !employeesWithMovements.Contains(id)))
+            blockedEmployees.Add(employeeId);
+
         return new PlanningLedgerSnapshot(rows, suspenseByEmployee)
         {
             BlockedEmployees = blockedEmployees,

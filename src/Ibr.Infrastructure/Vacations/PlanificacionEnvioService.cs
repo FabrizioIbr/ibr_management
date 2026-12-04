@@ -30,7 +30,8 @@ public sealed class PlanificacionEnvioService(
     IOptions<PlanificacionEnvioOptions> options,
     string? contentRootPath = null,
     IOptions<PlanificacionControlOptions>? controlOptions = null,
-    IOptions<VacationOpeningPlanningOptions>? openingPlanning = null) : IPlanificacionEnvioService
+    IOptions<VacationOpeningPlanningOptions>? openingPlanning = null,
+    IPlanningLedgerReader? planningLedgerReader = null) : IPlanificacionEnvioService
 {
     private readonly DateOnly planningControlStart = controlOptions?.Value.FechaInicioControlPlanificacion ?? PlanificacionControlOptions.DefaultStart;
     private static readonly string[] ClosedStatuses = ["rejected", "cancelled", "canceled"];
@@ -45,7 +46,7 @@ public sealed class PlanificacionEnvioService(
         if (!await InScopeAsync(bossEmployeeId, employeeId, unrestricted, cancellationToken)) return null;
 
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
-        await VacationPlanReconciler.ReconcileAsync(db, [employeeId], clock, cancellationToken);
+        await VacationPlanReconciler.ReconcileAsync(db, [employeeId], clock, cancellationToken, planningLedgerReader);
 
         var employee = await db.Employees
             .AsNoTracking()
@@ -67,9 +68,10 @@ public sealed class PlanificacionEnvioService(
             .ToListAsync(cancellationToken);
 
         var periods = await LoadHistoricalPeriodsAsync(db, employeeId, plans, cancellationToken);
+        var ledgerBlocked = await IsLedgerBlockedAsync(db, employeeId, today, cancellationToken);
         var sends = await LoadSendDetailsAsync(db, employeeId, cancellationToken);
         var coverage = BuildCoverage(employeeId, today, plans, requests);
-        var items = BuildItems(plans, requests, periods, sends, coverage);
+        var items = BuildItems(plans, requests, periods, sends, coverage, ledgerBlocked);
         var email = NormalizeEmail(await LoadCorporateEmailAsync(db, employeeId, cancellationToken));
         var (emailAuthorized, emailWarning) = ValidateCorporateEmail(email);
 
@@ -107,7 +109,7 @@ public sealed class PlanificacionEnvioService(
             return EmptyPreview("Hay planificaciones repetidas en la selección.");
 
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
-        await VacationPlanReconciler.ReconcileAsync(db, [employeeId], clock, cancellationToken);
+        await VacationPlanReconciler.ReconcileAsync(db, [employeeId], clock, cancellationToken, planningLedgerReader);
 
         var employee = await db.Employees
             .AsNoTracking()
@@ -130,9 +132,12 @@ public sealed class PlanificacionEnvioService(
             .ToListAsync(cancellationToken);
 
         var periods = await LoadHistoricalPeriodsAsync(db, employeeId, plans, cancellationToken);
+        var ledgerBlocked = await IsLedgerBlockedAsync(db, employeeId, today, cancellationToken);
+        if (ledgerBlocked)
+            return EmptyPreview("El saldo oficial requiere revisión de confianza antes de comunicar la planificación.");
         var sends = await LoadSendDetailsAsync(db, employeeId, cancellationToken);
         var coverage = BuildCoverage(employeeId, today, plans, requests);
-        var items = BuildItems(plans, requests, periods, sends, coverage);
+        var items = BuildItems(plans, requests, periods, sends, coverage, ledgerBlocked);
         var selected = items.Where(item => ids.Contains(item.PlanId)).ToList();
         var selectedIds = selected.Select(item => item.PlanId).ToHashSet();
 
@@ -222,7 +227,7 @@ public sealed class PlanificacionEnvioService(
         if (!await InScopeAsync(request.BossEmployeeId, request.EmployeeId, request.Unrestricted, cancellationToken))
             return new(false, false, "El colaborador no está en tu equipo.", null, null);
 
-        await VacationPlanReconciler.ReconcileAsync(db, [request.EmployeeId], clock, cancellationToken);
+        await VacationPlanReconciler.ReconcileAsync(db, [request.EmployeeId], clock, cancellationToken, planningLedgerReader);
 
         var employee = await db.Employees
             .AsNoTracking()
@@ -245,9 +250,12 @@ public sealed class PlanificacionEnvioService(
             .ToListAsync(cancellationToken);
 
         var periods = await LoadHistoricalPeriodsAsync(db, request.EmployeeId, plans, cancellationToken);
+        var ledgerBlocked = await IsLedgerBlockedAsync(db, request.EmployeeId, today, cancellationToken);
+        if (ledgerBlocked)
+            return new(false, false, "El saldo oficial requiere revisión de confianza antes de comunicar la planificación.", null, null);
         var sends = await LoadSendDetailsAsync(db, request.EmployeeId, cancellationToken);
         var coverage = BuildCoverage(request.EmployeeId, today, plans, requests);
-        var items = BuildItems(plans, requests, periods, sends, coverage);
+        var items = BuildItems(plans, requests, periods, sends, coverage, ledgerBlocked);
         var selected = items.Where(item => request.PlanIds.Contains(item.PlanId)).ToList();
         var selectedIds = selected.Select(item => item.PlanId).ToHashSet();
 
@@ -395,6 +403,17 @@ public sealed class PlanificacionEnvioService(
     private async Task<bool> InScopeAsync(int bossEmployeeId, int employeeId, bool unrestricted, CancellationToken cancellationToken) =>
         unrestricted || await teamService.IsInScopeAsync(bossEmployeeId, employeeId, cancellationToken);
 
+    private async Task<bool> IsLedgerBlockedAsync(
+        IbrDbContext db,
+        int employeeId,
+        DateOnly asOf,
+        CancellationToken cancellationToken)
+    {
+        if (planningLedgerReader is null) return false;
+        var snapshot = await planningLedgerReader.LoadAsync(db, [employeeId], asOf, cancellationToken);
+        return snapshot.BlockedEmployees.Contains(employeeId);
+    }
+
     private static async Task<List<VacationRequest>> LoadActiveRequestsAsync(
         IbrDbContext db,
         int employeeId,
@@ -407,7 +426,7 @@ public sealed class PlanificacionEnvioService(
                               && !ClosedStatuses.Contains(request.Status))
             .ToListAsync(cancellationToken);
 
-    private static async Task<Dictionary<int, IReadOnlyList<PlanificacionEnvioPeriodoDto>>> LoadHistoricalPeriodsAsync(
+    private async Task<Dictionary<int, IReadOnlyList<PlanificacionEnvioPeriodoDto>>> LoadHistoricalPeriodsAsync(
         IbrDbContext db,
         int employeeId,
         IReadOnlyList<VacationPlan> plans,
@@ -416,8 +435,14 @@ public sealed class PlanificacionEnvioService(
         // La fuente vigente de periodos es Planificación Histórica.
         // Se usan solo filas Legales vigentes para identificar los ciclos principales; las
         // bolsas vencidas siguen participando en la contabilización de saldos.
-        var rows = await db.LedgerFinales
-            .AsNoTracking()
+        var snapshot = planningLedgerReader is null
+            ? new PlanningLedgerSnapshot(
+                await db.LedgerFinales.AsNoTracking()
+                    .Where(row => row.EmployeeId == employeeId && row.IsCurrent)
+                    .ToListAsync(cancellationToken),
+                new Dictionary<int, decimal>())
+            : await planningLedgerReader.LoadAsync(db, [employeeId], clock.PeruToday(), cancellationToken);
+        var rows = snapshot.Rows
             .Where(row => row.EmployeeId == employeeId
                           && row.IsCurrent
                           && row.BagType == VacationLedgerCategory.Legales
@@ -429,7 +454,7 @@ public sealed class PlanificacionEnvioService(
                 Start = row.PeriodStartDate!.Value,
                 End = row.PeriodEndDate!.Value
             })
-            .ToListAsync(cancellationToken);
+            .ToList();
 
         var windows = rows
             .GroupBy(row => row.Period)
@@ -533,7 +558,8 @@ public sealed class PlanificacionEnvioService(
         IReadOnlyList<VacationRequest> requests,
         IReadOnlyDictionary<int, IReadOnlyList<PlanificacionEnvioPeriodoDto>> periods,
         IReadOnlyList<SendDetailRow> sends,
-        PlanningCoverageResult coverage)
+        PlanningCoverageResult coverage,
+        bool ledgerBlocked = false)
     {
         var conciliatedIds = coverage.ConciliatedPlans.Select(plan => plan.PlanId).ToHashSet();
         var result = new List<PlanificacionEnvioItemDto>();
@@ -544,8 +570,10 @@ public sealed class PlanificacionEnvioService(
 
             var requires = coverage.PendingPlanIds.Contains(plan.Id);
             var status = CommunicationStatus(plan, sends);
-            var canSelect = !requires;
-            var reason = requires
+            var canSelect = !requires && !ledgerBlocked;
+            var reason = ledgerBlocked
+                ? "El saldo oficial requiere revisión de confianza antes de comunicar la planificación."
+                : requires
                 ? "La planificación se cruza con una solicitud de BUK. Resuélvelo en Conciliación."
                 : null;
 

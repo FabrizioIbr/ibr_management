@@ -19,7 +19,8 @@ internal sealed class IndicatorSnapshotService(
     IDbContextFactory<IbrDbContext> dbContextFactory,
     TimeProvider clock,
     IVacationSettingsService settings,
-    IExpiredDaysPolicyService? policyService = null) : IIndicatorSnapshotService
+    IExpiredDaysPolicyService? policyService = null,
+    IPlanningLedgerReader? planningLedgerReader = null) : IIndicatorSnapshotService
 {
     /// <summary>Empresa cuyos colaboradores entran al indicador.</summary>
     private const int CompanyId = 2;
@@ -60,10 +61,14 @@ internal sealed class IndicatorSnapshotService(
         if (employeeIds.Length == 0) return new SnapshotResult(anio, mes, 0, 0, 0, cerrado);
 
         // El saldo vigente sale de Vacaciones_LedgerFinal: es la única fuente completa después del corte.
-        var ledger = await db.LedgerFinales
-            .AsNoTracking()
-            .Where(row => employeeIds.Contains(row.EmployeeId) && row.IsCurrent)
-            .ToListAsync(cancellationToken);
+        var planningLedger = planningLedgerReader is null
+            ? new PlanningLedgerSnapshot(
+                await db.LedgerFinales.AsNoTracking()
+                    .Where(row => employeeIds.Contains(row.EmployeeId) && row.IsCurrent)
+                    .ToListAsync(cancellationToken),
+                new Dictionary<int, decimal>())
+            : await planningLedgerReader.LoadAsync(db, employeeIds, today, cancellationToken);
+        var ledger = planningLedger.Rows;
 
         var definitions = await db.VacationDefinitions
             .AsNoTracking()
@@ -104,6 +109,12 @@ internal sealed class IndicatorSnapshotService(
 
         foreach (var employee in employees)
         {
+            if (planningLedger.BlockedEmployees.Contains(employee.EmployeeId))
+            {
+                omitidos++;
+                continue;
+            }
+
             var employeePlans = plansByEmployee.GetValueOrDefault(employee.EmployeeId, []);
             var employeeRequests = requestsByEmployee.GetValueOrDefault(employee.EmployeeId, []);
 
@@ -202,10 +213,15 @@ internal sealed class IndicatorSnapshotService(
             .FirstOrDefaultAsync(cancellationToken);
         if (employee is null) return false;
 
-        var ledger = await db.LedgerFinales
-            .AsNoTracking()
-            .Where(row => row.EmployeeId == employeeId && row.IsCurrent)
-            .ToListAsync(cancellationToken);
+        var planningLedger = planningLedgerReader is null
+            ? new PlanningLedgerSnapshot(
+                await db.LedgerFinales.AsNoTracking()
+                    .Where(row => row.EmployeeId == employeeId && row.IsCurrent)
+                    .ToListAsync(cancellationToken),
+                new Dictionary<int, decimal>())
+            : await planningLedgerReader.LoadAsync(db, [employeeId], today, cancellationToken);
+        if (planningLedger.BlockedEmployees.Contains(employeeId)) return false;
+        var ledger = planningLedger.Rows;
 
         var definitions = await db.VacationDefinitions
             .AsNoTracking()
