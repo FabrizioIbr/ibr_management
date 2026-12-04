@@ -19,6 +19,12 @@ public sealed class VacationMovementService(
     IImpersonationWriteGuard writeGuard,
     TimeProvider clock) : IVacationMovementService
 {
+    private const string OpeningNetComponent = "Opening:Neto";
+    private const string OpeningRightsComponent = "Opening:Derechos";
+    private const string OpeningTruncasComponent = "Opening:Truncas";
+    private const string OpeningGoceComponent = "Opening:Goce";
+    private const string OpeningCompensationComponent = "Opening:Compensaciones";
+
     public async Task<VacationMovementBalanceDto> GetBalanceAsync(
         int employeeId,
         CancellationToken cancellationToken = default)
@@ -877,7 +883,8 @@ public sealed class VacationMovementService(
 
         var isV2 = input.OpeningRunId is not null
                    || input.Lineas.Any(line => !string.IsNullOrWhiteSpace(line.PostingKey)
-                                              || !string.IsNullOrWhiteSpace(line.VinculoLaboralId));
+                                              || !string.IsNullOrWhiteSpace(line.VinculoLaboralId)
+                                              || HasOpeningComponents(line));
         if (isV2)
         {
             foreach (var line in input.Lineas)
@@ -890,29 +897,7 @@ public sealed class VacationMovementService(
         }
 
         var now = clock.UtcStamp();
-        var rows = input.Lineas
-            .Select(line => new VacationMovement
-            {
-                EmployeeId = input.EmployeeId,
-                Type = VacationMovementType.Ajuste,
-                Bag = line.Bag,
-                Period = line.Period,
-                Date = input.CutoffDate,
-                Days = line.Days,
-                ReferenceType = VacationMovementReference.Apertura,
-                ReferenceId = null,
-                Reason = input.Motivo,
-                State = VacationMovementState.Vigente,
-                CreatedBy = input.Actor,
-                CreatedAt = now,
-                EsAcumulada = line.EsAcumulada,
-                VinculoLaboralId = line.VinculoLaboralId,
-                EarningPeriodId = line.Period,
-                PostingKey = line.PostingKey,
-                SourceSystem = VacationMovementSource.Opening,
-                OpeningRunId = input.OpeningRunId,
-            })
-            .ToList();
+        var rows = BuildOpeningRows(input, now);
 
         if (isV2 && rows.GroupBy(row => row.PostingKey!).Any(group => group.Count() > 1))
             throw new InvalidOperationException("La apertura V2 no admite PostingKey repetidas.");
@@ -1096,14 +1081,78 @@ public sealed class VacationMovementService(
                                        && movement.State == VacationMovementState.Vigente)
                     .ToListAsync(cancellationToken);
 
-                var recognized = Round(Math.Max(0m,
-                    persisted.Where(movement => movement.Type is VacationMovementType.Devengo
-                        or VacationMovementType.Truncas)
+                var apertureMovements = persisted
+                    .Where(movement => movement.ReferenceType == VacationMovementReference.Apertura)
+                    .ToList();
+
+                var componentKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+                {
+                    OpeningRightsComponent,
+                    OpeningTruncasComponent,
+                    OpeningGoceComponent,
+                    OpeningCompensationComponent,
+                };
+
+                if (apertureMovements.Any(movement =>
+                        !componentKeys.Contains(movement.SourceRecordKey ?? string.Empty)))
+                {
+                    throw new InvalidOperationException(
+                        "La apertura no conserva componentes de derechos/goce/compensación; " +
+                        "no se puede calcular T/P/C sin inventar derechos.");
+                }
+
+                var regularMovements = persisted
+                    .Where(movement => movement.ReferenceType != VacationMovementReference.Apertura)
+                    .ToList();
+
+                var regularRights = regularMovements
+                    .Where(movement => movement.Type is VacationMovementType.Devengo
+                        or VacationMovementType.Truncas
+                        or VacationMovementType.Ajuste)
+                    .Sum(movement => movement.Days);
+
+                var apertureRights = apertureMovements
+                    .Where(movement => SameText(movement.SourceRecordKey, OpeningRightsComponent)
+                                       || SameText(movement.SourceRecordKey, OpeningTruncasComponent))
+                    .Sum(movement => movement.Days);
+
+                var regularConsumed = regularMovements
+                    .Where(movement => movement.Type == VacationMovementType.Goce)
+                    .Sum(movement => -movement.Days);
+
+                var apertureConsumed = apertureMovements
+                    .Where(movement => SameText(movement.SourceRecordKey, OpeningGoceComponent))
+                    .Sum(movement => -movement.Days);
+
+                var regularCompensated = regularMovements
+                    .Where(movement => movement.Type == VacationMovementType.Compensacion)
+                    .Sum(movement => -movement.Days);
+
+                var apertureCompensated = apertureMovements
+                    .Where(movement => SameText(movement.SourceRecordKey, OpeningCompensationComponent))
+                    .Sum(movement => -movement.Days);
+
+                if (input.TargetRight > 0m
+                    && !regularMovements.Any(movement => movement.Type is VacationMovementType.Devengo
+                        or VacationMovementType.Truncas
+                        or VacationMovementType.Ajuste)
+                    && !apertureMovements.Any(movement => SameText(movement.SourceRecordKey, OpeningRightsComponent)
+                                                          || SameText(movement.SourceRecordKey, OpeningTruncasComponent)))
+                {
+                    throw new InvalidOperationException(
+                        "No hay evidencia de derechos para el período; el cierre se bloquea.");
+                }
+
+                var truncasRecognized = Round(Math.Max(0m,
+                    regularMovements.Where(movement => movement.Type == VacationMovementType.Truncas)
+                        .Sum(movement => movement.Days)
+                    + apertureMovements
+                        .Where(movement => SameText(movement.SourceRecordKey, OpeningTruncasComponent))
                         .Sum(movement => movement.Days)));
 
-                var consumed = Round(Math.Max(0m,
-                    persisted.Where(movement => movement.Type == VacationMovementType.Goce)
-                        .Sum(movement => -movement.Days)));
+                var recognized = Round(Math.Max(0m, regularRights + apertureRights));
+                var consumed = Round(Math.Max(0m, regularConsumed + apertureConsumed));
+                var compensated = Round(Math.Max(0m, regularCompensated + apertureCompensated));
 
                 var plan = VacationEarningClosePlanner.Plan(new VacationEarningCloseInput(
                     input.VinculoLaboralId.Trim(),
@@ -1119,6 +1168,47 @@ public sealed class VacationMovementService(
                     throw new InvalidOperationException(
                         "El cierre requiere revisión: los derechos persistidos superan el derecho objetivo.");
 
+                // La reclasificación Truncas->Legales solo puede mover truncas realmente reconocidas.
+                var reclass = Round(Math.Min(plan.TruncasToLegales, truncasRecognized));
+                var legs = new List<VacationLedgerDraftLeg>();
+
+                if (plan.ResidualCredit > 0m)
+                {
+                    var residualKey = plan.Legs
+                        .FirstOrDefault(leg => leg.Type == VacationMovementType.Devengo)?.PostingKey;
+                    legs.Add(new VacationLedgerDraftLeg(
+                        VacationMovementType.Devengo,
+                        VacationMovementBag.Legales,
+                        input.Period,
+                        plan.ResidualCredit,
+                        PostingKey: residualKey));
+                }
+
+                if (reclass > 0m)
+                {
+                    var outKey = plan.Legs.FirstOrDefault(leg =>
+                        leg.Type == VacationMovementType.Traspaso
+                        && leg.Bag == VacationMovementBag.Truncas
+                        && leg.Days < 0m)?.PostingKey;
+                    var inKey = plan.Legs.FirstOrDefault(leg =>
+                        leg.Type == VacationMovementType.Traspaso
+                        && leg.Bag == VacationMovementBag.Legales
+                        && leg.Days > 0m)?.PostingKey;
+
+                    legs.Add(new VacationLedgerDraftLeg(
+                        VacationMovementType.Traspaso,
+                        VacationMovementBag.Truncas,
+                        input.Period,
+                        -reclass,
+                        PostingKey: outKey));
+                    legs.Add(new VacationLedgerDraftLeg(
+                        VacationMovementType.Traspaso,
+                        VacationMovementBag.Legales,
+                        input.Period,
+                        reclass,
+                        PostingKey: inKey));
+                }
+
                 var existingClosure = await db.VacationClosures
                     .FirstOrDefaultAsync(closure => closure.EmployeeId == input.EmployeeId
                                                     && closure.VinculoLaboralId == input.VinculoLaboralId
@@ -1130,6 +1220,7 @@ public sealed class VacationMovementService(
                     if (existingClosure.EarnedDays != input.TargetRight
                         || existingClosure.TakenDays != consumed
                         || existingClosure.RecognizedRights != recognized
+                        || existingClosure.CompensatedDays != compensated
                         || existingClosure.ClosingBalance != plan.PendingAfter)
                     {
                         throw new InvalidOperationException(
@@ -1157,6 +1248,7 @@ public sealed class VacationMovementService(
                     EarnedDays = input.TargetRight,
                     TakenDays = consumed,
                     RecognizedRights = recognized,
+                    CompensatedDays = compensated,
                     ClosingBalance = plan.PendingAfter,
                     ClosedBy = input.Actor,
                     ClosedAt = clock.UtcStamp(),
@@ -1165,10 +1257,10 @@ public sealed class VacationMovementService(
                 db.VacationClosures.Add(closure);
                 await db.SaveChangesAsync(cancellationToken);
 
-                var created = new List<VacationMovementDto>(plan.Legs.Count);
+                var created = new List<VacationMovementDto>(legs.Count);
                 VacationMovement? firstMovement = null;
 
-                foreach (var leg in plan.Legs)
+                foreach (var leg in legs)
                 {
                     var key = string.IsNullOrWhiteSpace(input.PostingKeyPrefix)
                         ? leg.PostingKey
@@ -1593,6 +1685,83 @@ public sealed class VacationMovementService(
         return reservations;
     }
 
+    private static bool HasOpeningComponents(VacationOpeningLineInput line) =>
+        line.DerechosGenerados is not null
+        || line.TruncasGeneradas is not null
+        || line.GoceEfectivo is not null
+        || line.Compensaciones is not null;
+
+    private static List<VacationMovement> BuildOpeningRows(VacationOpeningInput input, DateTime now)
+    {
+        var rows = new List<VacationMovement>();
+
+        foreach (var line in input.Lineas)
+        {
+            if (!HasOpeningComponents(line))
+            {
+                rows.Add(CreateOpeningRow(input, line, line.Days, OpeningNetComponent, line.PostingKey, now));
+                continue;
+            }
+
+            var derechos = line.DerechosGenerados ?? 0m;
+            var truncas = line.TruncasGeneradas ?? 0m;
+            var goce = line.GoceEfectivo ?? 0m;
+            var compensaciones = line.Compensaciones ?? 0m;
+
+            if (derechos < 0m || truncas < 0m || goce < 0m || compensaciones < 0m)
+                throw new InvalidOperationException("Los componentes de apertura no pueden ser negativos.");
+
+            var neto = derechos + truncas - goce - compensaciones;
+            if (Math.Abs(neto - line.Days) > 0.01m)
+                throw new InvalidOperationException(
+                    $"Los componentes de apertura suman {neto:0.##} y no coinciden con el neto {line.Days:0.##}.");
+
+            AddComponent(OpeningRightsComponent, derechos);
+            AddComponent(OpeningTruncasComponent, truncas);
+            AddComponent(OpeningGoceComponent, -goce);
+            AddComponent(OpeningCompensationComponent, -compensaciones);
+
+            void AddComponent(string component, decimal days)
+            {
+                if (days == 0m) return;
+                var key = string.IsNullOrWhiteSpace(line.PostingKey) ? null : $"{line.PostingKey}:{component}";
+                rows.Add(CreateOpeningRow(input, line, days, component, key, now));
+            }
+        }
+
+        return rows;
+    }
+
+    private static VacationMovement CreateOpeningRow(
+        VacationOpeningInput input,
+        VacationOpeningLineInput line,
+        decimal days,
+        string component,
+        string? postingKey,
+        DateTime now) =>
+        new()
+        {
+            EmployeeId = input.EmployeeId,
+            Type = VacationMovementType.Ajuste,
+            Bag = line.Bag,
+            Period = line.Period,
+            Date = input.CutoffDate,
+            Days = days,
+            ReferenceType = VacationMovementReference.Apertura,
+            ReferenceId = null,
+            Reason = input.Motivo,
+            State = VacationMovementState.Vigente,
+            CreatedBy = input.Actor,
+            CreatedAt = now,
+            EsAcumulada = line.EsAcumulada,
+            VinculoLaboralId = line.VinculoLaboralId,
+            EarningPeriodId = line.Period,
+            PostingKey = postingKey,
+            SourceSystem = VacationMovementSource.Opening,
+            SourceRecordKey = component,
+            OpeningRunId = input.OpeningRunId,
+        };
+
     private async Task<VacationMovementDto?> FindByPostingKeyAsync(
         string? postingKey,
         CancellationToken cancellationToken)
@@ -1712,5 +1881,6 @@ public sealed class VacationMovementService(
         VacationRequest Request,
         List<VacationAssignmentDraft> Lines);
 }
+
 
 

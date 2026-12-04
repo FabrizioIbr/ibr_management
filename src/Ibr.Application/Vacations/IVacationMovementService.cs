@@ -290,7 +290,11 @@ public sealed record VacationOpeningLineInput(
     decimal Days,
     bool EsAcumulada = false,
     string? PostingKey = null,
-    string? VinculoLaboralId = null);
+    string? VinculoLaboralId = null,
+    decimal? DerechosGenerados = null,
+    decimal? TruncasGeneradas = null,
+    decimal? GoceEfectivo = null,
+    decimal? Compensaciones = null);
 
 /// <summary>Reverso exacto y único de un asiento original.</summary>
 public sealed record VacationReversalInput(

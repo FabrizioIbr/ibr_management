@@ -1,4 +1,4 @@
-using Ibr.Application.Auth;
+﻿using Ibr.Application.Auth;
 using Ibr.Application.Vacations;
 using Ibr.Domain.Entities;
 using Ibr.Infrastructure.Persistence;
@@ -216,10 +216,10 @@ public sealed class VacationMovementPersistenceTests : IAsyncLifetime
 
         var first = await _service.RegistrarCierrePeriodoAsync(command);
 
-        Assert.Equal(3, first.Count);
+        Assert.Single(first);
         Assert.Equal(1, await _db.VacationMovements.CountAsync(row =>
             row.Type == VacationMovementType.Devengo && row.PostingKey!.StartsWith("Close:EP-2026")));
-        Assert.Equal(2, await _db.VacationMovements.CountAsync(row =>
+        Assert.Equal(0, await _db.VacationMovements.CountAsync(row =>
             row.Type == VacationMovementType.Traspaso && row.PostingKey!.StartsWith("Close:EP-2026")));
 
         var closure = await _db.VacationClosures.AsNoTracking().SingleAsync();
@@ -345,6 +345,124 @@ public sealed class VacationMovementPersistenceTests : IAsyncLifetime
                 PostingKey: "Goce:historical:1")));
 
         Assert.Contains("Sin cuenta operativa", error.Message);
+    }
+
+    [Fact]
+    public async Task El_cierre_usa_componentes_de_apertura_y_no_el_saldo_neto()
+    {
+        await _service.RegistrarAperturaAsync(new VacationOpeningInput(
+            EmployeeId,
+            D(2026, 1, 1),
+            "Apertura con evidencia",
+            "tester",
+            [
+                new VacationOpeningLineInput(
+                    VacationMovementBag.Legales,
+                    Period,
+                    Days: 18m,
+                    PostingKey: "Opening:components:1",
+                    VinculoLaboralId: Vinculo,
+                    DerechosGenerados: 30m,
+                    TruncasGeneradas: 0m,
+                    GoceEfectivo: 10m,
+                    Compensaciones: 2m),
+            ],
+            OpeningRunId: 20));
+
+        var created = await _service.RegistrarCierrePeriodoAsync(new VacationEarningCloseCommand(
+            EmployeeId, Vinculo, Period, Period, 30m, 0m, 0m,
+            D(2026, 12, 31), "tester", PostingKeyPrefix: "Close:apertura"));
+
+        Assert.Empty(created);
+        var closure = await _db.VacationClosures.AsNoTracking().SingleAsync();
+        Assert.Equal(30m, closure.EarnedDays);
+        Assert.Equal(30m, closure.RecognizedRights);
+        Assert.Equal(10m, closure.TakenDays);
+        Assert.Equal(2m, closure.CompensatedDays);
+        Assert.Equal(20m, closure.ClosingBalance);
+    }
+
+    [Fact]
+    public async Task El_cierre_bloquea_una_apertura_sin_componentes_de_evidencia()
+    {
+        await _service.RegistrarAperturaAsync(new VacationOpeningInput(
+            EmployeeId,
+            D(2026, 1, 1),
+            "Apertura neta heredada",
+            "tester",
+            [
+                new VacationOpeningLineInput(
+                    VacationMovementBag.Legales, Period, 20m,
+                    PostingKey: "Opening:legacy:1",
+                    VinculoLaboralId: Vinculo),
+            ]));
+
+        var aperture = await _db.VacationMovements.AsNoTracking().SingleAsync();
+        Assert.Equal(Period, aperture.EarningPeriodId);
+        Assert.Equal(Vinculo, aperture.VinculoLaboralId);
+        Assert.Equal("Opening:Neto", aperture.SourceRecordKey);
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            _service.RegistrarCierrePeriodoAsync(new VacationEarningCloseCommand(
+                EmployeeId, Vinculo, Period, Period, 30m, 0m, 0m,
+                D(2026, 12, 31), "tester")));
+
+        Assert.Contains("no conserva componentes", error.Message);
+    }
+
+    [Fact]
+    public async Task El_cierre_reclasifica_solo_las_truncas_reconocidas()
+    {
+        await _service.RegistrarAperturaAsync(new VacationOpeningInput(
+            EmployeeId,
+            D(2026, 1, 1),
+            "Apertura con truncas",
+            "tester",
+            [
+                new VacationOpeningLineInput(
+                    VacationMovementBag.Legales,
+                    Period,
+                    Days: 26m,
+                    PostingKey: "Opening:truncas:1",
+                    VinculoLaboralId: Vinculo,
+                    DerechosGenerados: 20m,
+                    TruncasGeneradas: 10m,
+                    GoceEfectivo: 4m,
+                    Compensaciones: 0m),
+            ],
+            OpeningRunId: 21));
+
+        var created = await _service.RegistrarCierrePeriodoAsync(new VacationEarningCloseCommand(
+            EmployeeId, Vinculo, Period, Period, 30m, 0m, 0m,
+            D(2026, 12, 31), "tester", PostingKeyPrefix: "Close:truncas"));
+
+        Assert.Equal(2, created.Count);
+        Assert.Equal(0m, created.Sum(row => row.Days));
+        Assert.All(created, row => Assert.Equal(VacationMovementType.Traspaso, row.Type));
+    }
+
+    [Fact]
+    public async Task El_cierre_persiste_las_compensaciones_reconocidas()
+    {
+        await _service.RegistrarDevengoAsync(new VacationAccrualInput(
+            EmployeeId, 10m, VacationMovementBag.Legales, Period, D(2026, 1, 1),
+            VinculoLaboralId: Vinculo,
+            EarningPeriodId: "EP-comp",
+            PostingKey: "Accrual:comp:1"));
+
+        await _service.RegistrarCompensacionAsync(new VacationCompensationInput(
+            EmployeeId, 3m, VacationMovementBag.Legales, D(2026, 12, 1), Period,
+            VinculoLaboralId: Vinculo,
+            EarningPeriodId: "EP-comp",
+            PostingKey: "Compensation:comp:1"));
+
+        await _service.RegistrarCierrePeriodoAsync(new VacationEarningCloseCommand(
+            EmployeeId, Vinculo, "EP-comp", Period, 10m, 0m, 0m,
+            D(2026, 12, 31), "tester", PostingKeyPrefix: "Close:comp"));
+
+        var closure = await _db.VacationClosures.AsNoTracking().SingleAsync();
+        Assert.Equal(10m, closure.RecognizedRights);
+        Assert.Equal(3m, closure.CompensatedDays);
     }
 
     [Fact]
@@ -531,3 +649,4 @@ public sealed class VacationMovementPersistenceTests : IAsyncLifetime
 
     private static DateOnly D(int year, int month, int day) => new(year, month, day);
 }
+

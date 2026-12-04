@@ -1,10 +1,11 @@
 /* ============================================================================
    Ledger vacacional v2 · Fase 4
-   Migración ADITIVA para persistencia, idempotencia y trazabilidad.
+   Migración ADITIVA para persistencia, idempotencia, trazabilidad y cierre anual.
 
-   No modifica datos históricos, no ejecuta backfills y no crea Vacaciones_Periodos
-   ni Vacaciones_Cierres (no existen en producción). La aplicación no migra sola:
-   este script debe ejecutarse de forma controlada y con respaldo previo.
+   No modifica datos históricos ni ejecuta backfills. Crea Vacaciones_Cierres (no
+   existía en producción) y extiende Vacaciones_Movimientos. No crea
+   Vacaciones_Periodos. La aplicación no migra sola: este script debe ejecutarse de
+   forma controlada y con respaldo previo.
    ========================================================================== */
 SET NOCOUNT ON;
 SET XACT_ABORT ON;
@@ -191,12 +192,40 @@ GO
 
 /* Verificación de solo lectura posterior. */
 SELECT
-    COL_LENGTH('dbo.Vacaciones_Movimientos', 'VinculoLaboralId') AS VinculoLaboralId,
-    COL_LENGTH('dbo.Vacaciones_Movimientos', 'EarningPeriodId') AS EarningPeriodId,
-    COL_LENGTH('dbo.Vacaciones_Movimientos', 'PostingKey') AS PostingKey,
-    COL_LENGTH('dbo.Vacaciones_Movimientos', 'ReversalOfMovementId') AS ReversalOfMovementId,
-    COL_LENGTH('dbo.Vacaciones_Movimientos', 'SourceSystem') AS SourceSystem,
-    COL_LENGTH('dbo.Vacaciones_Movimientos', 'SourceRecordKey') AS SourceRecordKey,
-    COL_LENGTH('dbo.Vacaciones_Movimientos', 'SourceHash') AS SourceHash,
-    COL_LENGTH('dbo.Vacaciones_Movimientos', 'OpeningRunId') AS OpeningRunId;
+    COL_LENGTH('dbo.Vacaciones_Movimientos', 'VinculoLaboralId') AS Mov_VinculoLaboralId,
+    COL_LENGTH('dbo.Vacaciones_Movimientos', 'EarningPeriodId') AS Mov_EarningPeriodId,
+    COL_LENGTH('dbo.Vacaciones_Movimientos', 'PostingKey') AS Mov_PostingKey,
+    COL_LENGTH('dbo.Vacaciones_Movimientos', 'ReversalOfMovementId') AS Mov_ReversalOfMovementId,
+    COL_LENGTH('dbo.Vacaciones_Movimientos', 'SourceSystem') AS Mov_SourceSystem,
+    COL_LENGTH('dbo.Vacaciones_Movimientos', 'SourceRecordKey') AS Mov_SourceRecordKey,
+    COL_LENGTH('dbo.Vacaciones_Movimientos', 'SourceHash') AS Mov_SourceHash,
+    COL_LENGTH('dbo.Vacaciones_Movimientos', 'OpeningRunId') AS Mov_OpeningRunId;
+GO
+
+SELECT
+    COL_LENGTH('dbo.Vacaciones_Cierres', 'VinculoLaboralId') AS Cierre_VinculoLaboralId,
+    COL_LENGTH('dbo.Vacaciones_Cierres', 'EarningPeriodId') AS Cierre_EarningPeriodId,
+    COL_LENGTH('dbo.Vacaciones_Cierres', 'DerechosReconocidos') AS Cierre_DerechosReconocidos,
+    COL_LENGTH('dbo.Vacaciones_Cierres', 'DiasCompensados') AS Cierre_DiasCompensados,
+    COL_LENGTH('dbo.Vacaciones_Cierres', 'MovimientoID') AS Cierre_MovimientoID;
+GO
+
+SELECT
+    OBJECT_NAME(i.object_id) AS Tabla,
+    i.name AS Indice,
+    i.is_unique,
+    i.has_filter
+FROM sys.indexes i
+WHERE i.object_id IN (OBJECT_ID('dbo.Vacaciones_Movimientos'), OBJECT_ID('dbo.Vacaciones_Cierres'))
+  AND i.name IN ('UX_Mov_PostingKey','UX_Mov_Reverso','UX_Mov_Vinculo_Periodo_Bolsa',
+                 'IX_Mov_Source','UX_Cierre_Empleado_Vinculo_Periodo','IX_Cierre_Empleado_Fecha')
+ORDER BY Tabla, Indice;
+GO
+
+SELECT
+    OBJECT_NAME(parent_object_id) AS Tabla,
+    name AS ForeignKey
+FROM sys.foreign_keys
+WHERE name IN ('FK_Mov_Reverso','FK_Cierre_Empleados','FK_Cierre_EmpleadoPeriodo','FK_Cierre_Movimiento')
+ORDER BY Tabla, ForeignKey;
 GO
