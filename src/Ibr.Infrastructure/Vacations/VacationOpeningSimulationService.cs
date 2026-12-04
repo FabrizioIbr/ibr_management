@@ -39,6 +39,14 @@ public sealed class VacationOpeningSimulationService(
         ArgumentNullException.ThrowIfNull(request);
 
         var missingFiles = ProbeFiles(request.SourceRoot);
+        if (!request.SourceIntegrityOk)
+        {
+            return new VacationOpeningSimulationResult(
+                true,
+                "Fuentes incompletas o hashes no coincidentes; no se permite aprobar ni preparar staging.",
+                missingFiles, 0, 0, 0, 0, 0, [], [], [], false);
+        }
+
         if (request.Candidates.Count == 0)
         {
             return new VacationOpeningSimulationResult(
@@ -46,7 +54,7 @@ public sealed class VacationOpeningSimulationService(
                 missingFiles.Count == 0
                     ? "No se recibieron candidatos de reconstrucción."
                     : "Faltan archivos fuente de la reconstrucción.",
-                missingFiles, 0, 0, 0, 0, 0, [], [], []);
+                missingFiles, 0, 0, 0, 0, 0, [], [], [], false);
         }
 
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
@@ -58,7 +66,7 @@ public sealed class VacationOpeningSimulationService(
             return new VacationOpeningSimulationResult(
                 true,
                 $"La corrida de apertura {request.OpeningRunId} ya tiene movimientos publicados.",
-                missingFiles, 0, 0, 0, 0, 0, [], [], []);
+                missingFiles, 0, 0, 0, 0, 0, [], [], [], false);
         }
 
         var employees = await db.Employees
@@ -120,10 +128,32 @@ public sealed class VacationOpeningSimulationService(
             if (existingOfficial)
                 reasons.Add("Existen movimientos oficiales para el mismo vínculo/período; validar aislamiento.");
 
+            var legacyOfficial = await db.VacationMovements
+                .AsNoTracking()
+                .AnyAsync(movement => movement.EmployeeId == candidate.EmployeeId
+                                      && movement.VinculoLaboralId == null
+                                      && movement.Period == candidate.Period
+                                      && movement.ReferenceType != VacationMovementReference.Apertura
+                                      && movement.State == VacationMovementState.Vigente,
+                    cancellationToken);
+            if (legacyOfficial)
+                reasons.Add("Existen movimientos oficiales legacy sin VinculoLaboralId para el período; resolver conflicto.");
+
+            var existingAssignments = await db.VacationRequestAssignments
+                .AsNoTracking()
+                .AnyAsync(assignment => assignment.Movement.EmployeeId == candidate.EmployeeId
+                                        && assignment.Movement.VinculoLaboralId == candidate.VinculoLaboralId
+                                        && assignment.Movement.Period == candidate.Period
+                                        && assignment.Movement.State == VacationMovementState.Vigente,
+                    cancellationToken);
+            if (existingAssignments)
+                reasons.Add("Existen asignaciones oficiales para el empleado/período; no duplicar contabilización.");
+
             var existingOpening = await db.VacationMovements
                 .AsNoTracking()
                 .AnyAsync(movement => movement.EmployeeId == candidate.EmployeeId
-                                      && movement.VinculoLaboralId == candidate.VinculoLaboralId
+                                      && (movement.VinculoLaboralId == candidate.VinculoLaboralId
+                                          || movement.VinculoLaboralId == null)
                                       && movement.Period == candidate.Period
                                       && movement.ReferenceType == VacationMovementReference.Apertura
                                       && movement.State == VacationMovementState.Vigente,
@@ -230,7 +260,8 @@ public sealed class VacationOpeningSimulationService(
                 StringComparison.OrdinalIgnoreCase)),
             items,
             totals,
-            comparisons);
+            comparisons,
+            PromotionAllowed: false);
     }
 
     private static IReadOnlyList<string> ProbeFiles(string? sourceRoot)

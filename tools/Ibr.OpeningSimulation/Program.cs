@@ -21,6 +21,7 @@ var reportPath = GetOption(args, "--report");
 
 var importer = new VacationOpeningScenarioBImporter();
 var data = await importer.LoadAsync(source);
+var sourceIntegrityOk = data.MissingFiles.Count == 0 && data.HashMismatches.Count == 0;
 
 await using var connection = new SqliteConnection("Data Source=:memory:");
 await connection.OpenAsync();
@@ -53,7 +54,7 @@ await using (var db = new IbrDbContext(options))
 
 var service = new VacationOpeningSimulationService(new SqliteFactory(options));
 var result = await service.SimulateAsync(new VacationOpeningSimulationRequest(
-    runId, cutoff, data.Candidates, source));
+    runId, cutoff, data.Candidates, source, SourceIntegrityOk: sourceIntegrityOk));
 
 Console.WriteLine("=== Apertura histórica · simulación DryRun ===");
 Console.WriteLine($"Fuente: {source}");
@@ -81,6 +82,12 @@ var withBuk = result.BukComparisons.Where(item => item.SaldoBuk is not null).ToL
 var difference = withBuk.Sum(item => item.Diferencia ?? 0m);
 var absolute = withBuk.Sum(item => Math.Abs(item.Diferencia ?? 0m));
 Console.WriteLine($"Comparación Buk (empleado): comparables={withBuk.Count}; diferencia neta={difference:0.##}; absoluta={absolute:0.##}");
+Console.WriteLine($"Mapeo solicitudes: filas={data.Requests.Count}; " +
+                  $"empleados={data.Requests.Select(item => item.EmployeeId).Distinct().Count()}; " +
+                  $"VacationIDs={data.Requests.Select(item => item.VacationId).Distinct().Count()}; " +
+                  $"días goce solicitud={data.Requests.Sum(item => item.DaysGoce):0.##}; " +
+                  $"asignaciones preparadas={data.Assignments.Count} ({data.Assignments.Sum(a => a.Days):0.##} días); " +
+                  $"reservas={data.ReservationRequests}/{data.ReservationDays:0.##} días");
 
 if (data.MissingFiles.Count > 0)
 {
@@ -97,6 +104,12 @@ if (data.HashMismatches.Count > 0)
 var stageConnection = GetOption(args, "--stage-connection");
 if (!string.IsNullOrWhiteSpace(stageConnection))
 {
+    if (result.Blocked)
+    {
+        Console.Error.WriteLine("Staging bloqueado: la simulación está bloqueada.");
+        return 4;
+    }
+
     if (!args.Contains("--confirm-stage"))
     {
         Console.Error.WriteLine("Staging bloqueado: agrega --confirm-stage para escribir en las tablas Temp.");
@@ -107,7 +120,10 @@ if (!string.IsNullOrWhiteSpace(stageConnection))
         .UseSqlServer(stageConnection)
         .Options;
     var writer = new VacationOpeningStagingWriter(new SqlServerFactory(stageOptions));
-    var staged = await writer.StageAsync(new VacationOpeningStagingRequest(runId, cutoff, result.Items));
+    var staged = await writer.StageAsync(new VacationOpeningStagingRequest(
+        runId, cutoff, result.Items,
+        Assignments: data.Assignments,
+        SourceIntegrityOk: sourceIntegrityOk));
     Console.WriteLine($"Staging Temp: lotes={staged.Lotes}, movimientos={staged.Movimientos}, " +
                       $"ledger={staged.LedgerRows}, asignaciones={staged.Assignments}, " +
                       $"convenios={staged.Conventions}, committed={staged.Committed}");

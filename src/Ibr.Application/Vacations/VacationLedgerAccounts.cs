@@ -335,9 +335,50 @@ public static class VacationLedgerAccounts
     private static bool SameText(string? left, string? right) =>
         string.Equals(left ?? string.Empty, right ?? string.Empty, StringComparison.OrdinalIgnoreCase);
 
+    /// <summary>Disponibilidad operativa del vínculo tras sus reservas sin asignar y suspense.</summary>
+    public static decimal DisponibleVinculo(
+        VacationLedgerAccountSummary summary,
+        int employeeId,
+        string vinculoLaboralId)
+    {
+        ArgumentNullException.ThrowIfNull(summary);
+
+        var rows = summary.Rows
+            .Where(row => row.EsOperativa
+                && row.EmployeeId == employeeId
+                && SameText(row.VinculoLaboralId, vinculoLaboralId)
+                && row.BagType != "Suspense")
+            .ToList();
+
+        var hold = summary.Holds.FirstOrDefault(item =>
+            item.EmployeeId == employeeId && SameText(item.VinculoLaboralId, vinculoLaboralId));
+
+        return rows.Sum(row => row.SaldoDisponible)
+               - (hold?.ReservasSinAsignar ?? 0m)
+               - (hold?.Suspense ?? 0m);
+    }
+
+    /// <summary>Disponibilidad operativa de un período dentro del vínculo.</summary>
+    public static decimal DisponiblePeriodo(
+        VacationLedgerAccountSummary summary,
+        int employeeId,
+        string vinculoLaboralId,
+        string period)
+    {
+        ArgumentNullException.ThrowIfNull(summary);
+
+        return summary.Rows
+            .Where(row => row.EsOperativa
+                && row.EmployeeId == employeeId
+                && SameText(row.VinculoLaboralId, vinculoLaboralId)
+                && string.Equals(row.Period, period, StringComparison.OrdinalIgnoreCase)
+                && row.BagType != "Suspense")
+            .Sum(row => row.SaldoDisponible);
+    }
+
     /// <summary>
     /// Disponibilidad operativa de una bolsa concreta dentro del período. Reutiliza la proyección y
-    /// las reservas ya asignadas; no usa saldo de otro vínculo ni de otro período.
+    /// las reservas ya asignadas; no usa saldo de otro vínculo ni de otro periodo.
     /// </summary>
     public static decimal DisponiblePorBolsa(
         VacationLedgerAccountSummary summary,

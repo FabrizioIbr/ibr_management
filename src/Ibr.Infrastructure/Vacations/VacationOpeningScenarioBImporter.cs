@@ -132,6 +132,56 @@ public sealed class VacationOpeningScenarioBImporter : IVacationOpeningScenarioB
             }
         }
 
+        var requests = new List<VacationOpeningRequestEvidence>();
+        var assignments = new List<VacationOpeningStageAssignment>();
+        var solicitudesPath = Path.Combine(root, ScenarioFolder.Replace('/', Path.DirectorySeparatorChar),
+            "solicitudes_escenarioB_detalle.csv");
+        if (File.Exists(solicitudesPath))
+        {
+            foreach (var row in ReadCsv(solicitudesPath))
+            {
+                if (!TryInt(row, "EmployeeID", out var employeeId)) continue;
+                if (!TryInt(row, "VacationID", out var vacationId)) continue;
+                if (!employeeMap.TryGetValue(employeeId, out var employee)) continue;
+                var start = ParseDate(Get(row, "Inicio"));
+                var end = ParseDate(Get(row, "Fin"));
+                if (start is null || end is null) continue;
+
+                var daysSource = Decimal(row, "DiasFuente");
+                var daysGoce = Decimal(row, "DiasGoceHasta03DicNoCubiertosMacro");
+                var daysMacro = Decimal(row, "DiasMacroSuperpuestos");
+                requests.Add(new VacationOpeningRequestEvidence(
+                    employeeId, vacationId, start.Value, end.Value,
+                    daysSource, daysGoce, daysMacro,
+                    $"{ScenarioFolder}/solicitudes_escenarioB_detalle.csv"));
+
+                if (daysGoce <= 0m) continue;
+                var period = VacationPeriodResolver.Resolve(start.Value, employee.HireDate);
+                if (period is null) continue;
+
+                assignments.Add(new VacationOpeningStageAssignment(
+                    employeeId,
+                    vacationId,
+                    $"BUK:{employeeId}:{employee.HireDate:yyyy-MM-dd}",
+                    period.Label,
+                    VacationMovementBag.Legales,
+                    daysGoce));
+            }
+        }
+
+        var reservationRequests = 0;
+        var reservationDays = 0m;
+        var reservationsPath = Path.Combine(root, ScenarioFolder.Replace('/', Path.DirectorySeparatorChar),
+            "reservas_escenarioB_detalle.csv");
+        if (File.Exists(reservationsPath))
+        {
+            foreach (var row in ReadCsv(reservationsPath))
+            {
+                reservationRequests++;
+                reservationDays += Decimal(row, "DiasReservadosUnicosPost03Dic");
+            }
+        }
+
         var employees = employeeMap.Values
             .OrderBy(employee => employee.EmployeeId)
             .ToList();
@@ -139,7 +189,8 @@ public sealed class VacationOpeningScenarioBImporter : IVacationOpeningScenarioB
         _ = employeePath; // La fuente se valida por hash; no se persisten DNI/nombres.
 
         return Task.FromResult(new VacationOpeningScenarioBData(
-            root, candidates, employees, hashes, missing, mismatches));
+            root, candidates, employees, hashes, missing, mismatches,
+            requests, assignments, reservationRequests, reservationDays));
     }
 
     private static Dictionary<int, VacationOpeningEmployeeSource> ReadEmployees(string path)

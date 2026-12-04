@@ -167,6 +167,54 @@ public sealed class VacationOpeningSimulationServiceTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Un_movimiento_oficial_legacy_sin_vinculo_se_marca_para_revision()
+    {
+        _db.VacationMovements.Add(new VacationMovement
+        {
+            EmployeeId = EmployeeId,
+            Type = VacationMovementType.Devengo,
+            Bag = VacationMovementBag.Legales,
+            Period = Period,
+            Date = new DateOnly(2026, 1, 1),
+            Days = 5m,
+            State = VacationMovementState.Vigente,
+            CreatedAt = DateTime.UtcNow,
+        });
+        await _db.SaveChangesAsync();
+        _db.ChangeTracker.Clear();
+
+        var result = await _service.SimulateAsync(new VacationOpeningSimulationRequest(
+            16, new DateOnly(2026, 11, 30), [Candidate()]));
+
+        var item = Assert.Single(result.Items);
+        Assert.True(item.RequiresReview);
+        Assert.Contains("legacy sin VinculoLaboralId", item.Reason);
+    }
+
+    [Fact]
+    public async Task Fuentes_incompletas_bloquean_aprobacion_y_staging()
+    {
+        var result = await _service.SimulateAsync(new VacationOpeningSimulationRequest(
+            17,
+            new DateOnly(2026, 11, 30),
+            [Candidate()],
+            SourceIntegrityOk: false));
+
+        Assert.True(result.Blocked);
+        Assert.Contains("Fuentes incompletas", result.BlockReason);
+        Assert.False(result.PromotionAllowed);
+    }
+
+    [Fact]
+    public async Task La_simulacion_nunca_habilita_promocion_definitiva()
+    {
+        var result = await _service.SimulateAsync(new VacationOpeningSimulationRequest(
+            18, new DateOnly(2026, 11, 30), [Candidate()]));
+
+        Assert.False(result.PromotionAllowed);
+    }
+
+    [Fact]
     public async Task Agrupa_totales_por_empleado_vinculo_periodo_y_bolsa()
     {
         var result = await _service.SimulateAsync(new VacationOpeningSimulationRequest(

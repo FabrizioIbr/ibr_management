@@ -31,7 +31,8 @@ public sealed record VacationOpeningSimulationRequest(
     int OpeningRunId,
     DateOnly CutoffDate,
     IReadOnlyList<VacationOpeningCandidate> Candidates,
-    string? SourceRoot = null);
+    string? SourceRoot = null,
+    bool SourceIntegrityOk = true);
 
 public sealed record VacationOpeningSimulationResult(
     bool Blocked,
@@ -44,7 +45,8 @@ public sealed record VacationOpeningSimulationResult(
     int LowConfidence,
     IReadOnlyList<VacationOpeningCandidateResult> Items,
     IReadOnlyList<VacationOpeningTotal> Totals,
-    IReadOnlyList<VacationOpeningBukComparison> BukComparisons);
+    IReadOnlyList<VacationOpeningBukComparison> BukComparisons,
+    bool PromotionAllowed);
 
 public sealed record VacationOpeningCandidateResult(
     int EmployeeId,
@@ -100,13 +102,27 @@ public sealed record VacationOpeningEmployeeSource(
     decimal? BukBalance,
     string Confidence);
 
+public sealed record VacationOpeningRequestEvidence(
+    int EmployeeId,
+    int VacationId,
+    DateOnly Start,
+    DateOnly End,
+    decimal DaysSource,
+    decimal DaysGoce,
+    decimal DaysMacroOverlap,
+    string Source);
+
 public sealed record VacationOpeningScenarioBData(
     string SourceRoot,
     IReadOnlyList<VacationOpeningCandidate> Candidates,
     IReadOnlyList<VacationOpeningEmployeeSource> Employees,
     IReadOnlyDictionary<string, string> SourceHashes,
     IReadOnlyList<string> MissingFiles,
-    IReadOnlyList<string> HashMismatches);
+    IReadOnlyList<string> HashMismatches,
+    IReadOnlyList<VacationOpeningRequestEvidence> Requests,
+    IReadOnlyList<VacationOpeningStageAssignment> Assignments,
+    int ReservationRequests,
+    decimal ReservationDays);
 
 public interface IVacationOpeningScenarioBImporter
 {
@@ -137,7 +153,8 @@ public sealed record VacationOpeningStagingRequest(
     IReadOnlyList<VacationOpeningCandidateResult> Items,
     IReadOnlyList<VacationOpeningStageAssignment>? Assignments = null,
     IReadOnlyList<VacationOpeningStageConvention>? Conventions = null,
-    string Actor = "OpeningStaging");
+    string Actor = "OpeningStaging",
+    bool SourceIntegrityOk = true);
 
 public sealed record VacationOpeningStagingResult(
     int Lotes,

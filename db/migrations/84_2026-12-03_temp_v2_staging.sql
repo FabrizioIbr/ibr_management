@@ -2,6 +2,8 @@
    Fase 6 · Adaptación aditiva de las tablas Temp al esquema Ledger V2.
    No publica aperturas, no carga datos y no modifica las tablas oficiales.
    Reutiliza el staging existente (47/49) sin crear infraestructura duplicada.
+   No depende de la migración 83: solo altera tablas Temp y no toca tablas
+   oficiales. Puede aplicarse antes de 83 para cargar candidatos en staging.
    ========================================================================== */
 SET NOCOUNT ON;
 SET XACT_ABORT ON;

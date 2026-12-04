@@ -18,6 +18,9 @@ public sealed class VacationOpeningStagingWriter(
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
+        if (!request.SourceIntegrityOk)
+            throw new InvalidOperationException(
+                "No se permite staging con fuentes incompletas o hashes no coincidentes.");
 
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);

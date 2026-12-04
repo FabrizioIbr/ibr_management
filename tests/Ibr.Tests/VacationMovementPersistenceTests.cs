@@ -332,7 +332,7 @@ public sealed class VacationMovementPersistenceTests : IAsyncLifetime
                 VinculoLaboralId: Vinculo,
                 PostingKey: "Goce:historical:1")));
 
-        Assert.Contains("Sin cuenta operativa", error.Message);
+        Assert.Contains("Disponibilidad insuficiente", error.Message);
     }
 
     [Fact]
@@ -567,6 +567,60 @@ public sealed class VacationMovementPersistenceTests : IAsyncLifetime
             .SingleAsync(row => row.SourceRecordKey == "Opening:Truncas");
         Assert.Equal(VacationMovementBag.Truncas, truncas.Bag);
         Assert.Equal(10m, truncas.Days);
+    }
+
+    [Fact]
+    public async Task Una_solicitud_historica_terminada_no_se_retiene_como_futura()
+    {
+        await _service.RegistrarDevengoAsync(new VacationAccrualInput(
+            EmployeeId, 10m, VacationMovementBag.Legales, Period, D(2026, 1, 1),
+            VinculoLaboralId: Vinculo,
+            EarningPeriodId: "EP-2026",
+            PostingKey: "Accrual:historic-reservation:1"));
+
+        _db.VacationRequests.Add(new VacationRequest
+        {
+            VacationId = RequestId + 10,
+            EmployeeId = EmployeeId,
+            StartDate = new DateOnly(2025, 1, 1),
+            EndDate = new DateOnly(2025, 1, 5),
+            CalendarDays = 5m,
+            WorkingDays = 5m,
+            Status = "approved",
+            RequestedAt = Now.UtcDateTime,
+        });
+        await _db.SaveChangesAsync();
+        _db.ChangeTracker.Clear();
+
+        await _service.RegistrarGoceAsync(new VacationGoceInput(
+            EmployeeId, RequestId, 10m, D(2026, 2, 1), Period, VacationMovementBag.Legales,
+            VinculoLaboralId: Vinculo,
+            EarningPeriodId: "EP-2026",
+            PostingKey: "Goce:historic-reservation:1"));
+    }
+
+    [Fact]
+    public async Task Legales_y_Truncas_no_consumen_dos_veces_la_misma_disponibilidad()
+    {
+        await _service.RegistrarDevengoAsync(new VacationAccrualInput(
+            EmployeeId, 10m, VacationMovementBag.Legales, Period, D(2026, 1, 1),
+            VinculoLaboralId: Vinculo,
+            EarningPeriodId: "EP-2026",
+            PostingKey: "Accrual:shared-bag:1"));
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            _service.RegistrarGoceAsignadoAsync(new VacationAssignedGoceInput(
+                EmployeeId,
+                RequestId,
+                D(2026, 2, 1),
+                Vinculo,
+                "EP-2026",
+                "Goce:shared-bag:1",
+                12m,
+                [
+                    new VacationAssignedGoceAllocation(VacationMovementBag.Legales, Period, 6m),
+                    new VacationAssignedGoceAllocation(VacationMovementBag.Truncas, Period, 6m),
+                ])));
     }
 
     [Fact]
