@@ -85,22 +85,63 @@ public sealed class VacationOpeningPlanningTests
     }
 
     [Fact]
-    public void La_idempotencia_reutiliza_mismo_contenido_y_conflictua_con_otro()
+    public void La_identidad_de_corrida_exige_mismo_alcance_y_mismo_contenido()
     {
+        var scope = VacationOpeningLoteIdentity.BuildScope(846, new DateOnly(2026, 11, 30));
         var content = new string('A', 64);
 
         Assert.Equal(
             VacationOpeningLoteDecisionKind.Create,
-            VacationOpeningLoteIdentity.Resolve(null, content, null).Kind);
+            VacationOpeningLoteIdentity.ResolveRun(null, null, scope, content, null).Kind);
         Assert.Equal(
             VacationOpeningLoteDecisionKind.Reuse,
-            VacationOpeningLoteIdentity.Resolve(content, content, "Abierto").Kind);
+            VacationOpeningLoteIdentity.ResolveRun(scope, content, scope, content, "Abierto").Kind);
+        Assert.Equal(
+            VacationOpeningLoteDecisionKind.ReuseClosed,
+            VacationOpeningLoteIdentity.ResolveRun(scope, content, scope, content, "Promovido").Kind);
+        Assert.Equal(
+            VacationOpeningLoteDecisionKind.ReuseClosed,
+            VacationOpeningLoteIdentity.ResolveRun(scope, content, scope, content, "Descartado").Kind);
         Assert.Equal(
             VacationOpeningLoteDecisionKind.ConflictContent,
-            VacationOpeningLoteIdentity.Resolve(new string('B', 64), content, "Abierto").Kind);
+            VacationOpeningLoteIdentity.ResolveRun(scope, new string('B', 64), scope, content, "Abierto").Kind);
+    }
+
+    [Fact]
+    public void El_mismo_OpeningRunId_con_otro_corte_es_conflicto_aunque_el_lote_este_cerrado()
+    {
+        var first = VacationOpeningLoteIdentity.BuildScope(846, new DateOnly(2026, 11, 30));
+        var second = VacationOpeningLoteIdentity.BuildScope(846, new DateOnly(2026, 12, 03));
+        var content = new string('A', 64);
+
         Assert.Equal(
-            VacationOpeningLoteDecisionKind.ConflictNotOpen,
-            VacationOpeningLoteIdentity.Resolve(content, content, "Promovido").Kind);
+            VacationOpeningLoteDecisionKind.ConflictScope,
+            VacationOpeningLoteIdentity.ResolveRun(first, content, second, content, "Promovido").Kind);
+    }
+
+    [Fact]
+    public void El_mismo_OpeningRunId_con_otra_version_de_reglas_es_conflicto()
+    {
+        var first = VacationOpeningLoteIdentity.BuildScope(846, new DateOnly(2026, 11, 30), "reglas-v1");
+        var second = VacationOpeningLoteIdentity.BuildScope(846, new DateOnly(2026, 11, 30), "reglas-v2");
+        var content = new string('A', 64);
+
+        Assert.Equal(
+            VacationOpeningLoteDecisionKind.ConflictScope,
+            VacationOpeningLoteIdentity.ResolveRun(first, content, second, content, "Abierto").Kind);
+    }
+
+    [Fact]
+    public void La_huella_del_contenido_no_cambia_por_el_corte_pero_el_alcance_si()
+    {
+        var first = VacationOpeningLoteIdentity.ComputeContentHash(StagingRequest(20m));
+        var second = VacationOpeningLoteIdentity.ComputeContentHash(
+            StagingRequest(20m) with { CutoffDate = new DateOnly(2026, 12, 03) });
+
+        Assert.Equal(first, second);
+        Assert.NotEqual(
+            VacationOpeningLoteIdentity.BuildScope(846, new DateOnly(2026, 11, 30)),
+            VacationOpeningLoteIdentity.BuildScope(846, new DateOnly(2026, 12, 03)));
     }
 
     private static VacationOpeningStagingRequest StagingRequest(decimal derechos) =>

@@ -13,8 +13,9 @@ public enum VacationOpeningLoteDecisionKind
 {
     Create,
     Reuse,
+    ReuseClosed,
+    ConflictScope,
     ConflictContent,
-    ConflictNotOpen,
 }
 
 public sealed record VacationOpeningLoteDecision(
@@ -28,40 +29,47 @@ public sealed record VacationOpeningLoteDecision(
 public static class VacationOpeningLoteIdentity
 {
     public static string BuildScope(int openingRunId, DateOnly cutoffDate) =>
-        string.Create(CultureInfo.InvariantCulture,
-            $"OpeningRun:{openingRunId};Cutoff:{cutoffDate:yyyy-MM-dd};Rules:{VacationOpeningRules.Version}");
+        BuildScope(openingRunId, cutoffDate, VacationOpeningRules.Version);
 
-    public static VacationOpeningLoteDecision Resolve(
+    public static string BuildScope(int openingRunId, DateOnly cutoffDate, string rulesVersion) =>
+        string.Create(CultureInfo.InvariantCulture,
+            $"OpeningRun:{openingRunId}|Cutoff:{cutoffDate:yyyy-MM-dd}|Rules:{rulesVersion}");
+
+    public static VacationOpeningLoteDecision ResolveRun(
+        string? existingScope,
         string? existingHuella,
-        string contentHash,
+        string expectedScope,
+        string expectedContentHash,
         string? existingEstado)
     {
-        if (string.IsNullOrWhiteSpace(existingHuella))
+        if (string.IsNullOrWhiteSpace(existingScope))
             return new VacationOpeningLoteDecision(VacationOpeningLoteDecisionKind.Create);
 
-        if (!string.Equals(existingHuella, contentHash, StringComparison.OrdinalIgnoreCase))
+        if (!string.Equals(existingScope, expectedScope, StringComparison.OrdinalIgnoreCase))
+        {
+            return new VacationOpeningLoteDecision(
+                VacationOpeningLoteDecisionKind.ConflictScope,
+                "El OpeningRunId ya identifica otro corte o versión de reglas.");
+        }
+
+        if (!string.Equals(existingHuella, expectedContentHash, StringComparison.OrdinalIgnoreCase))
         {
             return new VacationOpeningLoteDecision(
                 VacationOpeningLoteDecisionKind.ConflictContent,
-                "La corrida ya existe con una huella de contenido distinta.");
+                "El OpeningRunId ya existe con una huella de contenido distinta.");
         }
 
-        if (!string.Equals(existingEstado, "Abierto", StringComparison.OrdinalIgnoreCase))
-        {
-            return new VacationOpeningLoteDecision(
-                VacationOpeningLoteDecisionKind.ConflictNotOpen,
-                $"La corrida ya existe con el mismo contenido pero el lote está en estado '{existingEstado}'.");
-        }
-
-        return new VacationOpeningLoteDecision(VacationOpeningLoteDecisionKind.Reuse);
+        return new VacationOpeningLoteDecision(
+            string.Equals(existingEstado, "Abierto", StringComparison.OrdinalIgnoreCase)
+                ? VacationOpeningLoteDecisionKind.Reuse
+                : VacationOpeningLoteDecisionKind.ReuseClosed);
     }
 
     public static string ComputeContentHash(VacationOpeningStagingRequest request)
     {
         ArgumentNullException.ThrowIfNull(request);
         var builder = new StringBuilder();
-        Line(builder, "scope-version", VacationOpeningRules.Version);
-        Line(builder, "cutoff", request.CutoffDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
+        Line(builder, "content-format", "1");
 
         foreach (var item in request.Items
                      .OrderBy(item => item.EmployeeId)
