@@ -233,6 +233,8 @@ public static class DependencyInjection
         services.AddScoped<IRemuneracionesWorkbenchService, RemuneracionesWorkbenchService>();
         services.AddScoped<IVacationMovementService, VacationMovementService>();
         services.AddScoped<IVacationFifoProposalService, VacationFifoProposalService>();
+        services.Configure<VacationBukLedgerOptions>(configuration.GetSection("Vacations:BukLedger"));
+        services.AddScoped<IVacationBukLedgerPostingService, BukVacationLedgerPostingService>();
         services.AddScoped<IVacationMatrixService, VacationMatrixService>();
         services.AddScoped<IVacationDraftService, VacationDraftService>();
         services.AddScoped<IVacationPreviewService, VacationPreviewService>();

@@ -74,7 +74,29 @@ BEGIN
 END
 GO
 
-/* 3. Idempotencia por hecho de negocio. Los históricos sin PostingKey quedan fuera. */
+/* 3. El índice único legado por referencia impide convivir con reversos y nuevas
+      contrapartidas del mismo hecho. Se reemplaza por un índice de consulta; la
+      unicidad V2 la garantizan UX_Mov_PostingKey, UX_Mov_Reverso y las validaciones
+      de servicio (un único Goce efectivo por solicitud). */
+IF EXISTS (
+    SELECT 1 FROM sys.indexes
+    WHERE name = 'UX_Mov_Idempotencia'
+      AND object_id = OBJECT_ID('dbo.Vacaciones_Movimientos'))
+BEGIN
+    DROP INDEX UX_Mov_Idempotencia ON dbo.Vacaciones_Movimientos;
+END
+GO
+IF NOT EXISTS (
+    SELECT 1 FROM sys.indexes
+    WHERE name = 'IX_Mov_Referencia'
+      AND object_id = OBJECT_ID('dbo.Vacaciones_Movimientos'))
+BEGIN
+    CREATE INDEX IX_Mov_Referencia
+        ON dbo.Vacaciones_Movimientos (ReferenciaTipo, ReferenciaID, TipoMovimiento, Bolsa, Periodo);
+END
+GO
+
+/* 3b. Idempotencia por hecho de negocio. Los históricos sin PostingKey quedan fuera. */
 IF NOT EXISTS (
     SELECT 1 FROM sys.indexes
     WHERE name = 'UX_Mov_PostingKey'
@@ -217,7 +239,7 @@ SELECT
     i.has_filter
 FROM sys.indexes i
 WHERE i.object_id IN (OBJECT_ID('dbo.Vacaciones_Movimientos'), OBJECT_ID('dbo.Vacaciones_Cierres'))
-  AND i.name IN ('UX_Mov_PostingKey','UX_Mov_Reverso','UX_Mov_Vinculo_Periodo_Bolsa',
+  AND i.name IN ('UX_Mov_PostingKey','UX_Mov_Reverso','IX_Mov_Referencia','UX_Mov_Vinculo_Periodo_Bolsa',
                  'IX_Mov_Source','UX_Cierre_Empleado_Vinculo_Periodo','IX_Cierre_Empleado_Fecha')
 ORDER BY Tabla, Indice;
 GO

@@ -65,13 +65,23 @@ public sealed class VacationFifoProposalService(
 
         var asOf = clock.PeruToday();
         var (priorizarLegales, activadoEl) = ReadOrderSwitch();
-        var cutoff = movements
+
+        // Un reverso vigente neutraliza su original: ambos se excluyen del cálculo FIFO.
+        var reversedIds = movements
+            .Where(movement => movement.ReversalOfMovementId is not null)
+            .Select(movement => movement.ReversalOfMovementId!.Value)
+            .ToHashSet();
+        var effectiveMovements = movements
+            .Where(movement => movement.ReversalOfMovementId is null && !reversedIds.Contains(movement.Id))
+            .ToList();
+
+        var cutoff = effectiveMovements
             .Where(IsOpening)
             .Select(movement => (DateOnly?)movement.Date)
             .Max();
 
-        var lots = BuildLots(movements);
-        var goceByRequest = movements
+        var lots = BuildLots(effectiveMovements);
+        var goceByRequest = effectiveMovements
             .Where(movement => movement.Type == VacationMovementType.Goce
                                && movement.ReferenceType == VacationMovementReference.Solicitud
                                && movement.ReferenceId is not null)

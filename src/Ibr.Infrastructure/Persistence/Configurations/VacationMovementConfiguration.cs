@@ -49,12 +49,10 @@ public class VacationMovementConfiguration : IEntityTypeConfiguration<VacationMo
         builder.HasIndex(e => new { e.SourceSystem, e.SourceRecordKey })
             .HasDatabaseName("IX_Mov_Source");
 
-        // Un solo asiento vigente por referencia + tipo + bolsa + periodo. Filas sin referencia
-        // (devengos de importación) y anuladas quedan fuera del filtro.
+        // Índice de consulta por referencia. La unicidad de hechos V2 la garantizan PostingKey y
+        // la validación de un único Goce vigente; el original y su reverso comparten referencia.
         builder.HasIndex(e => new { e.ReferenceType, e.ReferenceId, e.Type, e.Bag, e.Period })
-            .IsUnique()
-            .HasFilter("ReferenciaID IS NOT NULL AND Estado = 'Vigente'")
-            .HasDatabaseName("UX_Mov_Idempotencia");
+            .HasDatabaseName("IX_Mov_Referencia");
 
         builder.HasIndex(e => e.PreviousMovementId).HasDatabaseName("IX_Mov_MovimientoAnterior");
 

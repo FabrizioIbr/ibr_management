@@ -101,6 +101,11 @@ public interface IVacationMovementService
     Task<IReadOnlyList<VacationRequestAssignmentDto>> AsignarAdelantoAsync(
         VacationAdvanceAssignmentCommand input,
         CancellationToken cancellationToken = default);
+
+    /// <summary>Goce V2 con reparto FIFO explícito por vínculo y período.</summary>
+    Task<VacationMovementDto> RegistrarGoceAsignadoAsync(
+        VacationAssignedGoceInput input,
+        CancellationToken cancellationToken = default);
 }
 
 /// <summary>Saldo total y su desglose. <c>Total</c> = suma de todas las líneas vigentes.</summary>
@@ -349,6 +354,21 @@ public sealed record VacationRequestAssignmentDto(
     int AssignmentId,
     int VacationId,
     int MovementId,
+    string Bag,
+    string? Period,
+    decimal Days);
+
+public sealed record VacationAssignedGoceInput(
+    int EmployeeId,
+    int VacationId,
+    DateOnly Date,
+    string VinculoLaboralId,
+    string EarningPeriodId,
+    string PostingKey,
+    decimal Days,
+    IReadOnlyList<VacationAssignedGoceAllocation> Allocations);
+
+public sealed record VacationAssignedGoceAllocation(
     string Bag,
     string? Period,
     decimal Days);

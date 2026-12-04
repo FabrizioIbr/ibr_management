@@ -139,18 +139,100 @@ public sealed class VacationMovementService(
                 if (request.EmployeeId != input.EmployeeId)
                     throw new InvalidOperationException("La solicitud no pertenece al empleado indicado.");
 
-                var alreadyMoved = await db.VacationMovements
-                    .AsNoTracking()
-                    .AnyAsync(movement => movement.ReferenceType == VacationMovementReference.Solicitud
-                                          && movement.ReferenceId == input.VacationId
-                                          && movement.Type == VacationMovementType.Goce
-                                          && movement.State == VacationMovementState.Vigente,
-                        cancellationToken);
-                if (alreadyMoved)
+                if (await HasActiveGoceAsync(db, input.EmployeeId, input.VacationId, cancellationToken))
                     throw new InvalidOperationException(
                         $"La solicitud {input.VacationId} ya tiene un Goce vigente: solo se permite uno.");
 
                 db.VacationMovements.Add(movement);
+                await db.SaveChangesAsync(cancellationToken);
+                await transaction.CommitAsync(cancellationToken);
+                return ToDto(movement);
+            }
+            catch
+            {
+                await transaction.RollbackAsync(cancellationToken);
+                throw;
+            }
+        });
+    }
+
+    public async Task<VacationMovementDto> RegistrarGoceAsignadoAsync(
+        VacationAssignedGoceInput input,
+        CancellationToken cancellationToken = default)
+    {
+        await writeGuard.EnsureCanWriteAsync(cancellationToken);
+        if (input.Days <= 0m) throw new InvalidOperationException("El goce debe ser mayor que cero.");
+        if (input.Allocations.Count == 0) throw new InvalidOperationException("El goce no tiene asignaciones.");
+        EnsureV2Identity("goce asignado", input.PostingKey, input.VinculoLaboralId, input.EarningPeriodId);
+
+        var total = input.Allocations.Sum(allocation => allocation.Days);
+        if (Math.Abs(total - input.Days) > 0.01m)
+            throw new InvalidOperationException(
+                $"Las asignaciones suman {total:0.##} y el goce {input.Days:0.##}.");
+
+        foreach (var allocation in input.Allocations)
+        {
+            ValidateMagnitude(allocation.Days, "goce asignado");
+            EnsureBag(allocation.Bag);
+        }
+
+        var now = clock.UtcStamp();
+        var movement = new VacationMovement
+        {
+            EmployeeId = input.EmployeeId,
+            Type = VacationMovementType.Goce,
+            Bag = input.Allocations.Count == 1 ? input.Allocations[0].Bag : null,
+            Period = input.Allocations.Count == 1 ? input.Allocations[0].Period : null,
+            Date = input.Date,
+            Days = -input.Days,
+            ReferenceType = VacationMovementReference.Solicitud,
+            ReferenceId = input.VacationId,
+            State = VacationMovementState.Vigente,
+            CreatedBy = "BukLedger",
+            CreatedAt = now,
+        };
+        ApplyTrace(movement, input.VinculoLaboralId, input.EarningPeriodId, input.PostingKey,
+            VacationMovementSource.Buk, $"BukRequest:{input.VacationId}", null, null);
+
+        var existing = await FindByPostingKeyAsync(input.PostingKey, cancellationToken);
+        if (existing is not null)
+        {
+            EnsureSinglePostingMatches(existing, movement, "goce asignado");
+            return existing;
+        }
+
+        await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
+
+        return await db.Database.CreateExecutionStrategy().ExecuteAsync(async () =>
+        {
+            await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, cancellationToken);
+            try
+            {
+                if (await HasActiveGoceAsync(db, input.EmployeeId, input.VacationId, cancellationToken))
+                    throw new InvalidOperationException($"La solicitud {input.VacationId} ya tiene un Goce vigente.");
+
+                foreach (var allocation in input.Allocations)
+                {
+                    await EnsureConsumptionAsync(db, input.EmployeeId, input.VinculoLaboralId,
+                        allocation.Period, allocation.Bag, allocation.Days, cancellationToken);
+                }
+
+                db.VacationMovements.Add(movement);
+                await db.SaveChangesAsync(cancellationToken);
+
+                foreach (var allocation in input.Allocations)
+                {
+                    db.VacationRequestAssignments.Add(new VacationRequestAssignment
+                    {
+                        VacationId = input.VacationId,
+                        MovementId = movement.Id,
+                        Bag = allocation.Bag,
+                        Period = allocation.Period,
+                        Days = allocation.Days,
+                        CreatedAt = now,
+                    });
+                }
+
                 await db.SaveChangesAsync(cancellationToken);
                 await transaction.CommitAsync(cancellationToken);
                 return ToDto(movement);
@@ -653,15 +735,7 @@ public sealed class VacationMovementService(
             throw new InvalidOperationException(
                 $"La sugerencia suma {total:0.##} días y la solicitud tiene {request.CalendarDays:0.##}.");
 
-        var alreadyMoved = await db.VacationMovements
-            .AsNoTracking()
-            .AnyAsync(movement => movement.EmployeeId == input.EmployeeId
-                                  && movement.Type == VacationMovementType.Goce
-                                  && movement.ReferenceType == VacationMovementReference.Solicitud
-                                  && movement.ReferenceId == input.VacationId
-                                  && movement.State == VacationMovementState.Vigente,
-                cancellationToken);
-        if (alreadyMoved)
+        if (await HasActiveGoceAsync(db, input.EmployeeId, input.VacationId, cancellationToken))
             throw new InvalidOperationException($"La solicitud {input.VacationId} ya tiene un Goce vigente.");
 
         var now = clock.UtcStamp();
@@ -1572,6 +1646,32 @@ public sealed class VacationMovementService(
 
     private static bool SameText(string? left, string? right) =>
         string.Equals(left ?? string.Empty, right ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+
+    private static async Task<bool> HasActiveGoceAsync(
+        IbrDbContext db,
+        int employeeId,
+        int vacationId,
+        CancellationToken cancellationToken)
+    {
+        var rows = await db.VacationMovements
+            .AsNoTracking()
+            .Where(movement => movement.EmployeeId == employeeId
+                               && movement.Type == VacationMovementType.Goce
+                               && movement.ReferenceType == VacationMovementReference.Solicitud
+                               && movement.ReferenceId == vacationId
+                               && movement.State == VacationMovementState.Vigente)
+            .Select(movement => new { movement.Id, movement.ReversalOfMovementId, movement.Days })
+            .ToListAsync(cancellationToken);
+
+        var reversedIds = rows
+            .Where(row => row.ReversalOfMovementId is not null)
+            .Select(row => row.ReversalOfMovementId!.Value)
+            .ToHashSet();
+
+        return rows.Any(row => row.ReversalOfMovementId is null
+                               && row.Days < 0m
+                               && !reversedIds.Contains(row.Id));
+    }
 
     private async Task EnsureConsumptionAsync(
         IbrDbContext db,
