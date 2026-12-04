@@ -83,6 +83,38 @@ public static class VacationBagFifo
         return new VacationBagBalance(vencida, acumulada, disponible, adelantada);
     }
 
+    /// <summary>
+    /// Clasifica una proyección del libro en las mismas cuatro bolsas. Reutiliza la única regla FIFO
+    /// para que el disponible calculado desde movimientos y desde C4 sea comparable.
+    /// </summary>
+    public static VacationBagBalance FromProjection(IEnumerable<VacationLedgerProjectionRow> rows)
+    {
+        decimal vencida = 0m, acumulada = 0m, disponible = 0m, adelantada = 0m;
+
+        foreach (var row in rows)
+        {
+            var saldo = Math.Max(0m, row.Saldo);
+            var rescatado = Clamp(row.Acumuladas, 0m, saldo);
+
+            if (string.Equals(row.BagType, VacationLedgerCategory.LegalesVencidas, StringComparison.OrdinalIgnoreCase))
+            {
+                acumulada += rescatado;
+                vencida += saldo - rescatado;
+            }
+            else if (string.Equals(row.BagType, VacationLedgerCategory.LegalesAcumuladas, StringComparison.OrdinalIgnoreCase))
+            {
+                acumulada += saldo;
+            }
+            else if (string.Equals(row.BagType, VacationLedgerCategory.Legales, StringComparison.OrdinalIgnoreCase))
+            {
+                if (row.Ganadas > 0m) disponible += saldo;
+                else adelantada += saldo;
+            }
+        }
+
+        return new VacationBagBalance(vencida, acumulada, disponible, adelantada);
+    }
+
     /// <summary>Reparte <paramref name="dias"/> sobre el saldo (una sola vez, sin consumir nada).</summary>
     public static IReadOnlyList<VacationBagAllocation> Allocate(decimal dias, VacationBagBalance saldo) =>
         new VacationBagPool(saldo).Take(dias);

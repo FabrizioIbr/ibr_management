@@ -119,6 +119,9 @@ public sealed record VacationLedgerAccountSummary(
     decimal TotalDisponible,
     IReadOnlyList<VacationReservationConflict> Conflicts)
 {
+    /// <summary>Clasificación reutilizada de <see cref="VacationBagFifo"/> para el total proyectado.</summary>
+    public VacationBagBalance BagBalance { get; init; } = new(0m, 0m, 0m, 0m);
+
     public IReadOnlyList<VacationLedgerAccountRow> SuspenseRows =>
         Rows.Where(row => row.SaldoEnSuspense != 0m).ToList();
 }

@@ -87,6 +87,140 @@ public sealed class VacationLedgerProjectorTests
         Assert.Equal(5m, projections.Single(row => row.BagType == VacationLedgerCategory.Legales).Tomadas);
     }
 
+    [Fact]
+    public void Proyecta_las_truncas_como_derecho_del_periodo()
+    {
+        var projection = VacationLedgerProjector.Build(
+        [
+            Movement(VacationMovementType.Devengo, VacationMovementBag.Legales, "2026-2027", 30m),
+            Movement(VacationMovementType.Goce, VacationMovementBag.Legales, "2026-2027", -10m),
+            Movement(VacationMovementType.Truncas, VacationMovementBag.Truncas, "2026-2027", 5m),
+        ]);
+
+        var row = Assert.Single(projection);
+        Assert.Equal(VacationLedgerCategory.Legales, row.BagType);
+        Assert.Equal(30m, row.Ganadas);
+        Assert.Equal(5m, row.Truncas);
+        Assert.Equal(10m, row.Tomadas);
+        Assert.Equal(25m, row.Saldo);
+    }
+
+    [Fact]
+    public void Un_ajuste_negativo_resta_saldo_y_no_suma()
+    {
+        var projection = VacationLedgerProjector.Build(
+        [
+            Movement(VacationMovementType.Devengo, VacationMovementBag.Legales, "2026-2027", 30m),
+            Movement(VacationMovementType.Ajuste, VacationMovementBag.Legales, "2026-2027", -5m),
+        ]);
+
+        var row = Assert.Single(projection);
+        Assert.Equal(25m, row.Ganadas);
+        Assert.Equal(25m, row.Saldo);
+    }
+
+    [Fact]
+    public void Un_reverso_de_devengo_no_devuelve_dos_veces()
+    {
+        var projection = VacationLedgerProjector.Build(
+        [
+            Movement(VacationMovementType.Devengo, VacationMovementBag.Legales, "2026-2027", 30m),
+            Movement(VacationMovementType.Devengo, VacationMovementBag.Legales, "2026-2027", -30m),
+        ]);
+
+        Assert.Empty(projection);
+    }
+
+    [Fact]
+    public void Un_reverso_de_goce_no_devuelve_dos_veces()
+    {
+        var projection = VacationLedgerProjector.Build(
+        [
+            Movement(VacationMovementType.Devengo, VacationMovementBag.Legales, "2026-2027", 30m),
+            Movement(VacationMovementType.Goce, VacationMovementBag.Legales, "2026-2027", -10m),
+            Movement(VacationMovementType.Goce, VacationMovementBag.Legales, "2026-2027", 10m),
+        ]);
+
+        var row = Assert.Single(projection);
+        Assert.Equal(0m, row.Tomadas);
+        Assert.Equal(30m, row.Saldo);
+    }
+
+    [Fact]
+    public void Un_traspaso_mueve_saldo_sin_crear_derecho_y_deja_neto_cero()
+    {
+        var projection = VacationLedgerProjector.Build(
+        [
+            Movement(VacationMovementType.Devengo, VacationMovementBag.Legales, "2026-2027", 30m),
+            Movement(VacationMovementType.Traspaso, VacationMovementBag.Legales, "2026-2027", -10m),
+            Movement(VacationMovementType.Traspaso, VacationMovementBag.LegalesVencidas, "2026-2027", 10m),
+        ]);
+
+        var legales = Assert.Single(projection, row => row.BagType == VacationLedgerCategory.Legales);
+        Assert.Equal(30m, legales.Ganadas);
+        Assert.Equal(20m, legales.Saldo);
+
+        var vencidas = Assert.Single(projection, row => row.BagType == VacationLedgerCategory.LegalesVencidas);
+        Assert.Equal(0m, vencidas.Ganadas);
+        Assert.Equal(10m, vencidas.Saldo);
+
+        Assert.Equal(30m, VacationLedgerProjector.SumSaldo(projection));
+    }
+
+    [Fact]
+    public void Las_adelantadas_se_muestran_pero_no_se_restan_dos_veces()
+    {
+        var projection = VacationLedgerProjector.Build(
+        [
+            Movement(VacationMovementType.Devengo, VacationMovementBag.Legales, "2026-2027", 30m),
+            Movement(VacationMovementType.Goce, VacationMovementBag.Adelantadas, "2026-2027", -5m),
+        ]);
+
+        var row = Assert.Single(projection);
+        Assert.Equal(5m, row.Tomadas);
+        Assert.Equal(5m, row.Adelantadas);
+        Assert.Equal(25m, row.Saldo);
+    }
+
+    [Fact]
+    public void Matches_no_duplica_truncas_cuando_el_libro_ya_las_proyecta()
+    {
+        var projection = VacationLedgerProjector.Build(
+            [Movement(VacationMovementType.Truncas, VacationMovementBag.Truncas, "2026-2027", 26.5m)]);
+
+        var ledger = new[]
+        {
+            new VacationLedgerFinal
+            {
+                Period = "2026-2027",
+                BagType = VacationLedgerCategory.Legales,
+                TruncatedDays = 26.5m,
+                PendingBalance = 26.5m,
+                IsCurrent = true,
+            },
+        };
+
+        Assert.True(VacationLedgerProjector.Matches(projection, ledger));
+    }
+
+    [Fact]
+    public void Reutiliza_el_fifo_de_bolsas_sobre_la_proyeccion()
+    {
+        var projection = VacationLedgerProjector.Build(
+        [
+            Movement(VacationMovementType.Devengo, VacationMovementBag.Legales, "2026-2027", 20m),
+            Movement(VacationMovementType.Vencimiento, VacationMovementBag.Legales, "2025-2026", -5m),
+            Movement(VacationMovementType.Vencimiento, VacationMovementBag.LegalesVencidas, "2025-2026", 5m),
+        ]);
+
+        var bags = VacationBagFifo.FromProjection(projection);
+
+        Assert.Equal(5m, bags.Vencida);
+        Assert.Equal(0m, bags.Acumulada);
+        Assert.Equal(20m, bags.Disponible);
+        Assert.Equal(0m, bags.Adelantada);
+    }
+
     private static VacationMovement Movement(
         string type,
         string? bag,
