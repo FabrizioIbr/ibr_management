@@ -67,7 +67,9 @@ public sealed class VacationMovementService(
         var movement = new VacationMovement
         {
             EmployeeId = input.EmployeeId,
-            Type = VacationMovementType.Devengo,
+            Type = string.Equals(input.Bag, VacationMovementBag.Truncas, StringComparison.Ordinal)
+                ? VacationMovementType.Truncas
+                : VacationMovementType.Devengo,
             Bag = input.Bag,
             Period = input.Period,
             Date = input.Date,

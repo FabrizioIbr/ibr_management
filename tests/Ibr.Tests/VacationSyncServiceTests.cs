@@ -147,6 +147,167 @@ public sealed class VacationSyncServiceTests : IAsyncLifetime
             && movement.Bag == VacationMovementBag.Truncas));
     }
     [Fact]
+    public async Task SyncAsync_incorpora_un_ingreso_nuevo_al_Ledger_V2_desde_evidencia_Buk()
+    {
+        const int employeeId = 7311;
+        await SeedEmployeeAsync(employeeId, "Ingreso Ledger V2", new DateOnly(2026, 8, 1));
+        _client.Earned =
+        [
+            Earned(8, "2026-08-01", 30m),
+            Earned(8, "2026-08-01", 2.5m, proportional: true),
+        ];
+
+        var service = CreateService(ledgerV2: new VacationLedgerV2Options { OfficialEnabled = true });
+        await service.SyncAsync(connectionId: 1);
+
+        await using var db = new IbrDbContext(_options);
+        var rows = await db.VacationMovements
+            .Where(movement => movement.EmployeeId == employeeId
+                               && movement.State == VacationMovementState.Vigente)
+            .OrderBy(movement => movement.Type)
+            .ToListAsync();
+
+        Assert.Equal(2, rows.Count);
+        Assert.All(rows, row =>
+        {
+            Assert.Equal("BUK:7311:2026-08-01", row.VinculoLaboralId);
+            Assert.Equal("2026-2027", row.EarningPeriodId);
+            Assert.Equal(VacationMovementSource.Buk, row.SourceSystem);
+        });
+        Assert.Contains(rows, row => row.Type == VacationMovementType.Devengo
+                                     && row.Bag == VacationMovementBag.Legales
+                                     && row.Days == 30m);
+        Assert.Contains(rows, row => row.Type == VacationMovementType.Truncas
+                                     && row.Bag == VacationMovementBag.Truncas
+                                     && row.Days == 2.5m);
+
+        Assert.Equal(2, await db.LedgerFinales.CountAsync(row =>
+            row.EmployeeId == employeeId && row.Period == "2026-2027"));
+
+        // Idempotente: no duplica períodos/movimientos.
+        await service.SyncAsync(connectionId: 1);
+        await using var replay = new IbrDbContext(_options);
+        Assert.Equal(2, await replay.VacationMovements.CountAsync(row =>
+            row.EmployeeId == employeeId && row.State == VacationMovementState.Vigente));
+        Assert.Equal(2, await replay.LedgerFinales.CountAsync(row =>
+            row.EmployeeId == employeeId && row.Period == "2026-2027"));
+    }
+
+    [Fact]
+    public async Task SyncAsync_incorpora_reingreso_sin_tocar_el_vinculo_anterior()
+    {
+        const int employeeId = 7312;
+        await SeedEmployeeAsync(employeeId, "Reingreso Ledger V2", new DateOnly(2026, 8, 1));
+        await using (var seed = new IbrDbContext(_options))
+        {
+            seed.VacationMovements.Add(new VacationMovement
+            {
+                EmployeeId = employeeId,
+                Type = VacationMovementType.Devengo,
+                Bag = VacationMovementBag.Legales,
+                Period = "2020-2021",
+                Date = new DateOnly(2020, 8, 1),
+                Days = 30m,
+                ReferenceType = VacationMovementReference.Manual,
+                State = VacationMovementState.Vigente,
+                CreatedBy = "tester",
+                CreatedAt = new DateTime(2020, 8, 1, 0, 0, 0, DateTimeKind.Utc),
+                VinculoLaboralId = "BUK:7312:2020-08-01",
+                EarningPeriodId = "2020-2021",
+                PostingKey = "Legacy:7312:2020-2021",
+                SourceSystem = VacationMovementSource.Historico,
+            });
+            await seed.SaveChangesAsync();
+        }
+
+        _client.Earned = [Earned(8, "2026-08-01", 30m)];
+
+        var service = CreateService(ledgerV2: new VacationLedgerV2Options { OfficialEnabled = true });
+        await service.SyncAsync(connectionId: 1);
+
+        await using var db = new IbrDbContext(_options);
+        var old = await db.VacationMovements.SingleAsync(row => row.PostingKey == "Legacy:7312:2020-2021");
+        Assert.Equal("BUK:7312:2020-08-01", old.VinculoLaboralId);
+        Assert.Equal(30m, old.Days);
+
+        var current = await db.VacationMovements.SingleAsync(row =>
+            row.EmployeeId == employeeId
+            && row.VinculoLaboralId == "BUK:7312:2026-08-01"
+            && row.State == VacationMovementState.Vigente);
+        Assert.Equal("2026-2027", current.EarningPeriodId);
+        Assert.Equal(VacationMovementType.Devengo, current.Type);
+    }
+
+    [Fact]
+    public async Task SyncAsync_incorpora_un_empleado_existente_sin_Ledger()
+    {
+        const int employeeId = 7314;
+        await SeedEmployeeAsync(employeeId, "Existente sin Ledger", new DateOnly(2025, 8, 1));
+        await using (var seed = new IbrDbContext(_options))
+        {
+            seed.LedgerFinales.Add(new VacationLedgerFinal
+            {
+                EmployeeId = employeeId,
+                Period = "2025-2026",
+                PeriodStartDate = new DateOnly(2025, 8, 1),
+                PeriodEndDate = new DateOnly(2026, 7, 31),
+                BagType = VacationLedgerCategory.Legales,
+                IsCurrent = true,
+                CalculatedAt = new DateTime(2026, 8, 1, 0, 0, 0, DateTimeKind.Utc),
+            });
+            await seed.SaveChangesAsync();
+        }
+
+        _client.Earned = [Earned(8, "2026-08-01", 30m)];
+
+        var service = CreateService(ledgerV2: new VacationLedgerV2Options { OfficialEnabled = true });
+        await service.SyncAsync(connectionId: 1);
+
+        await using var db = new IbrDbContext(_options);
+        var movement = await db.VacationMovements.SingleAsync(row =>
+            row.EmployeeId == employeeId
+            && row.VinculoLaboralId == "BUK:7314:2025-08-01"
+            && row.State == VacationMovementState.Vigente);
+        Assert.Equal("2026-2027", movement.EarningPeriodId);
+        Assert.Equal(30m, movement.Days);
+    }
+
+    [Fact]
+    public async Task SyncAsync_nuevo_sin_evidencia_no_inventa_derechos()
+    {
+        const int employeeId = 7315;
+        await SeedEmployeeAsync(employeeId, "Ingreso sin evidencia", new DateOnly(2026, 8, 1));
+        _client.Earned = [];
+
+        var service = CreateService(ledgerV2: new VacationLedgerV2Options { OfficialEnabled = true });
+        await service.SyncAsync(connectionId: 1);
+
+        await using var db = new IbrDbContext(_options);
+        Assert.False(await db.VacationMovements.AnyAsync(row => row.EmployeeId == employeeId));
+        Assert.Equal(2, await db.LedgerFinales.CountAsync(row =>
+            row.EmployeeId == employeeId && row.Period == "2026-2027"));
+    }
+
+    [Fact]
+    public async Task SyncAsync_no_incorpora_ingresos_futuros_al_Ledger_V2()
+    {
+        const int employeeId = 7313;
+        await SeedEmployeeAsync(employeeId, "Ingreso Futuro Ledger V2", new DateOnly(2026, 12, 17));
+        _client.Earned =
+        [
+            Earned(8, "2026-12-17", 30m),
+            Earned(8, "2026-12-17", 2.5m, proportional: true),
+        ];
+
+        var service = CreateService(ledgerV2: new VacationLedgerV2Options { OfficialEnabled = true });
+        await service.SyncAsync(connectionId: 1);
+
+        await using var db = new IbrDbContext(_options);
+        Assert.False(await db.VacationMovements.AnyAsync(row => row.EmployeeId == employeeId));
+        Assert.False(await db.LedgerFinales.AnyAsync(row => row.EmployeeId == employeeId));
+    }
+
+    [Fact]
     public async Task SyncAsync_cierra_el_aniversario_con_V2_y_genera_el_siguiente_periodo()
     {
         const int employeeId = 7301;

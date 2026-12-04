@@ -103,10 +103,18 @@ internal sealed class VacationSyncService(
 
                         if (ledgerV2Enabled)
                         {
+                            var onboardingEvidence = earned!;
                             var close = await VacationPeriodCloseV2.ApplyAsync(
                                 worker, closeService!, employeeId, today, clock.UtcStamp(), token);
                             LogCloseResult(employeeId, close);
-                            earned = ExcludeClosedProportional(earned!, close.ClosedPeriods);
+                            earned = ExcludeClosedProportional(onboardingEvidence, close.ClosedPeriods);
+
+                            var onboarding = await VacationEmployeeLedgerOnboarding.ApplyAsync(
+                                worker, closeService!, employeeId, onboardingEvidence,
+                                today, clock.UtcStamp(), token);
+                            LogOnboardingResult(employeeId, onboarding);
+                            if (!onboarding.Onboarded && onboarding.Kind == "Ingreso futuro")
+                                earned = [];
                         }
 
                         // C4 vigente: actualiza Truncas del periodo actual y recalcula el Saldo.
@@ -292,10 +300,18 @@ internal sealed class VacationSyncService(
 
         if (ledgerV2Enabled)
         {
+            var onboardingEvidence = earned;
             var close = await VacationPeriodCloseV2.ApplyAsync(
                 db, closeService!, employeeId, today, clock.UtcStamp(), cancellationToken);
             LogCloseResult(employeeId, close);
-            earned = ExcludeClosedProportional(earned, close.ClosedPeriods);
+            earned = ExcludeClosedProportional(onboardingEvidence, close.ClosedPeriods);
+
+            var onboarding = await VacationEmployeeLedgerOnboarding.ApplyAsync(
+                db, closeService!, employeeId, onboardingEvidence,
+                today, clock.UtcStamp(), cancellationToken);
+            LogOnboardingResult(employeeId, onboarding);
+            if (!onboarding.Onboarded && onboarding.Kind == "Ingreso futuro")
+                earned = [];
         }
 
         // C4: truncas y compensaciones vigentes de la API al periodo actual + Saldo recalculado.
@@ -1128,6 +1144,35 @@ internal sealed class VacationSyncService(
         {
             logger.LogWarning(
                 "EmployeeID {EmployeeId}: cierre V2 no aplicado: {Warning}",
+                employeeId,
+                warning);
+        }
+    }
+
+    private void LogOnboardingResult(int employeeId, VacationEmployeeLedgerOnboardingResult result)
+    {
+        if (!result.Onboarded)
+        {
+            logger.LogDebug(
+                "EmployeeID {EmployeeId}: incorporación V2 omitida ({Reason}).",
+                employeeId,
+                result.Kind);
+            return;
+        }
+
+        logger.LogInformation(
+            "EmployeeID {EmployeeId}: incorporado al Ledger V2 ({Kind}, vínculo {Vinculo}, " +
+            "períodos {Periods}, devengos {Movements}).",
+            employeeId,
+            result.Kind,
+            result.VinculoLaboralId,
+            result.PeriodsCreated,
+            result.MovementsCreated);
+
+        foreach (var warning in result.Warnings)
+        {
+            logger.LogWarning(
+                "EmployeeID {EmployeeId}: incorporación V2 incompleta: {Warning}",
                 employeeId,
                 warning);
         }
