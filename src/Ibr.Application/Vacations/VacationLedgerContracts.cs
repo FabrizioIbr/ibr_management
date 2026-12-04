@@ -118,6 +118,21 @@ public sealed record VacationLedgerAccountRow(
     public bool EsOperativa { get; init; } = true;
 }
 
+/// <summary>Retenciones que no se imputan a un período pero sí restringen un vínculo concreto.</summary>
+public sealed record VacationVinculoHold(
+    int EmployeeId,
+    string VinculoLaboralId,
+    decimal ReservasSinAsignar,
+    decimal Suspense);
+
+/// <summary>Resultado de validar un consumo contra período, vínculo y global.</summary>
+public sealed record VacationConsumptionCheck(
+    bool Allowed,
+    decimal DisponiblePeriodo,
+    decimal DisponibleVinculo,
+    decimal DisponibleGlobal,
+    string? Motivo);
+
 /// <summary>
 /// Resumen global del Ledger. <c>TotalDisponible = TotalSaldoPendiente − TotalReservas − TotalSuspense</c>.
 /// Las reservas y el suspense se descuentan una sola vez en el global; las filas por período ya
@@ -140,14 +155,75 @@ public sealed record VacationLedgerAccountSummary(
     /// <summary>Reservas únicas que no pudieron imputarse a ninguna fila operativa.</summary>
     public decimal ReservasSinAsignar { get; init; }
 
+    /// <summary>Retenciones por vínculo que no se distribuyen por FIFO.</summary>
+    public IReadOnlyList<VacationVinculoHold> Holds { get; init; } = [];
+
     public IReadOnlyList<VacationLedgerAccountRow> SuspenseRows =>
         Rows.Where(row => row.SaldoEnSuspense != 0m).ToList();
 
     /// <summary>
-    /// Guarda operativa: el planificador no debe consumir si los días comprometidos (reservas sin
-    /// asignar o suspense) dejan el disponible global por debajo de lo solicitado.
+    /// Guarda operativa global: el planificador no debe consumir si los días comprometidos dejan el
+    /// disponible global por debajo de lo solicitado. Para consumos concretos usar la sobrecarga
+    /// por empleado/vínculo/período.
     /// </summary>
     public bool PuedeConsumir(decimal days) => TotalDisponible >= days;
+
+    /// <summary>
+    /// Valida un consumo concreto. Nunca usa saldo de otro empleado o vínculo para cubrir una
+    /// retención: exige cuenta operativa, disponibilidad del período y disponibilidad del vínculo
+    /// después de sus reservas sin asignar y su suspense.
+    /// </summary>
+    public VacationConsumptionCheck PuedeConsumir(
+        int employeeId,
+        string? vinculoLaboralId,
+        string period,
+        decimal days)
+    {
+        if (days <= 0m)
+            return new VacationConsumptionCheck(true, 0m, 0m, TotalDisponible, null);
+
+        if (string.IsNullOrWhiteSpace(vinculoLaboralId))
+            return new VacationConsumptionCheck(false, 0m, 0m, TotalDisponible, "Sin vínculo operativo.");
+
+        var vinculo = vinculoLaboralId.Trim();
+        var vinculoRows = Rows
+            .Where(row => row.EsOperativa
+                && row.EmployeeId == employeeId
+                && Same(row.VinculoLaboralId, vinculo)
+                && row.BagType != "Suspense")
+            .ToList();
+
+        if (vinculoRows.Count == 0)
+            return new VacationConsumptionCheck(false, 0m, 0m, TotalDisponible, "Sin cuenta operativa para el vínculo.");
+
+        var periodAvailable = vinculoRows
+            .Where(row => string.Equals(row.Period, period, StringComparison.OrdinalIgnoreCase))
+            .Sum(row => row.SaldoDisponible);
+
+        var hold = Holds.FirstOrDefault(item =>
+            item.EmployeeId == employeeId && Same(item.VinculoLaboralId, vinculo));
+
+        var vinculoAvailable = vinculoRows.Sum(row => row.SaldoDisponible)
+            - (hold?.ReservasSinAsignar ?? 0m)
+            - (hold?.Suspense ?? 0m);
+
+        if (periodAvailable < days)
+            return new VacationConsumptionCheck(false, periodAvailable, vinculoAvailable, TotalDisponible,
+                "Disponibilidad del período insuficiente.");
+
+        if (vinculoAvailable < days)
+            return new VacationConsumptionCheck(false, periodAvailable, vinculoAvailable, TotalDisponible,
+                "Disponibilidad del vínculo insuficiente después de reservas y suspense.");
+
+        if (TotalDisponible < days)
+            return new VacationConsumptionCheck(false, periodAvailable, vinculoAvailable, TotalDisponible,
+                "Disponibilidad global insuficiente.");
+
+        return new VacationConsumptionCheck(true, periodAvailable, vinculoAvailable, TotalDisponible, null);
+    }
+
+    private static bool Same(string? left, string? right) =>
+        string.Equals(left ?? string.Empty, right ?? string.Empty, StringComparison.OrdinalIgnoreCase);
 }
 
 /// <summary>Pierna de un asiento propuesto por la contabilidad pura (aún no persistida).</summary>

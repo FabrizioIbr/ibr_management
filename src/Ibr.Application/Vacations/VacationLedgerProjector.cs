@@ -45,7 +45,7 @@ public static class VacationLedgerProjector
             movement.Type,
             movement.Bag,
             movement.Period,
-            movement.Days,
+            NormalizeLegacySign(movement.Type, movement.Bag, movement.Days),
             movement.EsAcumulada,
             IsOpening(movement.ReferenceType),
             IsActive(movement.State)));
@@ -63,12 +63,15 @@ public static class VacationLedgerProjector
     {
         ArgumentNullException.ThrowIfNull(entries);
 
-        var views = entries.Select(entry => new MovementView(
+        var list = entries.ToList();
+        var byId = list.Where(entry => entry.Id != 0).ToDictionary(entry => entry.Id);
+
+        var views = list.Select(entry => new MovementView(
             entry.Id,
             entry.Type,
             entry.Bag,
             entry.Period,
-            entry.Days,
+            NormalizeEntryDays(entry, byId),
             entry.EsAcumulada,
             IsOpening(entry.ReferenceType),
             entry.IsActive));
@@ -256,11 +259,6 @@ public static class VacationLedgerProjector
         bool esAcumulada,
         bool isOpening)
     {
-        // Los tipos históricos (Ganadas/Tomadas/Compensadas/Vencidas) guardan magnitudes positivas.
-        // Se normalizan a la convención contable antes de aplicar; los tipos modernos conservan su
-        // signo para que Goce y su contrapartida sigan funcionando.
-        days = NormalizeLegacySign(type, bag, days);
-
         var normalizedType = NormalizeType(type);
         var normalizedBag = NormalizeBag(bag);
 
@@ -334,17 +332,36 @@ public static class VacationLedgerProjector
         }
     }
 
+    /// <summary>
+    /// Normaliza el asiento original. Si es una contrapartida enlazada, el importe contable es el
+    /// inverso exacto del original ya normalizado (evita que un reverso histórico se normalice dos
+    /// veces y reste el doble).
+    /// </summary>
+    private static decimal NormalizeEntryDays(
+        VacationLedgerEntry entry,
+        IReadOnlyDictionary<int, VacationLedgerEntry> byId)
+    {
+        if (entry.ReversalOfMovementId is { } originalId
+            && originalId != entry.Id
+            && byId.TryGetValue(originalId, out var original))
+        {
+            return -NormalizeLegacySign(original.Type, original.Bag, original.Days);
+        }
+
+        return NormalizeLegacySign(entry.Type, entry.Bag, entry.Days);
+    }
+
     private static decimal NormalizeLegacySign(string type, string? bag, decimal days) => type switch
     {
-        // Derecho histórico: siempre suma.
-        VacationMovementType.Ganadas => Math.Abs(days),
-        // Consumos históricos: siempre restan, aunque el dato venga con magnitud positiva.
-        VacationMovementType.Tomadas => -Math.Abs(days),
-        VacationMovementType.Compensadas => -Math.Abs(days),
+        // En los tipos históricos la magnitud positiva es el hecho original y la negativa es su
+        // reverso. Se invierte la dirección del consumo sin destruir el signo del reverso.
+        VacationMovementType.Ganadas => days,
+        VacationMovementType.Tomadas => -days,
+        VacationMovementType.Compensadas => -days,
         // Vencimiento histórico de la bolsa legal: sale de Legales. Las filas de vencidas recibidas
         // conservan su signo para no invertir acumulaciones legítimas.
         VacationMovementType.Vencidas when string.Equals(bag, VacationMovementBag.Legales, StringComparison.OrdinalIgnoreCase)
-            => -Math.Abs(days),
+            => -days,
         _ => days,
     };
 

@@ -35,7 +35,7 @@ public static class VacationLedgerAccounts
         foreach (var group in accountEntries.GroupBy(entry => new
                  {
                      entry.EmployeeId,
-                     Vinculo = entry.VinculoLaboralId ?? string.Empty,
+                     Vinculo = entry.VinculoLaboralId?.Trim() ?? string.Empty,
                  }))
         {
             var operative = !string.IsNullOrWhiteSpace(group.Key.Vinculo);
@@ -66,34 +66,39 @@ public static class VacationLedgerAccounts
             }
         }
 
-        var unassignedOperationalReservations = 0m;
+        var unassignedByVinculo = new Dictionary<(int EmployeeId, string Vinculo), decimal>();
 
         foreach (var reservation in uniqueReservations.Values)
         {
             if (string.IsNullOrWhiteSpace(reservation.VinculoLaboralId))
                 continue;
 
+            var vinculo = reservation.VinculoLaboralId.Trim();
+            var employeeId = ResolveEmployeeId(rows, vinculo, reservation.EmployeeId);
             var remaining = reservation.Days;
 
             if (reservation.HasPeriod)
             {
-                var index = FindDirectRow(rows, reservation);
+                var index = FindDirectRow(rows, reservation, employeeId, vinculo);
                 if (index >= 0)
                     remaining = ApplyToRow(rows, index, remaining);
             }
             else if (reservation.CanFifoByBag)
             {
-                remaining = ApplyFifoByBag(rows, reservation, remaining);
+                remaining = ApplyFifoByBag(rows, reservation, employeeId, vinculo, remaining);
             }
 
             if (remaining > 0m)
-                unassignedOperationalReservations += remaining;
+            {
+                var key = (employeeId, vinculo);
+                unassignedByVinculo[key] = unassignedByVinculo.GetValueOrDefault(key) + remaining;
+            }
         }
 
         foreach (var group in suspenseEntries.GroupBy(entry => new
                  {
                      entry.EmployeeId,
-                     Vinculo = entry.VinculoLaboralId ?? string.Empty,
+                     Vinculo = entry.VinculoLaboralId?.Trim() ?? string.Empty,
                  }))
         {
             var operative = !string.IsNullOrWhiteSpace(group.Key.Vinculo);
@@ -117,6 +122,20 @@ public static class VacationLedgerAccounts
                 EsOperativa = operative,
             });
         }
+
+        var suspenseByVinculo = rows
+            .Where(row => row.EsOperativa && row.BagType == "Suspense")
+            .GroupBy(row => (row.EmployeeId, Vinculo: row.VinculoLaboralId ?? string.Empty))
+            .ToDictionary(group => group.Key, group => group.Sum(row => row.SaldoEnSuspense));
+        var holdKeys = unassignedByVinculo.Keys.Union(suspenseByVinculo.Keys).ToList();
+        var holds = holdKeys
+            .Select(key => new VacationVinculoHold(
+                key.EmployeeId,
+                key.Vinculo,
+                unassignedByVinculo.GetValueOrDefault(key),
+                suspenseByVinculo.GetValueOrDefault(key)))
+            .ToList();
+        var unassignedOperationalReservations = unassignedByVinculo.Values.Sum();
 
         var totalPending = rows.Sum(row => row.SaldoPendiente);
         var totalSuspense = rows.Sum(row => row.SaldoEnSuspense);
@@ -153,6 +172,7 @@ public static class VacationLedgerAccounts
             BagBalance = VacationBagFifo.FromProjection(operationalProjection),
             TotalNoOperativo = totalNoOperativo,
             ReservasSinAsignar = unassignedOperationalReservations,
+            Holds = holds,
         };
     }
 
@@ -211,12 +231,14 @@ public static class VacationLedgerAccounts
 
     private static int FindDirectRow(
         IReadOnlyList<VacationLedgerAccountRow> rows,
-        VacationReservationDay reservation)
+        VacationReservationDay reservation,
+        int employeeId,
+        string vinculo)
     {
-        var vinculo = reservation.VinculoLaboralId ?? string.Empty;
         var candidates = Enumerable.Range(0, rows.Count)
             .Where(index => rows[index].EsOperativa
-                && string.Equals(rows[index].VinculoLaboralId ?? string.Empty, vinculo, StringComparison.OrdinalIgnoreCase)
+                && rows[index].EmployeeId == employeeId
+                && SameText(rows[index].VinculoLaboralId, vinculo)
                 && string.Equals(rows[index].Period, reservation.Period, StringComparison.OrdinalIgnoreCase)
                 && (string.IsNullOrWhiteSpace(reservation.Bag)
                     || BagMatches(reservation.Bag, rows[index].BagType)))
@@ -239,16 +261,18 @@ public static class VacationLedgerAccounts
     private static decimal ApplyFifoByBag(
         List<VacationLedgerAccountRow> rows,
         VacationReservationDay reservation,
+        int employeeId,
+        string vinculo,
         decimal remaining)
     {
-        var vinculo = reservation.VinculoLaboralId ?? string.Empty;
         var bag = reservation.Bag!;
 
         // Mismo orden que VacationBagPool: vencida → acumulada → disponible; dentro de la bolsa,
-        // período más antiguo primero.
+        // período más antiguo primero. Solo se usan filas del mismo empleado y vínculo.
         var candidates = Enumerable.Range(0, rows.Count)
             .Where(index => rows[index].EsOperativa
-                && string.Equals(rows[index].VinculoLaboralId ?? string.Empty, vinculo, StringComparison.OrdinalIgnoreCase)
+                && rows[index].EmployeeId == employeeId
+                && SameText(rows[index].VinculoLaboralId, vinculo)
                 && BagMatches(bag, rows[index].BagType))
             .OrderBy(index => BagPriority(rows[index].BagType))
             .ThenBy(index => rows[index].Period, StringComparer.Ordinal)
@@ -278,6 +302,31 @@ public static class VacationLedgerAccounts
 
         return days - take;
     }
+
+    private static int ResolveEmployeeId(
+        IReadOnlyList<VacationLedgerAccountRow> rows,
+        string vinculo,
+        int declared)
+    {
+        if (declared != 0) return declared;
+
+        var row = rows.FirstOrDefault(item =>
+            item.EsOperativa && SameText(item.VinculoLaboralId, vinculo));
+        if (row is not null) return row.EmployeeId;
+
+        // Clave canónica BUK:{EmployeeID}:{FechaIngreso}.
+        if (vinculo.StartsWith("BUK:", StringComparison.OrdinalIgnoreCase))
+        {
+            var parts = vinculo.Split(':');
+            if (parts.Length >= 2 && int.TryParse(parts[1], out var employeeId))
+                return employeeId;
+        }
+
+        return 0;
+    }
+
+    private static bool SameText(string? left, string? right) =>
+        string.Equals(left ?? string.Empty, right ?? string.Empty, StringComparison.OrdinalIgnoreCase);
 
     private static int BagPriority(string bagType) => bagType switch
     {

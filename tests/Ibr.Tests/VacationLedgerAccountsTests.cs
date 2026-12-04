@@ -305,6 +305,114 @@ public sealed class VacationLedgerAccountsTests
         Assert.Contains(errors, error => error.Contains("bolsa"));
     }
 
+    [Fact]
+    public void No_usa_el_saldo_de_otro_empleado_para_cubrir_una_retencion()
+    {
+        const string vinculo1 = "BUK:1:2024-01-01";
+        const string vinculo2 = "BUK:2:2024-01-01";
+
+        var summary = VacationLedgerAccounts.Build(
+        [
+            Entry(1, VacationMovementType.Devengo, VacationMovementBag.Legales, 10m, vinculo: vinculo1, employeeId: 1),
+            Entry(2, VacationMovementType.Devengo, VacationMovementBag.Legales, 10m, vinculo: vinculo2, employeeId: 2),
+        ],
+        reservations:
+        [
+            Reservation(400, D(2026, 8, 1), period: null, bag: null, days: 10m, vinculo: vinculo1, employeeId: 1),
+        ]);
+
+        Assert.Equal(10m, summary.TotalDisponible);
+
+        var blocked = summary.PuedeConsumir(1, vinculo1, Period, 1m);
+        Assert.False(blocked.Allowed);
+        Assert.Equal(0m, blocked.DisponibleVinculo);
+        Assert.Contains("vínculo", blocked.Motivo);
+
+        var allowed = summary.PuedeConsumir(2, vinculo2, Period, 10m);
+        Assert.True(allowed.Allowed);
+        Assert.Equal(10m, allowed.DisponibleVinculo);
+    }
+
+    [Fact]
+    public void No_usa_el_saldo_de_otro_vinculo_del_mismo_empleado_para_cubrir_una_retencion()
+    {
+        const string vinculo1 = "BUK:1:2024-01-01";
+        const string vinculo2 = "BUK:1:2020-01-01";
+
+        var summary = VacationLedgerAccounts.Build(
+        [
+            Entry(1, VacationMovementType.Devengo, VacationMovementBag.Legales, 10m, vinculo: vinculo1, employeeId: 1),
+            Entry(2, VacationMovementType.Devengo, VacationMovementBag.Legales, 10m, vinculo: vinculo2, employeeId: 1),
+        ],
+        reservations:
+        [
+            Reservation(410, D(2026, 8, 1), period: null, bag: null, days: 8m, vinculo: vinculo2, employeeId: 1),
+        ]);
+
+        Assert.False(summary.PuedeConsumir(1, vinculo2, Period, 3m).Allowed);
+        Assert.True(summary.PuedeConsumir(1, vinculo2, Period, 2m).Allowed);
+        Assert.True(summary.PuedeConsumir(1, vinculo1, Period, 10m).Allowed);
+    }
+
+    [Fact]
+    public void El_suspense_restringe_solo_su_vinculo()
+    {
+        const string vinculo1 = "BUK:1:2024-01-01";
+        const string vinculo2 = "BUK:1:2020-01-01";
+
+        var summary = VacationLedgerAccounts.Build(
+        [
+            Entry(1, VacationMovementType.Devengo, VacationMovementBag.Legales, 10m, vinculo: vinculo1, employeeId: 1),
+            Entry(2, VacationMovementType.Compensacion, VacationMovementBag.Legales, -4m, period: null,
+                vinculo: vinculo1, employeeId: 1),
+            Entry(3, VacationMovementType.Devengo, VacationMovementBag.Legales, 10m, vinculo: vinculo2, employeeId: 1),
+        ]);
+
+        Assert.False(summary.PuedeConsumir(1, vinculo1, Period, 7m).Allowed);
+        Assert.True(summary.PuedeConsumir(1, vinculo1, Period, 6m).Allowed);
+        Assert.True(summary.PuedeConsumir(1, vinculo2, Period, 10m).Allowed);
+    }
+
+    [Fact]
+    public void El_periodo_y_el_vinculo_se_validan_simultaneamente()
+    {
+        const string vinculo = "BUK:1:2024-01-01";
+
+        var summary = VacationLedgerAccounts.Build(
+        [
+            Entry(1, VacationMovementType.Devengo, VacationMovementBag.Legales, 5m, period: "2025-2026",
+                vinculo: vinculo, employeeId: 1),
+            Entry(2, VacationMovementType.Devengo, VacationMovementBag.Legales, 5m, period: "2026-2027",
+                vinculo: vinculo, employeeId: 1),
+        ],
+        reservations:
+        [
+            Reservation(420, D(2026, 8, 1), period: null, bag: null, days: 8m, vinculo: vinculo, employeeId: 1),
+        ]);
+
+        var firstPeriod = summary.PuedeConsumir(1, vinculo, "2025-2026", 5m);
+        Assert.False(firstPeriod.Allowed);
+        Assert.Equal(5m, firstPeriod.DisponiblePeriodo);
+        Assert.Equal(2m, firstPeriod.DisponibleVinculo);
+
+        Assert.True(summary.PuedeConsumir(1, vinculo, "2025-2026", 2m).Allowed);
+        Assert.False(summary.PuedeConsumir(1, vinculo, "2026-2027", 3m).Allowed);
+        Assert.True(summary.PuedeConsumir(1, vinculo, "2026-2027", 2m).Allowed);
+    }
+
+    [Fact]
+    public void Una_cuenta_sin_vinculo_no_es_operativa_ni_presta_disponibilidad()
+    {
+        var summary = VacationLedgerAccounts.Build(
+        [
+            Entry(1, VacationMovementType.Devengo, VacationMovementBag.Legales, 10m, vinculo: null, employeeId: 1),
+        ]);
+
+        Assert.False(summary.PuedeConsumir(1, null, Period, 1m).Allowed);
+        Assert.False(summary.PuedeConsumir(1, "BUK:1:2024-01-01", Period, 1m).Allowed);
+        Assert.Contains("Sin cuenta operativa", summary.PuedeConsumir(1, "BUK:1:2024-01-01", Period, 1m).Motivo);
+    }
+
     private static VacationLedgerEntry Entry(
         int id,
         string type,

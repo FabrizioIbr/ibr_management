@@ -285,6 +285,76 @@ public sealed class VacationLedgerProjectorTests
         Assert.Equal(24m, row.Saldo);
     }
 
+    [Theory]
+    [InlineData(VacationMovementType.Ganadas, 30, -30)]
+    [InlineData(VacationMovementType.Tomadas, 10, -10)]
+    [InlineData(VacationMovementType.Compensadas, 12, -12)]
+    [InlineData(VacationMovementType.Vencidas, 10, -10)]
+    public void Un_reverso_historico_es_el_inverso_del_original_normalizado(
+        string type,
+        decimal originalDays,
+        decimal reversalDays)
+    {
+        var projection = VacationLedgerProjector.Build(
+        [
+            Entry(100, VacationMovementType.Ganadas, VacationMovementBag.Legales, 30m),
+            Entry(1, type, VacationMovementBag.Legales, originalDays),
+            Entry(2, type, VacationMovementBag.Legales, reversalDays, reversalOf: 1),
+        ]);
+
+        var row = Assert.Single(projection);
+        Assert.Equal(30m, row.Ganadas);
+        Assert.Equal(0m, row.Tomadas);
+        Assert.Equal(0m, row.Compensadas);
+        Assert.Equal(0m, row.Vencidas);
+        Assert.Equal(30m, row.Saldo);
+    }
+
+    [Fact]
+    public void Un_reverso_historico_sin_enlace_conserva_su_signo_de_reverso()
+    {
+        var projection = VacationLedgerProjector.Build(
+        [
+            Entry(100, VacationMovementType.Ganadas, VacationMovementBag.Legales, 30m),
+            Entry(1, VacationMovementType.Tomadas, VacationMovementBag.Legales, 10m),
+            Entry(2, VacationMovementType.Tomadas, VacationMovementBag.Legales, -10m),
+        ]);
+
+        var row = Assert.Single(projection);
+        Assert.Equal(0m, row.Tomadas);
+        Assert.Equal(30m, row.Saldo);
+    }
+
+    [Fact]
+    public void Un_reverso_moderno_deriva_el_inverso_exacto_sin_normalizacion_doble()
+    {
+        var projection = VacationLedgerProjector.Build(
+        [
+            Entry(1, VacationMovementType.Goce, VacationMovementBag.Legales, -10m),
+            Entry(2, VacationMovementType.Goce, VacationMovementBag.Legales, 10m, reversalOf: 1),
+        ]);
+
+        Assert.Empty(projection);
+    }
+
+    private static VacationLedgerEntry Entry(
+        int id,
+        string type,
+        string? bag,
+        decimal days,
+        int? reversalOf = null,
+        string period = "2024-2025") =>
+        new(
+            id,
+            1,
+            type,
+            bag,
+            period,
+            new DateOnly(2024, 1, 1),
+            days,
+            VacationMovementState.Vigente,
+            ReversalOfMovementId: reversalOf);
+
     private static VacationMovement Movement(
         string type,
         string? bag,
