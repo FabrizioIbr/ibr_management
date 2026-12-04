@@ -29,7 +29,8 @@ public sealed class PlanificacionEnvioService(
     TimeProvider clock,
     IOptions<PlanificacionEnvioOptions> options,
     string? contentRootPath = null,
-    IOptions<PlanificacionControlOptions>? controlOptions = null) : IPlanificacionEnvioService
+    IOptions<PlanificacionControlOptions>? controlOptions = null,
+    IOptions<VacationOpeningPlanningOptions>? openingPlanning = null) : IPlanificacionEnvioService
 {
     private readonly DateOnly planningControlStart = controlOptions?.Value.FechaInicioControlPlanificacion ?? PlanificacionControlOptions.DefaultStart;
     private static readonly string[] ClosedStatuses = ["rejected", "cancelled", "canceled"];
@@ -184,6 +185,16 @@ public sealed class PlanificacionEnvioService(
         PlanificacionEnvioSendRequest request,
         CancellationToken cancellationToken = default)
     {
+        if (openingPlanning?.Value.Enabled == true)
+        {
+            return new(
+                false,
+                false,
+                "Modo de validación OpeningPlanning: envío deshabilitado. No se guardan ni envían planificaciones.",
+                null,
+                null);
+        }
+
         if (writeGuard is not null)
             await writeGuard.EnsureCanWriteAsync(cancellationToken);
 

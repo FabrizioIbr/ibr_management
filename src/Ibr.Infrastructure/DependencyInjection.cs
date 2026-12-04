@@ -314,7 +314,8 @@ public static class DependencyInjection
             provider.GetRequiredService<TimeProvider>(),
             provider.GetRequiredService<IOptions<PlanificacionEnvioOptions>>(),
             contentRootPath,
-            provider.GetService<IOptions<PlanificacionControlOptions>>()));
+            provider.GetService<IOptions<PlanificacionControlOptions>>(),
+            provider.GetService<IOptions<VacationOpeningPlanningOptions>>()));
         services.AddScoped<IVacationConciliationService, VacationConciliationService>();
 
         services.AddScoped<IVacationPlanningDataSource, VacationPlanningDataSource>();
