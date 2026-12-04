@@ -107,6 +107,9 @@ public sealed class VacationOpeningStagingWriterAzureTests
         Assert.Equal(1, assignmentCount);
         Assert.Equal(1, conventionCount);
 
+        await VerifyForeignKeysAsync(connectionA, loteId);
+        await VerifyCheckConstraintAsync(connectionString, loteId, fixtures.EmployeeId);
+
         // El reintento idempotente sobre otra conexión no duplica ninguna tabla.
         await using var connectionC = new SqlConnection(connectionString);
         await connectionC.OpenAsync();
@@ -122,6 +125,55 @@ public sealed class VacationOpeningStagingWriterAzureTests
             "SELECT COUNT_BIG(*) FROM Solicitud_Asignaciones_Temp WHERE LoteID = @lote;", ("@lote", loteId)));
         Assert.Equal(conventionCount, await ScalarIntAsync(connectionC, null,
             "SELECT COUNT_BIG(*) FROM Convenios_Acumulacion_Temp WHERE LoteID = @lote;", ("@lote", loteId)));
+    }
+
+    private static async Task VerifyForeignKeysAsync(SqlConnection connection, int loteId)
+    {
+        Assert.Equal(0, await ScalarIntAsync(connection, null,
+            "SELECT COUNT_BIG(*) FROM Vacaciones_Movimientos_Temp m " +
+            "LEFT JOIN Remapeo_Lotes l ON l.LoteID = m.LoteID " +
+            "LEFT JOIN Empleados e ON e.EmployeeID = m.EmployeeID " +
+            "WHERE m.LoteID = @lote AND (l.LoteID IS NULL OR e.EmployeeID IS NULL);",
+            ("@lote", loteId)));
+
+        Assert.Equal(0, await ScalarIntAsync(connection, null,
+            "SELECT COUNT_BIG(*) FROM Solicitud_Asignaciones_Temp a " +
+            "LEFT JOIN Remapeo_Lotes l ON l.LoteID = a.LoteID " +
+            "LEFT JOIN Solicitudes_Vacaciones s ON s.VacationID = a.VacationID " +
+            "LEFT JOIN Vacaciones_Movimientos_Temp m ON m.TempMovimientoID = a.TempMovimientoID " +
+            "WHERE a.LoteID = @lote AND (l.LoteID IS NULL OR s.VacationID IS NULL OR m.TempMovimientoID IS NULL);",
+            ("@lote", loteId)));
+
+        Assert.Equal(0, await ScalarIntAsync(connection, null,
+            "SELECT COUNT_BIG(*) FROM Convenios_Acumulacion_Temp c " +
+            "LEFT JOIN Remapeo_Lotes l ON l.LoteID = c.LoteID " +
+            "LEFT JOIN Empleados e ON e.EmployeeID = c.EmployeeID " +
+            "WHERE c.LoteID = @lote AND (l.LoteID IS NULL OR e.EmployeeID IS NULL);",
+            ("@lote", loteId)));
+    }
+
+    private static async Task VerifyCheckConstraintAsync(string connectionString, int loteId, int employeeId)
+    {
+        await using var connection = new SqlConnection(connectionString);
+        await connection.OpenAsync();
+        await using var transaction = (SqlTransaction)await connection.BeginTransactionAsync();
+        transaction.Save("check_temp");
+        try
+        {
+            await ExecuteAsync(connection, transaction,
+                "INSERT INTO Vacaciones_Movimientos_Temp " +
+                "(LoteID, EmployeeID, TipoMovimiento, Bolsa, Periodo, Fecha, Dias, EstadoTemp) " +
+                "VALUES (@lote, @employee, 'Ajuste', NULL, NULL, @fecha, 0, 'Borrador');",
+                ("@lote", loteId), ("@employee", employeeId),
+                ("@fecha", new DateOnly(2026, 11, 30).ToDateTime(TimeOnly.MinValue)));
+            Assert.Fail("CK_Mov_Temp_Dias no rechazó Dias = 0.");
+        }
+        catch (SqlException)
+        {
+            transaction.Rollback("check_temp");
+        }
+
+        await transaction.RollbackAsync();
     }
 
     private static async Task VerifyIdentityConflictsAsync(string connectionString, Fixtures fixtures)
