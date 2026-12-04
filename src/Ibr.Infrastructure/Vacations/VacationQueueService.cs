@@ -150,7 +150,10 @@ public sealed class VacationQueueService(
             var ownAllocations = allocationsByEmployee.GetValueOrDefault(employee.EmployeeId, []);
             var ownLedger = ledgerByEmployee.GetValueOrDefault(employee.EmployeeId, []);
 
-            var projection = VacationLedgerProjector.Build(ownMovements, ownAllocations);
+            var enrichedEntries = VacationOpeningClassificationEvidence.EnrichEntries(ownMovements, ownLedger, asOf);
+            var enrichedAllocations = VacationOpeningClassificationEvidence.EnrichAllocations(
+                ownAllocations, ownMovements, ownLedger, asOf);
+            var projection = VacationLedgerProjector.Build(enrichedEntries, enrichedAllocations);
             var calculated = VacationLedgerProjector.SumSaldo(projection)
                              + ownLedger.Where(row => row.BagType == VacationLedgerCategory.Legales).Sum(row => row.TruncatedDays);
             var history = ownLedger.Sum(row => row.PendingBalance);

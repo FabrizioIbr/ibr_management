@@ -337,6 +337,33 @@ public sealed class VacationLedgerProjectorTests
         Assert.Empty(projection);
     }
 
+    [Fact]
+    public void La_evidencia_de_apertura_clasifica_ac_vn_sin_cambiar_el_saldo()
+    {
+        var entries = new[]
+        {
+            new VacationLedgerEntry(1, 1, VacationMovementType.Ajuste, VacationMovementBag.Legales,
+                "2024-2025", new DateOnly(2026, 11, 30), 4m,
+                SourceRecordKey: VacationOpeningComponent.Derechos,
+                ReferenceType: VacationMovementReference.Apertura,
+                ClassificationBag: VacationLedgerCategory.LegalesVencidas,
+                AccumulatedEvidence: 1m),
+            new VacationLedgerEntry(2, 1, VacationMovementType.Ajuste, VacationMovementBag.Legales,
+                "2024-2025", new DateOnly(2026, 11, 30), -3m,
+                SourceRecordKey: VacationOpeningComponent.Goce,
+                ReferenceType: VacationMovementReference.Apertura,
+                ClassificationBag: VacationLedgerCategory.LegalesVencidas),
+        };
+
+        var row = Assert.Single(VacationLedgerProjector.Build(entries));
+
+        Assert.Equal(VacationLedgerCategory.LegalesVencidas, row.BagType);
+        Assert.Equal(4m, row.Ganadas);
+        Assert.Equal(3m, row.Tomadas);
+        Assert.Equal(1m, row.Acumuladas);
+        Assert.Equal(1m, row.Saldo);
+    }
+
     private static VacationLedgerEntry Entry(
         int id,
         string type,

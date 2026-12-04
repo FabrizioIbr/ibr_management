@@ -302,7 +302,7 @@ public sealed class VacationOpeningStagingWriter(
             : item.GoceEfectivo - item.GoceMacro;
         if (goceAsignable != 0m)
             yield return ("Goce", "Goce", item.Bag, item.Period, -goceAsignable);
-        yield return ("Compensaciones", "Compensacion", "Legales", item.Period, -item.Compensaciones);
+        yield return ("Compensaciones", "Compensacion", item.Bag, item.Period, -item.Compensaciones);
     }
 
     private static async Task<bool> EnsureMovementAsync(

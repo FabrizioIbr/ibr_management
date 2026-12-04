@@ -70,7 +70,8 @@ public static class VacationLedgerAccounts
                     row.Saldo,
                     ReservasAprobadas: 0m,
                     SaldoDisponible: operative ? row.Saldo : 0m,
-                    SaldoEnSuspense: 0m)
+                    SaldoEnSuspense: 0m,
+                    row.Acumuladas)
                 {
                     EsOperativa = operative,
                 });
@@ -242,6 +243,8 @@ public static class VacationLedgerAccounts
 
     private static int AllocationPriority(VacationLedgerAccountRow row) => row.BagType switch
     {
+        VacationLedgerCategory.LegalesVencidas
+            when row.DiasAcumulados > 0m && row.DiasAcumulados >= row.SaldoPendiente => 1,
         VacationLedgerCategory.LegalesVencidas => 0,
         VacationLedgerCategory.LegalesAcumuladas => 1,
         VacationLedgerCategory.Legales when row.DerechosGenerados > 0m => 2,

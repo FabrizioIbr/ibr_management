@@ -51,7 +51,9 @@ public static class VacationLedgerProjector
                 movement.EsAcumulada,
                 IsOpening(movement.ReferenceType),
                 IsActive(movement.State),
-                movement.SourceRecordKey));
+                movement.SourceRecordKey,
+                ClassificationBag: null,
+                AccumulatedEvidence: 0m));
 
         return BuildCore(views, allocations);
     }
@@ -80,7 +82,9 @@ public static class VacationLedgerProjector
                 entry.EsAcumulada,
                 IsOpening(entry.ReferenceType),
                 entry.IsActive,
-                entry.SourceRecordKey));
+                entry.SourceRecordKey,
+                entry.ClassificationBag,
+                entry.AccumulatedEvidence));
 
         return BuildCore(views, allocations);
     }
@@ -99,8 +103,10 @@ public static class VacationLedgerProjector
         {
             if (!movement.IsActive) continue;
 
-            foreach (var (bag, period, days, esAcumulada) in Expand(movement, allocationLookup))
+            var expanded = Expand(movement, allocationLookup).ToList();
+            for (var index = 0; index < expanded.Count; index++)
             {
+                var (bag, period, days, esAcumulada) = expanded[index];
                 if (string.IsNullOrWhiteSpace(bag)) continue;
 
                 var key = (period ?? string.Empty, bag, esAcumulada);
@@ -110,7 +116,9 @@ public static class VacationLedgerProjector
                     cells[key] = cell;
                 }
 
-                Apply(cell, movement.Type, bag, days, esAcumulada, movement.IsOpening, movement.SourceRecordKey);
+                var evidence = index == 0 ? movement.AccumulatedEvidence : 0m;
+                Apply(cell, movement.Type, bag, days, esAcumulada, movement.IsOpening,
+                    movement.SourceRecordKey, evidence);
             }
         }
 
@@ -248,13 +256,15 @@ public static class VacationLedgerProjector
             var sign = movement.Days < 0m ? -1m : 1m;
             foreach (var allocation in split)
             {
-                yield return (allocation.Bag, allocation.Period, sign * Math.Abs(allocation.Days), false);
+                var bag = UseClassification(movement.ClassificationBag, allocation.Bag);
+                yield return (bag, allocation.Period, sign * Math.Abs(allocation.Days), false);
             }
 
             yield break;
         }
 
-        yield return (movement.Bag, movement.Period, movement.Days, movement.EsAcumulada);
+        yield return (UseClassification(movement.ClassificationBag, movement.Bag),
+            movement.Period, movement.Days, movement.EsAcumulada);
     }
 
     private static void Apply(
@@ -264,10 +274,12 @@ public static class VacationLedgerProjector
         decimal days,
         bool esAcumulada,
         bool isOpening,
-        string? sourceRecordKey)
+        string? sourceRecordKey,
+        decimal accumulatedEvidence)
     {
         var normalizedType = NormalizeType(type);
         var normalizedBag = NormalizeBag(bag);
+        cell.EvidenceAcumuladas += accumulatedEvidence;
 
         if (normalizedType == VacationMovementType.Ganadas
             || normalizedType == VacationMovementType.Devengo)
@@ -435,6 +447,7 @@ public static class VacationLedgerProjector
         target.VencidasRecibidas += source.VencidasRecibidas;
         target.Truncas += source.Truncas;
         target.Acumuladas += source.Acumuladas;
+        target.EvidenceAcumuladas += source.EvidenceAcumuladas;
         target.Traspasos += source.Traspasos;
         target.Saldo += source.Saldo;
     }
@@ -453,7 +466,7 @@ public static class VacationLedgerProjector
                 Round(cell.Adelantadas),
                 Round(cell.Vencidas),
                 Round(cell.Truncas),
-                Round(cell.Acumuladas),
+                Round(cell.Acumuladas + cell.EvidenceAcumuladas),
                 Round(ganadas - cell.Tomadas - cell.Compensadas + cell.Acumuladas + cell.Traspasos));
         }
 
@@ -468,7 +481,7 @@ public static class VacationLedgerProjector
                 Round(cell.Adelantadas),
                 Round(cell.Vencidas),
                 Round(cell.Truncas),
-                Round(cell.Acumuladas),
+                Round(cell.Acumuladas + cell.EvidenceAcumuladas),
                 Round(cell.Saldo));
         }
 
@@ -485,6 +498,24 @@ public static class VacationLedgerProjector
             Round(cell.Acumuladas),
             Round(legalesGanadas - cell.Tomadas - cell.Compensadas - cell.Vencidas + cell.Truncas + cell.Traspasos));
     }
+
+    /// <summary>
+    /// La evidencia de apertura manda sobre la bolsa genérica del asiento. Solo se reemplazan
+    /// bolsas de la familia legal; Truncas/Adelantadas conservan su significado.
+    /// </summary>
+    private static string? UseClassification(string? classificationBag, string? movementBag)
+    {
+        if (string.IsNullOrWhiteSpace(classificationBag)) return movementBag;
+        if (string.IsNullOrWhiteSpace(movementBag)) return classificationBag;
+
+        return IsLegalFamily(movementBag) ? classificationBag : movementBag;
+    }
+
+    private static bool IsLegalFamily(string bag) =>
+        string.Equals(bag, VacationMovementBag.Legales, StringComparison.OrdinalIgnoreCase)
+        || string.Equals(bag, VacationMovementBag.LegalesVencidas, StringComparison.OrdinalIgnoreCase)
+        || string.Equals(bag, VacationMovementBag.LegalesVencidasAcumuladas, StringComparison.OrdinalIgnoreCase)
+        || string.Equals(bag, VacationMovementBag.Acumuladas, StringComparison.OrdinalIgnoreCase);
 
     private static string NormalizeBag(string bag)
     {
@@ -518,7 +549,9 @@ public static class VacationLedgerProjector
         bool EsAcumulada,
         bool IsOpening,
         bool IsActive,
-        string? SourceRecordKey);
+        string? SourceRecordKey,
+        string? ClassificationBag,
+        decimal AccumulatedEvidence);
 
     private sealed class Cell
     {
@@ -531,6 +564,7 @@ public static class VacationLedgerProjector
         public decimal VencidasRecibidas { get; set; }
         public decimal Truncas { get; set; }
         public decimal Acumuladas { get; set; }
+        public decimal EvidenceAcumuladas { get; set; }
         public decimal Traspasos { get; set; }
         public decimal Saldo { get; set; }
     }

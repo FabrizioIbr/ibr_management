@@ -476,6 +476,42 @@ public sealed class VacationLedgerAccountsTests
         Assert.True(blocked.DisponibleVinculo < 0m);
     }
 
+    [Fact]
+    public void El_fifo_recibe_la_clasificacion_ac_vn_de_apertura_sin_perder_el_saldo()
+    {
+        var entries = new[]
+        {
+            new VacationLedgerEntry(1, EmployeeId, VacationMovementType.Ajuste, VacationMovementBag.Legales,
+                "2024-2025", D(2026, 11, 30), 4m,
+                VinculoLaboralId: Vinculo,
+                SourceRecordKey: VacationOpeningComponent.Derechos,
+                ReferenceType: VacationMovementReference.Apertura,
+                ClassificationBag: VacationLedgerCategory.LegalesVencidas,
+                AccumulatedEvidence: 1m),
+            new VacationLedgerEntry(2, EmployeeId, VacationMovementType.Ajuste, VacationMovementBag.Legales,
+                "2024-2025", D(2026, 11, 30), -3m,
+                VinculoLaboralId: Vinculo,
+                SourceRecordKey: VacationOpeningComponent.Goce,
+                ReferenceType: VacationMovementReference.Apertura,
+                ClassificationBag: VacationLedgerCategory.LegalesVencidas),
+            new VacationLedgerEntry(3, EmployeeId, VacationMovementType.Devengo, VacationMovementBag.Legales,
+                "2025-2026", D(2026, 11, 30), 10m, VinculoLaboralId: Vinculo),
+        };
+
+        var summary = VacationLedgerAccounts.Build(entries);
+        var vencida = Assert.Single(summary.Rows, row => row.BagType == VacationLedgerCategory.LegalesVencidas);
+        Assert.Equal(1m, vencida.SaldoPendiente);
+        Assert.Equal(1m, vencida.DiasAcumulados);
+        Assert.Equal(1m, summary.BagBalance.Acumulada);
+        Assert.Equal(0m, summary.BagBalance.Vencida);
+        Assert.Equal(10m, summary.BagBalance.Disponible);
+
+        var fifo = VacationLedgerAccounts.AllocateFifo(summary.Rows, EmployeeId, Vinculo, 1m);
+        var allocation = Assert.Single(fifo);
+        Assert.Equal(VacationLedgerCategory.LegalesVencidas, allocation.BagType);
+        Assert.Equal(1m, allocation.Days);
+    }
+
     private static VacationLedgerEntry Entry(
         int id,
         string type,

@@ -63,7 +63,15 @@ public sealed class VacationHistoryService(
 
         await EnsureRequestsAreAssignedAsync(db, employeeId, movements, allocations, cancellationToken);
 
-        var projection = VacationLedgerProjector.Build(movements, allocations);
+        var currentRows = await db.LedgerFinales
+            .Where(row => row.EmployeeId == employeeId && row.IsCurrent)
+            .ToListAsync(cancellationToken);
+
+        var asOf = clock.PeruToday();
+        var enrichedEntries = VacationOpeningClassificationEvidence.EnrichEntries(movements, currentRows, asOf);
+        var enrichedAllocations = VacationOpeningClassificationEvidence.EnrichAllocations(
+            allocations, movements, currentRows, asOf);
+        var projection = VacationLedgerProjector.Build(enrichedEntries, enrichedAllocations);
         if (projection.Count == 0)
             throw new InvalidOperationException("Los movimientos no generan filas de Histórico para superponer.");
 
@@ -71,10 +79,6 @@ public sealed class VacationHistoryService(
             throw new InvalidOperationException("Hay movimientos sin periodo; corrige el periodo antes de superponer.");
 
         EnsureProjectionHasSense(projection);
-
-        var currentRows = await db.LedgerFinales
-            .Where(row => row.EmployeeId == employeeId && row.IsCurrent)
-            .ToListAsync(cancellationToken);
 
         var byKey = currentRows.ToDictionary(
             row => (row.Period, row.BagType),

@@ -24,7 +24,9 @@ public sealed record VacationLedgerEntry(
     string? PostingKey = null,
     string? ReferenceType = null,
     int? ReferenceId = null,
-    string? SourceRecordKey = null)
+    string? SourceRecordKey = null,
+    string? ClassificationBag = null,
+    decimal AccumulatedEvidence = 0m)
 {
     public bool IsActive =>
         string.Equals(State, VacationMovementState.Vigente, StringComparison.OrdinalIgnoreCase);
@@ -111,7 +113,8 @@ public sealed record VacationLedgerAccountRow(
     decimal SaldoPendiente,
     decimal ReservasAprobadas,
     decimal SaldoDisponible,
-    decimal SaldoEnSuspense)
+    decimal SaldoEnSuspense,
+    decimal DiasAcumulados = 0m)
 {
     /// <summary>
     /// False cuando el asiento no tiene vínculo inequívoco. Se conserva aislado por empleado y no

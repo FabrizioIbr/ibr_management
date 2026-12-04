@@ -29,6 +29,7 @@ public static class VacationOpeningCorrectedScenarioBuilder
                 var ledgerType = period.Category == VacationLedgerCategory.LegalesAcumuladas
                     ? VacationLedgerCategory.LegalesVencidas
                     : period.Category;
+                var movementBag = ToMovementBag(period.Category);
                 var goceSolicitudes = period.GoceSolicitudesAfter;
                 var goce = period.GoceMacro + goceSolicitudes;
                 var sourceHash = CesesClaves.Sha256(
@@ -45,7 +46,7 @@ public static class VacationOpeningCorrectedScenarioBuilder
                     EmployeeId: employee.EmployeeId,
                     VinculoLaboralId: employee.VinculoLaboralId,
                     Period: period.Period,
-                    Bag: VacationMovementBag.Legales,
+                    Bag: movementBag,
                     Confidence: employee.Confidence,
                     Status: employee.AutomaticBlocked ? "Revision" : "Aceptado",
                     Reason: employee.AutomaticBlocked
@@ -120,7 +121,7 @@ public static class VacationOpeningCorrectedScenarioBuilder
                             request.VacationId,
                             employee.VinculoLaboralId,
                             allocation.Period,
-                            VacationMovementBag.Legales,
+                            ToMovementBag(allocation.BagType),
                             allocation.Days));
                     }
                 }
@@ -129,4 +130,11 @@ public static class VacationOpeningCorrectedScenarioBuilder
 
         return new VacationOpeningCorrectedScenario(items, assignments);
     }
+
+    private static string ToMovementBag(string ledgerBag) => ledgerBag switch
+    {
+        VacationLedgerCategory.LegalesVencidas => VacationMovementBag.LegalesVencidas,
+        VacationLedgerCategory.LegalesAcumuladas => VacationMovementBag.LegalesVencidas,
+        _ => VacationMovementBag.Legales,
+    };
 }

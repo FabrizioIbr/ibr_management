@@ -40,23 +40,18 @@ public sealed class OfficialV2PlanningLedgerReader(TimeProvider clock) : IPlanni
                     assignment.Days))
                 .ToListAsync(cancellationToken);
 
-        var entries = movements
-            .Select(movement => VacationLedgerEntry.FromMovement(
-                movement,
-                movement.VinculoLaboralId,
-                movement.EarningPeriodId,
-                movement.ReversalOfMovementId,
-                movement.PostingKey))
-            .ToList();
-
-        var reservations = await VacationReservationBuilder.BuildAsync(
-            db, ids, asOf, cancellationToken: cancellationToken);
-        var summary = VacationLedgerAccounts.Build(entries, assignments, reservations);
-
         var ledger = await db.LedgerFinales
             .AsNoTracking()
             .Where(row => ids.Contains(row.EmployeeId) && row.IsCurrent)
             .ToListAsync(cancellationToken);
+
+        var enrichedEntries = VacationOpeningClassificationEvidence.EnrichEntries(movements, ledger, asOf);
+        var enrichedAssignments = VacationOpeningClassificationEvidence.EnrichAllocations(
+            assignments, movements, ledger, asOf);
+
+        var reservations = await VacationReservationBuilder.BuildAsync(
+            db, ids, asOf, cancellationToken: cancellationToken);
+        var summary = VacationLedgerAccounts.Build(enrichedEntries, enrichedAssignments, reservations);
         var blockedEmployees = movements
             .Where(movement => movement.ReviewState == VacationOpeningReviewPolicy.ReviewState)
             .Select(movement => movement.EmployeeId)
@@ -81,10 +76,10 @@ public sealed class OfficialV2PlanningLedgerReader(TimeProvider clock) : IPlanni
             .GroupBy(row => (row.EmployeeId, row.Period, row.BagType))
             .ToDictionary(group => group.Key, group => group.First());
 
-        foreach (var employeeGroup in entries.GroupBy(entry => entry.EmployeeId))
+        foreach (var employeeGroup in enrichedEntries.GroupBy(entry => entry.EmployeeId))
         {
             var projection = VacationLedgerProjector.Build(
-                employeeGroup.Where(entry => !IsSuspenseCompensation(entry)), assignments);
+                employeeGroup.Where(entry => !IsSuspenseCompensation(entry)), enrichedAssignments);
             foreach (var row in projection)
             {
                 summaryLookup.TryGetValue((employeeGroup.Key, row.Period, row.BagType), out var summaryRow);
@@ -141,7 +136,7 @@ public sealed class OfficialV2PlanningLedgerReader(TimeProvider clock) : IPlanni
         }
         // Un saldo C4 sin movimientos V2 no puede convertirse silenciosamente en saldo Buk.
         // Se conserva para revisión y los consumidores operativos lo bloquean.
-        var employeesWithMovements = entries.Select(entry => entry.EmployeeId).ToHashSet();
+        var employeesWithMovements = enrichedEntries.Select(entry => entry.EmployeeId).ToHashSet();
         foreach (var employeeId in ids.Where(id => !employeesWithMovements.Contains(id)))
             blockedEmployees.Add(employeeId);
 

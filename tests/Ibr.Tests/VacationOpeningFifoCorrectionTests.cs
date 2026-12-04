@@ -191,11 +191,15 @@ public sealed class VacationOpeningFifoCorrectionTests
 
         var acVn = scenario.Items.Single(item => item.EmployeeId == 6761 && item.Period == "2024-2025");
         Assert.Equal(VacationLedgerCategory.LegalesVencidas, acVn.LedgerType);
+        Assert.Equal(VacationMovementBag.LegalesVencidas, acVn.Bag);
         Assert.Equal(1m, acVn.Acumuladas);
         Assert.Equal(1m, acVn.Neto);
         Assert.Equal(3m, scenario.Assignments.Where(item => item.EmployeeId == 6761).Sum(item => item.Days));
-        Assert.All(scenario.Assignments.Where(item => item.EmployeeId == 6761),
-            item => Assert.Equal("2024-2025", item.Period));
+        Assert.All(scenario.Assignments.Where(item => item.EmployeeId == 6761), item =>
+        {
+            Assert.Equal("2024-2025", item.Period);
+            Assert.Equal(VacationMovementBag.LegalesVencidas, item.Bag);
+        });
     }
 
     [Fact]
