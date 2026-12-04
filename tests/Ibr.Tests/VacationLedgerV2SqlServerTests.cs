@@ -1,4 +1,4 @@
-using Ibr.Application.Vacations;
+﻿using Ibr.Application.Vacations;
 using Ibr.Domain.Entities;
 using Ibr.Infrastructure.Buk;
 using Ibr.Infrastructure.Persistence;
@@ -287,6 +287,202 @@ public sealed class VacationLedgerV2SqlServerTests
     }
 
     [SqlServerFact]
+    public async Task Reparacion_general_detecta_aplica_y_es_idempotente()
+    {
+        var baseConnection = Environment.GetEnvironmentVariable("IBR_SQLSERVER_TEST_CONNECTION")!;
+        var databaseName = $"ibr_close_repair_{Guid.NewGuid():N}";
+        var masterConnection = new SqlConnectionStringBuilder(baseConnection) { InitialCatalog = "master" };
+        var testConnection = new SqlConnectionStringBuilder(baseConnection) { InitialCatalog = databaseName };
+
+        await ExecuteAsync(masterConnection.ConnectionString, $"CREATE DATABASE [{databaseName}];");
+        try
+        {
+            var options = new DbContextOptionsBuilder<IbrDbContext>()
+                .UseSqlServer(testConnection.ConnectionString, sql => sql.EnableRetryOnFailure(maxRetryCount: 3))
+                .Options;
+            var clock = new FixedClock(Now);
+            var factory = new TestDbContextFactory(options);
+            const string period = "2021-2022";
+            var cutoff = new DateOnly(2021, 12, 31);
+            var start = new DateOnly(2021, 1, 1);
+
+            await using (var db = new IbrDbContext(options))
+            {
+                await CreateSchemaAsync(db);
+                db.Companies.Add(new Company { CompanyId = 2, Name = "IBR", IsActive = true });
+                db.VacationDefinitions.AddRange(
+                    new VacationDefinition { DefinitionId = 8, Code = "general", Name = "General" },
+                    new VacationDefinition
+                    {
+                        DefinitionId = 16,
+                        Code = "politica_legales_vencidas",
+                        Name = "Politica Legales vencidas",
+                        VacationTypeCode = "legales_vencidas",
+                        VacationTypeName = "Legales vencidas",
+                    });
+
+                async Task SeedCase(int employeeId, decimal incorrectTarget, decimal vencidas, bool opening)
+                {
+                    var vinculo = $"BUK:{employeeId}:2020-01-01";
+                    db.Employees.Add(new Employee
+                    {
+                        EmployeeId = employeeId,
+                        CompanyId = 2,
+                        FullName = $"Reparacion {employeeId}",
+                        Email = $"{employeeId}@example.test",
+                        DocumentType = "DNI",
+                        DocumentNumber = $"R{employeeId}",
+                        HireDate = new DateOnly(2020, 1, 1),
+                        Status = "activo",
+                    });
+                    if (vencidas > 0m)
+                    {
+                        db.PeriodosApiBuk.Add(new VacationApiBuk
+                        {
+                            EmployeeId = employeeId,
+                            VacationDefinitionId = 16,
+                            PeriodStartDate = start,
+                            EarnedDays = vencidas,
+                            IsProportional = false,
+                            SyncedAt = Now.UtcDateTime,
+                        });
+                    }
+                    if (incorrectTarget >= vencidas && vencidas > 0m)
+                    {
+                        db.PeriodosApiBuk.Add(new VacationApiBuk
+                        {
+                            EmployeeId = employeeId,
+                            VacationDefinitionId = 8,
+                            PeriodStartDate = start,
+                            EarnedDays = incorrectTarget - vencidas,
+                            IsProportional = false,
+                            SyncedAt = Now.UtcDateTime,
+                        });
+                    }
+                    else if (vencidas == 0m && incorrectTarget > 0m)
+                    {
+                        db.PeriodosApiBuk.Add(new VacationApiBuk
+                        {
+                            EmployeeId = employeeId,
+                            VacationDefinitionId = 8,
+                            PeriodStartDate = start,
+                            EarnedDays = incorrectTarget,
+                            IsProportional = false,
+                            SyncedAt = Now.UtcDateTime,
+                        });
+                    }
+
+                    var closure = new VacationClosure
+                    {
+                        EmployeeId = employeeId,
+                        VinculoLaboralId = vinculo,
+                        EarningPeriodId = period,
+                        Period = period,
+                        CutoffDate = cutoff,
+                        EarnedDays = incorrectTarget,
+                        TakenDays = 30m,
+                        RecognizedRights = 30m,
+                        CompensatedDays = 0m,
+                        ClosingBalance = incorrectTarget - 30m,
+                        ClosedBy = "Run82",
+                        ClosedAt = Now.UtcDateTime,
+                    };
+                    db.VacationClosures.Add(closure);
+                    await db.SaveChangesAsync();
+
+                    var residual = incorrectTarget - 30m;
+                    if (residual > 0m)
+                    {
+                        db.VacationMovements.Add(new VacationMovement
+                        {
+                            EmployeeId = employeeId,
+                            Type = VacationMovementType.Devengo,
+                            Bag = VacationMovementBag.Legales,
+                            Period = period,
+                            Date = cutoff,
+                            Days = residual,
+                            ReferenceType = VacationMovementReference.Cierre,
+                            ReferenceId = closure.Id,
+                            Reason = "Residual incorrecto",
+                            State = VacationMovementState.Vigente,
+                            CreatedBy = "Run82",
+                            CreatedAt = Now.UtcDateTime,
+                            VinculoLaboralId = vinculo,
+                            EarningPeriodId = period,
+                            OpeningRunId = opening ? 847 : null,
+                            PostingKey = $"IncorrectClosing:{closure.Id}:{employeeId}",
+                            SourceSystem = VacationMovementSource.Ibr,
+                        });
+                        await db.SaveChangesAsync();
+                    }
+
+                    return;
+                }
+
+                await SeedCase(6887, 42m, 12m, opening: false);
+                await SeedCase(6888, 35m, 5m, opening: false);
+                await SeedCase(6889, 30m, 0m, opening: false);
+                await SeedCase(6890, 42m, -1m, opening: false);
+                await SeedCase(6891, 42m, 12m, opening: true);
+                await SeedCase(6892, 42m, 12m, opening: false);
+            }
+
+            var service = new VacationClosingRepairService(factory, clock);
+            var diagnostics = await service.DiagnoseAsync();
+            var byEmployee = diagnostics.ToDictionary(row => row.EmployeeId);
+            Assert.Equal(VacationClosingRepairStatus.Incorrect, byEmployee[6887].Status);
+            Assert.Equal(12m, byEmployee[6887].Difference);
+            Assert.Equal(VacationClosingRepairStatus.Incorrect, byEmployee[6888].Status);
+            Assert.Equal(5m, byEmployee[6888].Difference);
+            Assert.Equal(VacationClosingRepairStatus.Valid, byEmployee[6889].Status);
+            Assert.Equal(VacationClosingRepairStatus.InsufficientEvidence, byEmployee[6890].Status);
+            Assert.Equal(VacationClosingRepairStatus.Protected, byEmployee[6891].Status);
+            Assert.Equal(VacationClosingRepairStatus.Incorrect, byEmployee[6892].Status);
+
+            var concurrentId = byEmployee[6892].ClosureId;
+            var concurrent = await Task.WhenAll(
+                service.ApplyAsync([concurrentId], "RepairConcurrentA"),
+                service.ApplyAsync([concurrentId], "RepairConcurrentB"));
+            var concurrentStatuses = concurrent.SelectMany(rows => rows).Select(row => row.Status).ToList();
+            Assert.Contains(VacationClosingRepairStatus.Applied, concurrentStatuses);
+            Assert.Contains(VacationClosingRepairStatus.AlreadyComplete, concurrentStatuses);
+
+            var incorrectIds = new[] { byEmployee[6887].ClosureId, byEmployee[6888].ClosureId };
+            var applied = await service.ApplyAsync(incorrectIds, "RepairTest");
+            Assert.All(applied, row => Assert.Equal(VacationClosingRepairStatus.Applied, row.Status));
+
+            await using (var db = new IbrDbContext(options))
+            {
+                Assert.Equal(1, await db.VacationMovements.CountAsync(row =>
+                    row.PostingKey == $"RepairClosing:{byEmployee[6887].ClosureId}:v1"));
+                Assert.Equal(1, await db.VacationMovements.CountAsync(row =>
+                    row.PostingKey == $"RepairClosing:{byEmployee[6888].ClosureId}:v1"));
+                Assert.Equal(1, await db.VacationMovements.CountAsync(row =>
+                    row.PostingKey == $"RepairClosing:{byEmployee[6892].ClosureId}:v1"));
+                Assert.Equal(30m, (await db.VacationClosures.SingleAsync(row =>
+                    row.EmployeeId == 6887 && row.Period == period)).EarnedDays);
+                Assert.Equal(0m, (await db.VacationClosures.SingleAsync(row =>
+                    row.EmployeeId == 6887 && row.Period == period)).ClosingBalance);
+            }
+
+            var replay = await service.ApplyAsync(incorrectIds, "RepairTest");
+            Assert.All(replay, row => Assert.Equal(VacationClosingRepairStatus.AlreadyComplete, row.Status));
+
+            await using (var verify = new IbrDbContext(options))
+            {
+                Assert.Equal(1, await verify.VacationMovements.CountAsync(row =>
+                    row.PostingKey == $"RepairClosing:{byEmployee[6887].ClosureId}:v1"));
+                Assert.Equal(1, await verify.VacationMovements.CountAsync(row =>
+                    row.PostingKey == $"RepairClosing:{byEmployee[6888].ClosureId}:v1"));
+            }
+        }
+        finally
+        {
+            await DropDatabaseAsync(masterConnection.ConnectionString, databaseName);
+        }
+    }
+
+    [SqlServerFact]
     public async Task Cierres_concurrentes_por_vinculo_periodo_son_idempotentes_y_sin_deadlock()
     {
         var baseConnection = Environment.GetEnvironmentVariable("IBR_SQLSERVER_TEST_CONNECTION")!;
@@ -346,7 +542,7 @@ public sealed class VacationLedgerV2SqlServerTests
                 Actor: "ConcurrencyTest",
                 PostingKeyPrefix: $"Close:concurrent:{employeeId}");
 
-            // Misma clave: debe crear un cierre y dos piernas, y las demás ejecuciones deben
+            // Misma clave: debe crear un cierre y dos piernas, y las demÃ¡s ejecuciones deben
             // reutilizar exactamente el mismo resultado.
             var sameKey = Enumerable.Range(0, 8)
                 .Select(_ => service.RegistrarCierrePeriodoAsync(Command(employees[0])))
@@ -438,8 +634,8 @@ public sealed class VacationLedgerV2SqlServerTests
 
     private static async Task CreateSchemaAsync(IbrDbContext db)
     {
-        // EnsureCreated falla por una FK histórica Rol/Pórtico con tipos distintos. Para este
-        // escenario contable alcanza con materializar las tablas (sin FKs ni índices accesorios).
+        // EnsureCreated falla por una FK histÃ³rica Rol/PÃ³rtico con tipos distintos. Para este
+        // escenario contable alcanza con materializar las tablas (sin FKs ni Ã­ndices accesorios).
         var script = db.Database.GenerateCreateScript();
         var connection = db.Database.GetDbConnection();
         if (connection.State != System.Data.ConnectionState.Open)
@@ -481,3 +677,4 @@ public sealed class VacationLedgerV2SqlServerTests
             $"ALTER DATABASE [{databaseName}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [{databaseName}];");
     }
 }
+

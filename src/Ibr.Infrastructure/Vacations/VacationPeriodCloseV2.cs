@@ -182,7 +182,15 @@ internal static class VacationPeriodCloseV2
                                    && IsComponent(movement.SourceRecordKey, VacationOpeningComponent.Truncas)))
             .Sum(movement => movement.Days)));
 
-    private static async Task<decimal> TargetRightAsync(
+    internal static async Task<decimal> TargetRightAsync(
+        IbrDbContext db,
+        int employeeId,
+        VacationLaborPeriod period,
+        decimal fallback,
+        CancellationToken cancellationToken) =>
+        (await TargetRightEvidenceAsync(db, employeeId, period, fallback, cancellationToken)).Target;
+
+    internal static async Task<VacationTargetRightEvidence> TargetRightEvidenceAsync(
         IbrDbContext db,
         int employeeId,
         VacationLaborPeriod period,
@@ -222,7 +230,7 @@ internal static class VacationPeriodCloseV2
             .Where(row => IsAnnualLegal(row.VacationDefinitionId, row.IsProportional, row.Compensated, row.EarnedDays, definitions))
             .Sum(row => row.EarnedDays);
 
-        return target > 0m ? Round(target) : fallback;
+        return new VacationTargetRightEvidence(target > 0m ? Round(target) : fallback, target > 0m);
     }
 
     private static bool IsAnnualLegal(
@@ -303,6 +311,8 @@ internal static class VacationPeriodCloseV2
     private static decimal Round(decimal value) =>
         decimal.Round(value, 2, MidpointRounding.AwayFromZero);
 }
+
+internal sealed record VacationTargetRightEvidence(decimal Target, bool HasEvidence);
 
 internal sealed record VacationPeriodCloseV2Result(
     IReadOnlySet<string> ClosedPeriods,
