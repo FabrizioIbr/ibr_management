@@ -69,7 +69,7 @@ public sealed class VacationTeamController(
         if (!await IsIbrEmployeeAsync(employeeId, cancellationToken)) return NotFound();
 
         var result = await team.GetColaboradorResumenAsync(
-            bossEmployeeId.Value, employeeId, unrestricted: false, cancellationToken);
+            bossEmployeeId.Value, employeeId, unrestricted: false, cancellationToken, includeAudit: false);
         return result is null ? NotFound() : Ok(result);
     }
 

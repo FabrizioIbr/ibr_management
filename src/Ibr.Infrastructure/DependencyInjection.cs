@@ -247,6 +247,7 @@ public static class DependencyInjection
         services.AddScoped<IVacationQueueService, VacationQueueService>();
         services.AddScoped<IVacationHistoryService, VacationHistoryService>();
         services.AddScoped<IVacationLedgerReferenceService, VacationLedgerReferenceService>();
+        services.AddScoped<IVacationPlanningGate, VacationPlanningGate>();
         services.AddScoped<IVacationLedgerConsolidator, VacationLedgerConsolidatorService>();
         // Capa 1 (reset 4 capas): guarda el Excel crudo en Vacaciones_ReporteExcel, sin transformar.
         services.AddScoped<IReporteExcelImportService>(provider => new ReporteExcelImportService(
@@ -300,7 +301,8 @@ public static class DependencyInjection
                 provider.GetService<IOptions<PlanificacionControlOptions>>(),
                 provider.GetService<IExpiredDaysPolicyService>(),
                 provider.GetRequiredService<IPlanningLedgerReader>(),
-                provider.GetRequiredService<IOptions<VacationOpeningPlanningOptions>>().Value.Enabled);
+                provider.GetRequiredService<IOptions<VacationOpeningPlanningOptions>>().Value.Enabled,
+                provider.GetRequiredService<IVacationPlanningGate>());
         });
 
         // Motor MPAV: planificación adaptativa con bloques, secuencia y auditoría.
@@ -319,7 +321,8 @@ public static class DependencyInjection
             contentRootPath,
             provider.GetService<IOptions<PlanificacionControlOptions>>(),
             provider.GetService<IOptions<VacationOpeningPlanningOptions>>(),
-            provider.GetRequiredService<IPlanningLedgerReader>()));
+            provider.GetRequiredService<IPlanningLedgerReader>(),
+            provider.GetRequiredService<IVacationPlanningGate>()));
         services.AddScoped<IVacationConciliationService, VacationConciliationService>();
 
         services.AddScoped<IVacationPlanningDataSource, VacationPlanningDataSource>();

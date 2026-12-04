@@ -684,7 +684,18 @@ public sealed record VacationLedgerRowDto(
     decimal Saldo,
     DateOnly? MaximoGoce,
     DateOnly? InicioPeriodo = null,
-    DateOnly? FinPeriodo = null);
+    DateOnly? FinPeriodo = null,
+    decimal Compensadas = 0m);
+
+/// <summary>Composición operativa calculada en servidor desde el Ledger oficial V2.</summary>
+public sealed record VacationBalanceCompositionDto(
+    decimal DiasVencidos,
+    decimal DiasAcumulados,
+    decimal DiasGanadosPorVencer,
+    decimal DiasGanadosDisponibles,
+    decimal DiasProporcionales,
+    decimal DiasEnSuspense,
+    decimal SaldoTotal);
 
 /// <summary>Resumen explicativo de un colaborador para el drawer de saldos.</summary>
 public sealed record VacationColaboradorResumenDto(
@@ -726,8 +737,9 @@ public sealed record VacationColaboradorResumenDto(
     DateOnly? PrioridadVencimiento = null,
     /// <summary>Días acumulados por convenio: última oportunidad antes de perderlos.</summary>
     decimal DiasAcumulados = 0,
-    /// <summary>Filas de <c>Vacaciones_LedgerFinal</c> (C4) que componen el saldo del colaborador.</summary>
-    IReadOnlyList<VacationLedgerRowDto>? Ledger = null)
+    /// <summary>Detalle contable protegido; solo se entrega a usuarios con permisos de auditoría vacacional.</summary>
+    IReadOnlyList<VacationLedgerRowDto>? Ledger = null,
+    VacationBalanceCompositionDto? ComposicionOficial = null)
 {
     public decimal TotalBuk => (BukLegales ?? CajaADisponible) + (BukLegalesVencidas ?? CajaBDisponible);
 
@@ -797,7 +809,7 @@ public interface IVacationTeamService
     Task<EmployeeVacationDto?> GetMemberPeriodsAsync(int bossEmployeeId, int targetEmployeeId, bool unrestricted, CancellationToken cancellationToken = default);
 
     /// <summary>Resumen explicativo (datos + periodos + solicitudes) de un colaborador del equipo.</summary>
-    Task<VacationColaboradorResumenDto?> GetColaboradorResumenAsync(int bossEmployeeId, int targetEmployeeId, bool unrestricted, CancellationToken cancellationToken = default);
+    Task<VacationColaboradorResumenDto?> GetColaboradorResumenAsync(int bossEmployeeId, int targetEmployeeId, bool unrestricted, CancellationToken cancellationToken = default, bool includeAudit = true);
 
     /// <summary>Filas de Vacaciones_LedgerFinal con saldo pendiente distinto de cero (selector de periodos).</summary>
     Task<IReadOnlyList<VacationLedgerRowDto>> GetLedgerSaldoPeriodosAsync(int bossEmployeeId, int targetEmployeeId, bool unrestricted, CancellationToken cancellationToken = default);

@@ -3,6 +3,7 @@
 @inject DialogService DialogService
 @inject NotificationService NotificationService
 
+<VacationPlanningSyncNotice StateChanged="OnPlanningSyncStateChanged" />
 <div class="pex-preview">
     @if (loading)
     {
@@ -27,7 +28,7 @@
             <section class="pex-preview-form">
                 <div class="pex-field">
                     <label for="envioTo">Destinatario</label>
-                    <input id="envioTo" type="email" @bind="to" placeholder="correo corporativo del usuario" />
+                    <input id="envioTo" type="email" @bind="to" disabled="@planningSyncLocked" placeholder="correo corporativo del usuario" />
                     @if (preview.EmailAutorizado)
                     {
                         <small class="pex-ok">Correo corporativo del usuario, autorizado por la política.</small>
@@ -40,7 +41,7 @@
 
                 <div class="pex-field">
                     <label for="envioCc">CC opcional</label>
-                    <input id="envioCc" type="text" @bind="cc" placeholder="correo1@ibr.com.pe; correo2@ibr.com.pe" />
+                    <input id="envioCc" type="text" @bind="cc" disabled="@planningSyncLocked" placeholder="correo1@ibr.com.pe; correo2@ibr.com.pe" />
                     <small>No se agrega al jefe directo automáticamente. Separa varios correos con punto y coma.</small>
                 </div>
 
@@ -64,7 +65,7 @@
 
                 <div class="pex-preview-actions">
                     <button type="button" class="pcol-secondary-action" disabled="@sending" @onclick="Cancel">Cancelar</button>
-                    <button type="button" class="pcol-primary-action" disabled="@(!CanSend || sending)" @onclick="ConfirmAsync">
+                    <button type="button" class="pcol-primary-action" disabled="@(!CanSend || sending || planningSyncLocked)" @onclick="ConfirmAsync">
                         @(sending ? "Enviando..." : "Confirmar envío")
                     </button>
                 </div>
@@ -89,6 +90,7 @@
     private PlanificacionEnvioPreviewDto? preview;
     private bool loading = true;
     private bool sending;
+    private bool planningSyncLocked = true;
     private string? error;
     private string to = string.Empty;
     private string cc = string.Empty;
@@ -96,7 +98,14 @@
     private bool CanSend =>
         preview?.PuedeEnviar == true
         && !sending
+        && !planningSyncLocked
         && IsAuthorized(to);
+
+    private Task OnPlanningSyncStateChanged(bool locked)
+    {
+        planningSyncLocked = locked;
+        return InvokeAsync(StateHasChanged);
+    }
 
     protected override async Task OnInitializedAsync()
     {
@@ -117,6 +126,7 @@
 
     private async Task ConfirmAsync()
     {
+        if (planningSyncLocked) return;
         if (preview is null || !CanSend) return;
         sending = true;
         error = null;

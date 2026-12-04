@@ -12,11 +12,11 @@
         </div>
     </header>
 
-    @if (readOnly)
+    @if (readOnly || Locked)
     {
         <div class="pcon-readonly" role="status">
             <RadzenIcon Icon="visibility" />
-            <span><strong>Modo lectura:</strong> suplantación activa. Sal de la suplantación para conciliar.</span>
+            <span><strong>Modo lectura:</strong> @(Locked ? "la actualización de vacaciones está en progreso." : "suplantación activa. Sal de la suplantación para conciliar.")</span>
         </div>
     }
 
@@ -240,22 +240,22 @@
                                         <div class="pcon-actions">
                                             @if (item.CanAdapt)
                                             {
-                                                <button type="button" class="pcon-action pcon-action--primary" title="Adaptar plan a BUK" disabled="@readOnly"
+                                                <button type="button" class="pcon-action pcon-action--primary" title="Adaptar plan a BUK" disabled="@(readOnly || Locked)"
                                                         @onclick="() => ResolveAsync(item, PlanificacionConciliacionDecision.Adaptar)">Adaptar</button>
                                             }
                                             @if (item.CanKeep)
                                             {
-                                                <button type="button" class="pcon-action" title="Mantener y pedir corrección" disabled="@readOnly"
+                                                <button type="button" class="pcon-action" title="Mantener y pedir corrección" disabled="@(readOnly || Locked)"
                                                         @onclick="() => ResolveAsync(item, PlanificacionConciliacionDecision.Mantener)">Mantener</button>
                                             }
                                             @if (item.CanMatch)
                                             {
-                                                <button type="button" class="pcon-action" title="Emparejar manualmente" disabled="@readOnly"
+                                                <button type="button" class="pcon-action" title="Emparejar manualmente" disabled="@(readOnly || Locked)"
                                                         @onclick="() => ResolveAsync(item, PlanificacionConciliacionDecision.Emparejar)">Emparejar</button>
                                             }
                                             @if (item.CanIncorporate)
                                             {
-                                                <button type="button" class="pcon-action pcon-action--primary" title="Incorporar solicitud" disabled="@readOnly"
+                                                <button type="button" class="pcon-action pcon-action--primary" title="Incorporar solicitud" disabled="@(readOnly || Locked)"
                                                         @onclick="() => ResolveAsync(item, PlanificacionConciliacionDecision.Incorporar)">Incorporar</button>
                                             }
                                         </div>
@@ -325,6 +325,7 @@
 @code {
     [Parameter] public int BossEmployeeId { get; set; }
     [Parameter] public int EmployeeId { get; set; }
+    [Parameter] public bool Locked { get; set; }
     [Parameter] public EventCallback OnChanged { get; set; }
 
     private PlanificacionConciliacionPageDto? data;
@@ -451,6 +452,7 @@
 
     private async Task ResolveAsync(PlanificacionConciliacionItemDto item, string decision)
     {
+        if (Locked || readOnly) return;
         var result = await DialogService.OpenAsync<ConciliacionResolucionDialog>(
             "Resolver conciliación",
             new Dictionary<string, object?> {

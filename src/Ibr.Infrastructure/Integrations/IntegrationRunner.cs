@@ -1,5 +1,6 @@
 ﻿using Ibr.Application.Integrations;
 using Ibr.Application.Time;
+using Ibr.Application.Vacations;
 using Ibr.Domain.Entities;
 using Ibr.Infrastructure.Persistence;
 using Microsoft.Data.SqlClient;
@@ -16,7 +17,8 @@ internal sealed class IntegrationRunner(
     IDbContextFactory<IbrDbContext> dbContextFactory,
     IEnumerable<IIntegrationJob> jobs,
     TimeProvider clock,
-    ILogger<IntegrationRunner> logger) : IIntegrationRunner
+    ILogger<IntegrationRunner> logger,
+    IVacationPlanningGate? vacationPlanningGate = null) : IIntegrationRunner
 {
     public async Task<IntegrationRunSummary> RunAsync(
         int endpointId,
@@ -45,6 +47,11 @@ internal sealed class IntegrationRunner(
         {
             throw new InvalidOperationException($"El endpoint «{endpoint.Code}» no permite ejecución manual.");
         }
+
+        // Lock exclusivo para que el endpoint 3 no empiece entre el control y una escritura de plan.
+        await using var vacationSyncLease = vacationPlanningGate is null
+            ? NoopAsyncDisposable.Instance
+            : await vacationPlanningGate.EnterVacationSyncAsync(endpointId, cancellationToken);
 
         var alreadyRunning = await db.IntegrationRuns
             .AsNoTracking()

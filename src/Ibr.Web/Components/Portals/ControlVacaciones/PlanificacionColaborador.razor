@@ -22,6 +22,7 @@
 @implements IAsyncDisposable
 
 <PageTitle>Planificación · @(model?.EmployeeName ?? "Colaborador")</PageTitle>
+<VacationPlanningSyncNotice StateChanged="OnPlanningSyncStateChanged" />
 
 @if (loading)
 {
@@ -143,7 +144,7 @@ else if (model is not null)
                                 <strong>Plan por periodo</strong>
                                 <span>@PeriodMonths.FirstOrDefault()?.Label – @PeriodMonths.LastOrDefault()?.Label</span>
                             </div>
-                            <button type="button" class="pcol-manual-link" @onclick="() => OpenManualAsync()">
+                            <button type="button" class="pcol-manual-link" disabled="@planningSyncLocked" @onclick="() => OpenManualAsync()">
                                 <RadzenIcon Icon="help_outline" /> ¿Cómo funciona?
                             </button>
                         </div>
@@ -276,7 +277,7 @@ else if (model is not null)
 
                                     @if (!PeriodoSinSaldo)
                                     {
-                                        <button type="button" class="pcol-primary-action pcol-primary-action--full" @onclick="StartCreatePlan">
+                                        <button type="button" class="pcol-primary-action pcol-primary-action--full" disabled="@planningSyncLocked" @onclick="StartCreatePlan">
                                             + Planificar vacaciones
                                         </button>
                                     }
@@ -318,8 +319,8 @@ else if (model is not null)
                                 <div class="pcol-panel__actions">
                                     @if (CanEditBlock(block))
                                     {
-                                        <button type="button" class="pcol-primary-action" @onclick="() => StartEditPlan(block)">Editar</button>
-                                        <button type="button" class="pcol-danger-action" @onclick="() => DeleteFromPanelAsync(block)">Eliminar</button>
+                                        <button type="button" class="pcol-primary-action" disabled="@planningSyncLocked" @onclick="() => StartEditPlan(block)">Editar</button>
+                                        <button type="button" class="pcol-danger-action" disabled="@planningSyncLocked" @onclick="() => DeleteFromPanelAsync(block)">Eliminar</button>
                                     }
                                     <button type="button" class="pcol-secondary-action" @onclick="BackToMonth">Volver al mes</button>
                                 </div>
@@ -493,7 +494,7 @@ else if (model is not null)
                         {
                             <footer class="pdrawer-footer">
                                 <button type="button" class="pcol-secondary-action" @onclick="CancelForm">Cancelar</button>
-                                <button type="button" class="pcol-primary-action" disabled="@(saving || ResumenBloqueado)" @onclick="SavePanelAsync">@(panelMode == "edit" ? "Guardar cambios" : "Guardar planificación")</button>
+                                <button type="button" class="pcol-primary-action" disabled="@(saving || ResumenBloqueado || planningSyncLocked)" @onclick="SavePanelAsync">@(panelMode == "edit" ? "Guardar cambios" : "Guardar planificación")</button>
                             </footer>
                         }
                     </aside>
@@ -501,11 +502,11 @@ else if (model is not null)
             </RadzenTabsItem>
 
             <RadzenTabsItem Text="@PlanificacionTabs.Label(PlanificacionTabs.Envio)">
-                <EnvioPlanificacionTab BossEmployeeId="@bossEmployeeId" EmployeeId="@EmployeeId" OnChanged="LoadAsync" OnGoToConciliation="OpenConciliationTab" />
+                <EnvioPlanificacionTab BossEmployeeId="@bossEmployeeId" EmployeeId="@EmployeeId" Locked="@planningSyncLocked" OnChanged="LoadAsync" OnGoToConciliation="OpenConciliationTab" />
             </RadzenTabsItem>
 
             <RadzenTabsItem Text="@PlanificacionTabs.Label(PlanificacionTabs.Conciliacion)">
-                <ConciliacionPlanificacionTab BossEmployeeId="@bossEmployeeId" EmployeeId="@EmployeeId" OnChanged="LoadAsync" />
+                <ConciliacionPlanificacionTab BossEmployeeId="@bossEmployeeId" EmployeeId="@EmployeeId" Locked="@planningSyncLocked" OnChanged="LoadAsync" />
             </RadzenTabsItem>
 
             <RadzenTabsItem Text="@PlanificacionTabs.Label(PlanificacionTabs.Historial)">
@@ -594,9 +595,16 @@ else if (model is not null)
     private CentroPlanificacionVm? model;
     private bool loading = true;
     private bool saving;
+    private bool planningSyncLocked = true;
     private string? error;
     private int bossEmployeeId;
     private int activeTab;
+
+    private Task OnPlanningSyncStateChanged(bool locked)
+    {
+        planningSyncLocked = locked;
+        return InvokeAsync(StateHasChanged);
+    }
     private string? selectedPeriodLabel;
     private string? selectedScenarioId;
     private DateOnly? selectedMonthStart;
@@ -1356,6 +1364,7 @@ else if (model is not null)
     }
     private async Task StartCreatePlan()
     {
+        if (planningSyncLocked) return;
         if (PeriodoSinSaldo) return;
         contexto = null;
         var month = panelMonth
@@ -1428,6 +1437,7 @@ else if (model is not null)
 
     private async Task StartEditPlan(BloquePlanVm block)
     {
+        if (planningSyncLocked) return;
         if (!CanEditBlock(block)) return;
 
         var group = GroupBlocks(block);
@@ -1493,6 +1503,7 @@ else if (model is not null)
 
     private async Task SavePanelAsync()
     {
+        if (planningSyncLocked) return;
         if (saving)
         {
             NotificationService.Notify(NotificationSeverity.Info, "Guardando", "Ya hay un guardado en curso. Espera un momento.");
@@ -1737,6 +1748,7 @@ else if (model is not null)
 
     private async Task DeleteBlockAsync(BloquePlanVm block)
     {
+        if (planningSyncLocked) return;
         if (block.PlanId is not { } planId) return;
         var confirmed = await DialogService.Confirm(
             $"¿Eliminar el bloque del {VacationUi.Date(block.StartDate)} al {VacationUi.Date(block.EndDate)}?",

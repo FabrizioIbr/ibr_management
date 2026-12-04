@@ -1,0 +1,72 @@
+@implements IDisposable
+@inject IVacationPlanningGate PlanningGate
+
+@if (IsRunning)
+{
+    <RadzenAlert AlertStyle="AlertStyle.Info" AllowClose="false" Icon="sync" class="vacation-sync-notice" role="status">
+        <strong>Actualización de vacaciones en progreso</strong>
+        <span>Estamos sincronizando los saldos vacacionales con Buk. Podrás continuar con tu planificación cuando finalice la actualización.</span>
+        <small>Tiempo habitual: 10 a 15 minutos.</small>
+    </RadzenAlert>
+}
+else if (StatusUnavailable)
+{
+    <RadzenAlert AlertStyle="AlertStyle.Warning" AllowClose="false" class="vacation-sync-notice" role="status">
+        No se pudo verificar la sincronización. Las acciones de planificación permanecen en modo de solo lectura mientras se recupera el estado.
+    </RadzenAlert>
+}
+
+@code {
+    [Parameter] public EventCallback<bool> StateChanged { get; set; }
+
+    private readonly CancellationTokenSource _lifetime = new();
+    private bool IsRunning { get; set; }
+    private bool StatusUnavailable { get; set; }
+    private bool _hasReported;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await RefreshAsync();
+        _ = PollAsync();
+    }
+
+    private async Task RefreshAsync()
+    {
+        var previous = IsRunning || StatusUnavailable;
+        try
+        {
+            IsRunning = await PlanningGate.IsVacationSyncRunningAsync(_lifetime.Token);
+            StatusUnavailable = false;
+        }
+        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
+        catch
+        {
+            IsRunning = false;
+            StatusUnavailable = true;
+        }
+
+        var current = IsRunning || StatusUnavailable;
+        if (previous != current || !_hasReported)
+        {
+            await StateChanged.InvokeAsync(current);
+            _hasReported = true;
+        }
+    }
+
+    private async Task PollAsync()
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(30));
+        try
+        {
+            while (await timer.WaitForNextTickAsync(_lifetime.Token))
+                await InvokeAsync(RefreshAsync);
+        }
+        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
+    }
+
+    public void Dispose()
+    {
+        _lifetime.Cancel();
+        _lifetime.Dispose();
+    }
+}

@@ -31,7 +31,8 @@ public sealed class PlanificacionEnvioService(
     string? contentRootPath = null,
     IOptions<PlanificacionControlOptions>? controlOptions = null,
     IOptions<VacationOpeningPlanningOptions>? openingPlanning = null,
-    IPlanningLedgerReader? planningLedgerReader = null) : IPlanificacionEnvioService
+    IPlanningLedgerReader? planningLedgerReader = null,
+    IVacationPlanningGate? vacationPlanningGate = null) : IPlanificacionEnvioService
 {
     private readonly DateOnly planningControlStart = controlOptions?.Value.FechaInicioControlPlanificacion ?? PlanificacionControlOptions.DefaultStart;
     private static readonly string[] ClosedStatuses = ["rejected", "cancelled", "canceled"];
@@ -46,7 +47,11 @@ public sealed class PlanificacionEnvioService(
         if (!await InScopeAsync(bossEmployeeId, employeeId, unrestricted, cancellationToken)) return null;
 
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
-        await VacationPlanReconciler.ReconcileAsync(db, [employeeId], clock, cancellationToken, planningLedgerReader);
+        if (vacationPlanningGate is null)
+            await VacationPlanReconciler.ReconcileAsync(db, [employeeId], clock, cancellationToken, planningLedgerReader);
+        else if (await vacationPlanningGate.TryEnterPlanningReconciliationAsync(cancellationToken) is { } reconciliationLease)
+            await using (reconciliationLease)
+                await VacationPlanReconciler.ReconcileAsync(db, [employeeId], clock, cancellationToken, planningLedgerReader);
 
         var employee = await db.Employees
             .AsNoTracking()
@@ -109,7 +114,11 @@ public sealed class PlanificacionEnvioService(
             return EmptyPreview("Hay planificaciones repetidas en la selección.");
 
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
-        await VacationPlanReconciler.ReconcileAsync(db, [employeeId], clock, cancellationToken, planningLedgerReader);
+        if (vacationPlanningGate is null)
+            await VacationPlanReconciler.ReconcileAsync(db, [employeeId], clock, cancellationToken, planningLedgerReader);
+        else if (await vacationPlanningGate.TryEnterPlanningReconciliationAsync(cancellationToken) is { } reconciliationLease)
+            await using (reconciliationLease)
+                await VacationPlanReconciler.ReconcileAsync(db, [employeeId], clock, cancellationToken, planningLedgerReader);
 
         var employee = await db.Employees
             .AsNoTracking()
@@ -202,6 +211,10 @@ public sealed class PlanificacionEnvioService(
 
         if (writeGuard is not null)
             await writeGuard.EnsureCanWriteAsync(cancellationToken);
+
+        await using var planningWrite = vacationPlanningGate is null
+            ? NoopAsyncDisposable.Instance
+            : await vacationPlanningGate.EnterPlanningWriteAsync(cancellationToken);
 
         if (request.PlanIds.Count == 0)
             return new(false, false, "Selecciona al menos una planificación.", null, null);

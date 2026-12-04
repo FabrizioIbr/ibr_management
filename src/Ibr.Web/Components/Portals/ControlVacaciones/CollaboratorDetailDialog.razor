@@ -1,7 +1,12 @@
 ﻿@using System.Collections.ObjectModel
 @using System.Globalization
 @using Ibr.Application.Vacations
+@using Ibr.Application.Auth
+@using Microsoft.AspNetCore.Authorization
+@using Microsoft.AspNetCore.Components.Authorization
 @inject IVacationTeamService TeamService
+@inject IAuthorizationService Authorization
+@inject AuthenticationStateProvider AuthState
 
 <div class="ibr-detail">
     @if (loading)
@@ -73,28 +78,52 @@
         <RadzenTabs @bind-SelectedIndex="tabIndex">
             <Tabs>
                 <RadzenTabsItem Text="Resumen">
+                    @if (resumen.ComposicionOficial is { } oficial)
+                    {
                     <div class="ibr-buckets">
+                        <div class="ibr-bucket ibr-bucket--total">
+                            <span class="ibr-bucket__label">Saldo vacacional total</span>
+                            <strong class="ibr-bucket__value">@Days(oficial.SaldoTotal)</strong>
+                            <span class="ibr-bucket__hint">Composición oficial V2@(oficial.DiasEnSuspense > 0 ? $" · {Days(oficial.DiasEnSuspense)} d en suspense" : "")</span>
+                        </div>
                         <div class="ibr-bucket ibr-bucket--vencido">
                             <span class="ibr-bucket__label">Días Vencidos (Regularización)</span>
-                            <strong class="ibr-bucket__value">@Days(resumen.DiasVencidos)</strong>
+                            <strong class="ibr-bucket__value">@Days(oficial.DiasVencidos)</strong>
                             <span class="ibr-bucket__hint">Ya vencieron: se consumen primero.</span>
                         </div>
                         <div class="ibr-bucket ibr-bucket--acumulado">
                             <span class="ibr-bucket__label">Días Acumulados (Última oportunidad)</span>
-                            <strong class="ibr-bucket__value">@Days(resumen.DiasAcumulados)</strong>
+                            <strong class="ibr-bucket__value">@Days(oficial.DiasAcumulados)</strong>
                             <span class="ibr-bucket__hint">Convenio de acumulación vigente.</span>
                         </div>
-                        <div class="ibr-bucket ibr-bucket--por-vencer">
-                            <span class="ibr-bucket__label">Días por Vencer</span>
-                            <strong class="ibr-bucket__value">@Days(resumen.DiasProximosAVencer)</strong>
-                            <span class="ibr-bucket__hint">Vencen en los próximos 6 meses (prioridad de uso).</span>
+                        <div class="ibr-bucket ibr-bucket--ganados">
+                            <span class="ibr-bucket__label">Días ganados</span>
+                            @if (oficial.DiasGanadosPorVencer > 0 && oficial.DiasGanadosDisponibles > 0)
+                            {
+                                <div class="ibr-earned-split"><span class="ibr-earned-split__soon">@Days(oficial.DiasGanadosPorVencer) <small>por vencer</small></span><span class="ibr-earned-split__available">@Days(oficial.DiasGanadosDisponibles) <small>disponibles</small></span></div>
+                            }
+                            else if (oficial.DiasGanadosPorVencer > 0)
+                            {
+                                <strong class="ibr-bucket__value ibr-bucket__value--warning">@Days(oficial.DiasGanadosPorVencer)</strong>
+                                <span class="ibr-bucket__hint">Por vencer en los próximos 6 meses.</span>
+                            }
+                            else
+                            {
+                                <strong class="ibr-bucket__value ibr-bucket__value--success">@Days(oficial.DiasGanadosDisponibles)</strong>
+                                <span class="ibr-bucket__hint">Disponibles; vencen en más de 6 meses.</span>
+                            }
                         </div>
-                        <div class="ibr-bucket ibr-bucket--disponible">
-                            <span class="ibr-bucket__label">Días Disponibles</span>
-                            <strong class="ibr-bucket__value">@Days(resumen.DiasDisponibles)</strong>
-                            <span class="ibr-bucket__hint">Saldo normal y trunco sin riesgo inmediato.</span>
+                        <div class="ibr-bucket ibr-bucket--truncas">
+                            <span class="ibr-bucket__label">Días proporcionales (truncas)</span>
+                            <strong class="ibr-bucket__value">@Days(oficial.DiasProporcionales)</strong>
+                            <span class="ibr-bucket__hint">Derecho proporcional, separado de los días ganados.</span>
                         </div>
                     </div>
+                    }
+                    else
+                    {
+                        <div class="ibr-empty"><RadzenIcon Icon="sync_problem" /><strong>Composición oficial V2 no disponible</strong><span>El saldo requiere revisión o aún no cuenta con evidencia oficial completa.</span></div>
+                    }
                     <div class="ibr-fifo-note">
                         <RadzenIcon Icon="info" />
                         <span>
@@ -144,6 +173,8 @@
                         </div>
                     }
                 </RadzenTabsItem>
+                @if (canViewAudit)
+                {
                 <RadzenTabsItem Text="Auditoría FIFO">
                     @if (resumen.LedgerRows.Count == 0)
                     {
@@ -167,75 +198,35 @@
                                     </div>
                                 </div>
 
-                                <div class="ibr-audit__table-wrap ibr-ledger-scroll">
-                                    <RadzenDataGrid TItem="VacationLedgerRowDto" Data="@resumen.LedgerRows"
-                                                    Groups="@ledgerGroups" AllowGrouping="false" HideGroupedColumn="true"
-                                                    AllowSorting="false" AllowPaging="false"
-                                                    Density="Density.Compact" RowRender="LedgerRowRender">
-                                        <GroupHeaderTemplate Context="group">
-                                            @{
-                                                var groupRows = (group.Data.Items as IEnumerable<VacationLedgerRowDto>)?.ToList() ?? [];
-                                            }
-                                            <div class="ibr-ledger-group">
-                                                <span class="ibr-ledger-group__period">@(group.Data.Key?.ToString() ?? "Sin periodo")</span>
-                                                <span class="ibr-ledger-group__meta">
-                                                    @groupRows.Count fila@(groupRows.Count == 1 ? string.Empty : "s")
-                                                </span>
-                                                <span class="ibr-ledger-group__total">
-                                                    Saldo total: @Days(groupRows.Sum(row => row.Saldo)) días
-                                                </span>
+                                <div class="ibr-audit-periods">
+                                    @foreach (var period in AuditPeriods)
+                                    {
+                                        var rows = period.ToList();
+                                        <details class="ibr-audit-period">
+                                            <summary>
+                                                <strong>@(string.IsNullOrWhiteSpace(period.Key) ? "Sin periodo" : period.Key)</strong>
+                                                <span>Derechos @Days(rows.Sum(row => row.Ganadas))</span>
+                                                <span>Consumos @Days(rows.Sum(row => row.Tomadas))</span>
+                                                <span>Compensaciones @Days(rows.Sum(row => row.Compensadas))</span>
+                                                <span>Acumulaciones @Days(rows.Sum(row => row.Acumuladas))</span>
+                                                <span>Proporcionales @Days(rows.Sum(row => row.Truncas))</span>
+                                                <b>Saldo @Days(rows.Sum(row => row.Saldo))</b>
+                                            </summary>
+                                            <div class="ibr-audit-period__detail">
+                                                @foreach (var row in rows)
+                                                {
+                                                    <div class="ibr-audit-row ibr-ledger-row--@LedgerTone(row.Tipo)">
+                                                        <span class="ibr-badge ibr-badge--@VacationUi.LedgerType(row.Tipo).Css">@VacationUi.LedgerType(row.Tipo).Label</span>
+                                                        <span>Derechos @Days(row.Ganadas)</span><span>Consumos @Days(row.Tomadas)</span>
+                                                        <span>Compensaciones @Days(row.Compensadas)</span><span>Vencimientos @Days(row.Vencidas)</span>
+                                                        <span>Acumulaciones @Days(row.Acumuladas)</span><span>Proporcionales @Days(row.Truncas)</span>
+                                                        <span>Saldo <strong>@Days(row.Saldo)</strong></span>
+                                                        <span>Máximo goce @VacationUi.Date(row.MaximoGoce)</span>
+                                                    </div>
+                                                }
                                             </div>
-                                        </GroupHeaderTemplate>
-                                        <Columns>
-                                            <RadzenDataGridColumn TItem="VacationLedgerRowDto" Title="Periodo" Property="Periodo" Width="115px" />
-                                            <RadzenDataGridColumn TItem="VacationLedgerRowDto" Title="Tipo" Property="Tipo" Width="125px" Sortable="false">
-                                                <Template Context="row">
-                                                    <span class="ibr-badge ibr-badge--@VacationUi.LedgerType(row.Tipo).Css">@VacationUi.LedgerType(row.Tipo).Label</span>
-                                                </Template>
-                                            </RadzenDataGridColumn>
-                                            <RadzenDataGridColumn TItem="VacationLedgerRowDto" Title="Ganadas" Property="Ganadas" Width="92px" TextAlign="TextAlign.Right">
-                                                <Template Context="row">@Days(row.Ganadas)</Template>
-                                            </RadzenDataGridColumn>
-                                            <RadzenDataGridColumn TItem="VacationLedgerRowDto" Title="Tomadas" Property="Tomadas" Width="92px" TextAlign="TextAlign.Right">
-                                                <Template Context="row">@Days(row.Tomadas)</Template>
-                                            </RadzenDataGridColumn>
-                                            <RadzenDataGridColumn TItem="VacationLedgerRowDto" Title="Vencidas" Property="Vencidas" Width="110px" TextAlign="TextAlign.Right">
-                                                <HeaderTemplate>
-                                                    <span class="ibr-ledger-th">
-                                                        Vencidas
-                                                        <span class="ibr-ledger-th__help" title="@VencidasHelp"><RadzenIcon Icon="info" /></span>
-                                                    </span>
-                                                </HeaderTemplate>
-                                                <Template Context="row">@Days(row.Vencidas)</Template>
-                                            </RadzenDataGridColumn>
-                                            <RadzenDataGridColumn TItem="VacationLedgerRowDto" Title="Truncas" Property="Truncas" Width="106px" TextAlign="TextAlign.Right">
-                                                <HeaderTemplate>
-                                                    <span class="ibr-ledger-th">
-                                                        Truncas
-                                                        <span class="ibr-ledger-th__help" title="@TruncasHelp"><RadzenIcon Icon="info" /></span>
-                                                    </span>
-                                                </HeaderTemplate>
-                                                <Template Context="row">@Days(row.Truncas)</Template>
-                                            </RadzenDataGridColumn>
-                                            <RadzenDataGridColumn TItem="VacationLedgerRowDto" Title="Acumuladas" Property="Acumuladas" Width="125px" TextAlign="TextAlign.Right">
-                                                <HeaderTemplate>
-                                                    <span class="ibr-ledger-th">
-                                                        Acumuladas
-                                                        <span class="ibr-ledger-th__help" title="@AcumuladasHelp"><RadzenIcon Icon="info" /></span>
-                                                    </span>
-                                                </HeaderTemplate>
-                                                <Template Context="row">@Days(row.Acumuladas)</Template>
-                                            </RadzenDataGridColumn>
-                                            <RadzenDataGridColumn TItem="VacationLedgerRowDto" Title="Saldo" Property="Saldo" Width="88px" TextAlign="TextAlign.Right">
-                                                <Template Context="row">
-                                                    <strong class="@(row.Saldo > 0 ? null : "ibr-text-muted")">@Days(row.Saldo)</strong>
-                                                </Template>
-                                            </RadzenDataGridColumn>
-                                            <RadzenDataGridColumn TItem="VacationLedgerRowDto" Title="Máximo goce" Property="MaximoGoce" Width="125px">
-                                                <Template Context="row">@VacationUi.Date(row.MaximoGoce)</Template>
-                                            </RadzenDataGridColumn>
-                                        </Columns>
-                                    </RadzenDataGrid>
+                                        </details>
+                                    }
                                 </div>
 
                                 <div class="ibr-fifo-note">
@@ -249,6 +240,7 @@
                         </div>
                     }
                 </RadzenTabsItem>
+                }
             </Tabs>
         </RadzenTabs>
     }
@@ -270,10 +262,10 @@
     private int tabIndex;
 
     /// <summary>Auditoría FIFO: una sección por periodo, con el saldo total del periodo en la cabecera.</summary>
-    private readonly ObservableCollection<GroupDescriptor> ledgerGroups =
-    [
-        new() { Property = nameof(VacationLedgerRowDto.Periodo), SortOrder = SortOrder.Ascending }
-    ];
+    private bool canViewAudit;
+    private IEnumerable<IGrouping<string, VacationLedgerRowDto>> AuditPeriods => resumen is null
+        ? Enumerable.Empty<IGrouping<string, VacationLedgerRowDto>>()
+        : resumen.LedgerRows.GroupBy(row => row.Periodo).OrderBy(group => group.Min(row => row.InicioPeriodo) ?? DateOnly.MaxValue);
 
     private const string TruncasHelp = "Días proporcionales devengados calculados al día de hoy por Buk.";
     private const string AcumuladasHelp = "Días vencidos que fueron rescatados mediante un convenio y tienen fecha extendida.";
@@ -281,7 +273,9 @@
 
     protected override async Task OnInitializedAsync()
     {
-        tabIndex = InitialTab;
+        var auth = await AuthState.GetAuthenticationStateAsync();
+        canViewAudit = (await Authorization.AuthorizeAsync(auth.User, PortalPolicies.RemuneracionesRead)).Succeeded;
+        tabIndex = InitialTab == 2 && !canViewAudit ? 0 : InitialTab;
         await LoadAsync();
     }
 
@@ -298,7 +292,7 @@
         using var timeout = UiTimeout.Create();
         try
         {
-            resumen = await TeamService.GetColaboradorResumenAsync(BossEmployeeId, EmployeeId, Unrestricted, timeout.Token);
+            resumen = await TeamService.GetColaboradorResumenAsync(BossEmployeeId, EmployeeId, Unrestricted, timeout.Token, includeAudit: canViewAudit);
         }
         catch (OperationCanceledException)
         {

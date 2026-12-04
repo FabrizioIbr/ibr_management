@@ -9,7 +9,7 @@
     <p class="ibr-impersonation-picker__help">
         <RadzenIcon Icon="lock" class="ibr-impersonation-picker__help-icon" aria-hidden="true" />
         <span>
-            Busca a la persona cuya vista quieres adoptar. Al aplicar, tu sesión de Microsoft sigue
+            Busca a la persona cuya vista quieres adoptar. Al cambiar la vista, tu sesión de Microsoft sigue
             siendo la tuya y queda un registro en la auditoría.
         </span>
     </p>
@@ -17,6 +17,7 @@
     <RadzenTextBox Value="@_term"
                    Change="@(async text => await OnSearchChangedAsync(text))"
                    Immediate="true"
+                   Disabled="@_applying"
                    Placeholder="Nombre o correo… (mínimo 3 caracteres)"
                    Style="width: 100%" />
 
@@ -49,11 +50,16 @@
             {
                 <button type="button"
                         class="ibr-impersonation-option @(_selected?.EmployeeId == employee.EmployeeId ? "is-selected" : null)"
+                        disabled="@(_applying || _loading)"
                         role="option"
                         aria-selected="@(_selected?.EmployeeId == employee.EmployeeId ? "true" : "false")"
                         @onclick="() => _selected = employee">
                     <span class="ibr-impersonation-option__name">@employee.FullName</span>
                     <span class="ibr-impersonation-option__email">@employee.Email</span>
+                    @if (_selected?.EmployeeId == employee.EmployeeId)
+                    {
+                        <span class="ibr-impersonation-option__selected"><RadzenIcon Icon="check_circle" /> Usuario seleccionado</span>
+                    }
                 </button>
             }
         </div>
@@ -63,13 +69,29 @@
         <RadzenButton Text="Cancelar"
                       ButtonStyle="ButtonStyle.Base"
                       Variant="Variant.Outlined"
+                      Disabled="@_applying"
                       Click="@(() => DialogService.Close(false))" />
-        <RadzenButton Text="Aplicar"
-                      Icon="@(_selected is null ? null : "check")"
-                      ButtonStyle="ButtonStyle.Primary"
+        <RadzenButton ButtonStyle="ButtonStyle.Primary"
                       Variant="@(_selected is null ? Variant.Outlined : Variant.Filled)"
                       Disabled="@(_selected is null || _applying)"
-                      Click="@ApplyAsync" />
+                      IsBusy="@_applying"
+                      BusyText="Cambiando vista…"
+                      Click="@ApplyAsync">
+            @if (_applying)
+            {
+                <RadzenProgressBarCircular ShowValue="false" Mode="ProgressBarMode.Indeterminate" Size="ProgressBarCircularSize.Small" />
+            }
+            else
+            {
+                <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="icon icon-tabler icons-tabler-outline icon-tabler-user-check" aria-hidden="true">
+                    <path stroke="none" d="M0 0h24v24H0z" fill="none" />
+                    <path d="M8 7a4 4 0 1 0 8 0a4 4 0 0 0 -8 0" />
+                    <path d="M6 21v-2a4 4 0 0 1 4 -4h4" />
+                    <path d="M15 19l2 2l4 -4" />
+                </svg>
+            }
+            <span>Ver como usuario</span>
+        </RadzenButton>
     </div>
 </div>
 
@@ -149,6 +171,7 @@
         }
 
         _applying = true;
+        StateHasChanged();
 
         try
         {

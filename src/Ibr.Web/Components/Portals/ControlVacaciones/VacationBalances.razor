@@ -1,6 +1,7 @@
 ﻿@page "/control-vacaciones/planificacion"
 @layout PortalLayout
 @attribute [Authorize]
+<VacationPlanningSyncNotice StateChanged="OnPlanningSyncStateChanged" />
 @using System.Globalization
 @using System.Text
 @using Ibr.Application.Time
@@ -261,7 +262,7 @@
                                                             var prio = VacationUi.Priority(row.Priority);
                                                             <span class="ibr-badge ibr-risk-pill ibr-badge--@prio.BadgeClass" title="@($"Prioridad: {prio.Label}")">@prio.Label</span>
                                                         }
-                                                        <button type="button" class="ibr-matrix__icon-btn"
+                                                                <button type="button" class="ibr-matrix__icon-btn" disabled="@planningSyncLocked"
                                                                 title="Planificar vacaciones de @row.FullName"
                                                                 aria-label="Planificar vacaciones de @row.FullName"
                                                                 @onclick="() => OpenPlanAsync(row)">
@@ -269,7 +270,7 @@
                                                         </button>
                                                         @if (row.PendingConciliations > 0)
                                                         {
-                                                            <button type="button" class="ibr-matrix__icon-btn ibr-matrix__icon-btn--warn"
+                                                            <button type="button" class="ibr-matrix__icon-btn ibr-matrix__icon-btn--warn" disabled="@planningSyncLocked"
                                                                     title="Revisar @row.PendingConciliations descuadre(s) de @row.FullName"
                                                                     aria-label="Revisar @row.PendingConciliations descuadre(s) de @row.FullName"
                                                                     @onclick="() => OpenConciliationAsync(row)">
@@ -382,6 +383,7 @@
     private VacationMatrizDto? matriz;
     private ExpiredDaysPolicy expiredDaysPolicy = ExpiredDaysPolicy.Carry;
     private bool loading = true;
+    private bool planningSyncLocked = true;
     private string? error;
     private string searchTerm = string.Empty;
     private string priorityFilter = "all";
@@ -391,6 +393,12 @@
     private string matrixSort = "default";
     private bool onlyAlerts;
     private bool onlyConciliation;
+
+    private Task OnPlanningSyncStateChanged(bool locked)
+    {
+        planningSyncLocked = locked;
+        return InvokeAsync(StateHasChanged);
+    }
     private int bossEmployeeId;
     private int activeTab;
     private int matrixTab;
@@ -820,11 +828,17 @@
     }
 
     /// <summary>Abre la página completa de planificación del colaborador.</summary>
-    private void OpenPlanAsync(VacationMatrizRowDto row) =>
+    private void OpenPlanAsync(VacationMatrizRowDto row)
+    {
+        if (planningSyncLocked) return;
         Navigation.NavigateTo($"/control-vacaciones/planificacion/{row.EmployeeId}");
+    }
 
-    private void OpenConciliationAsync(VacationMatrizRowDto row) =>
+    private void OpenConciliationAsync(VacationMatrizRowDto row)
+    {
+        if (planningSyncLocked) return;
         Navigation.NavigateTo($"/control-vacaciones/planificacion/{row.EmployeeId}?tab=conciliacion");
+    }
 
     /// <summary>Consulta el resto de planificaciones del mes sin aumentar la altura de la fila.</summary>
     private Task OpenMonthBlocksAsync(VacationMatrizRowDto row, VacationMatrizMonthDto month, IReadOnlyList<VacationMatrizBlockDto> blocks) =>

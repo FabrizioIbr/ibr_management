@@ -73,7 +73,7 @@
                         <button type="button" class="@FilterClass("errores")" @onclick="SetFilterErrores">Con error</button>
                     }
                 </div>
-                <button type="button" class="pex-selectall" disabled="@(!SelectableFiltered.Any())" @onclick="ToggleAllAsync">
+                    <button type="button" class="pex-selectall" disabled="@(Locked || !SelectableFiltered.Any())" @onclick="ToggleAllAsync">
                     @(AllFilteredSelected ? "Quitar selección" : "Seleccionar todos")
                 </button>
             </div>
@@ -109,7 +109,7 @@
                                         <td class="pex-check">
                                             <input type="checkbox" aria-label="Seleccionar planificación"
                                                    checked="@selected.Contains(item.PlanId)"
-                                                   disabled="@(!item.CanSelect)"
+                                                   disabled="@(Locked || !item.CanSelect)"
                                                    @onchange="e => Toggle(item.PlanId, e)" />
                                         </td>
                                         <td>
@@ -150,7 +150,7 @@
                     <span>@selected.Count planificación(es) seleccionada(s)</span>
                     <strong>@VacationUi.Days(SelectedDays) días</strong>
                 </div>
-                <button type="button" class="pcol-primary-action" disabled="@(selected.Count == 0 || openingPreview)" @onclick="OpenPreviewAsync">
+                <button type="button" class="pcol-primary-action" disabled="@(Locked || selected.Count == 0 || openingPreview)" @onclick="OpenPreviewAsync">
                     Continuar al envío
                 </button>
             </footer>
@@ -161,6 +161,7 @@
 @code {
     [Parameter] public int BossEmployeeId { get; set; }
     [Parameter] public int EmployeeId { get; set; }
+    [Parameter] public bool Locked { get; set; }
     [Parameter] public EventCallback OnChanged { get; set; }
     [Parameter] public EventCallback OnGoToConciliation { get; set; }
 
@@ -237,12 +238,14 @@
 
     private void Toggle(int planId, ChangeEventArgs args)
     {
+        if (Locked) return;
         if (args.Value is true) selected.Add(planId);
         else selected.Remove(planId);
     }
 
     private async Task ToggleAllAsync()
     {
+        if (Locked) return;
         if (AllFilteredSelected)
         {
             foreach (var item in SelectableFiltered) selected.Remove(item.PlanId);
@@ -257,6 +260,7 @@
 
     private async Task OpenPreviewAsync()
     {
+        if (Locked) return;
         if (selected.Count == 0 || envio is null) return;
         openingPreview = true;
         try

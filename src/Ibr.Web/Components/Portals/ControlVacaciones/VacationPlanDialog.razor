@@ -8,6 +8,7 @@
 @inject DialogService DialogService
 @inject IJSRuntime JS
 
+<VacationPlanningSyncNotice StateChanged="OnPlanningSyncStateChanged" />
 <div class="ibr-plan" @ref="root">
     <p class="ibr-plan__hint">
         @if (IsEditing)
@@ -24,18 +25,18 @@
         <div class="ibr-field">
             <label class="ibr-field__label">Inicio</label>
             <RadzenDatePicker TValue="DateOnly?" @bind-Value="start" Min="@minDate"
-                              InitialViewDate="@startViewDate" Change="@(() => OnDatesChanged())"
+                              InitialViewDate="@startViewDate" Change="@(() => OnDatesChanged())" Disabled="@planningSyncLocked"
                               DateFormat="dd/MM/yyyy" Placeholder="dd/mm/aaaa" />
         </div>
         <div class="ibr-field">
             <label class="ibr-field__label">Fin</label>
             <RadzenDatePicker TValue="DateOnly?" @bind-Value="end" Min="@minEnd" Max="@maxEnd"
-                              InitialViewDate="@endViewDate" Change="@(() => OnDatesChanged())"
+                              InitialViewDate="@endViewDate" Change="@(() => OnDatesChanged())" Disabled="@planningSyncLocked"
                               DateFormat="dd/MM/yyyy" Placeholder="dd/mm/aaaa" />
         </div>
         <div class="ibr-field ibr-field--wide">
             <label class="ibr-field__label">Observaciones <span class="ibr-field__hint">(opcional)</span></label>
-            <RadzenTextArea @bind-Value="notes" MaxLength="500" Rows="2" Placeholder="Ej.: coordinado con el colaborador" style="width:100%" />
+            <RadzenTextArea @bind-Value="notes" MaxLength="500" Rows="2" Placeholder="Ej.: coordinado con el colaborador" style="width:100%" Disabled="@planningSyncLocked" />
         </div>
     </div>
 
@@ -142,12 +143,12 @@
         @if (IsEditing)
         {
             <RadzenButton Text="Eliminar plan" Icon="delete" ButtonStyle="ButtonStyle.Danger" Variant="Variant.Text"
-                          Click="DeleteAsync" Disabled="@saving" />
+                          Click="DeleteAsync" Disabled="@(!CanSave || planningSyncLocked)" />
         }
         <span class="ibr-plan__footer-spacer"></span>
         <RadzenButton Text="Cancelar" ButtonStyle="ButtonStyle.Base" Variant="Variant.Outlined" Click="@(() => DialogService.Close(false))" Disabled="@saving" />
         <RadzenButton Text="@(IsEditing ? "Guardar cambios" : UsesAdelanto ? "Guardar adelanto" : "Guardar plan")" Icon="event_available" ButtonStyle="ButtonStyle.Primary" Click="SaveAsync"
-                      IsBusy="@saving" BusyText="Guardando…" Disabled="@(!CanSave)" />
+                      IsBusy="@saving" BusyText="Guardando…" Disabled="@(!CanSave || planningSyncLocked)" />
     </div>
 </div>
 
@@ -181,6 +182,7 @@
     private DateOnly? end;
     private string? notes;
     private bool saving;
+    private bool planningSyncLocked = true;
     private bool loaded;
     private string? error;
     private string? contextError;
@@ -243,7 +245,13 @@
 
     private string BreakdownTone => ExceedsLimit || ExceedsBalance ? "is-danger" : UsesRiskBucket ? "is-warning" : "is-ok";
 
-    private bool CanSave => !saving && loaded && start is not null && end is not null && !InvalidRange && !ExceedsLimit && !ExceedsBalance;
+    private bool CanSave => !saving && !planningSyncLocked && loaded && start is not null && end is not null && !InvalidRange && !ExceedsLimit && !ExceedsBalance;
+
+    private Task OnPlanningSyncStateChanged(bool locked)
+    {
+        planningSyncLocked = locked;
+        return InvokeAsync(StateHasChanged);
+    }
 
     private string LimitMessage => CriticalDate is { } limit
         ? $"No puedes planificar vacaciones después del {limit:dd/MM/yyyy} para este periodo. Los días se perderán."
@@ -316,6 +324,7 @@
 
     private async Task SaveAsync()
     {
+        if (planningSyncLocked) return;
         if (start is not { } from || end is not { } to || !CanSave) return;
 
         saving = true;
@@ -343,6 +352,7 @@
 
     private async Task DeleteAsync()
     {
+        if (planningSyncLocked) return;
         if (PlanId is not { } planId) return;
 
         var confirmed = await DialogService.Confirm(

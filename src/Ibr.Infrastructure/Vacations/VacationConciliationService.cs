@@ -22,7 +22,8 @@ public sealed class VacationConciliationService(
     IImpersonationWriteGuard? writeGuard,
     TimeProvider clock,
     IOptions<PlanificacionControlOptions>? controlOptions = null,
-    IPlanningLedgerReader? planningLedgerReader = null) : IVacationConciliationService
+    IPlanningLedgerReader? planningLedgerReader = null,
+    IVacationPlanningGate? vacationPlanningGate = null) : IVacationConciliationService
 {
     private readonly DateOnly planningControlStart = controlOptions?.Value.FechaInicioControlPlanificacion ?? PlanificacionControlOptions.DefaultStart;
     private static readonly string[] ClosedStatuses = ["rejected", "cancelled", "canceled"];
@@ -38,7 +39,11 @@ public sealed class VacationConciliationService(
             return null;
 
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
-        await VacationPlanReconciler.ReconcileAsync(db, [employeeId], clock, cancellationToken, planningLedgerReader);
+        if (vacationPlanningGate is null)
+            await VacationPlanReconciler.ReconcileAsync(db, [employeeId], clock, cancellationToken, planningLedgerReader);
+        else if (await vacationPlanningGate.TryEnterPlanningReconciliationAsync(cancellationToken) is { } reconciliationLease)
+            await using (reconciliationLease)
+                await VacationPlanReconciler.ReconcileAsync(db, [employeeId], clock, cancellationToken, planningLedgerReader);
 
         var employee = await db.Employees.AsNoTracking()
             .FirstOrDefaultAsync(row => row.EmployeeId == employeeId, cancellationToken);
@@ -89,6 +94,10 @@ public sealed class VacationConciliationService(
     {
         if (writeGuard is not null)
             await writeGuard.EnsureCanWriteAsync(cancellationToken);
+
+        await using var planningWrite = vacationPlanningGate is null
+            ? NoopAsyncDisposable.Instance
+            : await vacationPlanningGate.EnterPlanningWriteAsync(cancellationToken);
 
         if (!request.Unrestricted && !await teamService.IsInScopeAsync(request.BossEmployeeId, request.EmployeeId, cancellationToken))
             return new(false, "El colaborador no está en tu equipo.", null);
