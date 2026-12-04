@@ -24,7 +24,8 @@ public sealed class VacationPlanningDataSource(
     IVacationTeamService team,
     ILogger<VacationPlanningDataSource>? logger = null,
     IConfiguration? configuration = null,
-    IExpiredDaysPolicyService? policyService = null) : IVacationPlanningDataSource
+    IExpiredDaysPolicyService? policyService = null,
+    IPlanningLedgerReader? planningLedgerReader = null) : IVacationPlanningDataSource
 {
     private bool DiagnosticoMpav => configuration?.GetValue<bool>("DiagnosticoMpav") == true;
 
@@ -49,30 +50,45 @@ public sealed class VacationPlanningDataSource(
         }
 
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
-        var rows = await db.LedgerFinales
-            .AsNoTracking()
+        PlanningLedgerSnapshot snapshot;
+        if (planningLedgerReader is null)
+        {
+            var rows = await db.LedgerFinales
+                .AsNoTracking()
+                .Where(row => row.EmployeeId == employeeId && row.IsCurrent)
+                .ToListAsync(cancellationToken);
+            snapshot = new PlanningLedgerSnapshot(rows, new Dictionary<int, decimal>());
+        }
+        else
+        {
+            snapshot = await planningLedgerReader.LoadAsync(db, [employeeId], asOf, cancellationToken);
+        }
+
+        var ledgerRows = snapshot.Rows
             .Where(row => row.EmployeeId == employeeId && row.IsCurrent)
-            .Select(row => new
-            {
+            .Select(row => new LedgerBalanceRow(
                 row.BagType,
                 row.PendingBalance,
                 row.TruncatedDays,
-                row.AccumulatedDays
-            })
-            .ToListAsync(cancellationToken);
+                row.AccumulatedDays))
+            .ToList();
 
-        if (rows.Count == 0)
+        if (ledgerRows.Count == 0)
         {
             return null;
         }
 
-        return Classify(
-            rows.Select(row => new LedgerBalanceRow(
-                row.BagType,
-                row.PendingBalance,
-                row.TruncatedDays,
-                row.AccumulatedDays)).ToList(),
+        var buckets = Classify(
+            ledgerRows,
             policyService?.GetForMonth(YearMonth.Of(asOf)) ?? GlobalPolicy.ExpiredDaysPolicy);
+
+        if (planningLedgerReader is not null)
+        {
+            var suspense = snapshot.SuspenseByEmployee.GetValueOrDefault(employeeId);
+            buckets = ApplyOpeningAdjustments(buckets, snapshot.Rows, suspense);
+        }
+
+        return buckets;
     }
 
     /// <summary>
@@ -108,6 +124,44 @@ public sealed class VacationPlanningDataSource(
             PlanningCents.FromDays(legalExpired),
             PlanningCents.FromDays(acumuladasExpired),
             policy);
+    }
+
+    /// <summary>
+    /// Ajusta la proyección Temp: los saldos negativos por período y el suspense del vínculo
+    /// reducen el disponible sin inventar períodos ni modificar las filas reconstruidas.
+    /// </summary>
+    public static AvailabilityBucketsInput ApplyOpeningAdjustments(
+        AvailabilityBucketsInput buckets,
+        IReadOnlyList<VacationLedgerFinal> rows,
+        decimal suspenseDays)
+    {
+        var negative = rows
+            .Where(row => !string.IsNullOrEmpty(row.Period) && row.PendingBalance < 0m)
+            .Sum(row => row.PendingBalance);
+        var deficit = PlanningCents.FromDays(Math.Max(0m, -negative) + Math.Max(0m, suspenseDays));
+        if (deficit <= 0) return buckets;
+
+        var legal = buckets.LegalCurrentCents;
+        var truncas = buckets.TruncasCurrentCents;
+        var expired = buckets.LegalExpiredCents;
+
+        var take = Math.Min(deficit, Math.Max(0, legal));
+        legal -= take;
+        deficit -= take;
+
+        take = Math.Min(deficit, Math.Max(0, truncas));
+        truncas -= take;
+        deficit -= take;
+
+        take = Math.Min(deficit, Math.Max(0, expired));
+        expired -= take;
+
+        return buckets with
+        {
+            LegalCurrentCents = legal,
+            TruncasCurrentCents = truncas,
+            LegalExpiredCents = expired,
+        };
     }
 
     public async Task<RitmoInput?> GetRitmoInputAsync(

@@ -21,7 +21,7 @@ using Microsoft.Extensions.Options;
 
 namespace Ibr.Infrastructure.Vacations;
 
-public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContextFactory, IVacationSettingsService settings, IVacationAdminService adminService, TimeProvider clock, IMemoryCache cache, IServiceScopeFactory scopeFactory, ILogger<VacationTeamService> logger, bool enableRegularizacion = true, IImpersonationWriteGuard? writeGuard = null, IOptions<PlanificacionControlOptions>? controlOptions = null, IExpiredDaysPolicyService? policyService = null) : IVacationTeamService
+public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContextFactory, IVacationSettingsService settings, IVacationAdminService adminService, TimeProvider clock, IMemoryCache cache, IServiceScopeFactory scopeFactory, ILogger<VacationTeamService> logger, bool enableRegularizacion = true, IImpersonationWriteGuard? writeGuard = null, IOptions<PlanificacionControlOptions>? controlOptions = null, IExpiredDaysPolicyService? policyService = null, IPlanningLedgerReader? planningLedgerReader = null) : IVacationTeamService
 {
 	private readonly DateOnly planningControlStart = controlOptions?.Value.FechaInicioControlPlanificacion ?? PlanificacionControlOptions.DefaultStart;
 
@@ -49,6 +49,23 @@ public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContex
 	public ExpiredDaysPolicy EffectiveExpiredDaysPolicy =>
 		policyService?.GetForMonth(YearMonth.Of(clock.PeruToday()))
 		?? (enableRegularizacion ? ExpiredDaysPolicy.Carry : ExpiredDaysPolicy.Freeze);
+
+	private async Task<PlanningLedgerSnapshot> LoadPlanningLedgerAsync(
+		IbrDbContext db,
+		IReadOnlyCollection<int> employeeIds,
+		DateOnly asOf,
+		CancellationToken cancellationToken)
+	{
+		if (planningLedgerReader is null)
+		{
+			var rows = await db.LedgerFinales.AsNoTracking()
+				.Where(row => employeeIds.Contains(row.EmployeeId))
+				.ToListAsync(cancellationToken);
+			return new PlanningLedgerSnapshot(rows, new Dictionary<int, decimal>());
+		}
+
+		return await planningLedgerReader.LoadAsync(db, employeeIds, asOf, cancellationToken);
+	}
 
 	private static readonly string[] PendingStatuses = new string[2] { "submitted", "pre_approved" };
 
@@ -279,9 +296,9 @@ public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContex
 					group period by period.EmployeeId).ToDictionary((IGrouping<int, VacationPeriod> group) => group.Key, (IGrouping<int, VacationPeriod> group) => group.ToList());
 				Dictionary<int, List<VacationRequest>> requestsByEmployee = (from request in requests
 					group request by request.EmployeeId).ToDictionary((IGrouping<int, VacationRequest> group) => group.Key, (IGrouping<int, VacationRequest> group) => group.ToList());
-				Dictionary<int, IReadOnlyList<VacationLedgerFinal>> ledgerByEmployee = (from row in await (from row in db.LedgerFinales.AsNoTracking()
-						where employeeIds.Contains(row.EmployeeId)
-						select row).ToListAsync(cancellationToken)
+				var planningLedger = await LoadPlanningLedgerAsync(
+					db, employeeIds, clock.PeruToday(), cancellationToken);
+				Dictionary<int, IReadOnlyList<VacationLedgerFinal>> ledgerByEmployee = (from row in planningLedger.Rows
 					group row by row.EmployeeId).ToDictionary((Func<IGrouping<int, VacationLedgerFinal>, int>)((IGrouping<int, VacationLedgerFinal> group) => group.Key), (Func<IGrouping<int, VacationLedgerFinal>, IReadOnlyList<VacationLedgerFinal>>)((IGrouping<int, VacationLedgerFinal> group) => group.ToList()));
 				HashSet<int> requiresAudit = (await (from request in db.VacationRequests.AsNoTracking()
 					where employeeIds.Contains(request.EmployeeId) && request.RequiereAuditoria == (bool?)true
@@ -1604,32 +1621,23 @@ public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContex
 			}
 			logger.LogInformation("[DIAG-COVERAGE] GetMatriz: {PlanCount} planes cargados. Mes inicial={FirstMonth}.", plans.Count, firstMonth);			DateOnly criticalLimit = now.AddMonths(3);
 			DateOnly alertLimit = now.AddMonths(6);
-			Dictionary<int, List<(DateOnly Expiration, decimal Days, string Level)>> c4RiskTranches = (from row in (await (from row in db.LedgerFinales.AsNoTracking()
-					where employeeIds.Contains(row.EmployeeId) && row.BagType == "Legales" && row.PendingBalance > 0m && row.MaxUseDate != null
-					select new { row.EmployeeId, row.MaxUseDate, row.PendingBalance }).ToListAsync(cancellationToken)).Where(row =>
-				{
-					DateOnly? maxUseDate = row.MaxUseDate;
-					int result2;
-					if (maxUseDate.HasValue)
-					{
-						DateOnly valueOrDefault = maxUseDate.GetValueOrDefault();
-						if (valueOrDefault >= now)
-						{
-							result2 = ((valueOrDefault < alertLimit) ? 1 : 0);
-							goto IL_0035;
-						}
-					}
-					result2 = 0;
-					goto IL_0035;
-					IL_0035:
-					return (byte)result2 != 0;
-				})
-				group row by row.EmployeeId).ToDictionary(group => group.Key, group => (from row in @group
-				orderby row.MaxUseDate
-				select (Expiration: row.MaxUseDate.Value, Days: row.PendingBalance, Level: (row.MaxUseDate.Value < criticalLimit) ? "critico" : "alerta")).ToList());
-			var ledgerPeriodRows = await (from row in db.LedgerFinales.AsNoTracking()
-				where employeeIds.Contains(row.EmployeeId) && row.IsCurrent
-				select new
+			var planningLedger = await LoadPlanningLedgerAsync(db, employeeIds, now, cancellationToken);
+			Dictionary<int, List<(DateOnly Expiration, decimal Days, string Level)>> c4RiskTranches =
+				planningLedger.Rows
+					.Where(row => row.BagType == "Legales" && row.PendingBalance > 0m && row.MaxUseDate != null
+						&& row.MaxUseDate.Value >= now && row.MaxUseDate.Value < alertLimit)
+					.GroupBy(row => row.EmployeeId)
+					.ToDictionary(
+						g => g.Key,
+						g => g.OrderBy(row => row.MaxUseDate)
+							.Select(row => (
+								Expiration: row.MaxUseDate.GetValueOrDefault(),
+								Days: row.PendingBalance,
+								Level: row.MaxUseDate.Value < criticalLimit ? "critico" : "alerta"))
+							.ToList());
+			var ledgerPeriodRows = planningLedger.Rows
+				.Where(row => employeeIds.Contains(row.EmployeeId) && row.IsCurrent && !string.IsNullOrEmpty(row.Period))
+				.Select(row => new
 				{
 					row.EmployeeId,
 					row.Period,
@@ -1638,7 +1646,7 @@ public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContex
 					row.MaxUseDate,
 					row.PendingBalance,
 					row.TruncatedDays
-				}).ToListAsync(cancellationToken);
+				}).ToList();
 			Dictionary<int, List<(string Period, DateOnly? Start, DateOnly? End, DateOnly? MaxUse, decimal Saldo, decimal Truncas)>> periodsByEmployee =
 				(from row in ledgerPeriodRows
 				 group row by row.EmployeeId).ToDictionary(
@@ -1916,9 +1924,15 @@ public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContex
 		VacationPlanFifoBreakdownDto result;
 		await using (IbrDbContext db = await dbContextFactory.CreateDbContextAsync(cancellationToken))
 		{
-			var rows = await (from row in db.LedgerFinales.AsNoTracking()
-				where row.EmployeeId == employeeId
-				select new { row.BagType, row.PendingBalance, row.AccumulatedDays, row.TruncatedDays, row.MaxUseDate }).ToListAsync(cancellationToken);
+			var planningLedger = await LoadPlanningLedgerAsync(db, new[] { employeeId }, today, cancellationToken);
+			var rows = planningLedger.Rows.Select(row => new
+			{
+				row.BagType,
+				row.PendingBalance,
+				row.AccumulatedDays,
+				row.TruncatedDays,
+				row.MaxUseDate
+			}).ToList();
 			decimal vencidas = rows.Where(row => row.BagType == "Legales_Vencidas").Sum(row => Math.Max(0m, row.PendingBalance - row.AccumulatedDays));
 			decimal acumuladas = rows.Sum(row => Math.Max(0m, row.AccumulatedDays));
 			decimal porVencer = rows.Where(row =>
@@ -1973,9 +1987,14 @@ public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContex
 		VacationPlanContextDto result;
 		await using (IbrDbContext db = await dbContextFactory.CreateDbContextAsync(cancellationToken))
 		{
-			var ledgerRows = await (from candidate in db.LedgerFinales.AsNoTracking()
-				where candidate.EmployeeId == targetEmployeeId
-				select new { candidate.BagType, candidate.PendingBalance, candidate.AccumulatedDays, candidate.MaxUseDate }).ToListAsync(cancellationToken);
+			var planningLedger = await LoadPlanningLedgerAsync(db, new[] { targetEmployeeId }, today, cancellationToken);
+			var ledgerRows = planningLedger.Rows.Select(candidate => new
+			{
+				candidate.BagType,
+				candidate.PendingBalance,
+				candidate.AccumulatedDays,
+				candidate.MaxUseDate
+			}).ToList();
 			DateOnly? vencidasDate = FirstDate(from candidate in ledgerRows
 				where candidate.BagType == "Legales_Vencidas" && Math.Max(0m, candidate.PendingBalance - candidate.AccumulatedDays) > 0m
 				select candidate.MaxUseDate);

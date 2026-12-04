@@ -268,6 +268,16 @@ public static class DependencyInjection
 
         // Flag global de regularización: por defecto activo. Se apaga con "Vacations:EnableRegularizacion" = 0/false
         // cuando Buk no permita regularizar y esos días deban pagarse.
+        // Fase 7: fuente de solo lectura del OpeningRun cargado en Temp. Deshabilitada por defecto.
+        services.Configure<VacationOpeningPlanningOptions>(configuration.GetSection("Vacations:OpeningPlanning"));
+        services.AddScoped<IPlanningLedgerReader>(provider =>
+        {
+            var options = provider.GetRequiredService<IOptions<VacationOpeningPlanningOptions>>().Value;
+            return options.Enabled
+                ? new OpeningPlanningLedgerReader(options)
+                : new OfficialPlanningLedgerReader();
+        });
+
         services.AddScoped<IVacationTeamService>(provider =>
         {
             var configuration = provider.GetRequiredService<IConfiguration>();
@@ -286,7 +296,8 @@ public static class DependencyInjection
                 regularizacionActiva,
                 provider.GetService<IImpersonationWriteGuard>(),
                 provider.GetService<IOptions<PlanificacionControlOptions>>(),
-                provider.GetService<IExpiredDaysPolicyService>());
+                provider.GetService<IExpiredDaysPolicyService>(),
+                provider.GetRequiredService<IPlanningLedgerReader>());
         });
 
         // Motor MPAV: planificación adaptativa con bloques, secuencia y auditoría.
