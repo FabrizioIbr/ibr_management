@@ -157,7 +157,7 @@ public sealed class VacationOpeningStagingWriterAzureTests
         await connection.OpenAsync();
         await using var transaction = (SqlTransaction)await connection.BeginTransactionAsync();
 
-        var request = BuildRequest(fixtures.RollbackRunId, fixtures.EmployeeId, fixtures.VacationId);
+        var request = BuildRequest(fixtures.RollbackRunId, fixtures.RollbackEmployeeId, fixtures.RollbackVacationId);
         await VacationOpeningStagingWriter.StageCoreAsync(request, connection, transaction, CancellationToken.None);
 
         var loteId = await ScalarIntAsync(connection, transaction,
@@ -201,6 +201,8 @@ public sealed class VacationOpeningStagingWriterAzureTests
         var companyId = await NextIdAsync(connection, "Companies", "CompanyID");
         var employeeId = await NextIdAsync(connection, "Empleados", "EmployeeID");
         var vacationId = await NextIdAsync(connection, "Solicitudes_Vacaciones", "VacationID");
+        var rollbackEmployeeId = employeeId + 1;
+        var rollbackVacationId = vacationId + 1;
         var runId = await NextFreeRunIdAsync(connection);
         var rollbackRunId = await NextFreeRunIdAsync(connection, runId);
 
@@ -229,7 +231,27 @@ public sealed class VacationOpeningStagingWriterAzureTests
             ("@start", new DateOnly(2026, 11, 2).ToDateTime(TimeOnly.MinValue)),
             ("@end", new DateOnly(2026, 11, 2).ToDateTime(TimeOnly.MinValue)));
 
-        return new Fixtures(companyId, employeeId, vacationId, runId, rollbackRunId);
+        await ExecuteAsync(connection, null,
+            "INSERT INTO Empleados (EmployeeID, CompanyID, FullName, Email, TipoDocumento, NumeroDocumento, HireDate, Status) " +
+            "VALUES (@employee, @company, @name, @email, 'DNI', @document, @hire, 'activo');",
+            ("@employee", rollbackEmployeeId),
+            ("@company", companyId),
+            ("@name", $"Colaborador rollback sintético {rollbackEmployeeId}"),
+            ("@email", $"test-{rollbackEmployeeId}@example.test"),
+            ("@document", $"T{rollbackEmployeeId}"),
+            ("@hire", new DateOnly(2020, 1, 1).ToDateTime(TimeOnly.MinValue)));
+
+        await ExecuteAsync(connection, null,
+            "INSERT INTO Solicitudes_Vacaciones " +
+            "(VacationID, EmployeeID, StartDate, EndDate, CalendarDays, WorkingDays, Status, EstadoMapeo) " +
+            "VALUES (@vacation, @employee, @start, @end, 1, 1, 'approved', 'Pendiente');",
+            ("@vacation", rollbackVacationId),
+            ("@employee", rollbackEmployeeId),
+            ("@start", new DateOnly(2026, 11, 2).ToDateTime(TimeOnly.MinValue)),
+            ("@end", new DateOnly(2026, 11, 2).ToDateTime(TimeOnly.MinValue)));
+
+        return new Fixtures(
+            companyId, employeeId, vacationId, rollbackEmployeeId, rollbackVacationId, runId, rollbackRunId);
     }
 
     private static VacationOpeningStagingRequest BuildRequest(int runId, int employeeId, int vacationId)
@@ -336,11 +358,11 @@ public sealed class VacationOpeningStagingWriterAzureTests
         }
 
         await ExecuteAsync(connection, null,
-            "DELETE FROM Solicitudes_Vacaciones WHERE VacationID = @vacation;",
-            ("@vacation", fixtures.VacationId));
+            "DELETE FROM Solicitudes_Vacaciones WHERE VacationID IN (@vacation1, @vacation2);",
+            ("@vacation1", fixtures.VacationId), ("@vacation2", fixtures.RollbackVacationId));
         await ExecuteAsync(connection, null,
-            "DELETE FROM Empleados WHERE EmployeeID = @employee;",
-            ("@employee", fixtures.EmployeeId));
+            "DELETE FROM Empleados WHERE EmployeeID IN (@employee1, @employee2);",
+            ("@employee1", fixtures.EmployeeId), ("@employee2", fixtures.RollbackEmployeeId));
         await ExecuteAsync(connection, null,
             "DELETE FROM Companies WHERE CompanyID = @company;",
             ("@company", fixtures.CompanyId));
@@ -438,6 +460,8 @@ public sealed class VacationOpeningStagingWriterAzureTests
         int CompanyId,
         int EmployeeId,
         int VacationId,
+        int RollbackEmployeeId,
+        int RollbackVacationId,
         int RunId,
         int RollbackRunId);
 }
