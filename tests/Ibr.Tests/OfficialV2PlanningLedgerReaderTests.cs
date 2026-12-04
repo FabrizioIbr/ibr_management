@@ -75,6 +75,78 @@ public sealed class OfficialV2PlanningLedgerReaderTests
         Assert.Equal(1m, PlanningCents.ToDays(jenniBuckets.AcumuladasExpiredCents));
     }
 
+    [Fact]
+    public async Task Reclasifica_tambien_el_goce_de_solicitud_publicado_por_la_apertura()
+    {
+        await using var connection = new SqliteConnection("DataSource=:memory:");
+        await connection.OpenAsync();
+        var options = new DbContextOptionsBuilder<IbrDbContext>().UseSqlite(connection).Options;
+        await using var db = new IbrDbContext(options);
+        await db.Database.EnsureCreatedAsync();
+
+        var now = new DateTime(2026, 11, 30, 0, 0, 0, DateTimeKind.Utc);
+        db.Companies.Add(new Company
+            { CompanyId = 2, Name = "IBR", IsActive = true, CreatedAt = now, UpdatedAt = now });
+        db.Employees.Add(Employee(6761, new DateOnly(2019, 2, 4)));
+
+        var rights = OpeningAdjustment(6761, "2024-2025", VacationOpeningComponent.Derechos, 4m);
+        var goce = new VacationMovement
+        {
+            EmployeeId = 6761,
+            Type = VacationMovementType.Goce,
+            Bag = null,
+            Period = null,
+            Date = new DateOnly(2026, 11, 30),
+            Days = -3m,
+            ReferenceType = VacationMovementReference.Solicitud,
+            ReferenceId = 9001,
+            State = VacationMovementState.Vigente,
+            SourceSystem = VacationMovementSource.Opening,
+            SourceRecordKey = VacationOpeningComponent.GoceSolicitud,
+            OpeningRunId = 847,
+            VinculoLaboralId = "BUK:6761:2020-01-01",
+            PostingKey = "Opening847:Goce:9001",
+            CreatedAt = now,
+        };
+        db.VacationMovements.AddRange(rights, goce);
+        db.VacationRequests.Add(new VacationRequest
+        {
+            VacationId = 9001,
+            EmployeeId = 6761,
+            StartDate = new DateOnly(2024, 7, 1),
+            EndDate = new DateOnly(2024, 7, 3),
+            CalendarDays = 3m,
+            WorkingDays = 3m,
+            Status = "approved",
+            CreatedAt = now,
+        });
+        db.LedgerFinales.Add(Ledger(6761, "2024-2025", VacationLedgerCategory.LegalesVencidas,
+            earned: 4m, taken: 3m, pending: 1m, accumulated: 1m, maxUse: new DateOnly(2026, 2, 3)));
+        await db.SaveChangesAsync();
+
+        db.VacationRequestAssignments.Add(new VacationRequestAssignment
+        {
+            VacationId = 9001,
+            MovementId = goce.Id,
+            Bag = VacationMovementBag.Legales,
+            Period = "2024-2025",
+            Days = 3m,
+            VinculoLaboralId = "BUK:6761:2020-01-01",
+            CreatedAt = now,
+        });
+        await db.SaveChangesAsync();
+
+        var reader = new OfficialV2PlanningLedgerReader(TimeProvider.System);
+        var snapshot = await reader.LoadAsync(db, [6761], AsOf);
+
+        var row = Assert.Single(snapshot.Rows, item => item.Period == "2024-2025");
+        Assert.Equal(VacationLedgerCategory.LegalesVencidas, row.BagType);
+        Assert.Equal(4m, row.EarnedDays);
+        Assert.Equal(3m, row.TakenDays);
+        Assert.Equal(1m, row.AccumulatedDays);
+        Assert.Equal(1m, row.PendingBalance);
+    }
+
     private static Employee Employee(int id, DateOnly hireDate) =>
         new()
         {

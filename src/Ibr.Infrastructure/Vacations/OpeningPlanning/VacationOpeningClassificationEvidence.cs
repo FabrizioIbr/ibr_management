@@ -28,7 +28,7 @@ internal static class VacationOpeningClassificationEvidence
                 movement.ReversalOfMovementId,
                 movement.PostingKey);
 
-            if (IsOpening(movement.ReferenceType)
+            if (IsOpening(movement)
                 && !string.IsNullOrWhiteSpace(movement.Period)
                 && classification.TryGetValue((movement.EmployeeId, movement.Period), out var evidence))
             {
@@ -56,7 +56,7 @@ internal static class VacationOpeningClassificationEvidence
     {
         var classification = BuildClassification(ledger, asOf);
         var openingMovements = movements
-            .Where(movement => IsOpening(movement.ReferenceType))
+            .Where(IsOpening)
             .ToDictionary(movement => movement.Id);
 
         return allocations
@@ -95,8 +95,10 @@ internal static class VacationOpeningClassificationEvidence
                     .ThenByDescending(row => row.CalculatedAt)
                     .First());
 
-    private static bool IsOpening(string? referenceType) =>
-        string.Equals(referenceType, VacationMovementReference.Apertura, StringComparison.OrdinalIgnoreCase);
+    private static bool IsOpening(VacationMovement movement) =>
+        string.Equals(movement.ReferenceType, VacationMovementReference.Apertura, StringComparison.OrdinalIgnoreCase)
+        || (movement.OpeningRunId is not null
+            && movement.SourceRecordKey?.StartsWith("Opening:", StringComparison.Ordinal) == true);
 
     private static bool IsLegalBag(string? bag) =>
         string.IsNullOrWhiteSpace(bag)
