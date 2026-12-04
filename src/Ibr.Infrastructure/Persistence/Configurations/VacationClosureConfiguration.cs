@@ -14,10 +14,13 @@ public class VacationClosureConfiguration : IEntityTypeConfiguration<VacationClo
 
         builder.Property(e => e.EmployeeId).HasColumnName("EmployeeID");
         builder.Property(e => e.EmployeePeriodId).HasColumnName("EmpleadoPeriodoID");
+        builder.Property(e => e.VinculoLaboralId).HasColumnName("VinculoLaboralId").HasMaxLength(80);
+        builder.Property(e => e.EarningPeriodId).HasColumnName("EarningPeriodId").HasMaxLength(40);
         builder.Property(e => e.Period).HasColumnName("Periodo").HasMaxLength(20);
         builder.Property(e => e.CutoffDate).HasColumnName("FechaCorte").HasColumnType("date");
         builder.Property(e => e.EarnedDays).HasColumnName("DiasDevengados").HasColumnType("decimal(10,2)");
         builder.Property(e => e.TakenDays).HasColumnName("DiasGozados").HasColumnType("decimal(10,2)");
+        builder.Property(e => e.RecognizedRights).HasColumnName("DerechosReconocidos").HasColumnType("decimal(10,2)");
         builder.Property(e => e.CompensatedDays).HasColumnName("DiasCompensados").HasColumnType("decimal(10,2)");
         builder.Property(e => e.ClosingBalance).HasColumnName("SaldoCierre").HasColumnType("decimal(10,2)");
         builder.Property(e => e.MovementId).HasColumnName("MovimientoID");
@@ -25,9 +28,12 @@ public class VacationClosureConfiguration : IEntityTypeConfiguration<VacationClo
         builder.Property(e => e.ClosedAt).HasColumnName("CerradoEl").HasColumnType("datetime2")
             .HasDefaultValueSql("(sysutcdatetime())");
 
-        builder.HasIndex(e => new { e.EmployeeId, e.CutoffDate })
+        builder.HasIndex(e => new { e.EmployeeId, e.VinculoLaboralId, e.Period })
             .IsUnique()
-            .HasDatabaseName("UX_Cierre_Empleado_Fecha");
+            .HasFilter("VinculoLaboralId IS NOT NULL AND Periodo IS NOT NULL")
+            .HasDatabaseName("UX_Cierre_Empleado_Vinculo_Periodo");
+        builder.HasIndex(e => new { e.EmployeeId, e.CutoffDate })
+            .HasDatabaseName("IX_Cierre_Empleado_Fecha");
         builder.HasIndex(e => e.EmployeePeriodId).HasDatabaseName("IX_Cierre_EmpleadoPeriodo");
 
         builder.HasOne(e => e.Employee)

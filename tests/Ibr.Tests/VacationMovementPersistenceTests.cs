@@ -44,17 +44,29 @@ public sealed class VacationMovementPersistenceTests : IAsyncLifetime
             HireDate = new DateOnly(2026, 1, 1),
             Status = "activo",
         });
-        _db.VacationRequests.Add(new VacationRequest
-        {
-            VacationId = RequestId,
-            EmployeeId = EmployeeId,
-            StartDate = new DateOnly(2026, 2, 1),
-            EndDate = new DateOnly(2026, 2, 6),
-            CalendarDays = 6m,
-            WorkingDays = 6m,
-            Status = "approved",
-            RequestedAt = Now.UtcDateTime,
-        });
+        _db.VacationRequests.AddRange(
+            new VacationRequest
+            {
+                VacationId = RequestId,
+                EmployeeId = EmployeeId,
+                StartDate = new DateOnly(2026, 2, 1),
+                EndDate = new DateOnly(2026, 2, 6),
+                CalendarDays = 6m,
+                WorkingDays = 6m,
+                Status = "approved",
+                RequestedAt = Now.UtcDateTime,
+            },
+            new VacationRequest
+            {
+                VacationId = RequestId + 1,
+                EmployeeId = EmployeeId,
+                StartDate = new DateOnly(2026, 3, 1),
+                EndDate = new DateOnly(2026, 3, 6),
+                CalendarDays = 6m,
+                WorkingDays = 6m,
+                Status = "approved",
+                RequestedAt = Now.UtcDateTime,
+            });
         await _db.SaveChangesAsync();
         _db.ChangeTracker.Clear();
 
@@ -177,13 +189,18 @@ public sealed class VacationMovementPersistenceTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Cierre_de_periodo_es_idempotente_y_conserva_derechos()
+    public async Task Cierre_recalcula_P_y_C_persistidos_e_ignora_valores_desactualizados()
     {
         await _service.RegistrarDevengoAsync(new VacationAccrualInput(
             EmployeeId, 10m, VacationMovementBag.Legales, Period, D(2026, 1, 1),
             VinculoLaboralId: Vinculo,
             EarningPeriodId: "EP-2026",
             PostingKey: "Accrual:close:1"));
+        await _service.RegistrarGoceAsync(new VacationGoceInput(
+            EmployeeId, RequestId, 4m, D(2026, 2, 1), Period, VacationMovementBag.Legales,
+            VinculoLaboralId: Vinculo,
+            EarningPeriodId: "EP-2026",
+            PostingKey: "Goce:close:1"));
 
         var command = new VacationEarningCloseCommand(
             EmployeeId,
@@ -191,26 +208,39 @@ public sealed class VacationMovementPersistenceTests : IAsyncLifetime
             "EP-2026",
             Period,
             TargetRight: 30m,
-            RecognizedRights: 10m,
-            ConsumedDays: 4m,
+            RecognizedRights: 999m,
+            ConsumedDays: 999m,
             ClosureDate: D(2026, 12, 31),
             Actor: "tester",
             PostingKeyPrefix: "Close:EP-2026");
 
         var first = await _service.RegistrarCierrePeriodoAsync(command);
-        var second = await _service.RegistrarCierrePeriodoAsync(command);
 
         Assert.Equal(3, first.Count);
-        Assert.Equal(first.Select(row => row.MovementId), second.Select(row => row.MovementId));
         Assert.Equal(1, await _db.VacationMovements.CountAsync(row =>
             row.Type == VacationMovementType.Devengo && row.PostingKey!.StartsWith("Close:EP-2026")));
         Assert.Equal(2, await _db.VacationMovements.CountAsync(row =>
             row.Type == VacationMovementType.Traspaso && row.PostingKey!.StartsWith("Close:EP-2026")));
 
-        var rights = await _db.VacationMovements
+        var closure = await _db.VacationClosures.AsNoTracking().SingleAsync();
+        Assert.Equal(30m, closure.EarnedDays);
+        Assert.Equal(4m, closure.TakenDays);
+        Assert.Equal(10m, closure.RecognizedRights);
+        Assert.Equal(26m, closure.ClosingBalance);
+
+        var second = await _service.RegistrarCierrePeriodoAsync(command with
+        {
+            RuleVersion = "v2",
+            PostingKeyPrefix = "Close:EP-2026:other",
+        });
+
+        Assert.Equal(first.Select(row => row.MovementId), second.Select(row => row.MovementId));
+        Assert.Equal(1, await _db.VacationClosures.CountAsync());
+
+        var balance = await _db.VacationMovements
             .Where(row => row.EmployeeId == EmployeeId && row.State == VacationMovementState.Vigente)
             .SumAsync(row => row.Days);
-        Assert.Equal(30m, rights);
+        Assert.Equal(26m, balance);
     }
 
     [Fact]
@@ -315,6 +345,188 @@ public sealed class VacationMovementPersistenceTests : IAsyncLifetime
                 PostingKey: "Goce:historical:1")));
 
         Assert.Contains("Sin cuenta operativa", error.Message);
+    }
+
+    [Fact]
+    public async Task Dos_debitos_no_consumen_el_mismo_saldo()
+    {
+        await _service.RegistrarDevengoAsync(new VacationAccrualInput(
+            EmployeeId, 10m, VacationMovementBag.Legales, Period, D(2026, 1, 1),
+            VinculoLaboralId: Vinculo,
+            EarningPeriodId: "EP-2026",
+            PostingKey: "Accrual:debit:1"));
+
+        await _service.RegistrarGoceAsync(new VacationGoceInput(
+            EmployeeId, RequestId, 6m, D(2026, 2, 1), Period, VacationMovementBag.Legales,
+            VinculoLaboralId: Vinculo,
+            EarningPeriodId: "EP-2026",
+            PostingKey: "Goce:debit:1"));
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            _service.RegistrarGoceAsync(new VacationGoceInput(
+                EmployeeId, RequestId + 1, 6m, D(2026, 3, 1), Period, VacationMovementBag.Legales,
+                VinculoLaboralId: Vinculo,
+                EarningPeriodId: "EP-2026",
+                PostingKey: "Goce:debit:2")));
+
+        Assert.Equal(1, await _db.VacationMovements.CountAsync(row => row.Type == VacationMovementType.Goce));
+    }
+
+    [Fact]
+    public async Task Un_goce_repartido_por_asignaciones_tambien_descuenta_disponibilidad()
+    {
+        await _service.RegistrarDevengoAsync(new VacationAccrualInput(
+            EmployeeId, 10m, VacationMovementBag.Legales, Period, D(2026, 1, 1),
+            VinculoLaboralId: Vinculo,
+            EarningPeriodId: "EP-2026",
+            PostingKey: "Accrual:split:1"));
+
+        var split = await _service.RegistrarGoceAsync(new VacationGoceInput(
+            EmployeeId, RequestId, 6m, D(2026, 2, 1), Period, Bag: null,
+            VinculoLaboralId: Vinculo,
+            EarningPeriodId: "EP-2026",
+            PostingKey: "Goce:split:1"));
+
+        _db.VacationRequestAssignments.Add(new VacationRequestAssignment
+        {
+            VacationId = RequestId,
+            MovementId = split.MovementId,
+            Bag = VacationMovementBag.Legales,
+            Period = Period,
+            Days = 6m,
+            CreatedAt = Now.UtcDateTime,
+        });
+        await _db.SaveChangesAsync();
+        _db.ChangeTracker.Clear();
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            _service.RegistrarGoceAsync(new VacationGoceInput(
+                EmployeeId, RequestId + 1, 6m, D(2026, 3, 1), Period, VacationMovementBag.Legales,
+                VinculoLaboralId: Vinculo,
+                EarningPeriodId: "EP-2026",
+                PostingKey: "Goce:split:2")));
+    }
+
+    [Fact]
+    public async Task La_compensacion_no_usa_dias_reservados_por_solicitudes_futuras()
+    {
+        await _service.RegistrarDevengoAsync(new VacationAccrualInput(
+            EmployeeId, 10m, VacationMovementBag.Legales, Period, D(2026, 1, 1),
+            VinculoLaboralId: Vinculo,
+            EarningPeriodId: "EP-2026",
+            PostingKey: "Accrual:reserved:1"));
+
+        _db.VacationRequests.Add(new VacationRequest
+        {
+            VacationId = RequestId + 2,
+            EmployeeId = EmployeeId,
+            StartDate = new DateOnly(2027, 1, 10),
+            EndDate = new DateOnly(2027, 1, 14),
+            CalendarDays = 5m,
+            WorkingDays = 5m,
+            Status = "approved",
+            RequestedAt = Now.UtcDateTime,
+        });
+        await _db.SaveChangesAsync();
+        _db.ChangeTracker.Clear();
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            _service.RegistrarCompensacionAsync(new VacationCompensationInput(
+                EmployeeId, 6m, VacationMovementBag.Legales, D(2026, 12, 1), Period,
+                VinculoLaboralId: Vinculo,
+                EarningPeriodId: "EP-2026",
+                PostingKey: "Compensation:reserved:1")));
+    }
+
+    [Fact]
+    public async Task La_PostingKey_es_obligatoria_en_V2_y_no_admite_contenido_distinto()
+    {
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            _service.RegistrarDevengoAsync(new VacationAccrualInput(
+                EmployeeId, 10m, VacationMovementBag.Legales, Period, D(2026, 1, 1),
+                VinculoLaboralId: Vinculo,
+                EarningPeriodId: "EP-2026")));
+
+        var input = new VacationAccrualInput(
+            EmployeeId, 10m, VacationMovementBag.Legales, Period, D(2026, 1, 1),
+            VinculoLaboralId: Vinculo,
+            EarningPeriodId: "EP-2026",
+            PostingKey: "Accrual:conflict:1");
+
+        await _service.RegistrarDevengoAsync(input);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            _service.RegistrarDevengoAsync(input with { Days = 11m }));
+    }
+
+    [Fact]
+    public async Task La_apertura_V2_es_idempotente_y_detecta_contenido_distinto()
+    {
+        var input = new VacationOpeningInput(
+            EmployeeId,
+            D(2026, 1, 1),
+            "Apertura V2",
+            "tester",
+            [
+                new VacationOpeningLineInput(
+                    VacationMovementBag.Legales, Period, 30m,
+                    PostingKey: "Opening:run:1",
+                    VinculoLaboralId: Vinculo),
+            ],
+            OpeningRunId: 10);
+
+        var first = await _service.RegistrarAperturaAsync(input);
+        var second = await _service.RegistrarAperturaAsync(input);
+
+        Assert.Equal(first[0].MovementId, second[0].MovementId);
+        Assert.Equal(1, await _db.VacationMovements.CountAsync(row =>
+            row.ReferenceType == VacationMovementReference.Apertura));
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            _service.RegistrarAperturaAsync(input with
+            {
+                Lineas =
+                [
+                    new VacationOpeningLineInput(
+                        VacationMovementBag.Legales, Period, 31m,
+                        PostingKey: "Opening:run:1",
+                        VinculoLaboralId: Vinculo),
+                ],
+            }));
+    }
+
+    [Fact]
+    public async Task No_se_revierte_un_historico_ambiguo()
+    {
+        _db.VacationMovements.Add(new VacationMovement
+        {
+            EmployeeId = EmployeeId,
+            Type = VacationMovementType.Tomadas,
+            Bag = VacationMovementBag.Legales,
+            Period = Period,
+            Date = D(2026, 1, 1),
+            Days = -5m,
+            State = VacationMovementState.Vigente,
+            CreatedAt = Now.UtcDateTime,
+            SourceSystem = VacationMovementSource.Historico,
+        });
+        await _db.SaveChangesAsync();
+        var original = await _db.VacationMovements.AsNoTracking().SingleAsync();
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            _service.RegistrarReversoAsync(new VacationReversalInput(
+                original.Id, "Reverso", "tester", D(2026, 2, 1), "Reversal:ambiguous:1")));
+    }
+
+    [Fact]
+    public async Task Las_escrituras_V2_bajo_suplantacion_se_deniegan()
+    {
+        var denied = new VacationMovementService(
+            new TestDbContextFactory(_options), new DenyWriteGuard(), new FixedClock(Now));
+
+        await Assert.ThrowsAsync<ImpersonationWriteDeniedException>(() =>
+            denied.RegistrarCierrePeriodoAsync(new VacationEarningCloseCommand(
+                EmployeeId, Vinculo, "EP-2026", Period, 30m, 10m, 4m, D(2026, 12, 31), "tester")));
     }
 
     private static DateOnly D(int year, int month, int day) => new(year, month, day);

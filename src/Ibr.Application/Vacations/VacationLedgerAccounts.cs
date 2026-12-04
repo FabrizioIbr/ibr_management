@@ -335,6 +335,28 @@ public static class VacationLedgerAccounts
     private static bool SameText(string? left, string? right) =>
         string.Equals(left ?? string.Empty, right ?? string.Empty, StringComparison.OrdinalIgnoreCase);
 
+    /// <summary>
+    /// Disponibilidad operativa de una bolsa concreta dentro del período. Reutiliza la proyección y
+    /// las reservas ya asignadas; no usa saldo de otro vínculo ni de otro período.
+    /// </summary>
+    public static decimal DisponiblePorBolsa(
+        VacationLedgerAccountSummary summary,
+        int employeeId,
+        string vinculoLaboralId,
+        string period,
+        string bag)
+    {
+        ArgumentNullException.ThrowIfNull(summary);
+
+        return summary.Rows
+            .Where(row => row.EsOperativa
+                && row.EmployeeId == employeeId
+                && SameText(row.VinculoLaboralId, vinculoLaboralId)
+                && string.Equals(row.Period, period, StringComparison.OrdinalIgnoreCase)
+                && BagMatches(bag, row.BagType))
+            .Sum(row => row.SaldoDisponible);
+    }
+
     private static int BagPriority(string bagType) => bagType switch
     {
         VacationLedgerCategory.LegalesVencidas => 0,

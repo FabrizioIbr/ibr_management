@@ -130,6 +130,62 @@ BEGIN
 END
 GO
 
+/* 7. Tabla de cierres anuales únicos (Vacaciones_Cierres no existía en producción). */
+IF OBJECT_ID('dbo.Vacaciones_Cierres', 'U') IS NULL
+BEGIN
+    CREATE TABLE dbo.Vacaciones_Cierres
+    (
+        CierreID INT IDENTITY(1,1) NOT NULL,
+        EmployeeID INT NOT NULL,
+        EmpleadoPeriodoID INT NULL,
+        VinculoLaboralId NVARCHAR(80) NULL,
+        EarningPeriodId NVARCHAR(40) NULL,
+        Periodo NVARCHAR(20) NULL,
+        FechaCorte DATE NOT NULL,
+        DiasDevengados DECIMAL(10,2) NOT NULL CONSTRAINT DF_Cierre_Devengados DEFAULT (0),
+        DiasGozados DECIMAL(10,2) NOT NULL CONSTRAINT DF_Cierre_Gozados DEFAULT (0),
+        DerechosReconocidos DECIMAL(10,2) NOT NULL CONSTRAINT DF_Cierre_Reconocidos DEFAULT (0),
+        DiasCompensados DECIMAL(10,2) NOT NULL CONSTRAINT DF_Cierre_Compensados DEFAULT (0),
+        SaldoCierre DECIMAL(10,2) NOT NULL CONSTRAINT DF_Cierre_Saldo DEFAULT (0),
+        MovimientoID INT NULL,
+        CerradoPor NVARCHAR(150) NULL,
+        CerradoEl DATETIME2 NOT NULL CONSTRAINT DF_Cierre_CerradoEl DEFAULT (SYSUTCDATETIME()),
+        CONSTRAINT PK_Vacaciones_Cierres PRIMARY KEY CLUSTERED (CierreID),
+        CONSTRAINT FK_Cierre_Empleados FOREIGN KEY (EmployeeID) REFERENCES dbo.Empleados (EmployeeID),
+        CONSTRAINT FK_Cierre_EmpleadoPeriodo FOREIGN KEY (EmpleadoPeriodoID) REFERENCES dbo.EmpleadoPeriodos (PeriodoID),
+        CONSTRAINT FK_Cierre_Movimiento FOREIGN KEY (MovimientoID) REFERENCES dbo.Vacaciones_Movimientos (MovimientoID)
+    );
+END
+GO
+IF COL_LENGTH('dbo.Vacaciones_Cierres', 'VinculoLaboralId') IS NULL
+    ALTER TABLE dbo.Vacaciones_Cierres ADD VinculoLaboralId NVARCHAR(80) NULL;
+GO
+IF COL_LENGTH('dbo.Vacaciones_Cierres', 'EarningPeriodId') IS NULL
+    ALTER TABLE dbo.Vacaciones_Cierres ADD EarningPeriodId NVARCHAR(40) NULL;
+GO
+IF COL_LENGTH('dbo.Vacaciones_Cierres', 'DerechosReconocidos') IS NULL
+    ALTER TABLE dbo.Vacaciones_Cierres ADD DerechosReconocidos DECIMAL(10,2) NOT NULL CONSTRAINT DF_Cierre_Reconocidos_Add DEFAULT (0);
+GO
+IF NOT EXISTS (
+    SELECT 1 FROM sys.indexes
+    WHERE name = 'UX_Cierre_Empleado_Vinculo_Periodo'
+      AND object_id = OBJECT_ID('dbo.Vacaciones_Cierres'))
+BEGIN
+    CREATE UNIQUE INDEX UX_Cierre_Empleado_Vinculo_Periodo
+        ON dbo.Vacaciones_Cierres (EmployeeID, VinculoLaboralId, Periodo)
+        WHERE VinculoLaboralId IS NOT NULL AND Periodo IS NOT NULL;
+END
+GO
+IF NOT EXISTS (
+    SELECT 1 FROM sys.indexes
+    WHERE name = 'IX_Cierre_Empleado_Fecha'
+      AND object_id = OBJECT_ID('dbo.Vacaciones_Cierres'))
+BEGIN
+    CREATE INDEX IX_Cierre_Empleado_Fecha
+        ON dbo.Vacaciones_Cierres (EmployeeID, FechaCorte);
+END
+GO
+
 COMMIT TRANSACTION;
 GO
 

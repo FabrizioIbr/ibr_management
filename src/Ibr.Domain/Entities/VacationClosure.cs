@@ -12,11 +12,18 @@ public class VacationClosure
     /// <summary>Periodo laboral cerrado en <c>EmpleadoPeriodos</c>, si aplica (reingresos).</summary>
     public int? EmployeePeriodId { get; set; }
 
+    /// <summary>Vínculo laboral canónico del cierre.</summary>
+    public string? VinculoLaboralId { get; set; }
+
+    /// <summary>Período de devengo que se cierra.</summary>
+    public string? EarningPeriodId { get; set; }
+
     public string? Period { get; set; }
     public DateOnly CutoffDate { get; set; }
 
     public decimal EarnedDays { get; set; }
     public decimal TakenDays { get; set; }
+    public decimal RecognizedRights { get; set; }
     public decimal CompensatedDays { get; set; }
     public decimal ClosingBalance { get; set; }
 
