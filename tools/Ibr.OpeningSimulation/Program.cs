@@ -26,9 +26,12 @@ var cutoff = DateOnly.TryParse(GetOption(args, "--cutoff"), CultureInfo.Invarian
     : new DateOnly(2026, 11, 30);
 var reportPath = GetOption(args, "--report");
 var correctFifo = args.Contains("--correct-fifo");
-var acVnSource = GetOption(args, "--ac-vn-source")
-    ?? Path.Combine(source, "db/db_queries/ledger_final_completo.csv");
+var acVnSourceOverride = GetOption(args, "--ac-vn-source");
+var acVnSource = acVnSourceOverride
+    ?? "(importador: db/db_queries/ledger_final_completo.csv)";
 var correctionReport = GetOption(args, "--correction-report");
+var supersedeRunText = GetOption(args, "--supersede-run");
+int? supersedeRunId = int.TryParse(supersedeRunText, out var parsedSupersede) ? parsedSupersede : null;
 var correctedAssignmentsReport = GetOption(args, "--corrected-assignments-report");
 
 var importer = new VacationOpeningScenarioBImporter();
@@ -158,15 +161,12 @@ if (data.AssignmentMismatches.Count > 0)
     foreach (var mismatch in data.AssignmentMismatches) Console.WriteLine($"  - {mismatch}");
 }
 
+VacationOpeningCorrectedScenario? correctedScenario = null;
 if (correctFifo)
 {
-    if (!string.IsNullOrWhiteSpace(GetOption(args, "--stage-connection")))
-    {
-        Console.Error.WriteLine("La correcciÃ³n FIFO es local; no se combina con staging.");
-        return 5;
-    }
-
-    var acVnProtected = LoadAcVnProtectedPeriods(acVnSource);
+    var acVnProtected = acVnSourceOverride is null
+        ? data.AcVnProtectedPeriods
+        : LoadAcVnProtectedPeriods(acVnSourceOverride);
     var correction = VacationOpeningFifoCorrection.Apply(
         result.Items, data.Requests, data.Employees, acVnProtected, cutoff);
 
@@ -206,11 +206,11 @@ if (correctFifo)
 
     Console.WriteLine("=== CorrecciÃ³n FIFO V2 local ===");
     Console.WriteLine($"AC-VN fuente: {acVnSource}");
-    Console.WriteLine($"Empleados con cambios de saldo por período: {affected}");
-    Console.WriteLine($"Solicitudes totales: {allRequests.Count}; días={allRequests.Sum(request => request.DaysGoce):0.##}");
-    Console.WriteLine($"Baja confianza bloqueada: empleados={blockedEmployees.Count}; solicitudes={blockedRequests.Count}; días={blockedRequests.Sum(request => request.DaysGoce):0.##}");
-    Console.WriteLine($"Solicitudes procesadas: {processed.Count}; días={processed.Sum(item => item.Request.Days):0.##}");
-    Console.WriteLine($"Solicitudes redistribuidas: {changed.Count}; días={changed.Sum(item => item.Request.Days):0.##}; empleados={changed.Select(item => item.EmployeeId).Distinct().Count()}");
+    Console.WriteLine($"Empleados con cambios de saldo por perï¿½odo: {affected}");
+    Console.WriteLine($"Solicitudes totales: {allRequests.Count}; dï¿½as={allRequests.Sum(request => request.DaysGoce):0.##}");
+    Console.WriteLine($"Baja confianza bloqueada: empleados={blockedEmployees.Count}; solicitudes={blockedRequests.Count}; dï¿½as={blockedRequests.Sum(request => request.DaysGoce):0.##}");
+    Console.WriteLine($"Solicitudes procesadas: {processed.Count}; dï¿½as={processed.Sum(item => item.Request.Days):0.##}");
+    Console.WriteLine($"Solicitudes redistribuidas: {changed.Count}; dï¿½as={changed.Sum(item => item.Request.Days):0.##}; empleados={changed.Select(item => item.EmployeeId).Distinct().Count()}");
     Console.WriteLine($"Sin asignar: {correction.UnallocatedDays:0.##}");
     Console.WriteLine($"Antes: total={correction.BeforeTotal:0.##}; disponible={correction.BeforeAvailable:0.##}; suspense={correction.SuspenseDays:0.##}");
     Console.WriteLine($"DespuÃ©s: total={correction.AfterTotal:0.##}; disponible={correction.AfterAvailable:0.##}; suspense={correction.SuspenseDays:0.##}");
@@ -311,7 +311,31 @@ if (correctFifo)
         }
         Console.WriteLine($"Asignaciones corregidas: {correctedAssignmentsReport}");
     }
-    return 0;
+
+    correctedScenario = VacationOpeningCorrectedScenarioBuilder.Build(correction, runId, data.Assignments);
+    if (string.IsNullOrWhiteSpace(GetOption(args, "--stage-connection")) && !args.Contains("--plan-stage"))
+    {
+        return 0;
+    }
+}
+
+if (args.Contains("--plan-stage"))
+{
+    var plannedItems = correctedScenario?.Items ?? result.Items;
+    var plannedAssignments = correctedScenario?.Assignments ?? data.Assignments;
+    var plannedRequest = new VacationOpeningStagingRequest(
+        runId, cutoff, plannedItems,
+        Assignments: plannedAssignments,
+        SourceIntegrityOk: sourceIntegrityOk,
+        SupersedeOpeningRunId: supersedeRunId);
+    Console.WriteLine($"Staging planificado: run={runId}; empleados={plannedItems.Select(item => item.EmployeeId).Distinct().Count()}; " +
+                      $"items={plannedItems.Count}; asignaciones={plannedAssignments.Count} ({plannedAssignments.Sum(item => item.Days):0.##} dï¿½as); " +
+                      $"suspense={plannedItems.Where(item => item.IsSuspense).Sum(item => item.Suspense):0.##}; " +
+                      $"ac-vn-items={plannedItems.Count(item => item.LedgerType == VacationLedgerCategory.LegalesVencidas && item.Acumuladas > 0m)}; " +
+                      $"supersede={supersedeRunId?.ToString() ?? "-"}");
+    Console.WriteLine($"Alcance={VacationOpeningLoteIdentity.BuildScope(runId, cutoff)}; " +
+                      $"huella={VacationOpeningLoteIdentity.ComputeContentHash(plannedRequest)}");
+    if (string.IsNullOrWhiteSpace(GetOption(args, "--stage-connection"))) return 0;
 }
 
 var stageConnection = GetOption(args, "--stage-connection");

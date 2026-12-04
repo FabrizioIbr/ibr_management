@@ -98,6 +98,37 @@ public sealed class VacationOpeningLedgerProjectionTests
         Assert.Equal(40.75m, PlanningCents.ToDays(AvailabilityCalculator.Calculate(buckets).UsableCents));
     }
 
+
+    [Fact]
+    public void Las_reservas_se_descuentan_una_sola_vez_en_la_proyeccion()
+    {
+        var rows = new[]
+        {
+            new OpeningTempLedgerRow(
+                TempLedgerId: 1,
+                EmployeeId: 9003,
+                Period: "2025-2026",
+                Ganadas: 30m,
+                Tomadas: 0m,
+                Compensadas: 0m,
+                Truncas: 0m,
+                SaldoPendiente: 30m,
+                ReservasAprobadas: 2m,
+                Confianza: "Alta"),
+        };
+
+        var projection = VacationOpeningLedgerProjection.Map(
+            rows,
+            new Dictionary<int, DateOnly?> { [9003] = new DateOnly(2020, 1, 1) },
+            new Dictionary<int, decimal>(),
+            AsOf);
+        var period = projection.Single();
+        Assert.Equal(28m, period.PendingBalance);
+
+        var buckets = VacationPlanningDataSource.Classify(ToLedgerRows(projection), ExpiredDaysPolicy.Carry);
+        Assert.Equal(28m, PlanningCents.ToDays(buckets.LegalCurrentCents));
+        Assert.Equal(28m, PlanningCents.ToDays(AvailabilityCalculator.Calculate(buckets).UsableCents));
+    }
     private static IReadOnlyList<LedgerBalanceRow> ToLedgerRows(IEnumerable<VacationLedgerFinal> rows) =>
         rows.Select(row => new LedgerBalanceRow(
             row.BagType,

@@ -248,6 +248,20 @@ public sealed class VacationOpeningStagingWriter(
         string contentHash,
         CancellationToken cancellationToken)
     {
+        if (request.SupersedeOpeningRunId is { } supersededRunId)
+        {
+            await using var supersede = connection.CreateCommand();
+            supersede.Transaction = transaction;
+            supersede.CommandText =
+                "UPDATE Remapeo_Lotes SET Estado = 'Descartado', CerradoEl = SYSUTCDATETIME() " +
+                "WHERE EmployeeID = @employee AND Estado = 'Abierto' " +
+                "AND (Alcance = @exact OR Alcance LIKE @prefix);";
+            Add(supersede, "@employee", employeeId);
+            Add(supersede, "@exact", $"OpeningRun:{supersededRunId}");
+            Add(supersede, "@prefix", $"OpeningRun:{supersededRunId}|%");
+            await supersede.ExecuteNonQueryAsync(cancellationToken);
+        }
+
         await using (var openLote = connection.CreateCommand())
         {
             openLote.Transaction = transaction;
@@ -403,12 +417,14 @@ public sealed class VacationOpeningStagingWriter(
             select.Transaction = transaction;
             select.CommandText =
                 "SELECT TempLedgerID, Ganadas, Tomadas, Compensadas, Truncas, SaldoPendiente, " +
-                " VinculoLaboralId, EarningPeriodId, OpeningRunId, SourceHash, ReservasAprobadas, Suspense " +
+                " VinculoLaboralId, EarningPeriodId, OpeningRunId, SourceHash, ReservasAprobadas, Suspense, " +
+                " Tipo, Acumuladas " +
                 "FROM Vacaciones_LedgerFinal_Temp " +
-                "WHERE LoteID = @lote AND EmployeeID = @employee AND Periodo = @period AND Tipo = 'Legales';";
+                "WHERE LoteID = @lote AND EmployeeID = @employee AND Periodo = @period AND Tipo = @type;";
             Add(select, "@lote", loteId);
             Add(select, "@employee", item.EmployeeId);
             Add(select, "@period", item.Period);
+            Add(select, "@type", item.LedgerType);
             await using var reader = await select.ExecuteReaderAsync(cancellationToken);
             if (await reader.ReadAsync(cancellationToken))
             {
@@ -425,6 +441,8 @@ public sealed class VacationOpeningStagingWriter(
                     SourceHash = ReadNullableString(reader, 9),
                     ReservasAprobadas = reader.GetDecimal(10),
                     Suspense = reader.GetDecimal(11),
+                    LedgerType = ReadNullableString(reader, 12),
+                    Acumuladas = reader.GetDecimal(13),
                 };
 
                 if (existing.Ganadas != item.DerechosGenerados
@@ -437,7 +455,9 @@ public sealed class VacationOpeningStagingWriter(
                     || existing.OpeningRunId != request.OpeningRunId
                     || !string.Equals(existing.SourceHash, item.SourceHash, StringComparison.OrdinalIgnoreCase)
                     || existing.ReservasAprobadas != item.ReservasAprobadas
-                    || existing.Suspense != item.Suspense)
+                    || existing.Suspense != item.Suspense
+                    || !string.Equals(existing.LedgerType, item.LedgerType, StringComparison.OrdinalIgnoreCase)
+                    || existing.Acumuladas != item.Acumuladas)
                 {
                     throw new InvalidOperationException(
                         $"Conflicto de Ledger Temp para empleado {item.EmployeeId}, período {item.Period}: " +
@@ -461,12 +481,14 @@ public sealed class VacationOpeningStagingWriter(
             "(LoteID, EmployeeID, Periodo, InicioPeriodo, FinPeriodo, MaximoGoce, Tipo, Ganadas, Tomadas, " +
             " Compensadas, Adelantadas, Vencidas, Truncas, Acumuladas, SaldoPendiente, EstadoTemp, CalculadoEl, " +
             " VinculoLaboralId, EarningPeriodId, OpeningRunId, SourceHash, Confianza, ReservasAprobadas, Suspense) " +
-            "VALUES (@lote, @employee, @period, NULL, NULL, NULL, 'Legales', @ganadas, @tomadas, @compensadas, " +
-            " 0, 0, @truncas, 0, @saldo, 'Borrador', SYSUTCDATETIME(), @vinculo, @earning, @run, @hash, @confidence, " +
+            "VALUES (@lote, @employee, @period, NULL, NULL, NULL, @type, @ganadas, @tomadas, @compensadas, " +
+            " 0, 0, @truncas, @acumuladas, @saldo, 'Borrador', SYSUTCDATETIME(), @vinculo, @earning, @run, @hash, @confidence, " +
             " @reservas, @suspense);";
         Add(command, "@lote", loteId);
         Add(command, "@employee", item.EmployeeId);
         Add(command, "@period", item.Period);
+        Add(command, "@type", item.LedgerType);
+        Add(command, "@acumuladas", item.Acumuladas);
         Add(command, "@ganadas", item.DerechosGenerados);
         Add(command, "@tomadas", item.GoceEfectivo);
         Add(command, "@compensadas", item.Compensaciones);

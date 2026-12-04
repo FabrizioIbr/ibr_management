@@ -1,3 +1,5 @@
+using Ibr.Domain.Entities;
+
 namespace Ibr.Application.Vacations;
 
 /// <summary>
@@ -72,7 +74,9 @@ public sealed record VacationOpeningCandidateResult(
     bool RequiresReview,
     bool IsSuspense = false,
     decimal GoceMacro = 0m,
-    decimal GoceSolicitudes = 0m);
+    decimal GoceSolicitudes = 0m,
+    decimal Acumuladas = 0m,
+    string LedgerType = VacationLedgerCategory.Legales);
 
 public sealed record VacationOpeningTotal(
     int EmployeeId,
@@ -125,6 +129,7 @@ public sealed record VacationOpeningScenarioBData(
     IReadOnlyList<string> MissingFiles,
     IReadOnlyList<string> HashMismatches,
     IReadOnlyList<string> AssignmentMismatches,
+    IReadOnlySet<(int EmployeeId, string Period)> AcVnProtectedPeriods,
     IReadOnlyList<VacationOpeningRequestEvidence> Requests,
     IReadOnlyList<VacationOpeningStageAssignment> Assignments,
     int ReservationRequests,
@@ -160,7 +165,8 @@ public sealed record VacationOpeningStagingRequest(
     IReadOnlyList<VacationOpeningStageAssignment>? Assignments = null,
     IReadOnlyList<VacationOpeningStageConvention>? Conventions = null,
     string Actor = "OpeningStaging",
-    bool SourceIntegrityOk = true);
+    bool SourceIntegrityOk = true,
+    int? SupersedeOpeningRunId = null);
 
 public sealed record VacationOpeningStagingResult(
     int Lotes,

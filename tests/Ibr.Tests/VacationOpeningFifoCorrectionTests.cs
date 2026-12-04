@@ -167,6 +167,54 @@ public sealed class VacationOpeningFifoCorrectionTests
         Assert.Equal(0m, calculation.AfterAvailable);
     }
 
+
+    [Fact]
+    public void El_builder_integra_ac_vn_y_asignaciones_corregidas_para_la_corrida_847()
+    {
+        var employee = Employee(6761, new DateOnly(2019, 2, 4));
+        var items = new[]
+        {
+            Item(6761, "2024-2025", derechos: 30m, goceMacro: 26m, neto: 4m),
+            Item(6761, "2025-2026", derechos: 30m, neto: 30m),
+            Item(6761, "2026-2027", truncas: 24.75m, goceSolicitudes: 3m, neto: 21.75m),
+        };
+        var requests = new[]
+        {
+            Request(6761, 33690, new DateOnly(2026, 11, 6), 1m),
+            Request(6761, 33691, new DateOnly(2026, 11, 10), 1m),
+            Request(6761, 35109, new DateOnly(2026, 11, 18), 1m),
+        };
+        var correction = VacationOpeningFifoCorrection.Apply(
+            items, requests, [employee], new HashSet<(int, string)> { (6761, "2024-2025") }, Cutoff);
+
+        var scenario = VacationOpeningCorrectedScenarioBuilder.Build(correction, 847, []);
+
+        var acVn = scenario.Items.Single(item => item.EmployeeId == 6761 && item.Period == "2024-2025");
+        Assert.Equal(VacationLedgerCategory.LegalesVencidas, acVn.LedgerType);
+        Assert.Equal(1m, acVn.Acumuladas);
+        Assert.Equal(1m, acVn.Neto);
+        Assert.Equal(3m, scenario.Assignments.Where(item => item.EmployeeId == 6761).Sum(item => item.Days));
+        Assert.All(scenario.Assignments.Where(item => item.EmployeeId == 6761),
+            item => Assert.Equal("2024-2025", item.Period));
+    }
+
+    [Fact]
+    public void El_builder_conserva_asignaciones_originales_si_el_candidato_es_de_baja_confianza()
+    {
+        var employee = Employee(9001, new DateOnly(2020, 1, 1), VacationOpeningConfidence.Baja);
+        var items = new[] { Item(9001, "2025-2026", derechos: 30m, goceSolicitudes: 5m, neto: 25m) };
+        var request = Request(9001, 1, new DateOnly(2026, 10, 1), 5m);
+        var original = new VacationOpeningStageAssignment(
+            9001, 1, "BUK:9001:2000-01-01", "2025-2026", VacationMovementBag.Legales, 5m);
+        var correction = VacationOpeningFifoCorrection.Apply(
+            items, [request], [employee], new HashSet<(int, string)>(), Cutoff);
+
+        var scenario = VacationOpeningCorrectedScenarioBuilder.Build(correction, 847, [original]);
+
+        Assert.Contains(scenario.Assignments, item => item.VacationId == 1 && item.Days == 5m);
+        Assert.True(scenario.Items.Single(item => item.Period == "2025-2026").RequiresReview);
+        Assert.Equal("Revision", scenario.Items.Single(item => item.Period == "2025-2026").Status);
+    }
     private static VacationOpeningEmployeeSource Employee(
         int employeeId,
         DateOnly hireDate,

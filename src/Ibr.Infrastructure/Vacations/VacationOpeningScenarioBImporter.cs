@@ -178,6 +178,8 @@ public sealed class VacationOpeningScenarioBImporter : IVacationOpeningScenarioB
         }
 
         var assignmentMismatches = ValidateAssignments(assignments, goceEvidence);
+        var acVnProtected = ReadAcVnProtectedPeriods(
+            Path.Combine(root, "db/db_queries/ledger_final_completo.csv"));
 
         var reservationRequests = 0;
         var reservationDays = 0m;
@@ -200,7 +202,49 @@ public sealed class VacationOpeningScenarioBImporter : IVacationOpeningScenarioB
 
         return Task.FromResult(new VacationOpeningScenarioBData(
             root, candidates, employees, hashes, missing, mismatches, assignmentMismatches,
-            requests, assignments, reservationRequests, reservationDays));
+            acVnProtected, requests, assignments, reservationRequests, reservationDays));
+    }
+
+    private static IReadOnlySet<(int EmployeeId, string Period)> ReadAcVnProtectedPeriods(string path)
+    {
+        var result = new HashSet<(int, string)>();
+        if (!File.Exists(path)) return result;
+
+        using var parser = new TextFieldParser(path, System.Text.Encoding.UTF8)
+        {
+            TextFieldType = FieldType.Delimited,
+            HasFieldsEnclosedInQuotes = true,
+            TrimWhiteSpace = true,
+        };
+        parser.SetDelimiters(";");
+
+        var headers = parser.ReadFields();
+        if (headers is null) return result;
+        var employeeIndex = Array.FindIndex(headers, header => header.Equals("EmployeeID", StringComparison.OrdinalIgnoreCase));
+        var periodIndex = Array.FindIndex(headers, header => header.Equals("Periodo", StringComparison.OrdinalIgnoreCase));
+        var typeIndex = Array.FindIndex(headers, header => header.Equals("Tipo", StringComparison.OrdinalIgnoreCase));
+        var accumulatedIndex = Array.FindIndex(headers, header => header.Equals("Acumuladas", StringComparison.OrdinalIgnoreCase));
+        if (employeeIndex < 0 || periodIndex < 0 || typeIndex < 0 || accumulatedIndex < 0) return result;
+
+        while (!parser.EndOfData)
+        {
+            var fields = parser.ReadFields();
+            if (fields is null || fields.Length <= Math.Max(
+                    Math.Max(employeeIndex, periodIndex),
+                    Math.Max(typeIndex, accumulatedIndex)))
+                continue;
+
+            if (!int.TryParse(fields[employeeIndex], out var employeeId)) continue;
+            if (!fields[typeIndex].Contains("VENCIDA", StringComparison.OrdinalIgnoreCase)) continue;
+            if (!decimal.TryParse(fields[accumulatedIndex], NumberStyles.Any, CultureInfo.InvariantCulture,
+                    out var accumulated) || accumulated <= 0m)
+                continue;
+
+            var period = fields[periodIndex].Trim();
+            if (!string.IsNullOrWhiteSpace(period)) result.Add((employeeId, period));
+        }
+
+        return result;
     }
 
     private static IReadOnlyList<string> ValidateAssignments(

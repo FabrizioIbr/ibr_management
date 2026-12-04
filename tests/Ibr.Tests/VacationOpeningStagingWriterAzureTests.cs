@@ -306,6 +306,116 @@ public sealed class VacationOpeningStagingWriterAzureTests
             companyId, employeeId, vacationId, rollbackEmployeeId, rollbackVacationId, runId, rollbackRunId);
     }
 
+
+    [AzureOpeningFact]
+    public async Task Escritor_Temp_transiciona_846_a_847_y_persiste_ac_vn_y_suspense_una_vez()
+    {
+        var connectionString = Environment.GetEnvironmentVariable(TestConnectionVariable);
+        Assert.False(string.IsNullOrWhiteSpace(connectionString));
+        EnsureIsolatedDatabase(connectionString);
+
+        await using var admin = new SqlConnection(connectionString);
+        await admin.OpenAsync();
+        var fixtures = await InsertSyntheticFixturesAsync(admin);
+        try
+        {
+            await using var connection = new SqlConnection(connectionString);
+            await connection.OpenAsync();
+            await using var transaction = (SqlTransaction)await connection.BeginTransactionAsync();
+
+            var request846 = BuildRequest(fixtures.RunId, fixtures.EmployeeId, fixtures.VacationId);
+            await VacationOpeningStagingWriter.StageCoreAsync(
+                request846, connection, transaction, CancellationToken.None);
+
+            var lote846 = await ScalarIntAsync(connection, transaction,
+                "SELECT TOP 1 LoteID FROM Remapeo_Lotes WHERE Alcance LIKE @alcance AND EmployeeID = @employee;",
+                ("@alcance", ScopePattern(fixtures.RunId)), ("@employee", fixtures.EmployeeId));
+            var movements846 = await ScalarIntAsync(connection, transaction,
+                "SELECT COUNT_BIG(*) FROM Vacaciones_Movimientos_Temp WHERE LoteID = @lote;", ("@lote", lote846));
+
+            var corrected = new VacationOpeningCandidateResult(
+                EmployeeId: fixtures.EmployeeId,
+                VinculoLaboralId: "SYNTHETIC-VINCULO",
+                Period: "2025-2026",
+                Bag: VacationMovementBag.Legales,
+                Confidence: VacationOpeningConfidence.Alta,
+                Status: "Aceptado",
+                Reason: null,
+                DerechosGenerados: 10m,
+                TruncasGeneradas: 0m,
+                GoceEfectivo: 0m,
+                Compensaciones: 0m,
+                ReservasAprobadas: 0m,
+                Neto: 10m,
+                Suspense: 0m,
+                BukBalance: null,
+                BukDifference: null,
+                PostingKey: $"Opening:{fixtures.RollbackRunId}:{fixtures.EmployeeId}:2025-2026:Legales:corrected",
+                SourceHash: new string('C', 64),
+                RequiresReview: false,
+                IsSuspense: false,
+                GoceMacro: 0m,
+                GoceSolicitudes: 0m,
+                Acumuladas: 1m,
+                LedgerType: VacationLedgerCategory.LegalesVencidas);
+            var suspense = new VacationOpeningCandidateResult(
+                EmployeeId: fixtures.EmployeeId,
+                VinculoLaboralId: "SYNTHETIC-VINCULO",
+                Period: string.Empty,
+                Bag: VacationMovementBag.Legales,
+                Confidence: VacationOpeningConfidence.Alta,
+                Status: "Aceptado",
+                Reason: null,
+                DerechosGenerados: 0m,
+                TruncasGeneradas: 0m,
+                GoceEfectivo: 0m,
+                Compensaciones: 0m,
+                ReservasAprobadas: 0m,
+                Neto: 0m,
+                Suspense: 5m,
+                BukBalance: null,
+                BukDifference: null,
+                PostingKey: $"Opening:{fixtures.RollbackRunId}:{fixtures.EmployeeId}:suspense:corrected",
+                SourceHash: new string('D', 64),
+                RequiresReview: false,
+                IsSuspense: true,
+                GoceMacro: 0m,
+                GoceSolicitudes: 0m);
+            var request847 = new VacationOpeningStagingRequest(
+                fixtures.RollbackRunId,
+                request846.CutoffDate,
+                [corrected, suspense],
+                Actor: "TransitionTest",
+                SourceIntegrityOk: true,
+                SupersedeOpeningRunId: fixtures.RunId);
+
+            await VacationOpeningStagingWriter.StageCoreAsync(
+                request847, connection, transaction, CancellationToken.None);
+
+            Assert.Equal("Descartado", await ScalarStringAsync(connection, transaction,
+                "SELECT Estado FROM Remapeo_Lotes WHERE LoteID = @lote;", ("@lote", lote846)));
+            Assert.Equal(movements846, await ScalarIntAsync(connection, transaction,
+                "SELECT COUNT_BIG(*) FROM Vacaciones_Movimientos_Temp WHERE LoteID = @lote;", ("@lote", lote846)));
+
+            var lote847 = await ScalarIntAsync(connection, transaction,
+                "SELECT TOP 1 LoteID FROM Remapeo_Lotes WHERE Alcance LIKE @alcance AND EmployeeID = @employee;",
+                ("@alcance", ScopePattern(fixtures.RollbackRunId)), ("@employee", fixtures.EmployeeId));
+            Assert.Equal("Abierto", await ScalarStringAsync(connection, transaction,
+                "SELECT Estado FROM Remapeo_Lotes WHERE LoteID = @lote;", ("@lote", lote847)));
+            Assert.Equal(1, await ScalarIntAsync(connection, transaction,
+                "SELECT COUNT_BIG(*) FROM Vacaciones_LedgerFinal_Temp WHERE LoteID = @lote AND Tipo = 'Legales_Vencidas' AND Acumuladas = 1;",
+                ("@lote", lote847)));
+            Assert.Equal(1, await ScalarIntAsync(connection, transaction,
+                "SELECT COUNT_BIG(*) FROM Vacaciones_Movimientos_Temp WHERE LoteID = @lote AND SourceRecordKey = 'Opening:Suspense';",
+                ("@lote", lote847)));
+
+            await transaction.RollbackAsync();
+        }
+        finally
+        {
+            await CleanupAsync(admin, fixtures);
+        }
+    }
     private static VacationOpeningStagingRequest BuildRequest(int runId, int employeeId, int vacationId)
     {
         const string period = "2025-2026";
@@ -470,6 +580,15 @@ public sealed class VacationOpeningStagingWriterAzureTests
         return next;
     }
 
+    private static async Task<string?> ScalarStringAsync(
+        SqlConnection connection,
+        SqlTransaction? transaction,
+        string sql,
+        params (string Name, object Value)[] parameters)
+    {
+        var value = await ScalarAsync(connection, transaction, sql, parameters);
+        return value is null || value == DBNull.Value ? null : Convert.ToString(value);
+    }
     private static async Task<int> ScalarIntAsync(
         SqlConnection connection,
         SqlTransaction? transaction,

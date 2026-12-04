@@ -70,6 +70,7 @@ public static class VacationOpeningLoteIdentity
         ArgumentNullException.ThrowIfNull(request);
         var builder = new StringBuilder();
         Line(builder, "content-format", "1");
+        Line(builder, "supersede-opening-run", request.SupersedeOpeningRunId);
 
         foreach (var item in request.Items
                      .OrderBy(item => item.EmployeeId)
