@@ -119,7 +119,13 @@ public sealed class VacationOpeningStagingWriter(
     {
         yield return ("Derechos", "Devengo", item.Bag, item.Period, item.DerechosGenerados);
         yield return ("Truncas", "Truncas", "Truncas", item.Period, item.TruncasGeneradas);
-        yield return ("Goce", "Goce", item.Bag, item.Period, -item.GoceEfectivo);
+        if (item.GoceMacro != 0m)
+            yield return ("GoceMacro", "Goce", item.Bag, item.Period, -item.GoceMacro);
+        var goceAsignable = item.GoceSolicitudes != 0m
+            ? item.GoceSolicitudes
+            : item.GoceEfectivo - item.GoceMacro;
+        if (goceAsignable != 0m)
+            yield return ("Goce", "Goce", item.Bag, item.Period, -goceAsignable);
         yield return ("Compensaciones", "Compensacion", "Legales", item.Period, -item.Compensaciones);
     }
 
@@ -289,7 +295,7 @@ public sealed class VacationOpeningStagingWriter(
         command.CommandText =
             "SELECT TOP 1 TempMovimientoID FROM Vacaciones_Movimientos_Temp " +
             "WHERE LoteID = @lote AND EmployeeID = @employee AND Periodo = @period AND TipoMovimiento = 'Goce' " +
-            "ORDER BY TempMovimientoID DESC;";
+            "AND SourceRecordKey = 'Opening:Goce' ORDER BY TempMovimientoID DESC;";
         Add(command, "@lote", loteId);
         Add(command, "@employee", employeeId);
         Add(command, "@period", period);

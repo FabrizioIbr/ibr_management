@@ -113,6 +113,21 @@ Console.WriteLine(projectionErrors.Count == 0
 Console.WriteLine(data.AssignmentMismatches.Count == 0
     ? "Cuadre asignaciones vs evidencia por empleado/período: OK"
     : $"Cuadre asignaciones vs evidencia: {data.AssignmentMismatches.Count} diferencias");
+var assignmentTotals = data.Assignments
+    .GroupBy(item => (item.EmployeeId, item.Period))
+    .ToDictionary(group => group.Key, group => group.Sum(item => item.Days));
+var goceAsignableTotals = result.Items
+    .Where(item => !item.IsSuspense)
+    .GroupBy(item => (item.EmployeeId, item.Period))
+    .ToDictionary(group => group.Key, group => group.Sum(item => item.GoceSolicitudes));
+var movementMismatches = assignmentTotals.Keys
+    .Concat(goceAsignableTotals.Keys)
+    .Distinct()
+    .Count(key => Math.Abs(assignmentTotals.GetValueOrDefault(key)
+                            - goceAsignableTotals.GetValueOrDefault(key)) > 0.005m);
+Console.WriteLine(movementMismatches == 0
+    ? "Cuadre asignaciones vs movimientos Goce asignables: OK"
+    : $"Cuadre asignaciones vs movimientos Goce asignables: {movementMismatches} diferencias");
 Console.WriteLine($"Disponible candidato (ledger - suspense - reservas): " +
                   $"{result.BukComparisons.Sum(item => item.SaldoCandidato):0.##} días");
 Console.WriteLine($"Verificación esperada: suspense=45.00; reservas=92.00; asignaciones=938.00; " +

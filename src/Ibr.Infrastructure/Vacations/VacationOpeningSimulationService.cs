@@ -163,6 +163,10 @@ public sealed class VacationOpeningSimulationService(
             if (existingOpening)
                 reasons.Add("Ya existe una apertura publicada para el vínculo/período.");
 
+            var goceMacro = candidate.GoceMacro;
+            var goceSolicitudes = candidate.GoceSolicitudes != 0m
+                ? candidate.GoceSolicitudes
+                : candidate.GoceEfectivo - goceMacro;
             var compensacionesPeriodo = candidate.CompensationWithoutPeriod
                 ? 0m
                 : candidate.Compensaciones;
@@ -188,7 +192,9 @@ public sealed class VacationOpeningSimulationService(
                 candidate.ReservasAprobadas,
                 candidate.Confidence,
                 candidate.SourceRowKey,
-                candidate.CompensationWithoutPeriod);
+                candidate.CompensationWithoutPeriod,
+                goceMacro,
+                goceSolicitudes);
 
             var postingKey = BuildPostingKey(request.OpeningRunId, candidate);
             var requiresReview = reasons.Count > 0;
@@ -213,7 +219,9 @@ public sealed class VacationOpeningSimulationService(
                 postingKey,
                 sourceHash,
                 requiresReview,
-                candidate.CompensationWithoutPeriod));
+                candidate.CompensationWithoutPeriod,
+                goceMacro,
+                goceSolicitudes));
         }
 
         var totals = items

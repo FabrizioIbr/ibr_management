@@ -104,7 +104,9 @@ public sealed class VacationOpeningScenarioBImporter : IVacationOpeningScenarioB
                     Decimal(row, "ReservasAprobadasUnicasPost03Dic"),
                     confidence,
                     $"{employeeId}:{period}",
-                    $"{ScenarioFolder}/escenarioB846_por_empleado_periodo.csv"));
+                    $"{ScenarioFolder}/escenarioB846_por_empleado_periodo.csv",
+                    GoceMacro: Decimal(row, "MacroGoce"),
+                    GoceSolicitudes: solicitudesGoce));
             }
         }
 

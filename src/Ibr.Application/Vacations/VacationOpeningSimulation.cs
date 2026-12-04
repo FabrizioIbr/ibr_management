@@ -18,7 +18,9 @@ public sealed record VacationOpeningCandidate(
     string SourceRowKey,
     string? SourceFile = null,
     string? SourceHash = null,
-    bool CompensationWithoutPeriod = false);
+    bool CompensationWithoutPeriod = false,
+    decimal GoceMacro = 0m,
+    decimal GoceSolicitudes = 0m);
 
 public static class VacationOpeningConfidence
 {
@@ -68,7 +70,9 @@ public sealed record VacationOpeningCandidateResult(
     string PostingKey,
     string SourceHash,
     bool RequiresReview,
-    bool IsSuspense = false);
+    bool IsSuspense = false,
+    decimal GoceMacro = 0m,
+    decimal GoceSolicitudes = 0m);
 
 public sealed record VacationOpeningTotal(
     int EmployeeId,

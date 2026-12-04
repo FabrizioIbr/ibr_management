@@ -79,6 +79,8 @@ public static class VacationOpeningLoteIdentity
             Line(builder, "item-derechos", Decimal(item.DerechosGenerados));
             Line(builder, "item-truncas", Decimal(item.TruncasGeneradas));
             Line(builder, "item-goce", Decimal(item.GoceEfectivo));
+            Line(builder, "item-goce-macro", Decimal(item.GoceMacro));
+            Line(builder, "item-goce-solicitudes", Decimal(item.GoceSolicitudes));
             Line(builder, "item-compensaciones", Decimal(item.Compensaciones));
             Line(builder, "item-reservas", Decimal(item.ReservasAprobadas));
             Line(builder, "item-neto", Decimal(item.Neto));
