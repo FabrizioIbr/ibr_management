@@ -38,6 +38,13 @@ public class VacationLedgerFinal
     /// <summary>True si es la versión vigente; las publicaciones anteriores quedan en histórico (false).</summary>
     public bool IsCurrent { get; set; } = true;
 
+    public string? VinculoLaboralId { get; set; }
+    public string? EarningPeriodId { get; set; }
+    public int? OpeningRunId { get; set; }
+    public decimal ReservasAprobadas { get; set; }
+    public decimal SuspenseDays { get; set; }
+    public string? Confidence { get; set; }
+
     public Employee Employee { get; set; } = null!;
 }
 

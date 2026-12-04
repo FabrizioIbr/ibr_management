@@ -32,10 +32,18 @@ public class VacationLedgerFinalConfiguration : IEntityTypeConfiguration<Vacatio
         builder.Property(e => e.CalculatedAt).HasColumnName("CalculadoEl").HasColumnType("datetime2")
             .HasDefaultValueSql("(sysutcdatetime())");
         builder.Property(e => e.IsCurrent).HasColumnName("EsVigente").HasDefaultValue(true);
+        builder.Property(e => e.VinculoLaboralId).HasColumnName("VinculoLaboralId").HasMaxLength(80);
+        builder.Property(e => e.EarningPeriodId).HasColumnName("EarningPeriodId").HasMaxLength(40);
+        builder.Property(e => e.OpeningRunId).HasColumnName("OpeningRunId");
+        builder.Property(e => e.ReservasAprobadas).HasColumnName("ReservasAprobadas").HasColumnType("decimal(10,2)");
+        builder.Property(e => e.SuspenseDays).HasColumnName("Suspense").HasColumnType("decimal(10,2)");
+        builder.Property(e => e.Confidence).HasColumnName("Confianza").HasMaxLength(10);
 
         builder.HasIndex(e => new { e.EmployeeId, e.Period, e.BagType })
             .IsUnique().HasFilter("EsVigente = 1").HasDatabaseName("UX_Ledger_Empleado_Periodo_Tipo");
         builder.HasIndex(e => e.IsCurrent).HasDatabaseName("IX_Ledger_EsVigente");
+        builder.HasIndex(e => new { e.OpeningRunId, e.IsCurrent }).HasDatabaseName("IX_Ledger_OpeningRun");
+        builder.HasIndex(e => new { e.VinculoLaboralId, e.Period }).HasDatabaseName("IX_Ledger_Vinculo_Periodo");
 
         builder.HasOne(e => e.Employee)
             .WithMany()

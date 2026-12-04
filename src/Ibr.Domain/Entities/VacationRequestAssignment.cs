@@ -18,6 +18,9 @@ public class VacationRequestAssignment
     /// <summary>Días asignados a esta bolsa/periodo (magnitud positiva).</summary>
     public decimal Days { get; set; }
 
+    public string? VinculoLaboralId { get; set; }
+    public string? EarningPeriodId { get; set; }
+
     public DateTime CreatedAt { get; set; }
 
     public VacationRequest Request { get; set; } = null!;

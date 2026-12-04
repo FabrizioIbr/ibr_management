@@ -239,6 +239,7 @@ public static class DependencyInjection
         services.AddScoped<IVacationOpeningSimulationService, VacationOpeningSimulationService>();
         services.AddScoped<IVacationOpeningScenarioBImporter, VacationOpeningScenarioBImporter>();
         services.AddScoped<IVacationOpeningStagingWriter, VacationOpeningStagingWriter>();
+        services.AddScoped<IVacationOpeningPromotionService, VacationOpeningPromotionService>();
         services.AddScoped<IVacationMatrixService, VacationMatrixService>();
         services.AddScoped<IVacationDraftService, VacationDraftService>();
         services.AddScoped<IVacationPreviewService, VacationPreviewService>();
@@ -270,11 +271,14 @@ public static class DependencyInjection
         // cuando Buk no permita regularizar y esos días deban pagarse.
         // Fase 7: fuente de solo lectura del OpeningRun cargado en Temp. Deshabilitada por defecto.
         services.Configure<VacationOpeningPlanningOptions>(configuration.GetSection("Vacations:OpeningPlanning"));
+        services.Configure<VacationLedgerV2Options>(configuration.GetSection("Vacations:LedgerV2"));
         services.AddScoped<IPlanningLedgerReader>(provider =>
         {
-            var options = provider.GetRequiredService<IOptions<VacationOpeningPlanningOptions>>().Value;
-            return options.Enabled
-                ? new OpeningPlanningLedgerReader(options)
+            var opening = provider.GetRequiredService<IOptions<VacationOpeningPlanningOptions>>().Value;
+            if (opening.Enabled) return new OpeningPlanningLedgerReader(opening);
+            var v2 = provider.GetRequiredService<IOptions<VacationLedgerV2Options>>().Value;
+            return v2.OfficialEnabled
+                ? new OfficialV2PlanningLedgerReader(provider.GetRequiredService<TimeProvider>())
                 : new OfficialPlanningLedgerReader();
         });
 

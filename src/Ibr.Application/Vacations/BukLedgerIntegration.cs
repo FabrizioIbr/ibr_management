@@ -9,6 +9,8 @@ public sealed class VacationBukLedgerOptions
     public bool Enabled { get; set; }
     public bool DryRun { get; set; } = true;
     public int MaxRequests { get; set; } = 250;
+    /// <summary>Corrida de apertura cuyos goces no deben republicarse si Buk no cambió los días.</summary>
+    public int? OpeningRunId { get; set; }
 }
 
 public interface IVacationBukLedgerPostingService

@@ -40,6 +40,8 @@ public class VacationMovementConfiguration : IEntityTypeConfiguration<VacationMo
         builder.Property(e => e.SourceRecordKey).HasColumnName("SourceRecordKey").HasMaxLength(200);
         builder.Property(e => e.SourceHash).HasColumnName("SourceHash").HasMaxLength(64).IsUnicode(false);
         builder.Property(e => e.OpeningRunId).HasColumnName("OpeningRunId");
+        builder.Property(e => e.Confidence).HasColumnName("Confianza").HasMaxLength(10);
+        builder.Property(e => e.ReviewState).HasColumnName("EstadoRevision").HasMaxLength(30);
 
         builder.HasIndex(e => new { e.EmployeeId, e.Date }).HasDatabaseName("IX_Mov_Empleado_Fecha");
         builder.HasIndex(e => new { e.EmployeeId, e.Bag, e.Period })

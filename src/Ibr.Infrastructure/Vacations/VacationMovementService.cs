@@ -1938,101 +1938,19 @@ public sealed class VacationMovementService(
         _ => bag,
     };
 
-    private async Task<IReadOnlyList<VacationReservationDay>> BuildFutureReservationsAsync(
+    private Task<IReadOnlyList<VacationReservationDay>> BuildFutureReservationsAsync(
         IbrDbContext db,
         int employeeId,
         string vinculoLaboralId,
         CancellationToken cancellationToken,
-        int? excludeReservationForVacationId = null)
-    {
-        var today = clock.PeruToday();
-
-        var employee = await db.Employees
-            .AsNoTracking()
-            .FirstOrDefaultAsync(item => item.EmployeeId == employeeId, cancellationToken);
-        if (employee is null) return [];
-
-        var periods = await db.EmployeePeriods
-            .AsNoTracking()
-            .Where(item => item.EmployeeId == employeeId)
-            .ToListAsync(cancellationToken);
-
-        IReadOnlyList<VacationLaborLink> links;
-        try
-        {
-            links = VacationLaborLinkResolver.Resolve(employee, periods);
-        }
-        catch
-        {
-            return [];
-        }
-
-        var goceRows = await db.VacationMovements
-            .AsNoTracking()
-            .Where(movement => movement.EmployeeId == employeeId
-                               && movement.Type == VacationMovementType.Goce
-                               && movement.ReferenceType == VacationMovementReference.Solicitud
-                               && movement.ReferenceId != null
-                               && movement.State == VacationMovementState.Vigente)
-            .Select(movement => new { movement.Id, movement.ReferenceId, movement.Days, movement.ReversalOfMovementId })
-            .ToListAsync(cancellationToken);
-
-        var reversedIds = goceRows
-            .Where(row => row.ReversalOfMovementId is not null)
-            .Select(row => row.ReversalOfMovementId!.Value)
-            .ToHashSet();
-
-        var goceDaysByRequest = goceRows
-            .Where(row => row.ReversalOfMovementId is null && !reversedIds.Contains(row.Id) && row.Days < 0m)
-            .GroupBy(row => row.ReferenceId!.Value)
-            .ToDictionary(group => group.Key, group => group.Sum(row => -row.Days));
-
-        var requests = await db.VacationRequests
-            .AsNoTracking()
-            .Where(request => request.EmployeeId == employeeId
-                              && request.Status == "approved"
-                              && request.RequiereAuditoria != true
-                              && request.EndDate >= today
-                              && (excludeReservationForVacationId == null
-                                  || request.VacationId != excludeReservationForVacationId))
-            .ToListAsync(cancellationToken);
-
-        var reservations = new List<VacationReservationDay>();
-        foreach (var request in requests)
-        {
-            VacationLaborLink? link;
-            try
-            {
-                link = VacationLaborLinkResolver.ResolveForRequest(links, request);
-            }
-            catch
-            {
-                continue;
-            }
-
-            if (link is null
-                || !string.Equals(link.VinculoLaboralId, vinculoLaboralId, StringComparison.OrdinalIgnoreCase))
-                continue;
-
-            var goceDays = goceDaysByRequest.GetValueOrDefault(request.VacationId);
-            var pending = Math.Max(0m, request.CalendarDays - goceDays);
-            if (pending <= 0m) continue;
-
-            var remaining = pending;
-            for (var date = request.StartDate > today ? request.StartDate : today.AddDays(1);
-                 date <= request.EndDate && remaining > 0m;
-                 date = date.AddDays(1))
-            {
-                var take = Math.Min(1m, remaining);
-                reservations.Add(new VacationReservationDay(
-                    request.VacationId, date, take, vinculoLaboralId,
-                    Period: null, Bag: null, employeeId));
-                remaining -= take;
-            }
-        }
-
-        return reservations;
-    }
+        int? excludeReservationForVacationId = null) =>
+        VacationReservationBuilder.BuildAsync(
+            db,
+            [employeeId],
+            clock.PeruToday(),
+            vinculoLaboralId,
+            excludeReservationForVacationId,
+            cancellationToken);
 
     private static bool HasOpeningComponents(VacationOpeningLineInput line) =>
         line.DerechosGenerados is not null

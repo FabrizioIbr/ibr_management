@@ -17,7 +17,8 @@ internal sealed class VacationSyncService(
     IOptions<BukOptions> options,
     ILogger<VacationSyncService> logger,
     TimeProvider clock,
-    IIndicatorSnapshotService? snapshots = null) : IVacationSyncService
+    IIndicatorSnapshotService? snapshots = null,
+    IOptions<VacationLedgerV2Options>? ledgerV2 = null) : IVacationSyncService
 {
     /// <summary>Solicitudes por transacción para no bloquear <c>Solicitudes_Vacaciones</c> toda la corrida.</summary>
     private const int SaveBatchSize = 100;
@@ -756,7 +757,14 @@ internal sealed class VacationSyncService(
 
         if (!changed) return false;
 
-        VacationLedgerBalance.Recalculate(destino);
+        // Con el Ledger V2 oficial activo, el saldo lo manda el libro de movimientos.
+        // El cron solo mantiene Truncas/Compensadas como evidencia y no recalcula el pendiente
+        // para no pisar los saldos de la apertura promovida.
+        if (ledgerV2?.Value.OfficialEnabled != true)
+        {
+            VacationLedgerBalance.Recalculate(destino);
+        }
+
         destino.CalculatedAt = clock.UtcStamp();
         if (saveChanges)
         {

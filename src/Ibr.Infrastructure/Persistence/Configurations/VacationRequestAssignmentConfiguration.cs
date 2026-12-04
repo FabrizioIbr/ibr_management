@@ -17,6 +17,8 @@ public class VacationRequestAssignmentConfiguration : IEntityTypeConfiguration<V
         builder.Property(e => e.Bag).HasColumnName("Bolsa").HasMaxLength(20).IsUnicode(false);
         builder.Property(e => e.Period).HasColumnName("Periodo").HasMaxLength(20);
         builder.Property(e => e.Days).HasColumnName("Dias").HasColumnType("decimal(10,2)");
+        builder.Property(e => e.VinculoLaboralId).HasColumnName("VinculoLaboralId").HasMaxLength(80);
+        builder.Property(e => e.EarningPeriodId).HasColumnName("EarningPeriodId").HasMaxLength(40);
         builder.Property(e => e.CreatedAt).HasColumnName("CreadoEl").HasColumnType("datetime2")
             .HasDefaultValueSql("(sysutcdatetime())");
 

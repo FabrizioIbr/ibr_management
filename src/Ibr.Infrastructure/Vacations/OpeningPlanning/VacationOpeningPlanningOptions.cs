@@ -10,3 +10,9 @@ public sealed class VacationOpeningPlanningOptions
     public int OpeningRunId { get; set; } = 846;
     public DateOnly CutoffDate { get; set; } = new(2026, 11, 30);
 }
+
+/// <summary>Activa la lectura oficial desde el libro de movimientos V2.</summary>
+public sealed class VacationLedgerV2Options
+{
+    public bool OfficialEnabled { get; set; }
+}

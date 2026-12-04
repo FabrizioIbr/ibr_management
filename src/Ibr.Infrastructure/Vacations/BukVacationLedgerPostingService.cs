@@ -89,6 +89,15 @@ public sealed class BukVacationLedgerPostingService(
             return await ReverseAsync(request, currentGoce, "Solicitud no aprobada; se revierte el goce.", cancellationToken);
         }
 
+        if (currentGoce is not null
+            && options.Value.OpeningRunId is { } openingRunId
+            && currentGoce.OpeningRunId == openingRunId
+            && Math.Abs(Math.Abs(currentGoce.Days) - effectiveDays) <= 0.01m)
+        {
+            return Item(request, currentGoce.VinculoLaboralId, VacationBukPostingAction.Skipped, effectiveDays,
+                currentGoce.Period, [], "Ya incluido en la apertura oficial; sin cambio en Buk.");
+        }
+
         if (request.RequiereAuditoria == true
             || string.Equals(request.EstadoMapeo, VacationRequestMapeoEstado.Corte, StringComparison.OrdinalIgnoreCase)
             || string.Equals(request.EstadoMapeo, VacationRequestMapeoEstado.MapeadaTemp, StringComparison.OrdinalIgnoreCase))

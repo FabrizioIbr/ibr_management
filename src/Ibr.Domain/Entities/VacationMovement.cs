@@ -76,6 +76,12 @@ public class VacationMovement
     /// <summary>Cabecera de apertura que publicó el asiento (nula fuera de apertura).</summary>
     public int? OpeningRunId { get; set; }
 
+    /// <summary>Confianza de la evidencia de apertura (Alta/Media/Baja).</summary>
+    public string? Confidence { get; set; }
+
+    /// <summary>Estado de revisión de la evidencia (Aprobado/Revision).</summary>
+    public string? ReviewState { get; set; }
+
     public Employee Employee { get; set; } = null!;
     public VacationMovement? PreviousMovement { get; set; }
     public VacationMovement? ReversalOf { get; set; }
