@@ -25,6 +25,11 @@ var cutoff = DateOnly.TryParse(GetOption(args, "--cutoff"), CultureInfo.Invarian
     ? parsedCutoff
     : new DateOnly(2026, 11, 30);
 var reportPath = GetOption(args, "--report");
+var correctFifo = args.Contains("--correct-fifo");
+var acVnSource = GetOption(args, "--ac-vn-source")
+    ?? Path.Combine(source, "db/db_queries/ledger_final_completo.csv");
+var correctionReport = GetOption(args, "--correction-report");
+var correctedAssignmentsReport = GetOption(args, "--corrected-assignments-report");
 
 var importer = new VacationOpeningScenarioBImporter();
 var data = await importer.LoadAsync(source);
@@ -153,6 +158,162 @@ if (data.AssignmentMismatches.Count > 0)
     foreach (var mismatch in data.AssignmentMismatches) Console.WriteLine($"  - {mismatch}");
 }
 
+if (correctFifo)
+{
+    if (!string.IsNullOrWhiteSpace(GetOption(args, "--stage-connection")))
+    {
+        Console.Error.WriteLine("La correcciÃ³n FIFO es local; no se combina con staging.");
+        return 5;
+    }
+
+    var acVnProtected = LoadAcVnProtectedPeriods(acVnSource);
+    var correction = VacationOpeningFifoCorrection.Apply(
+        result.Items, data.Requests, data.Employees, acVnProtected, cutoff);
+
+    var affected = correction.Employees.Count(employee => employee.BeforeTotal != employee.AfterTotal
+        || employee.Periods.Any(period => period.BeforePending != period.AfterPending));
+    var originalByVacation = data.Assignments
+        .GroupBy(assignment => assignment.VacationId)
+        .ToDictionary(
+            group => group.Key,
+            group => group.GroupBy(item => item.Period)
+                .ToDictionary(items => items.Key, items => items.Sum(item => item.Days)));
+    var processed = correction.Employees
+        .SelectMany(employee => employee.Requests.Select(request => new { employee.EmployeeId, Request = request }))
+        .ToList();
+    var changed = processed.Where(item =>
+    {
+        originalByVacation.TryGetValue(item.Request.VacationId, out var before);
+        var after = item.Request.Allocations
+            .GroupBy(allocation => allocation.Period)
+            .ToDictionary(group => group.Key, group => group.Sum(allocation => allocation.Days));
+        var keys = (before?.Keys ?? Enumerable.Empty<string>())
+            .Union(after.Keys, StringComparer.OrdinalIgnoreCase);
+        return keys.Any(key => Math.Abs(
+            (before?.GetValueOrDefault(key) ?? 0m) - after.GetValueOrDefault(key)) > 0.005m);
+    }).ToList();
+    var blockedEmployees = correction.Employees
+        .Where(employee => employee.AutomaticBlocked)
+        .Select(employee => employee.EmployeeId)
+        .ToHashSet();
+    var allRequests = data.Requests.Where(request => request.DaysGoce > 0m).ToList();
+    var blockedRequests = allRequests.Where(request => blockedEmployees.Contains(request.EmployeeId)).ToList();
+    var acVnEmployees = correction.Employees
+        .Where(employee => employee.Periods.Any(period => period.AcVnProtected))
+        .Select(employee => employee.EmployeeId)
+        .Distinct()
+        .Count();
+
+    Console.WriteLine("=== CorrecciÃ³n FIFO V2 local ===");
+    Console.WriteLine($"AC-VN fuente: {acVnSource}");
+    Console.WriteLine($"Empleados con cambios de saldo por período: {affected}");
+    Console.WriteLine($"Solicitudes totales: {allRequests.Count}; días={allRequests.Sum(request => request.DaysGoce):0.##}");
+    Console.WriteLine($"Baja confianza bloqueada: empleados={blockedEmployees.Count}; solicitudes={blockedRequests.Count}; días={blockedRequests.Sum(request => request.DaysGoce):0.##}");
+    Console.WriteLine($"Solicitudes procesadas: {processed.Count}; días={processed.Sum(item => item.Request.Days):0.##}");
+    Console.WriteLine($"Solicitudes redistribuidas: {changed.Count}; días={changed.Sum(item => item.Request.Days):0.##}; empleados={changed.Select(item => item.EmployeeId).Distinct().Count()}");
+    Console.WriteLine($"Sin asignar: {correction.UnallocatedDays:0.##}");
+    Console.WriteLine($"Antes: total={correction.BeforeTotal:0.##}; disponible={correction.BeforeAvailable:0.##}; suspense={correction.SuspenseDays:0.##}");
+    Console.WriteLine($"DespuÃ©s: total={correction.AfterTotal:0.##}; disponible={correction.AfterAvailable:0.##}; suspense={correction.SuspenseDays:0.##}");
+
+    foreach (var employeeId in new[] { 6761, 7147, 6887, 16137, 13664 })
+    {
+        var employee = correction.Employees.FirstOrDefault(item => item.EmployeeId == employeeId);
+        if (employee is null) continue;
+        Console.WriteLine($"CASO {employeeId} ({employee.Confidence}; bloqueado={employee.AutomaticBlocked}):");
+        foreach (var period in employee.Periods.OrderBy(item => item.Start))
+        {
+            Console.WriteLine(
+                $"  {period.Period}; cat={period.Category}; antes={period.BeforePending:0.##}; " +
+                $"despuÃ©s={period.AfterPending:0.##}; acumuladas={period.Acumuladas:0.##}; " +
+                $"truncas={period.Truncas:0.##}; reservas={period.Reservas:0.##}; AC-VN={period.AcVnProtected}");
+        }
+        Console.WriteLine($"  disponible antes={employee.BeforeAvailable:0.##}; despuÃ©s={employee.AfterAvailable:0.##}; unallocated={employee.Unallocated:0.##}");
+    }
+
+    if (!string.IsNullOrWhiteSpace(correctionReport))
+    {
+        await using var writer = new StreamWriter(correctionReport, false);
+        await writer.WriteLineAsync("EmployeeID,Vinculo,Confianza,Bloqueado,Periodo,Inicio,Fin,MaximoGoce,Categoria,Antes,Despues,Delta,Truncas,Reservas,GoceMacro,GoceSolicitudesAntes,GoceSolicitudesDespues,Acumuladas,AcVnProtegido,Disponible,Suspense,SinAsignar");
+        foreach (var employee in correction.Employees)
+        {
+            foreach (var period in employee.Periods)
+            {
+                await writer.WriteLineAsync(string.Join(",",
+                    employee.EmployeeId,
+                    Csv(employee.VinculoLaboralId),
+                    Csv(employee.Confidence),
+                    employee.AutomaticBlocked,
+                    Csv(period.Period),
+                    period.Start?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ?? string.Empty,
+                    period.End?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ?? string.Empty,
+                    period.MaxUseDate?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ?? string.Empty,
+                    Csv(period.Category),
+                    period.BeforePending.ToString("0.##", CultureInfo.InvariantCulture),
+                    period.AfterPending.ToString("0.##", CultureInfo.InvariantCulture),
+                    (period.AfterPending - period.BeforePending).ToString("0.##", CultureInfo.InvariantCulture),
+                    period.Truncas.ToString("0.##", CultureInfo.InvariantCulture),
+                    period.Reservas.ToString("0.##", CultureInfo.InvariantCulture),
+                    period.GoceMacro.ToString("0.##", CultureInfo.InvariantCulture),
+                    period.GoceSolicitudesBefore.ToString("0.##", CultureInfo.InvariantCulture),
+                    period.GoceSolicitudesAfter.ToString("0.##", CultureInfo.InvariantCulture),
+                    period.Acumuladas.ToString("0.##", CultureInfo.InvariantCulture),
+                    period.AcVnProtected,
+                    period.Available.ToString("0.##", CultureInfo.InvariantCulture),
+                    employee.Suspense.ToString("0.##", CultureInfo.InvariantCulture),
+                    employee.Unallocated.ToString("0.##", CultureInfo.InvariantCulture)));
+            }
+        }
+        Console.WriteLine($"Reporte correcciÃ³n: {correctionReport}");
+    }
+
+
+    if (!string.IsNullOrWhiteSpace(correctedAssignmentsReport))
+    {
+        await using var writer = new StreamWriter(correctedAssignmentsReport, false);
+        await writer.WriteLineAsync("EmployeeID,VacationID,Inicio,DiasSolicitud,Periodo,Bolsa,DiasAsignados,SinAsignar,PeriodosAntes");
+        foreach (var employee in correction.Employees)
+        {
+            foreach (var request in employee.Requests)
+            {
+                originalByVacation.TryGetValue(request.VacationId, out var before);
+                var beforeText = before is null
+                    ? string.Empty
+                    : string.Join("|", before.OrderBy(item => item.Key).Select(item => $"{item.Key}:{item.Value:0.##}"));
+                if (request.Allocations.Count == 0)
+                {
+                    await writer.WriteLineAsync(string.Join(",",
+                        employee.EmployeeId,
+                        request.VacationId,
+                        request.Start.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+                        request.Days.ToString("0.##", CultureInfo.InvariantCulture),
+                        string.Empty,
+                        string.Empty,
+                        "0",
+                        request.Unallocated.ToString("0.##", CultureInfo.InvariantCulture),
+                        Csv(beforeText)));
+                    continue;
+                }
+
+                foreach (var allocation in request.Allocations)
+                {
+                    await writer.WriteLineAsync(string.Join(",",
+                        employee.EmployeeId,
+                        request.VacationId,
+                        request.Start.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+                        request.Days.ToString("0.##", CultureInfo.InvariantCulture),
+                        Csv(allocation.Period),
+                        Csv(allocation.BagType),
+                        allocation.Days.ToString("0.##", CultureInfo.InvariantCulture),
+                        request.Unallocated.ToString("0.##", CultureInfo.InvariantCulture),
+                        Csv(beforeText)));
+                }
+            }
+        }
+        Console.WriteLine($"Asignaciones corregidas: {correctedAssignmentsReport}");
+    }
+    return 0;
+}
+
 var stageConnection = GetOption(args, "--stage-connection");
 if (!string.IsNullOrWhiteSpace(stageConnection))
 {
@@ -217,6 +378,37 @@ if (!string.IsNullOrWhiteSpace(reportPath))
 }
 
 return result.Blocked ? 1 : 0;
+
+static HashSet<(int EmployeeId, string Period)> LoadAcVnProtectedPeriods(string path)
+{
+    var result = new HashSet<(int, string)>();
+    if (!File.Exists(path)) return result;
+
+    var lines = File.ReadLines(path).ToList();
+    if (lines.Count == 0) return result;
+    var headers = lines[0].Split(';');
+    var employeeIndex = Array.FindIndex(headers, header => header.Equals("EmployeeID", StringComparison.OrdinalIgnoreCase));
+    var periodIndex = Array.FindIndex(headers, header => header.Equals("Periodo", StringComparison.OrdinalIgnoreCase));
+    var typeIndex = Array.FindIndex(headers, header => header.Equals("Tipo", StringComparison.OrdinalIgnoreCase));
+    var accumulatedIndex = Array.FindIndex(headers, header => header.Equals("Acumuladas", StringComparison.OrdinalIgnoreCase));
+    if (employeeIndex < 0 || periodIndex < 0 || typeIndex < 0 || accumulatedIndex < 0) return result;
+
+    foreach (var line in lines.Skip(1))
+    {
+        var fields = line.Split(';');
+        if (fields.Length <= Math.Max(Math.Max(employeeIndex, periodIndex), Math.Max(typeIndex, accumulatedIndex)))
+            continue;
+        if (!int.TryParse(fields[employeeIndex], out var employeeId)) continue;
+        var period = fields[periodIndex].Trim();
+        var type = fields[typeIndex].Trim();
+        if (!type.Contains("VENCIDA", StringComparison.OrdinalIgnoreCase)) continue;
+        if (!decimal.TryParse(fields[accumulatedIndex], NumberStyles.Any, CultureInfo.InvariantCulture, out var accumulated))
+            continue;
+        if (accumulated > 0m) result.Add((employeeId, period));
+    }
+
+    return result;
+}
 
 static string? GetOption(string[] args, string name)
 {

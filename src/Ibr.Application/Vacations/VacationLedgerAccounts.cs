@@ -2,6 +2,11 @@ using Ibr.Domain.Entities;
 
 namespace Ibr.Application.Vacations;
 
+public sealed record VacationLedgerFifoAllocation(
+    string Period,
+    string BagType,
+    decimal Days);
+
 /// <summary>
 /// Contabilidad pura sobre el Ledger. Separa saldo pendiente, reservas, disponible y suspense, y
 /// reutiliza <see cref="VacationLedgerProjector"/> y <see cref="VacationBagFifo"/> para no crear
@@ -183,6 +188,67 @@ public static class VacationLedgerAccounts
         };
     }
 
+    /// <summary>
+    /// Asignación FIFO V2 de un goce sin período acreditado. Ordena por bolsa
+    /// (vencida/acumulada/disponible/adelantada) y, dentro de la bolsa, por período más antiguo.
+    /// Devuelve exactamente lo consumido; lo que excede el saldo no se imputa.
+    /// </summary>
+    public static IReadOnlyList<VacationLedgerFifoAllocation> AllocateFifo(
+        IReadOnlyList<VacationLedgerAccountRow> rows,
+        int employeeId,
+        string vinculoLaboralId,
+        decimal days)
+    {
+        var working = rows.ToList();
+        return AllocateFifoInPlace(working, employeeId, vinculoLaboralId, days);
+    }
+
+    /// <summary>Igual que <see cref="AllocateFifo"/> pero descuenta las filas mutables del llamador.</summary>
+    public static IReadOnlyList<VacationLedgerFifoAllocation> AllocateFifoInPlace(
+        IList<VacationLedgerAccountRow> rows,
+        int employeeId,
+        string vinculoLaboralId,
+        decimal days)
+    {
+        var remaining = Math.Max(0m, days);
+        var result = new List<VacationLedgerFifoAllocation>();
+        if (remaining <= 0m) return result;
+
+        var candidates = Enumerable.Range(0, rows.Count)
+            .Where(index => rows[index].EsOperativa
+                && rows[index].EmployeeId == employeeId
+                && SameText(rows[index].VinculoLaboralId, vinculoLaboralId)
+                && rows[index].BagType != "Suspense")
+            .OrderBy(index => AllocationPriority(rows[index]))
+            .ThenBy(index => rows[index].Period, StringComparer.Ordinal)
+            .ToList();
+
+        foreach (var index in candidates)
+        {
+            if (remaining <= 0m) break;
+            var before = rows[index].SaldoDisponible;
+            remaining = ApplyToRow(rows, index, remaining);
+            var taken = before - rows[index].SaldoDisponible;
+            if (taken <= 0m) continue;
+
+            result.Add(new VacationLedgerFifoAllocation(
+                rows[index].Period,
+                rows[index].BagType,
+                taken));
+        }
+
+        return result;
+    }
+
+    private static int AllocationPriority(VacationLedgerAccountRow row) => row.BagType switch
+    {
+        VacationLedgerCategory.LegalesVencidas => 0,
+        VacationLedgerCategory.LegalesAcumuladas => 1,
+        VacationLedgerCategory.Legales when row.DerechosGenerados > 0m => 2,
+        VacationLedgerCategory.Legales => 3,
+        _ => 4,
+    };
+
     private static bool IsSuspenseCompensation(VacationLedgerEntry entry) =>
         (entry.Type == VacationMovementType.Compensacion
          || entry.Type == VacationMovementType.Compensadas)
@@ -295,7 +361,7 @@ public static class VacationLedgerAccounts
     }
 
     private static decimal ApplyToRow(
-        List<VacationLedgerAccountRow> rows,
+        IList<VacationLedgerAccountRow> rows,
         int index,
         decimal days)
     {
