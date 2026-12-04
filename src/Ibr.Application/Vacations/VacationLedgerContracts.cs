@@ -67,10 +67,14 @@ public sealed record VacationReservationDay(
     decimal Days = 1m,
     string? VinculoLaboralId = null,
     string? Period = null,
-    string? Bag = null)
+    string? Bag = null,
+    int EmployeeId = 0)
 {
-    public bool IsAssigned =>
-        !string.IsNullOrWhiteSpace(Period) || !string.IsNullOrWhiteSpace(Bag);
+    /// <summary>La reserva tiene período explícito; se imputa directamente a esa fila.</summary>
+    public bool HasPeriod => !string.IsNullOrWhiteSpace(Period);
+
+    /// <summary>Evidencia suficiente para asignarla por FIFO: bolsa conocida sin período explícito.</summary>
+    public bool CanFifoByBag => !HasPeriod && !string.IsNullOrWhiteSpace(Bag);
 }
 
 /// <summary>Solicitudes que reservan el mismo día: se conservan todas y se reporta el conflicto.</summary>
@@ -93,6 +97,7 @@ public sealed record VacationConvention(
 /// incluye reservas; el disponible descuenta la reserva asignada al período.
 /// </summary>
 public sealed record VacationLedgerAccountRow(
+    int EmployeeId,
     string? VinculoLaboralId,
     string Period,
     string BagType,
@@ -104,7 +109,14 @@ public sealed record VacationLedgerAccountRow(
     decimal SaldoPendiente,
     decimal ReservasAprobadas,
     decimal SaldoDisponible,
-    decimal SaldoEnSuspense);
+    decimal SaldoEnSuspense)
+{
+    /// <summary>
+    /// False cuando el asiento no tiene vínculo inequívoco. Se conserva aislado por empleado y no
+    /// participa de la disponibilidad operativa.
+    /// </summary>
+    public bool EsOperativa { get; init; } = true;
+}
 
 /// <summary>
 /// Resumen global del Ledger. <c>TotalDisponible = TotalSaldoPendiente − TotalReservas − TotalSuspense</c>.
@@ -122,8 +134,20 @@ public sealed record VacationLedgerAccountSummary(
     /// <summary>Clasificación reutilizada de <see cref="VacationBagFifo"/> para el total proyectado.</summary>
     public VacationBagBalance BagBalance { get; init; } = new(0m, 0m, 0m, 0m);
 
+    /// <summary>Saldo pendiente de filas sin vínculo inequívoco; no es disponibilidad operativa.</summary>
+    public decimal TotalNoOperativo { get; init; }
+
+    /// <summary>Reservas únicas que no pudieron imputarse a ninguna fila operativa.</summary>
+    public decimal ReservasSinAsignar { get; init; }
+
     public IReadOnlyList<VacationLedgerAccountRow> SuspenseRows =>
         Rows.Where(row => row.SaldoEnSuspense != 0m).ToList();
+
+    /// <summary>
+    /// Guarda operativa: el planificador no debe consumir si los días comprometidos (reservas sin
+    /// asignar o suspense) dejan el disponible global por debajo de lo solicitado.
+    /// </summary>
+    public bool PuedeConsumir(decimal days) => TotalDisponible >= days;
 }
 
 /// <summary>Pierna de un asiento propuesto por la contabilidad pura (aún no persistida).</summary>

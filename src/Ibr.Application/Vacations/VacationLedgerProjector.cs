@@ -256,6 +256,11 @@ public static class VacationLedgerProjector
         bool esAcumulada,
         bool isOpening)
     {
+        // Los tipos históricos (Ganadas/Tomadas/Compensadas/Vencidas) guardan magnitudes positivas.
+        // Se normalizan a la convención contable antes de aplicar; los tipos modernos conservan su
+        // signo para que Goce y su contrapartida sigan funcionando.
+        days = NormalizeLegacySign(type, bag, days);
+
         var normalizedType = NormalizeType(type);
         var normalizedBag = NormalizeBag(bag);
 
@@ -328,6 +333,20 @@ public static class VacationLedgerProjector
             cell.Saldo += days;
         }
     }
+
+    private static decimal NormalizeLegacySign(string type, string? bag, decimal days) => type switch
+    {
+        // Derecho histórico: siempre suma.
+        VacationMovementType.Ganadas => Math.Abs(days),
+        // Consumos históricos: siempre restan, aunque el dato venga con magnitud positiva.
+        VacationMovementType.Tomadas => -Math.Abs(days),
+        VacationMovementType.Compensadas => -Math.Abs(days),
+        // Vencimiento histórico de la bolsa legal: sale de Legales. Las filas de vencidas recibidas
+        // conservan su signo para no invertir acumulaciones legítimas.
+        VacationMovementType.Vencidas when string.Equals(bag, VacationMovementBag.Legales, StringComparison.OrdinalIgnoreCase)
+            => -Math.Abs(days),
+        _ => days,
+    };
 
     private static string NormalizeType(string type) => type switch
     {

@@ -221,6 +221,70 @@ public sealed class VacationLedgerProjectorTests
         Assert.Equal(0m, bags.Adelantada);
     }
 
+    [Fact]
+    public void Normaliza_las_tomadas_historicas_positivas_como_consumo()
+    {
+        var projection = VacationLedgerProjector.Build(
+        [
+            Movement(VacationMovementType.Ganadas, VacationMovementBag.Legales, "2024-2025", 30m),
+            Movement(VacationMovementType.Tomadas, VacationMovementBag.Legales, "2024-2025", 10m),
+        ]);
+
+        var row = Assert.Single(projection);
+        Assert.Equal(30m, row.Ganadas);
+        Assert.Equal(10m, row.Tomadas);
+        Assert.Equal(20m, row.Saldo);
+    }
+
+    [Fact]
+    public void Normaliza_las_compensadas_historicas_positivas_como_consumo()
+    {
+        var projection = VacationLedgerProjector.Build(
+        [
+            Movement(VacationMovementType.Ganadas, VacationMovementBag.Legales, "2024-2025", 30m),
+            Movement(VacationMovementType.Compensadas, VacationMovementBag.Legales, "2024-2025", 12m),
+        ]);
+
+        var row = Assert.Single(projection);
+        Assert.Equal(12m, row.Compensadas);
+        Assert.Equal(18m, row.Saldo);
+    }
+
+    [Fact]
+    public void Normaliza_las_vencidas_historicas_de_legales_sin_invertir_las_recibidas()
+    {
+        var projection = VacationLedgerProjector.Build(
+        [
+            Movement(VacationMovementType.Ganadas, VacationMovementBag.Legales, "2024-2025", 30m),
+            Movement(VacationMovementType.Vencidas, VacationMovementBag.Legales, "2024-2025", 10m),
+            Movement(VacationMovementType.Vencimiento, VacationMovementBag.LegalesVencidas, "2024-2025", 10m,
+                esAcumulada: true),
+        ]);
+
+        var legales = Assert.Single(projection, row => row.BagType == VacationLedgerCategory.Legales);
+        Assert.Equal(10m, legales.Vencidas);
+        Assert.Equal(20m, legales.Saldo);
+
+        var vencidas = Assert.Single(projection, row => row.BagType == VacationLedgerCategory.LegalesVencidas);
+        Assert.Equal(10m, vencidas.Acumuladas);
+        Assert.Equal(10m, vencidas.Saldo);
+    }
+
+    [Fact]
+    public void El_goce_moderno_conserva_su_signo_y_su_reverso()
+    {
+        var projection = VacationLedgerProjector.Build(
+        [
+            Movement(VacationMovementType.Ganadas, VacationMovementBag.Legales, "2024-2025", 30m),
+            Movement(VacationMovementType.Goce, VacationMovementBag.Legales, "2024-2025", -10m),
+            Movement(VacationMovementType.Goce, VacationMovementBag.Legales, "2024-2025", 4m),
+        ]);
+
+        var row = Assert.Single(projection);
+        Assert.Equal(6m, row.Tomadas);
+        Assert.Equal(24m, row.Saldo);
+    }
+
     private static VacationMovement Movement(
         string type,
         string? bag,

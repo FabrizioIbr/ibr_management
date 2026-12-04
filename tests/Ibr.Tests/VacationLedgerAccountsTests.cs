@@ -29,13 +29,15 @@ public sealed class VacationLedgerAccountsTests
         Assert.Equal(30m, row.DerechosGenerados);
         Assert.Equal(10m, row.GoceEfectivo);
         Assert.Equal(20m, row.SaldoPendiente);
-        Assert.Equal(2m, row.ReservasAprobadas);
-        Assert.Equal(18m, row.SaldoDisponible);
+        // La reserva sin período pero con bolsa se imputa por FIFO a la única fila compatible.
+        Assert.Equal(3m, row.ReservasAprobadas);
+        Assert.Equal(17m, row.SaldoDisponible);
 
         Assert.Equal(3m, summary.TotalSuspense);
         Assert.Equal(3m, summary.TotalReservas);
         Assert.Equal(20m, summary.TotalSaldoPendiente);
         Assert.Equal(14m, summary.TotalDisponible);
+        Assert.Equal(0m, summary.ReservasSinAsignar);
         Assert.Single(summary.SuspenseRows);
     }
 
@@ -154,6 +156,155 @@ public sealed class VacationLedgerAccountsTests
         Assert.Equal(0m, plan.Legs.Sum(leg => leg.Days));
     }
 
+    [Fact]
+    public void Una_reserva_sin_periodo_pero_con_bolsa_se_asigna_por_fifo_entre_periodos()
+    {
+        var summary = VacationLedgerAccounts.Build(
+        [
+            Entry(1, VacationMovementType.Devengo, VacationMovementBag.Legales, 5m, period: "2025-2026"),
+            Entry(2, VacationMovementType.Devengo, VacationMovementBag.Legales, 5m, period: "2026-2027"),
+        ],
+        reservations:
+        [
+            Reservation(300, D(2026, 8, 1), period: null, bag: VacationMovementBag.Legales, days: 7m),
+        ]);
+
+        var oldest = Assert.Single(summary.Rows, row => row.Period == "2025-2026");
+        Assert.Equal(5m, oldest.ReservasAprobadas);
+        Assert.Equal(0m, oldest.SaldoDisponible);
+
+        var newest = Assert.Single(summary.Rows, row => row.Period == "2026-2027");
+        Assert.Equal(2m, newest.ReservasAprobadas);
+        Assert.Equal(3m, newest.SaldoDisponible);
+
+        Assert.Equal(7m, summary.TotalReservas);
+        Assert.Equal(0m, summary.ReservasSinAsignar);
+        Assert.Equal(3m, summary.TotalDisponible);
+    }
+
+    [Fact]
+    public void Una_reserva_sin_periodo_ni_bolsa_restringe_el_global_sin_tocar_la_fila()
+    {
+        var summary = VacationLedgerAccounts.Build(
+            [Entry(1, VacationMovementType.Devengo, VacationMovementBag.Legales, 10m)],
+            reservations:
+            [
+                Reservation(310, D(2026, 8, 1), period: null, bag: null, days: 1m),
+            ]);
+
+        var row = Assert.Single(summary.Rows);
+        Assert.Equal(0m, row.ReservasAprobadas);
+        Assert.Equal(10m, row.SaldoDisponible);
+        Assert.Equal(1m, summary.ReservasSinAsignar);
+        Assert.Equal(9m, summary.TotalDisponible);
+        Assert.False(summary.PuedeConsumir(10m));
+        Assert.True(summary.PuedeConsumir(9m));
+    }
+
+    [Fact]
+    public void El_suspense_restringe_el_disponible_operativo_sin_fifo()
+    {
+        var summary = VacationLedgerAccounts.Build(
+        [
+            Entry(1, VacationMovementType.Devengo, VacationMovementBag.Legales, 10m),
+            Entry(2, VacationMovementType.Compensacion, VacationMovementBag.Legales, -4m, period: null),
+        ]);
+
+        var row = Assert.Single(summary.Rows, item => item.BagType == VacationLedgerCategory.Legales);
+        Assert.Equal(10m, row.SaldoDisponible);
+
+        Assert.Equal(4m, summary.TotalSuspense);
+        Assert.Equal(6m, summary.TotalDisponible);
+        Assert.False(summary.PuedeConsumir(7m));
+        Assert.True(summary.PuedeConsumir(6m));
+    }
+
+    [Fact]
+    public void Movimientos_sin_vinculo_quedan_aislados_por_empleado_y_no_son_operativos()
+    {
+        var summary = VacationLedgerAccounts.Build(
+        [
+            Entry(1, VacationMovementType.Devengo, VacationMovementBag.Legales, 10m, vinculo: null, employeeId: 1),
+            Entry(2, VacationMovementType.Devengo, VacationMovementBag.Legales, 5m, vinculo: null, employeeId: 2),
+        ]);
+
+        Assert.Equal(2, summary.Rows.Count);
+        Assert.All(summary.Rows, row => Assert.False(row.EsOperativa));
+        Assert.Equal([1, 2], summary.Rows.Select(row => row.EmployeeId));
+        Assert.Equal(15m, summary.TotalSaldoPendiente);
+        Assert.Equal(15m, summary.TotalNoOperativo);
+        Assert.Equal(0m, summary.TotalDisponible);
+    }
+
+    [Fact]
+    public void Un_reverso_con_magnitud_distinta_es_rechazado()
+    {
+        var entries = new[]
+        {
+            Entry(1, VacationMovementType.Goce, VacationMovementBag.Legales, -10m),
+            Entry(2, VacationMovementType.Goce, VacationMovementBag.Legales, 9m, reversalOf: 1),
+        };
+
+        var errors = VacationLedgerReversals.Validate(entries);
+        Assert.Contains(errors, error => error.Contains("magnitud"));
+        Assert.Throws<InvalidOperationException>(() => VacationLedgerAccounts.Build(entries));
+    }
+
+    [Fact]
+    public void Un_reverso_con_vinculo_distinto_es_rechazado()
+    {
+        var entries = new[]
+        {
+            Entry(1, VacationMovementType.Goce, VacationMovementBag.Legales, -10m,
+                earningPeriodId: "2024", period: "2025-2026"),
+            Entry(2, VacationMovementType.Goce, VacationMovementBag.LegalesVencidas, 10m, reversalOf: 1,
+                vinculo: "BUK:42:2020-01-01", earningPeriodId: "2025", period: "2026-2027"),
+        };
+
+        var errors = VacationLedgerReversals.Validate(entries);
+        Assert.Contains(errors, error => error.Contains("vínculo"));
+        Assert.Throws<InvalidOperationException>(() => VacationLedgerAccounts.Build(entries));
+    }
+
+    [Fact]
+    public void Un_reverso_con_periodo_de_devengo_distinto_es_rechazado()
+    {
+        var entries = new[]
+        {
+            Entry(1, VacationMovementType.Goce, VacationMovementBag.Legales, -10m, earningPeriodId: "2024"),
+            Entry(2, VacationMovementType.Goce, VacationMovementBag.Legales, 10m, reversalOf: 1, earningPeriodId: "2025"),
+        };
+
+        var errors = VacationLedgerReversals.Validate(entries);
+        Assert.Contains(errors, error => error.Contains("período de devengo"));
+    }
+
+    [Fact]
+    public void Un_reverso_con_periodo_de_imputacion_distinto_es_rechazado()
+    {
+        var entries = new[]
+        {
+            Entry(1, VacationMovementType.Goce, VacationMovementBag.Legales, -10m, period: "2025-2026"),
+            Entry(2, VacationMovementType.Goce, VacationMovementBag.Legales, 10m, reversalOf: 1, period: "2026-2027"),
+        };
+
+        var errors = VacationLedgerReversals.Validate(entries);
+        Assert.Contains(errors, error => error.Contains("período de imputación"));
+    }
+
+    [Fact]
+    public void Un_reverso_con_bolsa_distinta_es_rechazado()
+    {
+        var entries = new[]
+        {
+            Entry(1, VacationMovementType.Goce, VacationMovementBag.Legales, -10m),
+            Entry(2, VacationMovementType.Goce, VacationMovementBag.LegalesVencidas, 10m, reversalOf: 1),
+        };
+
+        var errors = VacationLedgerReversals.Validate(entries);
+        Assert.Contains(errors, error => error.Contains("bolsa"));
+    }
+
     private static VacationLedgerEntry Entry(
         int id,
         string type,
@@ -163,25 +314,11 @@ public sealed class VacationLedgerAccountsTests
         string? vinculo = Vinculo,
         string state = VacationMovementState.Vigente,
         int? reversalOf = null,
-        decimal? devengo = null)
-    {
-        if (devengo is not null)
-        {
-            return new VacationLedgerEntry(
-                id,
-                EmployeeId,
-                VacationMovementType.Devengo,
-                VacationMovementBag.Legales,
-                period,
-                D(2026, 1, 1),
-                devengo.Value,
-                state,
-                VinculoLaboralId: vinculo);
-        }
-
-        return new VacationLedgerEntry(
+        string? earningPeriodId = null,
+        int employeeId = EmployeeId) =>
+        new(
             id,
-            EmployeeId,
+            employeeId,
             type,
             bag,
             period,
@@ -189,15 +326,18 @@ public sealed class VacationLedgerAccountsTests
             days,
             state,
             VinculoLaboralId: vinculo,
+            EarningPeriodId: earningPeriodId,
             ReversalOfMovementId: reversalOf);
-    }
 
     private static VacationReservationDay Reservation(
         int vacationId,
         DateOnly date,
         string? period = Period,
-        string? bag = VacationMovementBag.Legales) =>
-        new(vacationId, date, 1m, Vinculo, period, bag);
+        string? bag = VacationMovementBag.Legales,
+        decimal days = 1m,
+        string? vinculo = Vinculo,
+        int employeeId = EmployeeId) =>
+        new(vacationId, date, days, vinculo, period, bag, employeeId);
 
     private static DateOnly D(int year, int month, int day) => new(year, month, day);
 }

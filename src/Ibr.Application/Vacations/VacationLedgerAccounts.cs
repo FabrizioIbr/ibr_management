@@ -27,21 +27,28 @@ public static class VacationLedgerAccounts
 
         var uniqueReservations = BuildUniqueReservations(reservations, out var conflicts);
         var totalReservations = uniqueReservations.Values.Sum(day => day.Days);
-        var assignedReservations = uniqueReservations.Values.Where(day => day.IsAssigned).ToList();
 
         var rows = new List<VacationLedgerAccountRow>();
-        var projectionRows = new List<VacationLedgerProjectionRow>();
+        var operationalProjection = new List<VacationLedgerProjectionRow>();
 
-        foreach (var group in accountEntries.GroupBy(entry => entry.VinculoLaboralId ?? string.Empty))
+        // Se agrupa por empleado Y vínculo: dos empleados sin vínculo no se agregan entre sí.
+        foreach (var group in accountEntries.GroupBy(entry => new
+                 {
+                     entry.EmployeeId,
+                     Vinculo = entry.VinculoLaboralId ?? string.Empty,
+                 }))
         {
-            var vinculo = group.Key;
+            var operative = !string.IsNullOrWhiteSpace(group.Key.Vinculo);
             var projection = VacationLedgerProjector.Build(group, allocations);
-            projectionRows.AddRange(projection);
+
+            if (operative)
+                operationalProjection.AddRange(projection);
 
             foreach (var row in projection)
             {
                 rows.Add(new VacationLedgerAccountRow(
-                    string.IsNullOrWhiteSpace(vinculo) ? null : vinculo,
+                    group.Key.EmployeeId,
+                    operative ? group.Key.Vinculo : null,
                     row.Period,
                     row.BagType,
                     row.Ganadas,
@@ -51,31 +58,50 @@ public static class VacationLedgerAccounts
                     row.Vencidas,
                     row.Saldo,
                     ReservasAprobadas: 0m,
-                    SaldoDisponible: row.Saldo,
-                    SaldoEnSuspense: 0m));
+                    SaldoDisponible: operative ? row.Saldo : 0m,
+                    SaldoEnSuspense: 0m)
+                {
+                    EsOperativa = operative,
+                });
             }
         }
 
-        foreach (var reservation in assignedReservations)
-        {
-            var index = FindRow(rows, reservation);
-            if (index < 0) continue;
+        var unassignedOperationalReservations = 0m;
 
-            var row = rows[index];
-            var reserved = row.ReservasAprobadas + reservation.Days;
-            rows[index] = row with
+        foreach (var reservation in uniqueReservations.Values)
+        {
+            if (string.IsNullOrWhiteSpace(reservation.VinculoLaboralId))
+                continue;
+
+            var remaining = reservation.Days;
+
+            if (reservation.HasPeriod)
             {
-                ReservasAprobadas = reserved,
-                SaldoDisponible = row.SaldoPendiente - reserved,
-            };
+                var index = FindDirectRow(rows, reservation);
+                if (index >= 0)
+                    remaining = ApplyToRow(rows, index, remaining);
+            }
+            else if (reservation.CanFifoByBag)
+            {
+                remaining = ApplyFifoByBag(rows, reservation, remaining);
+            }
+
+            if (remaining > 0m)
+                unassignedOperationalReservations += remaining;
         }
 
-        foreach (var group in suspenseEntries.GroupBy(entry => entry.VinculoLaboralId ?? string.Empty))
+        foreach (var group in suspenseEntries.GroupBy(entry => new
+                 {
+                     entry.EmployeeId,
+                     Vinculo = entry.VinculoLaboralId ?? string.Empty,
+                 }))
         {
-            var vinculo = group.Key;
+            var operative = !string.IsNullOrWhiteSpace(group.Key.Vinculo);
             var suspense = group.Sum(entry => -entry.Days);
+
             rows.Add(new VacationLedgerAccountRow(
-                string.IsNullOrWhiteSpace(vinculo) ? null : vinculo,
+                group.Key.EmployeeId,
+                operative ? group.Key.Vinculo : null,
                 Period: string.Empty,
                 BagType: "Suspense",
                 DerechosGenerados: 0m,
@@ -86,17 +112,35 @@ public static class VacationLedgerAccounts
                 SaldoPendiente: 0m,
                 ReservasAprobadas: 0m,
                 SaldoDisponible: 0m,
-                SaldoEnSuspense: suspense));
+                SaldoEnSuspense: suspense)
+            {
+                EsOperativa = operative,
+            });
         }
 
         var totalPending = rows.Sum(row => row.SaldoPendiente);
         var totalSuspense = rows.Sum(row => row.SaldoEnSuspense);
-        // El global resta cada reserva única y cada compensación en suspense exactamente una vez.
-        var totalAvailable = totalPending - totalReservations - totalSuspense;
+        var totalNoOperativo = rows
+            .Where(row => !row.EsOperativa)
+            .Sum(row => row.SaldoPendiente + row.SaldoEnSuspense);
+        var operationalSuspense = rows
+            .Where(row => row.EsOperativa)
+            .Sum(row => row.SaldoEnSuspense);
+        var operationalRowsAvailable = rows
+            .Where(row => row.EsOperativa)
+            .Sum(row => row.SaldoDisponible);
+
+        // El planificador solo puede consumir sobre filas operativas. Las reservas sin período se
+        // asignan por FIFO cuando hay bolsa; si no hay evidencia, quedan como retención global y
+        // las compensaciones en suspense nunca se FIFOean.
+        var totalAvailable = operationalRowsAvailable
+            - unassignedOperationalReservations
+            - operationalSuspense;
 
         return new VacationLedgerAccountSummary(
             rows
-                .OrderBy(row => row.Period)
+                .OrderBy(row => row.EmployeeId)
+                .ThenBy(row => row.Period)
                 .ThenBy(row => row.BagType)
                 .ThenBy(row => row.VinculoLaboralId)
                 .ToList(),
@@ -106,7 +150,9 @@ public static class VacationLedgerAccounts
             totalAvailable,
             conflicts)
         {
-            BagBalance = VacationBagFifo.FromProjection(projectionRows),
+            BagBalance = VacationBagFifo.FromProjection(operationalProjection),
+            TotalNoOperativo = totalNoOperativo,
+            ReservasSinAsignar = unassignedOperationalReservations,
         };
     }
 
@@ -115,17 +161,22 @@ public static class VacationLedgerAccounts
          || entry.Type == VacationMovementType.Compensadas)
         && string.IsNullOrWhiteSpace(entry.Period);
 
-    private static Dictionary<(string Vinculo, DateOnly Date), VacationReservationDay> BuildUniqueReservations(
-        IEnumerable<VacationReservationDay>? reservations,
-        out IReadOnlyList<VacationReservationConflict> conflicts)
+    private static Dictionary<(int EmployeeId, string Vinculo, DateOnly Date), VacationReservationDay>
+        BuildUniqueReservations(
+            IEnumerable<VacationReservationDay>? reservations,
+            out IReadOnlyList<VacationReservationConflict> conflicts)
     {
-        var grouped = new Dictionary<(string Vinculo, DateOnly Date), List<VacationReservationDay>>();
+        var grouped = new Dictionary<(int EmployeeId, string Vinculo, DateOnly Date), List<VacationReservationDay>>();
 
         foreach (var reservation in reservations ?? [])
         {
             if (reservation.Days <= 0m) continue;
 
-            var key = (reservation.VinculoLaboralId ?? string.Empty, reservation.Date);
+            var key = (
+                reservation.EmployeeId,
+                reservation.VinculoLaboralId ?? string.Empty,
+                reservation.Date);
+
             if (!grouped.TryGetValue(key, out var list))
             {
                 list = [];
@@ -135,7 +186,7 @@ public static class VacationLedgerAccounts
             list.Add(reservation);
         }
 
-        var unique = new Dictionary<(string Vinculo, DateOnly Date), VacationReservationDay>();
+        var unique = new Dictionary<(int EmployeeId, string Vinculo, DateOnly Date), VacationReservationDay>();
         var foundConflicts = new List<VacationReservationConflict>();
 
         foreach (var (key, list) in grouped)
@@ -158,11 +209,14 @@ public static class VacationLedgerAccounts
         return unique;
     }
 
-    private static int FindRow(IReadOnlyList<VacationLedgerAccountRow> rows, VacationReservationDay reservation)
+    private static int FindDirectRow(
+        IReadOnlyList<VacationLedgerAccountRow> rows,
+        VacationReservationDay reservation)
     {
         var vinculo = reservation.VinculoLaboralId ?? string.Empty;
         var candidates = Enumerable.Range(0, rows.Count)
-            .Where(index => string.Equals(rows[index].VinculoLaboralId ?? string.Empty, vinculo, StringComparison.OrdinalIgnoreCase)
+            .Where(index => rows[index].EsOperativa
+                && string.Equals(rows[index].VinculoLaboralId ?? string.Empty, vinculo, StringComparison.OrdinalIgnoreCase)
                 && string.Equals(rows[index].Period, reservation.Period, StringComparison.OrdinalIgnoreCase)
                 && (string.IsNullOrWhiteSpace(reservation.Bag)
                     || BagMatches(reservation.Bag, rows[index].BagType)))
@@ -181,6 +235,57 @@ public static class VacationLedgerAccounts
 
         return candidates[0];
     }
+
+    private static decimal ApplyFifoByBag(
+        List<VacationLedgerAccountRow> rows,
+        VacationReservationDay reservation,
+        decimal remaining)
+    {
+        var vinculo = reservation.VinculoLaboralId ?? string.Empty;
+        var bag = reservation.Bag!;
+
+        // Mismo orden que VacationBagPool: vencida → acumulada → disponible; dentro de la bolsa,
+        // período más antiguo primero.
+        var candidates = Enumerable.Range(0, rows.Count)
+            .Where(index => rows[index].EsOperativa
+                && string.Equals(rows[index].VinculoLaboralId ?? string.Empty, vinculo, StringComparison.OrdinalIgnoreCase)
+                && BagMatches(bag, rows[index].BagType))
+            .OrderBy(index => BagPriority(rows[index].BagType))
+            .ThenBy(index => rows[index].Period, StringComparer.Ordinal)
+            .ToList();
+
+        foreach (var index in candidates)
+        {
+            if (remaining <= 0m) break;
+            remaining = ApplyToRow(rows, index, remaining);
+        }
+
+        return remaining;
+    }
+
+    private static decimal ApplyToRow(
+        List<VacationLedgerAccountRow> rows,
+        int index,
+        decimal days)
+    {
+        var row = rows[index];
+        var available = Math.Max(0m, row.SaldoPendiente - row.ReservasAprobadas);
+        var take = Math.Min(available, days);
+        if (take <= 0m) return days;
+
+        var reserved = row.ReservasAprobadas + take;
+        rows[index] = row with { ReservasAprobadas = reserved, SaldoDisponible = row.SaldoPendiente - reserved };
+
+        return days - take;
+    }
+
+    private static int BagPriority(string bagType) => bagType switch
+    {
+        VacationLedgerCategory.LegalesVencidas => 0,
+        VacationLedgerCategory.LegalesAcumuladas => 1,
+        VacationLedgerCategory.Legales => 2,
+        _ => 3,
+    };
 
     private static bool BagMatches(string bag, string bagType)
     {
@@ -202,11 +307,13 @@ public static class VacationLedgerAccounts
 }
 
 /// <summary>
-/// Reglas de reverso: una sola contrapartida por asiento original, signo opuesto y original
-/// contabilizado. Un original excluido con contrapartida vigente devolvería dos veces; se rechaza.
+/// Reglas de reverso: una sola contrapartida, signo opuesto, misma magnitud, empleado, vínculo,
+/// período de devengo, período de imputación y bolsa. No se admiten reversos parciales.
 /// </summary>
 public static class VacationLedgerReversals
 {
+    private const decimal Tolerance = 0.01m;
+
     public static IReadOnlyList<string> Validate(IEnumerable<VacationLedgerEntry> entries)
     {
         ArgumentNullException.ThrowIfNull(entries);
@@ -244,9 +351,27 @@ public static class VacationLedgerReversals
                 continue;
             }
 
-            if (Math.Sign(original.Days) == Math.Sign(reversal.Days) || reversal.Days == 0m)
+            if (!Same(original.VinculoLaboralId, reversal.VinculoLaboralId))
             {
-                errors.Add($"La contrapartida {reversal.Id} debe tener signo opuesto al original {original.Id}.");
+                errors.Add($"La contrapartida {reversal.Id} debe conservar el vínculo del original {original.Id}.");
+                continue;
+            }
+
+            if (!Same(original.EarningPeriodId, reversal.EarningPeriodId))
+            {
+                errors.Add($"La contrapartida {reversal.Id} debe conservar el período de devengo del original {original.Id}.");
+                continue;
+            }
+
+            if (!Same(original.Period, reversal.Period))
+            {
+                errors.Add($"La contrapartida {reversal.Id} debe conservar el período de imputación del original {original.Id}.");
+                continue;
+            }
+
+            if (!Same(original.Bag, reversal.Bag))
+            {
+                errors.Add($"La contrapartida {reversal.Id} debe conservar la bolsa del original {original.Id}.");
                 continue;
             }
 
@@ -256,14 +381,21 @@ public static class VacationLedgerReversals
                 continue;
             }
 
-            if (!string.IsNullOrWhiteSpace(original.Bag)
-                && !string.IsNullOrWhiteSpace(reversal.Bag)
-                && !string.Equals(original.Bag, reversal.Bag, StringComparison.OrdinalIgnoreCase))
+            if (Math.Sign(original.Days) == Math.Sign(reversal.Days) || reversal.Days == 0m)
             {
-                errors.Add($"La contrapartida {reversal.Id} debe conservar la bolsa del original {original.Id}.");
+                errors.Add($"La contrapartida {reversal.Id} debe tener signo opuesto al original {original.Id}.");
+                continue;
+            }
+
+            if (Math.Abs(Math.Abs(original.Days) - Math.Abs(reversal.Days)) > Tolerance)
+            {
+                errors.Add($"La contrapartida {reversal.Id} debe tener la misma magnitud absoluta que el original {original.Id}; no se admiten reversos parciales.");
             }
         }
 
         return errors;
     }
+
+    private static bool Same(string? left, string? right) =>
+        string.Equals(left ?? string.Empty, right ?? string.Empty, StringComparison.OrdinalIgnoreCase);
 }

@@ -134,6 +134,133 @@ public sealed class VacationLaborLinkResolverTests
     }
 
     [Fact]
+    public void Rechaza_vinculos_cerrados_solapados()
+    {
+        var periods = new[]
+        {
+            new EmployeePeriod
+            {
+                PeriodId = 1,
+                EmployeeId = EmployeeId,
+                PreviousHireDate = new DateOnly(2016, 1, 1),
+                TerminationDate = new DateOnly(2021, 12, 31),
+            },
+            new EmployeePeriod
+            {
+                PeriodId = 2,
+                EmployeeId = EmployeeId,
+                PreviousHireDate = new DateOnly(2021, 6, 1),
+                TerminationDate = new DateOnly(2023, 12, 31),
+            },
+        };
+
+        var error = Assert.Throws<InvalidOperationException>(() =>
+            VacationLaborLinkResolver.Resolve(EmployeeId, new DateOnly(2024, 3, 1), null, periods));
+
+        Assert.Contains("solapados", error.Message);
+    }
+
+    [Fact]
+    public void Rechaza_un_vinculo_cerrado_que_se_solapa_con_el_vigente()
+    {
+        var periods = new[]
+        {
+            new EmployeePeriod
+            {
+                PeriodId = 1,
+                EmployeeId = EmployeeId,
+                PreviousHireDate = new DateOnly(2018, 5, 10),
+                TerminationDate = new DateOnly(2024, 6, 30),
+            },
+        };
+
+        var error = Assert.Throws<InvalidOperationException>(() =>
+            VacationLaborLinkResolver.Resolve(EmployeeId, new DateOnly(2024, 3, 1), null, periods));
+
+        Assert.Contains("solapados", error.Message);
+    }
+
+    [Fact]
+    public void Rechaza_una_clave_de_vinculo_inconsistente()
+    {
+        var periods = new[]
+        {
+            new EmployeePeriod
+            {
+                PeriodId = 1,
+                EmployeeId = EmployeeId,
+                PreviousHireDate = new DateOnly(2018, 5, 10),
+                TerminationDate = new DateOnly(2023, 12, 31),
+                VinculoLaboralId = "BUK:999:2018-05-10",
+            },
+        };
+
+        var error = Assert.Throws<InvalidOperationException>(() =>
+            VacationLaborLinkResolver.Resolve(EmployeeId, new DateOnly(2024, 3, 1), null, periods));
+
+        Assert.Contains("inconsistente", error.Message);
+    }
+
+    [Fact]
+    public void Rechaza_una_solicitud_que_cruza_vinculos()
+    {
+        var links = VacationLaborLinkResolver.Resolve(
+            EmployeeId,
+            new DateOnly(2024, 3, 1),
+            terminationDate: null,
+            [
+                new EmployeePeriod
+                {
+                    PeriodId = 77,
+                    EmployeeId = EmployeeId,
+                    PreviousHireDate = new DateOnly(2018, 5, 10),
+                    TerminationDate = new DateOnly(2023, 12, 31),
+                },
+            ]);
+
+        var request = new VacationRequest
+        {
+            VacationId = 2,
+            EmployeeId = EmployeeId,
+            StartDate = new DateOnly(2023, 12, 28),
+            EndDate = new DateOnly(2024, 3, 5),
+        };
+
+        var error = Assert.Throws<InvalidOperationException>(() =>
+            VacationLaborLinkResolver.ResolveForRequest(links, request));
+
+        Assert.Contains("cruza vínculos", error.Message);
+    }
+
+    [Fact]
+    public void Una_solicitud_fuera_de_todo_vinculo_no_resuelve()
+    {
+        var links = VacationLaborLinkResolver.Resolve(
+            EmployeeId,
+            new DateOnly(2024, 3, 1),
+            terminationDate: null,
+            [
+                new EmployeePeriod
+                {
+                    PeriodId = 77,
+                    EmployeeId = EmployeeId,
+                    PreviousHireDate = new DateOnly(2018, 5, 10),
+                    TerminationDate = new DateOnly(2023, 12, 31),
+                },
+            ]);
+
+        var request = new VacationRequest
+        {
+            VacationId = 3,
+            EmployeeId = EmployeeId,
+            StartDate = new DateOnly(2024, 1, 5),
+            EndDate = new DateOnly(2024, 1, 10),
+        };
+
+        Assert.Null(VacationLaborLinkResolver.ResolveForRequest(links, request));
+    }
+
+    [Fact]
     public void Resuelve_la_solicitud_por_su_fecha_de_inicio()
     {
         var links = VacationLaborLinkResolver.Resolve(
