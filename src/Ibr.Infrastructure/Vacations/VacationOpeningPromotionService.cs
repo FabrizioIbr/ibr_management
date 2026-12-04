@@ -61,6 +61,24 @@ public sealed class VacationOpeningPromotionService(
                 return Fail($"La corrida {openingRunId} tiene {postCutoffBuk} movimientos Buk posteriores al corte; " +
                             "deben conciliarse antes de promover.");
 
+            var expectedComponentMovements = await ScalarAsync(connection, dbTransaction,
+                "SELECT COUNT(*) FROM dbo.Vacaciones_Movimientos_Temp " +
+                "WHERE OpeningRunId = @run AND SourceRecordKey <> 'Opening:Goce';",
+                P("@run", openingRunId));
+            var expectedGoceMovements = await ScalarAsync(connection, dbTransaction,
+                "SELECT COUNT(DISTINCT a.VacationID) FROM dbo.Solicitud_Asignaciones_Temp a " +
+                "INNER JOIN dbo.Remapeo_Lotes l ON l.LoteID = a.LoteID " +
+                "WHERE l.Alcance LIKE @prefix;",
+                P("@prefix", prefix));
+            var expectedMovements = expectedComponentMovements + expectedGoceMovements;
+            var expectedLedger = await ScalarAsync(connection, dbTransaction,
+                "SELECT COUNT(*) FROM dbo.Vacaciones_LedgerFinal_Temp WHERE OpeningRunId = @run;",
+                P("@run", openingRunId));
+            var expectedAssignments = await ScalarAsync(connection, dbTransaction,
+                "SELECT COUNT(*) FROM dbo.Solicitud_Asignaciones_Temp a " +
+                "INNER JOIN dbo.Remapeo_Lotes l ON l.LoteID = a.LoteID WHERE l.Alcance LIKE @prefix;",
+                P("@prefix", prefix));
+
             var reason = $"Apertura oficial {openingRunId}";
             await ExecuteAsync(connection, dbTransaction,
                 "INSERT INTO dbo.Vacaciones_Apertura_Reemplazos (OpeningRunId, MovimientoID, Tipo) " +
@@ -117,8 +135,7 @@ public sealed class VacationOpeningPromotionService(
                 "      WHEN EstadoRevision IN ('Aprobado', 'Revision') THEN EstadoRevision " +
                 "      ELSE 'Aprobado' END " +
                 "FROM dbo.Vacaciones_Movimientos_Temp " +
-                "WHERE OpeningRunId = @run AND SourceRecordKey <> 'Opening:Goce' " +
-                "AND EstadoTemp IN ('Aprobado', 'Revisado');",
+                "WHERE OpeningRunId = @run AND SourceRecordKey <> 'Opening:Goce';",
                 P("@run", openingRunId), P("@actor", actor), P("@reason", reason));
 
             var goceInserted = await ExecuteAsync(connection, dbTransaction,
@@ -137,7 +154,7 @@ public sealed class VacationOpeningPromotionService(
                 "FROM (SELECT a.VacationID, l.EmployeeID, a.Dias, a.VinculoLaboralId, a.EarningPeriodId " +
                 "      FROM dbo.Solicitud_Asignaciones_Temp a " +
                 "      INNER JOIN dbo.Remapeo_Lotes l ON l.LoteID = a.LoteID " +
-                "      WHERE l.Alcance LIKE @prefix AND a.EstadoTemp IN ('Aprobado', 'Revisado')) a " +
+                "      WHERE l.Alcance LIKE @prefix) a " +
                 "GROUP BY a.EmployeeID, a.VacationID;",
                 P("@prefix", prefix), P("@run", openingRunId), P("@cutoff", cutoffDate.ToDateTime(TimeOnly.MinValue)),
                 P("@actor", actor), P("@reason", reason));
@@ -151,9 +168,33 @@ public sealed class VacationOpeningPromotionService(
                 "FROM dbo.Solicitud_Asignaciones_Temp a " +
                 "INNER JOIN dbo.Remapeo_Lotes l ON l.LoteID = a.LoteID " +
                 "INNER JOIN dbo.Vacaciones_Movimientos m ON m.PostingKey = CONCAT('Opening', @run, ':Goce:', a.VacationID) " +
-                "WHERE l.Alcance LIKE @prefix AND a.EstadoTemp IN ('Aprobado', 'Revisado') " +
-                "AND m.OpeningRunId = @run;",
+                "WHERE l.Alcance LIKE @prefix AND m.OpeningRunId = @run;",
                 P("@prefix", prefix), P("@run", openingRunId));
+
+            var actualMovements = await ScalarAsync(connection, dbTransaction,
+                "SELECT COUNT(*) FROM dbo.Vacaciones_Movimientos " +
+                "WHERE OpeningRunId = @run AND SourceSystem = 'Opening' AND Estado = 'Vigente';",
+                P("@run", openingRunId));
+            var actualLedger = await ScalarAsync(connection, dbTransaction,
+                "SELECT COUNT(*) FROM dbo.Vacaciones_LedgerFinal " +
+                "WHERE OpeningRunId = @run AND EsVigente = 1;",
+                P("@run", openingRunId));
+            var actualAssignments = await ScalarAsync(connection, dbTransaction,
+                "SELECT COUNT(*) FROM dbo.Solicitud_Asignaciones a " +
+                "INNER JOIN dbo.Vacaciones_Movimientos m ON m.MovimientoID = a.MovimientoID " +
+                "WHERE m.OpeningRunId = @run;",
+                P("@run", openingRunId));
+
+            if (actualMovements != expectedMovements
+                || actualLedger != expectedLedger
+                || actualAssignments != expectedAssignments)
+            {
+                throw new InvalidOperationException(
+                    $"Promoción incompleta de la corrida {openingRunId}: " +
+                    $"movimientos {actualMovements}/{expectedMovements}, " +
+                    $"ledger {actualLedger}/{expectedLedger}, " +
+                    $"asignaciones {actualAssignments}/{expectedAssignments}. Se revierte la transacción.");
+            }
 
             await ExecuteAsync(connection, dbTransaction,
                 "UPDATE dbo.Remapeo_Lotes SET Estado = 'Promovido', CerradoEl = SYSUTCDATETIME() " +
