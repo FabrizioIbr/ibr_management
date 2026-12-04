@@ -129,6 +129,43 @@ public sealed class VacationOpeningLedgerProjectionTests
         Assert.Equal(28m, PlanningCents.ToDays(buckets.LegalCurrentCents));
         Assert.Equal(28m, PlanningCents.ToDays(AvailabilityCalculator.Calculate(buckets).UsableCents));
     }
+
+    [Fact]
+    public void La_proyeccion_lee_ac_vn_persistido_desde_temp()
+    {
+        var rows = new[]
+        {
+            new OpeningTempLedgerRow(
+                TempLedgerId: 1,
+                EmployeeId: 6761,
+                Period: "2024-2025",
+                Ganadas: 30m,
+                Tomadas: 29m,
+                Compensadas: 0m,
+                Truncas: 0m,
+                SaldoPendiente: 1m,
+                ReservasAprobadas: 0m,
+                Confianza: "Alta",
+                LedgerType: VacationLedgerCategory.LegalesVencidas,
+                Acumuladas: 1m),
+        };
+
+        var projection = VacationOpeningLedgerProjection.Map(
+            rows,
+            new Dictionary<int, DateOnly?> { [6761] = new DateOnly(2019, 2, 4) },
+            new Dictionary<int, decimal>(),
+            AsOf);
+        var row = projection.Single();
+
+        Assert.Equal(VacationLedgerCategory.LegalesVencidas, row.BagType);
+        Assert.Equal(1m, row.AccumulatedDays);
+        Assert.Equal(1m, row.PendingBalance);
+
+        var buckets = VacationPlanningDataSource.Classify(ToLedgerRows(projection), ExpiredDaysPolicy.Carry);
+        Assert.Equal(0m, PlanningCents.ToDays(buckets.LegalExpiredCents));
+        Assert.Equal(1m, PlanningCents.ToDays(buckets.AcumuladasExpiredCents));
+        Assert.Equal(1m, PlanningCents.ToDays(AvailabilityCalculator.Calculate(buckets).UsableCents));
+    }
     private static IReadOnlyList<LedgerBalanceRow> ToLedgerRows(IEnumerable<VacationLedgerFinal> rows) =>
         rows.Select(row => new LedgerBalanceRow(
             row.BagType,

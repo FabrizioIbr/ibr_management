@@ -12,7 +12,9 @@ public sealed record OpeningTempLedgerRow(
     decimal Truncas,
     decimal SaldoPendiente,
     decimal ReservasAprobadas,
-    string Confianza);
+    string Confianza,
+    string LedgerType = VacationLedgerCategory.Legales,
+    decimal Acumuladas = 0m);
 
 /// <summary>
 /// Proyección pura Temp -> forma <see cref="VacationLedgerFinal"/> que ya consumen
@@ -34,6 +36,21 @@ public static class VacationOpeningLedgerProjection
             var dates = DerivePeriodDates(row.Period, hireDate);
             var maxUseDate = dates?.End.AddYears(1);
             var expired = maxUseDate is { } maxUse && maxUse < asOf;
+            var persistedType = row.LedgerType?.Trim() ?? string.Empty;
+            var pending = row.SaldoPendiente - row.ReservasAprobadas;
+            var bagType = persistedType switch
+            {
+                VacationLedgerCategory.LegalesVencidas => VacationLedgerCategory.LegalesVencidas,
+                VacationLedgerCategory.LegalesAcumuladas => VacationLedgerCategory.LegalesVencidas,
+                VacationLedgerCategory.Legales => expired
+                    ? VacationLedgerCategory.LegalesVencidas
+                    : VacationLedgerCategory.Legales,
+                _ => expired ? VacationLedgerCategory.LegalesVencidas : VacationLedgerCategory.Legales,
+            };
+            var accumulated = bagType == VacationLedgerCategory.LegalesVencidas
+                ? Math.Clamp(row.Acumuladas, 0m, Math.Max(0m, pending))
+                : 0m;
+
             result.Add(new VacationLedgerFinal
             {
                 Id = row.TempLedgerId,
@@ -42,15 +59,15 @@ public static class VacationOpeningLedgerProjection
                 PeriodStartDate = dates?.Start,
                 PeriodEndDate = dates?.End,
                 MaxUseDate = maxUseDate,
-                BagType = expired ? VacationLedgerCategory.LegalesVencidas : VacationLedgerCategory.Legales,
+                BagType = bagType,
                 EarnedDays = row.Ganadas,
                 TakenDays = row.Tomadas,
                 CompensatedDays = row.Compensadas,
                 AdvancedDays = 0m,
                 ExpiredDays = 0m,
                 TruncatedDays = row.Truncas,
-                AccumulatedDays = 0m,
-                PendingBalance = row.SaldoPendiente - row.ReservasAprobadas,
+                AccumulatedDays = accumulated,
+                PendingBalance = pending,
                 CalculatedAt = DateTime.UtcNow,
                 IsCurrent = true,
             });

@@ -1,3 +1,4 @@
+using Ibr.Domain.Entities;
 using Ibr.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
 
@@ -35,7 +36,7 @@ public sealed class OpeningPlanningLedgerReader(VacationOpeningPlanningOptions o
             {
                 command.CommandText =
                     "SELECT TempLedgerID, EmployeeID, Periodo, Ganadas, Tomadas, Compensadas, Truncas, " +
-                    "SaldoPendiente, ReservasAprobadas, Confianza " +
+                    "SaldoPendiente, ReservasAprobadas, Confianza, Tipo, Acumuladas " +
                     "FROM dbo.Vacaciones_LedgerFinal_Temp " +
                     $"WHERE OpeningRunId = {options.OpeningRunId} AND EmployeeID IN ({inList});";
                 await using var reader = await command.ExecuteReaderAsync(cancellationToken);
@@ -51,7 +52,9 @@ public sealed class OpeningPlanningLedgerReader(VacationOpeningPlanningOptions o
                         reader.GetDecimal(6),
                         reader.GetDecimal(7),
                         reader.GetDecimal(8),
-                        reader.IsDBNull(9) ? string.Empty : reader.GetString(9)));
+                        reader.IsDBNull(9) ? string.Empty : reader.GetString(9),
+                        reader.IsDBNull(10) ? VacationLedgerCategory.Legales : reader.GetString(10),
+                        reader.IsDBNull(11) ? 0m : reader.GetDecimal(11)));
                 }
             }
 
