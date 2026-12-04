@@ -81,6 +81,26 @@ public interface IVacationMovementService
         int employeeId,
         string actor,
         CancellationToken cancellationToken = default);
+
+    /// <summary>Registra la única contrapartida exacta de un asiento original.</summary>
+    Task<VacationMovementDto> RegistrarReversoAsync(
+        VacationReversalInput input,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>Cierra un período con residual y reclasificación de truncas, de forma idempotente.</summary>
+    Task<IReadOnlyList<VacationMovementDto>> RegistrarCierrePeriodoAsync(
+        VacationEarningCloseCommand input,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>Registra el rescate AC-VN como transferencia de suma cero del período de origen.</summary>
+    Task<VacationMovementPairDto> RegistrarConvenioAsync(
+        VacationConventionCommand input,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>Asigna el exceso adelantado a un período futuro sin duplicar el goce original.</summary>
+    Task<IReadOnlyList<VacationRequestAssignmentDto>> AsignarAdelantoAsync(
+        VacationAdvanceAssignmentCommand input,
+        CancellationToken cancellationToken = default);
 }
 
 /// <summary>Saldo total y su desglose. <c>Total</c> = suma de todas las líneas vigentes.</summary>
@@ -106,7 +126,12 @@ public sealed record VacationMovementDto(
     decimal Days,
     string? ReferenceType,
     int? ReferenceId,
-    string State);
+    string State,
+    string? VinculoLaboralId = null,
+    string? EarningPeriodId = null,
+    string? PostingKey = null,
+    int? ReversalOfMovementId = null,
+    string? SourceSystem = null);
 
 /// <summary>Par de asientos que se mueven juntos (traspaso o vencimiento).</summary>
 public sealed record VacationMovementPairDto(
@@ -122,7 +147,14 @@ public sealed record VacationAccrualInput(
     string? ReferenceType = null,
     int? ReferenceId = null,
     string? Reason = null,
-    string? CreatedBy = null);
+    string? CreatedBy = null,
+    string? VinculoLaboralId = null,
+    string? EarningPeriodId = null,
+    string? PostingKey = null,
+    string? SourceSystem = null,
+    string? SourceRecordKey = null,
+    string? SourceHash = null,
+    int? OpeningRunId = null);
 
 public sealed record VacationGoceInput(
     int EmployeeId,
@@ -131,7 +163,13 @@ public sealed record VacationGoceInput(
     DateOnly Date,
     string? Period = null,
     string? Bag = null,
-    string? CreatedBy = null);
+    string? CreatedBy = null,
+    string? VinculoLaboralId = null,
+    string? EarningPeriodId = null,
+    string? PostingKey = null,
+    string? SourceSystem = null,
+    string? SourceRecordKey = null,
+    string? SourceHash = null);
 
 public sealed record VacationTransferInput(
     int EmployeeId,
@@ -144,7 +182,12 @@ public sealed record VacationTransferInput(
     string ReferenceType,
     int ReferenceId,
     string? Reason = null,
-    string? CreatedBy = null);
+    string? CreatedBy = null,
+    string? VinculoLaboralId = null,
+    string? EarningPeriodId = null,
+    string? PostingKey = null,
+    string? SourceSystem = null,
+    int? OpeningRunId = null);
 
 public sealed record VacationExpirationInput(
     int EmployeeId,
@@ -154,7 +197,12 @@ public sealed record VacationExpirationInput(
     DateOnly Date,
     int ReferenceId,
     string? Reason = null,
-    string? CreatedBy = null);
+    string? CreatedBy = null,
+    string? VinculoLaboralId = null,
+    string? EarningPeriodId = null,
+    string? PostingKey = null,
+    string? SourceSystem = null,
+    int? OpeningRunId = null);
 
 public sealed record VacationCompensationInput(
     int EmployeeId,
@@ -165,7 +213,14 @@ public sealed record VacationCompensationInput(
     int? VacationId = null,
     string? Reason = null,
     string? CreatedBy = null,
-    int? AcuerdoCompraId = null);
+    int? AcuerdoCompraId = null,
+    string? VinculoLaboralId = null,
+    string? EarningPeriodId = null,
+    string? PostingKey = null,
+    string? SourceSystem = null,
+    string? SourceRecordKey = null,
+    string? SourceHash = null,
+    int? OpeningRunId = null);
 
 public sealed record VacationGanadasAdjustmentInput(
     int EmployeeId,
@@ -173,7 +228,12 @@ public sealed record VacationGanadasAdjustmentInput(
     decimal Days,
     DateOnly Date,
     string? Reason = null,
-    string? CreatedBy = null);
+    string? CreatedBy = null,
+    string? VinculoLaboralId = null,
+    string? EarningPeriodId = null,
+    string? PostingKey = null,
+    string? SourceSystem = null,
+    int? OpeningRunId = null);
 
 public sealed record VacationSuggestionAcceptInput(
     int EmployeeId,
@@ -220,11 +280,71 @@ public sealed record VacationOpeningInput(
     DateOnly CutoffDate,
     string Motivo,
     string Actor,
-    IReadOnlyList<VacationOpeningLineInput> Lineas);
+    IReadOnlyList<VacationOpeningLineInput> Lineas,
+    int? OpeningRunId = null);
 
 /// <summary>Una bolsa/periodo de la apertura. Días siempre positivos.</summary>
 public sealed record VacationOpeningLineInput(
     string Bag,
     string Period,
     decimal Days,
-    bool EsAcumulada = false);
+    bool EsAcumulada = false,
+    string? PostingKey = null,
+    string? VinculoLaboralId = null);
+
+/// <summary>Reverso exacto y único de un asiento original.</summary>
+public sealed record VacationReversalInput(
+    int MovementId,
+    string Motivo,
+    string Actor,
+    DateOnly Date,
+    string PostingKey);
+
+/// <summary>Cierre idempotente de un período anual con el núcleo T/P/C aprobado.</summary>
+public sealed record VacationEarningCloseCommand(
+    int EmployeeId,
+    string VinculoLaboralId,
+    string EarningPeriodId,
+    string Period,
+    decimal TargetRight,
+    decimal RecognizedRights,
+    decimal ConsumedDays,
+    DateOnly ClosureDate,
+    string Actor,
+    string RuleVersion = "v1",
+    string? FuturePeriod = null,
+    string? PostingKeyPrefix = null,
+    int ReferenceId = 0);
+
+/// <summary>Rescate AC-VN con validación de disponibilidad del período de origen.</summary>
+public sealed record VacationConventionCommand(
+    int EmployeeId,
+    string VinculoLaboralId,
+    string OriginPeriod,
+    decimal DocumentedDays,
+    decimal AvailableNonConsumedDays,
+    DateOnly ExpirationDate,
+    DateOnly Date,
+    string Actor,
+    string PostingKey,
+    string? Reason = null,
+    int ReferenceId = 0);
+
+/// <summary>Asignación de un exceso adelantado a un período futuro, sin nuevo goce.</summary>
+public sealed record VacationAdvanceAssignmentCommand(
+    int EmployeeId,
+    int MovementId,
+    string VinculoLaboralId,
+    decimal Days,
+    string FuturePeriod,
+    DateOnly Date,
+    string Actor,
+    string? Reason = null);
+
+public sealed record VacationRequestAssignmentDto(
+    int AssignmentId,
+    int VacationId,
+    int MovementId,
+    string Bag,
+    string? Period,
+    decimal Days);

@@ -48,12 +48,37 @@ public class VacationMovement
 
     /// <summary>
     /// Goce anterior reemplazado por este. Si no es nulo, la solicitud ya fue reasignada y la
-    /// propuesta FIFO no debe reprocesarla.
+    /// propuesta FIFO no debe reprocesarla. No es la relación de reverso.
     /// </summary>
     public int? PreviousMovementId { get; set; }
 
+    /// <summary>Vínculo laboral canónico (<c>BUK:{EmployeeID}:{FechaIngreso}</c>). Nulo en históricos.</summary>
+    public string? VinculoLaboralId { get; set; }
+
+    /// <summary>Período de servicio al que corresponde el devengo/trunca.</summary>
+    public string? EarningPeriodId { get; set; }
+
+    /// <summary>Clave idempotente única por hecho de negocio.</summary>
+    public string? PostingKey { get; set; }
+
+    /// <summary>Asiento original al que este revierte. Solo una contrapartida vigente por original.</summary>
+    public int? ReversalOfMovementId { get; set; }
+
+    /// <summary>Origen del hecho: <c>IBR</c>, <c>BUK</c>, <c>Opening</c>, <c>Historico</c>.</summary>
+    public string? SourceSystem { get; set; }
+
+    /// <summary>Identidad de la fila de origen (solicitud, Excel, corrida de apertura).</summary>
+    public string? SourceRecordKey { get; set; }
+
+    /// <summary>Huella del contenido de origen para reproducibilidad.</summary>
+    public string? SourceHash { get; set; }
+
+    /// <summary>Cabecera de apertura que publicó el asiento (nula fuera de apertura).</summary>
+    public int? OpeningRunId { get; set; }
+
     public Employee Employee { get; set; } = null!;
     public VacationMovement? PreviousMovement { get; set; }
+    public VacationMovement? ReversalOf { get; set; }
 }
 
 /// <summary>Valores de <c>Vacaciones_Movimientos.TipoMovimiento</c>.</summary>
@@ -93,6 +118,15 @@ public static class VacationMovementState
 {
     public const string Vigente = "Vigente";
     public const string Anulado = "Anulado";
+}
+
+/// <summary>Valores de <c>Vacaciones_Movimientos.SourceSystem</c>.</summary>
+public static class VacationMovementSource
+{
+    public const string Ibr = "IBR";
+    public const string Buk = "BUK";
+    public const string Opening = "Opening";
+    public const string Historico = "Historico";
 }
 
 /// <summary>Valores de <c>Vacaciones_Movimientos.ReferenciaTipo</c>.</summary>

@@ -32,9 +32,22 @@ public class VacationMovementConfiguration : IEntityTypeConfiguration<VacationMo
         builder.Property(e => e.EsAcumulada).HasColumnName("EsAcumulada").HasDefaultValue(false);
         builder.Property(e => e.PreviousMovementId).HasColumnName("MovimientoAnteriorID");
 
+        builder.Property(e => e.VinculoLaboralId).HasColumnName("VinculoLaboralId").HasMaxLength(80);
+        builder.Property(e => e.EarningPeriodId).HasColumnName("EarningPeriodId").HasMaxLength(40);
+        builder.Property(e => e.PostingKey).HasColumnName("PostingKey").HasMaxLength(200);
+        builder.Property(e => e.ReversalOfMovementId).HasColumnName("ReversalOfMovementId");
+        builder.Property(e => e.SourceSystem).HasColumnName("SourceSystem").HasMaxLength(30).IsUnicode(false);
+        builder.Property(e => e.SourceRecordKey).HasColumnName("SourceRecordKey").HasMaxLength(200);
+        builder.Property(e => e.SourceHash).HasColumnName("SourceHash").HasMaxLength(64).IsUnicode(false);
+        builder.Property(e => e.OpeningRunId).HasColumnName("OpeningRunId");
+
         builder.HasIndex(e => new { e.EmployeeId, e.Date }).HasDatabaseName("IX_Mov_Empleado_Fecha");
         builder.HasIndex(e => new { e.EmployeeId, e.Bag, e.Period })
             .HasDatabaseName("IX_Mov_Empleado_Bolsa_Periodo");
+        builder.HasIndex(e => new { e.VinculoLaboralId, e.Period, e.Bag })
+            .HasDatabaseName("IX_Mov_Vinculo_Periodo_Bolsa");
+        builder.HasIndex(e => new { e.SourceSystem, e.SourceRecordKey })
+            .HasDatabaseName("IX_Mov_Source");
 
         // Un solo asiento vigente por referencia + tipo + bolsa + periodo. Filas sin referencia
         // (devengos de importación) y anuladas quedan fuera del filtro.
@@ -44,6 +57,18 @@ public class VacationMovementConfiguration : IEntityTypeConfiguration<VacationMo
             .HasDatabaseName("UX_Mov_Idempotencia");
 
         builder.HasIndex(e => e.PreviousMovementId).HasDatabaseName("IX_Mov_MovimientoAnterior");
+
+        // Idempotencia por hecho de negocio. Los históricos sin clave quedan fuera del filtro.
+        builder.HasIndex(e => e.PostingKey)
+            .IsUnique()
+            .HasFilter("PostingKey IS NOT NULL AND Estado = 'Vigente'")
+            .HasDatabaseName("UX_Mov_PostingKey");
+
+        // Una sola contrapartida vigente por asiento original.
+        builder.HasIndex(e => e.ReversalOfMovementId)
+            .IsUnique()
+            .HasFilter("ReversalOfMovementId IS NOT NULL AND Estado = 'Vigente'")
+            .HasDatabaseName("UX_Mov_Reverso");
 
         builder.HasOne(e => e.Employee)
             .WithMany()
@@ -55,6 +80,12 @@ public class VacationMovementConfiguration : IEntityTypeConfiguration<VacationMo
             .WithMany()
             .HasForeignKey(e => e.PreviousMovementId)
             .HasConstraintName("FK_Mov_MovimientoAnterior")
+            .OnDelete(DeleteBehavior.ClientSetNull);
+
+        builder.HasOne(e => e.ReversalOf)
+            .WithMany()
+            .HasForeignKey(e => e.ReversalOfMovementId)
+            .HasConstraintName("FK_Mov_Reverso")
             .OnDelete(DeleteBehavior.ClientSetNull);
     }
 }

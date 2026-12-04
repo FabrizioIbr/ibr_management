@@ -1,4 +1,5 @@
-﻿using Ibr.Application.Auth;
+﻿using System.Data;
+using Ibr.Application.Auth;
 using Ibr.Application.Time;
 using Ibr.Application.Vacations;
 using Ibr.Domain.Entities;
@@ -52,6 +53,9 @@ public sealed class VacationMovementService(
         EnsureBag(input.Bag);
         if (input.Days <= 0) throw new InvalidOperationException("El devengo debe ser mayor que cero.");
 
+        var existing = await FindByPostingKeyAsync(input.PostingKey, cancellationToken);
+        if (existing is not null) return existing;
+
         var movement = new VacationMovement
         {
             EmployeeId = input.EmployeeId,
@@ -67,6 +71,8 @@ public sealed class VacationMovementService(
             CreatedBy = input.CreatedBy,
             CreatedAt = clock.UtcStamp(),
         };
+        ApplyTrace(movement, input.VinculoLaboralId, input.EarningPeriodId, input.PostingKey,
+            input.SourceSystem, input.SourceRecordKey, input.SourceHash, input.OpeningRunId);
 
         return await SaveSingleAsync(movement, cancellationToken);
     }
@@ -79,45 +85,66 @@ public sealed class VacationMovementService(
         if (input.Days <= 0) throw new InvalidOperationException("El goce debe ser mayor que cero.");
         if (input.Bag is not null) EnsureBag(input.Bag);
 
+        var existing = await FindByPostingKeyAsync(input.PostingKey, cancellationToken);
+        if (existing is not null) return existing;
+
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
 
-        var request = await db.VacationRequests
-            .AsNoTracking()
-            .FirstOrDefaultAsync(item => item.VacationId == input.VacationId, cancellationToken);
-        if (request is null)
-            throw new InvalidOperationException($"La solicitud {input.VacationId} no existe.");
-        if (request.EmployeeId != input.EmployeeId)
-            throw new InvalidOperationException("La solicitud no pertenece al empleado indicado.");
-
-        var alreadyMoved = await db.VacationMovements
-            .AsNoTracking()
-            .AnyAsync(movement => movement.ReferenceType == VacationMovementReference.Solicitud
-                                  && movement.ReferenceId == input.VacationId
-                                  && movement.Type == VacationMovementType.Goce
-                                  && movement.State == VacationMovementState.Vigente,
-                cancellationToken);
-        if (alreadyMoved)
-            throw new InvalidOperationException(
-                $"La solicitud {input.VacationId} ya tiene un Goce vigente: solo se permite uno.");
-
-        var movement = new VacationMovement
+        return await db.Database.CreateExecutionStrategy().ExecuteAsync(async () =>
         {
-            EmployeeId = input.EmployeeId,
-            Type = VacationMovementType.Goce,
-            Bag = input.Bag,
-            Period = input.Period,
-            Date = input.Date,
-            Days = -input.Days,
-            ReferenceType = VacationMovementReference.Solicitud,
-            ReferenceId = input.VacationId,
-            State = VacationMovementState.Vigente,
-            CreatedBy = input.CreatedBy,
-            CreatedAt = clock.UtcStamp(),
-        };
+            await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, cancellationToken);
+            try
+            {
+                await EnsureAvailableAsync(db, input.EmployeeId, input.VinculoLaboralId, input.Period, input.Days,
+                    cancellationToken);
 
-        db.VacationMovements.Add(movement);
-        await db.SaveChangesAsync(cancellationToken);
-        return ToDto(movement);
+                var request = await db.VacationRequests
+                    .AsNoTracking()
+                    .FirstOrDefaultAsync(item => item.VacationId == input.VacationId, cancellationToken);
+                if (request is null)
+                    throw new InvalidOperationException($"La solicitud {input.VacationId} no existe.");
+                if (request.EmployeeId != input.EmployeeId)
+                    throw new InvalidOperationException("La solicitud no pertenece al empleado indicado.");
+
+                var alreadyMoved = await db.VacationMovements
+                    .AsNoTracking()
+                    .AnyAsync(movement => movement.ReferenceType == VacationMovementReference.Solicitud
+                                          && movement.ReferenceId == input.VacationId
+                                          && movement.Type == VacationMovementType.Goce
+                                          && movement.State == VacationMovementState.Vigente,
+                        cancellationToken);
+                if (alreadyMoved)
+                    throw new InvalidOperationException(
+                        $"La solicitud {input.VacationId} ya tiene un Goce vigente: solo se permite uno.");
+
+                var movement = new VacationMovement
+                {
+                    EmployeeId = input.EmployeeId,
+                    Type = VacationMovementType.Goce,
+                    Bag = input.Bag,
+                    Period = input.Period,
+                    Date = input.Date,
+                    Days = -input.Days,
+                    ReferenceType = VacationMovementReference.Solicitud,
+                    ReferenceId = input.VacationId,
+                    State = VacationMovementState.Vigente,
+                    CreatedBy = input.CreatedBy,
+                    CreatedAt = clock.UtcStamp(),
+                };
+                ApplyTrace(movement, input.VinculoLaboralId, input.EarningPeriodId, input.PostingKey,
+                    input.SourceSystem, input.SourceRecordKey, input.SourceHash, openingRunId: null);
+
+                db.VacationMovements.Add(movement);
+                await db.SaveChangesAsync(cancellationToken);
+                await transaction.CommitAsync(cancellationToken);
+                return ToDto(movement);
+            }
+            catch
+            {
+                await transaction.RollbackAsync(cancellationToken);
+                throw;
+            }
+        });
     }
 
     public async Task<VacationMovementPairDto> RegistrarTraspasoAsync(
@@ -133,6 +160,15 @@ public sealed class VacationMovementService(
             throw new InvalidOperationException("El traspaso debe cambiar de bolsa o de periodo.");
         if (string.IsNullOrWhiteSpace(input.ReferenceType))
             throw new InvalidOperationException("El traspaso exige una referencia.");
+
+        var existing = await FindPairByPostingKeyAsync(input.PostingKey, cancellationToken);
+        if (existing is not null) return existing;
+
+        await using (var checkDb = await dbContextFactory.CreateDbContextAsync(cancellationToken))
+        {
+            await EnsureBagBalanceAsync(checkDb, input.EmployeeId, input.VinculoLaboralId,
+                input.OriginPeriod, input.OriginBag, input.Days, cancellationToken);
+        }
 
         var origin = new VacationMovement
         {
@@ -165,6 +201,13 @@ public sealed class VacationMovementService(
             CreatedAt = origin.CreatedAt,
         };
 
+        ApplyTrace(origin, input.VinculoLaboralId, input.EarningPeriodId,
+            string.IsNullOrWhiteSpace(input.PostingKey) ? null : $"{input.PostingKey}:out",
+            input.SourceSystem, null, null, input.OpeningRunId);
+        ApplyTrace(destination, input.VinculoLaboralId, input.EarningPeriodId,
+            string.IsNullOrWhiteSpace(input.PostingKey) ? null : $"{input.PostingKey}:in",
+            input.SourceSystem, null, null, input.OpeningRunId);
+
         return await SavePairAsync(origin, destination, cancellationToken);
     }
 
@@ -177,6 +220,15 @@ public sealed class VacationMovementService(
         if (!string.Equals(input.OriginPeriod, input.DestinationPeriod, StringComparison.Ordinal))
             throw new InvalidOperationException(
                 "El vencimiento mueve días del mismo periodo: Legales -> Legales_Vencidas.");
+
+        var existing = await FindPairByPostingKeyAsync(input.PostingKey, cancellationToken);
+        if (existing is not null) return existing;
+
+        await using (var checkDb = await dbContextFactory.CreateDbContextAsync(cancellationToken))
+        {
+            await EnsureBagBalanceAsync(checkDb, input.EmployeeId, input.VinculoLaboralId,
+                input.OriginPeriod, VacationMovementBag.Legales, input.Days, cancellationToken);
+        }
 
         var origin = new VacationMovement
         {
@@ -209,6 +261,13 @@ public sealed class VacationMovementService(
             CreatedAt = origin.CreatedAt,
         };
 
+        ApplyTrace(origin, input.VinculoLaboralId, input.EarningPeriodId,
+            string.IsNullOrWhiteSpace(input.PostingKey) ? null : $"{input.PostingKey}:out",
+            input.SourceSystem, null, null, input.OpeningRunId);
+        ApplyTrace(destination, input.VinculoLaboralId, input.EarningPeriodId,
+            string.IsNullOrWhiteSpace(input.PostingKey) ? null : $"{input.PostingKey}:in",
+            input.SourceSystem, null, null, input.OpeningRunId);
+
         return await SavePairAsync(origin, destination, cancellationToken);
     }
 
@@ -220,6 +279,15 @@ public sealed class VacationMovementService(
         ValidateMagnitude(input.Days, "compensación");
         if (!string.Equals(input.Bag, VacationMovementBag.Legales, StringComparison.Ordinal))
             throw new InvalidOperationException("La compensación solo se admite en la bolsa Legales.");
+
+        var existing = await FindByPostingKeyAsync(input.PostingKey, cancellationToken);
+        if (existing is not null) return existing;
+
+        await using (var checkDb = await dbContextFactory.CreateDbContextAsync(cancellationToken))
+        {
+            await EnsureBagBalanceAsync(checkDb, input.EmployeeId, input.VinculoLaboralId,
+                input.Period, VacationMovementBag.Legales, input.Days, cancellationToken);
+        }
 
         string referenceType;
         int? referenceId;
@@ -261,6 +329,8 @@ public sealed class VacationMovementService(
             CreatedBy = input.CreatedBy,
             CreatedAt = clock.UtcStamp(),
         };
+        ApplyTrace(movement, input.VinculoLaboralId, input.EarningPeriodId, input.PostingKey,
+            input.SourceSystem, input.SourceRecordKey, input.SourceHash, input.OpeningRunId);
 
         return await SaveSingleAsync(movement, cancellationToken);
     }
@@ -272,6 +342,9 @@ public sealed class VacationMovementService(
         await writeGuard.EnsureCanWriteAsync(cancellationToken);
         if (input.Days == 0m)
             throw new InvalidOperationException("El ajuste de ganadas no puede ser cero.");
+
+        var existing = await FindByPostingKeyAsync(input.PostingKey, cancellationToken);
+        if (existing is not null) return existing;
 
         var movement = new VacationMovement
         {
@@ -287,6 +360,8 @@ public sealed class VacationMovementService(
             CreatedBy = input.CreatedBy,
             CreatedAt = clock.UtcStamp(),
         };
+        ApplyTrace(movement, input.VinculoLaboralId, input.EarningPeriodId, input.PostingKey,
+            input.SourceSystem, null, null, input.OpeningRunId);
 
         return await SaveSingleAsync(movement, cancellationToken);
     }
@@ -753,12 +828,549 @@ public sealed class VacationMovementService(
                 CreatedBy = input.Actor,
                 CreatedAt = now,
                 EsAcumulada = line.EsAcumulada,
+                VinculoLaboralId = line.VinculoLaboralId,
+                EarningPeriodId = line.Period,
+                PostingKey = line.PostingKey,
+                SourceSystem = VacationMovementSource.Opening,
+                OpeningRunId = input.OpeningRunId,
             })
             .ToList();
 
         db.VacationMovements.AddRange(rows);
         await db.SaveChangesAsync(cancellationToken);
         return rows.Select(ToDto).ToList();
+    }
+
+    public async Task<VacationMovementDto> RegistrarReversoAsync(
+        VacationReversalInput input,
+        CancellationToken cancellationToken = default)
+    {
+        await writeGuard.EnsureCanWriteAsync(cancellationToken);
+        if (string.IsNullOrWhiteSpace(input.Motivo))
+            throw new InvalidOperationException("El reverso exige un motivo.");
+        if (string.IsNullOrWhiteSpace(input.Actor))
+            throw new InvalidOperationException("El reverso exige el autor.");
+        if (string.IsNullOrWhiteSpace(input.PostingKey))
+            throw new InvalidOperationException("El reverso exige una PostingKey.");
+
+        var existing = await FindByPostingKeyAsync(input.PostingKey, cancellationToken);
+        if (existing is not null) return existing;
+
+        await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
+
+        return await db.Database.CreateExecutionStrategy().ExecuteAsync(async () =>
+        {
+            await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, cancellationToken);
+            try
+            {
+                var original = await db.VacationMovements
+                    .FirstOrDefaultAsync(movement => movement.Id == input.MovementId, cancellationToken)
+                    ?? throw new InvalidOperationException($"El movimiento {input.MovementId} no existe.");
+
+                if (original.State != VacationMovementState.Vigente)
+                    throw new InvalidOperationException("No se revierte un asiento no vigente.");
+                if (original.ReversalOfMovementId is not null)
+                    throw new InvalidOperationException("No se revierte una contrapartida.");
+
+                var previousReversal = await db.VacationMovements
+                    .FirstOrDefaultAsync(movement => movement.ReversalOfMovementId == original.Id
+                                                     && movement.State == VacationMovementState.Vigente,
+                        cancellationToken);
+
+                VacationMovement reversal;
+                if (previousReversal is not null)
+                {
+                    reversal = previousReversal;
+                }
+                else
+                {
+                    reversal = new VacationMovement
+                    {
+                        EmployeeId = original.EmployeeId,
+                        Type = original.Type,
+                        Bag = original.Bag,
+                        Period = original.Period,
+                        Date = input.Date,
+                        Days = -original.Days,
+                        ReferenceType = original.ReferenceType,
+                        ReferenceId = original.ReferenceId,
+                        Reason = input.Motivo,
+                        State = VacationMovementState.Vigente,
+                        CreatedBy = input.Actor,
+                        CreatedAt = clock.UtcStamp(),
+                        VinculoLaboralId = original.VinculoLaboralId,
+                        EarningPeriodId = original.EarningPeriodId,
+                        PostingKey = input.PostingKey.Trim(),
+                        ReversalOfMovementId = original.Id,
+                        SourceSystem = original.SourceSystem ?? VacationMovementSource.Ibr,
+                        SourceRecordKey = original.SourceRecordKey,
+                        SourceHash = original.SourceHash,
+                        OpeningRunId = original.OpeningRunId,
+                    };
+
+                    db.VacationMovements.Add(reversal);
+                    await db.SaveChangesAsync(cancellationToken);
+                }
+
+                await transaction.CommitAsync(cancellationToken);
+                return ToDto(reversal);
+            }
+            catch
+            {
+                await transaction.RollbackAsync(cancellationToken);
+                throw;
+            }
+        });
+    }
+
+    public async Task<IReadOnlyList<VacationMovementDto>> RegistrarCierrePeriodoAsync(
+        VacationEarningCloseCommand input,
+        CancellationToken cancellationToken = default)
+    {
+        await writeGuard.EnsureCanWriteAsync(cancellationToken);
+        if (string.IsNullOrWhiteSpace(input.Actor))
+            throw new InvalidOperationException("El cierre exige el autor.");
+        if (string.IsNullOrWhiteSpace(input.VinculoLaboralId))
+            throw new InvalidOperationException("El cierre exige un vínculo.");
+        if (string.IsNullOrWhiteSpace(input.EarningPeriodId))
+            throw new InvalidOperationException("El cierre exige un período de devengo.");
+
+        var plan = VacationEarningClosePlanner.Plan(new VacationEarningCloseInput(
+            input.VinculoLaboralId.Trim(),
+            input.EarningPeriodId.Trim(),
+            input.Period,
+            input.TargetRight,
+            input.RecognizedRights,
+            input.ConsumedDays,
+            input.ClosureDate,
+            input.RuleVersion));
+
+        if (plan.RequiresReview)
+            throw new InvalidOperationException(
+                "El cierre requiere revisión: los derechos reconocidos superan el derecho objetivo.");
+
+        await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
+
+        return await db.Database.CreateExecutionStrategy().ExecuteAsync(async () =>
+        {
+            await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, cancellationToken);
+            try
+            {
+                var created = new List<VacationMovementDto>(plan.Legs.Count);
+
+                foreach (var leg in plan.Legs)
+                {
+                    var key = string.IsNullOrWhiteSpace(input.PostingKeyPrefix)
+                        ? leg.PostingKey
+                        : $"{input.PostingKeyPrefix}:{leg.PostingKey}";
+                    if (string.IsNullOrWhiteSpace(key))
+                        throw new InvalidOperationException("El cierre generó una pierna sin PostingKey.");
+
+                    var existing = await db.VacationMovements
+                        .FirstOrDefaultAsync(movement => movement.PostingKey == key
+                                                         && movement.State == VacationMovementState.Vigente,
+                            cancellationToken);
+                    if (existing is not null)
+                    {
+                        created.Add(ToDto(existing));
+                        continue;
+                    }
+
+                    var movement = new VacationMovement
+                    {
+                        EmployeeId = input.EmployeeId,
+                        Type = leg.Type,
+                        Bag = leg.Bag,
+                        Period = leg.Period,
+                        Date = input.ClosureDate,
+                        Days = leg.Days,
+                        ReferenceType = VacationMovementReference.Cierre,
+                        ReferenceId = input.ReferenceId,
+                        Reason = "Cierre de período",
+                        State = VacationMovementState.Vigente,
+                        CreatedBy = input.Actor,
+                        CreatedAt = clock.UtcStamp(),
+                    };
+                    ApplyTrace(movement, input.VinculoLaboralId, input.EarningPeriodId, key,
+                        VacationMovementSource.Ibr, null, null, null);
+
+                    db.VacationMovements.Add(movement);
+                    await db.SaveChangesAsync(cancellationToken);
+                    created.Add(ToDto(movement));
+                }
+
+                await transaction.CommitAsync(cancellationToken);
+                return (IReadOnlyList<VacationMovementDto>)created;
+            }
+            catch
+            {
+                await transaction.RollbackAsync(cancellationToken);
+                throw;
+            }
+        });
+    }
+
+    public async Task<VacationMovementPairDto> RegistrarConvenioAsync(
+        VacationConventionCommand input,
+        CancellationToken cancellationToken = default)
+    {
+        await writeGuard.EnsureCanWriteAsync(cancellationToken);
+        if (string.IsNullOrWhiteSpace(input.Actor))
+            throw new InvalidOperationException("El convenio exige el autor.");
+        if (string.IsNullOrWhiteSpace(input.PostingKey))
+            throw new InvalidOperationException("El convenio exige una PostingKey.");
+        if (string.IsNullOrWhiteSpace(input.VinculoLaboralId))
+            throw new InvalidOperationException("El convenio exige un vínculo.");
+        if (input.ExpirationDate < input.Date)
+            throw new InvalidOperationException("El convenio está vencido para la fecha indicada.");
+
+        var plan = VacationConventionPlanner.Plan(new VacationConvention(
+            input.EmployeeId,
+            input.VinculoLaboralId.Trim(),
+            input.OriginPeriod,
+            input.DocumentedDays,
+            input.AvailableNonConsumedDays,
+            input.ExpirationDate));
+
+        if (plan.RescuedDays == 0m)
+            throw new InvalidOperationException("El convenio no tiene días rescatables.");
+
+        var existing = await FindPairByPostingKeyAsync(input.PostingKey, cancellationToken);
+        if (existing is not null) return existing;
+
+        await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
+
+        var available = await db.VacationMovements
+            .AsNoTracking()
+            .Where(movement => movement.EmployeeId == input.EmployeeId
+                               && movement.VinculoLaboralId == input.VinculoLaboralId
+                               && movement.Period == input.OriginPeriod
+                               && movement.Bag == VacationMovementBag.Legales
+                               && movement.State == VacationMovementState.Vigente)
+            .SumAsync(movement => movement.Days, cancellationToken);
+
+        if (available < plan.RescuedDays)
+            throw new InvalidOperationException(
+                $"El período {input.OriginPeriod} solo tiene {available:0.##} días disponibles para rescatar.");
+
+        var now = clock.UtcStamp();
+        var legs = plan.Legs;
+
+        return await db.Database.CreateExecutionStrategy().ExecuteAsync(async () =>
+        {
+            await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, cancellationToken);
+            try
+            {
+                var origin = new VacationMovement
+                {
+                    EmployeeId = input.EmployeeId,
+                    Type = VacationMovementType.Traspaso,
+                    Bag = VacationMovementBag.Legales,
+                    Period = input.OriginPeriod,
+                    Date = input.Date,
+                    Days = legs.Single(leg => leg.Bag == VacationMovementBag.Legales).Days,
+                    ReferenceType = "Convenio",
+                    ReferenceId = input.ReferenceId,
+                    Reason = input.Reason,
+                    State = VacationMovementState.Vigente,
+                    CreatedBy = input.Actor,
+                    CreatedAt = now,
+                };
+                var destination = new VacationMovement
+                {
+                    EmployeeId = input.EmployeeId,
+                    Type = VacationMovementType.Traspaso,
+                    Bag = VacationMovementBag.LegalesVencidasAcumuladas,
+                    Period = input.OriginPeriod,
+                    Date = input.Date,
+                    Days = legs.Single(leg => leg.Bag == VacationMovementBag.LegalesVencidasAcumuladas).Days,
+                    ReferenceType = "Convenio",
+                    ReferenceId = input.ReferenceId,
+                    Reason = input.Reason,
+                    State = VacationMovementState.Vigente,
+                    CreatedBy = input.Actor,
+                    CreatedAt = now,
+                };
+
+                ApplyTrace(origin, input.VinculoLaboralId, input.OriginPeriod, $"{input.PostingKey}:out",
+                    VacationMovementSource.Ibr, null, null, null);
+                ApplyTrace(destination, input.VinculoLaboralId, input.OriginPeriod, $"{input.PostingKey}:in",
+                    VacationMovementSource.Ibr, null, null, null);
+
+                db.VacationMovements.AddRange(origin, destination);
+                await db.SaveChangesAsync(cancellationToken);
+                await transaction.CommitAsync(cancellationToken);
+                return new VacationMovementPairDto(ToDto(origin), ToDto(destination));
+            }
+            catch
+            {
+                await transaction.RollbackAsync(cancellationToken);
+                throw;
+            }
+        });
+    }
+
+    public async Task<IReadOnlyList<VacationRequestAssignmentDto>> AsignarAdelantoAsync(
+        VacationAdvanceAssignmentCommand input,
+        CancellationToken cancellationToken = default)
+    {
+        await writeGuard.EnsureCanWriteAsync(cancellationToken);
+        if (input.Days <= 0m)
+            throw new InvalidOperationException("El adelanto debe ser mayor que cero.");
+        if (string.IsNullOrWhiteSpace(input.FuturePeriod))
+            throw new InvalidOperationException("El adelanto exige un período futuro.");
+        if (string.IsNullOrWhiteSpace(input.VinculoLaboralId))
+            throw new InvalidOperationException("El adelanto exige un vínculo.");
+
+        await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
+
+        return await db.Database.CreateExecutionStrategy().ExecuteAsync(async () =>
+        {
+            await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, cancellationToken);
+            try
+            {
+                var movement = await db.VacationMovements
+                    .FirstOrDefaultAsync(item => item.Id == input.MovementId
+                                                 && item.EmployeeId == input.EmployeeId
+                                                 && item.State == VacationMovementState.Vigente,
+                        cancellationToken)
+                    ?? throw new InvalidOperationException($"El movimiento {input.MovementId} no existe.");
+
+                if (movement.Type != VacationMovementType.Goce)
+                    throw new InvalidOperationException("Solo un Goce puede tener días adelantados.");
+                if (!string.Equals(movement.VinculoLaboralId, input.VinculoLaboralId, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidOperationException("El Goce no pertenece al vínculo indicado.");
+                if (movement.ReferenceId is null)
+                    throw new InvalidOperationException("El Goce no tiene solicitud de origen.");
+
+                var existing = await db.VacationRequestAssignments
+                    .Where(assignment => assignment.MovementId == movement.Id
+                                         && assignment.Bag == VacationMovementBag.Adelantada
+                                         && assignment.Period == input.FuturePeriod)
+                    .ToListAsync(cancellationToken);
+
+                if (existing.Count > 0)
+                    return (IReadOnlyList<VacationRequestAssignmentDto>)existing.Select(ToAssignmentDto).ToList();
+
+                var assignments = await db.VacationRequestAssignments
+                    .Where(assignment => assignment.MovementId == movement.Id)
+                    .OrderByDescending(assignment => assignment.CreatedAt)
+                    .ThenByDescending(assignment => assignment.Id)
+                    .ToListAsync(cancellationToken);
+
+                if (assignments.Count == 0)
+                    throw new InvalidOperationException("El Goce no tiene asignaciones para reclasificar.");
+
+                var remaining = input.Days;
+                foreach (var assignment in assignments)
+                {
+                    if (remaining <= 0m) break;
+                    var take = Math.Min(assignment.Days, remaining);
+                    assignment.Days -= take;
+                    remaining -= take;
+                    if (assignment.Days == 0m)
+                        db.VacationRequestAssignments.Remove(assignment);
+                }
+
+                if (remaining > 0m)
+                    throw new InvalidOperationException("Los días adelantados superan las asignaciones del Goce.");
+
+                var advance = new VacationRequestAssignment
+                {
+                    VacationId = movement.ReferenceId.Value,
+                    MovementId = movement.Id,
+                    Bag = VacationMovementBag.Adelantada,
+                    Period = input.FuturePeriod,
+                    Days = input.Days,
+                    CreatedAt = clock.UtcStamp(),
+                };
+
+                db.VacationRequestAssignments.Add(advance);
+                await db.SaveChangesAsync(cancellationToken);
+                await transaction.CommitAsync(cancellationToken);
+
+                return (IReadOnlyList<VacationRequestAssignmentDto>)
+                    [ToAssignmentDto(advance)];
+            }
+            catch
+            {
+                await transaction.RollbackAsync(cancellationToken);
+                throw;
+            }
+        });
+    }
+
+    private static VacationRequestAssignmentDto ToAssignmentDto(VacationRequestAssignment assignment) =>
+        new(assignment.Id, assignment.VacationId, assignment.MovementId,
+            assignment.Bag, assignment.Period, assignment.Days);
+
+    private async Task EnsureAvailableAsync(
+        IbrDbContext db,
+        int employeeId,
+        string? vinculoLaboralId,
+        string? period,
+        decimal days,
+        CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(vinculoLaboralId) || string.IsNullOrWhiteSpace(period))
+            return;
+
+        var movements = await db.VacationMovements
+            .AsNoTracking()
+            .Where(movement => movement.EmployeeId == employeeId
+                               && movement.State == VacationMovementState.Vigente)
+            .ToListAsync(cancellationToken);
+
+        var entries = movements
+            .Select(movement => VacationLedgerEntry.FromMovement(
+                movement,
+                movement.VinculoLaboralId,
+                movement.EarningPeriodId,
+                movement.ReversalOfMovementId,
+                movement.PostingKey))
+            .ToList();
+
+        var reservations = await BuildFutureReservationsAsync(db, employeeId, vinculoLaboralId, cancellationToken);
+        var summary = VacationLedgerAccounts.Build(entries, allocations: null, reservations);
+        var check = summary.PuedeConsumir(employeeId, vinculoLaboralId, period, days);
+
+        if (!check.Allowed)
+            throw new InvalidOperationException(
+                $"Disponibilidad insuficiente para {vinculoLaboralId}/{period}: {check.Motivo} " +
+                $"(período {check.DisponiblePeriodo:0.##}, vínculo {check.DisponibleVinculo:0.##}).");
+    }
+
+    private async Task EnsureBagBalanceAsync(
+        IbrDbContext db,
+        int employeeId,
+        string? vinculoLaboralId,
+        string? period,
+        string bag,
+        decimal days,
+        CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(vinculoLaboralId) || string.IsNullOrWhiteSpace(period))
+            return;
+
+        var available = await db.VacationMovements
+            .AsNoTracking()
+            .Where(movement => movement.EmployeeId == employeeId
+                               && movement.VinculoLaboralId == vinculoLaboralId
+                               && movement.Period == period
+                               && movement.Bag == bag
+                               && movement.State == VacationMovementState.Vigente)
+            .SumAsync(movement => movement.Days, cancellationToken);
+
+        if (available < days)
+            throw new InvalidOperationException(
+                $"Saldo insuficiente en {bag}/{period}: disponible {available:0.##}, solicitado {days:0.##}.");
+    }
+
+    private async Task<IReadOnlyList<VacationReservationDay>> BuildFutureReservationsAsync(
+        IbrDbContext db,
+        int employeeId,
+        string vinculoLaboralId,
+        CancellationToken cancellationToken)
+    {
+        var today = clock.PeruToday();
+        var goceIds = await db.VacationMovements
+            .AsNoTracking()
+            .Where(movement => movement.EmployeeId == employeeId
+                               && movement.Type == VacationMovementType.Goce
+                               && movement.ReferenceType == VacationMovementReference.Solicitud
+                               && movement.ReferenceId != null
+                               && movement.State == VacationMovementState.Vigente)
+            .Select(movement => movement.ReferenceId!.Value)
+            .ToListAsync(cancellationToken);
+
+        var goceSet = goceIds.ToHashSet();
+
+        var requests = await db.VacationRequests
+            .AsNoTracking()
+            .Where(request => request.EmployeeId == employeeId
+                              && request.Status == "approved"
+                              && request.RequiereAuditoria != true
+                              && request.StartDate > today)
+            .ToListAsync(cancellationToken);
+
+        var reservations = new List<VacationReservationDay>();
+        foreach (var request in requests.Where(request => !goceSet.Contains(request.VacationId)))
+        {
+            for (var date = request.StartDate; date <= request.EndDate; date = date.AddDays(1))
+            {
+                reservations.Add(new VacationReservationDay(
+                    request.VacationId,
+                    date,
+                    1m,
+                    vinculoLaboralId,
+                    Period: null,
+                    Bag: null,
+                    employeeId));
+            }
+        }
+
+        return reservations;
+    }
+
+    private async Task<VacationMovementDto?> FindByPostingKeyAsync(
+        string? postingKey,
+        CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(postingKey)) return null;
+
+        await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
+        var existing = await db.VacationMovements
+            .AsNoTracking()
+            .FirstOrDefaultAsync(movement => movement.PostingKey == postingKey
+                                             && movement.State == VacationMovementState.Vigente,
+                cancellationToken);
+
+        return existing is null ? null : ToDto(existing);
+    }
+
+    private async Task<VacationMovementPairDto?> FindPairByPostingKeyAsync(
+        string? postingKey,
+        CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(postingKey)) return null;
+
+        var originKey = $"{postingKey}:out";
+        var destinationKey = $"{postingKey}:in";
+
+        await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
+        var rows = await db.VacationMovements
+            .AsNoTracking()
+            .Where(movement => (movement.PostingKey == originKey || movement.PostingKey == destinationKey)
+                               && movement.State == VacationMovementState.Vigente)
+            .ToListAsync(cancellationToken);
+
+        if (rows.Count == 0) return null;
+        var origin = rows.FirstOrDefault(movement => movement.PostingKey == originKey);
+        var destination = rows.FirstOrDefault(movement => movement.PostingKey == destinationKey);
+        if (origin is null || destination is null)
+            throw new InvalidOperationException($"El par idempotente {postingKey} está incompleto.");
+        return new VacationMovementPairDto(ToDto(origin), ToDto(destination));
+    }
+
+    private static void ApplyTrace(
+        VacationMovement movement,
+        string? vinculoLaboralId,
+        string? earningPeriodId,
+        string? postingKey,
+        string? sourceSystem,
+        string? sourceRecordKey,
+        string? sourceHash,
+        int? openingRunId)
+    {
+        movement.VinculoLaboralId = string.IsNullOrWhiteSpace(vinculoLaboralId) ? null : vinculoLaboralId.Trim();
+        movement.EarningPeriodId = string.IsNullOrWhiteSpace(earningPeriodId) ? null : earningPeriodId.Trim();
+        movement.PostingKey = string.IsNullOrWhiteSpace(postingKey) ? null : postingKey.Trim();
+        movement.SourceSystem = string.IsNullOrWhiteSpace(sourceSystem)
+            ? (movement.PostingKey is null ? null : VacationMovementSource.Ibr)
+            : sourceSystem.Trim();
+        movement.SourceRecordKey = sourceRecordKey;
+        movement.SourceHash = sourceHash;
+        movement.OpeningRunId = openingRunId;
     }
 
     private async Task<VacationMovementDto> SaveSingleAsync(
@@ -792,7 +1404,12 @@ public sealed class VacationMovementService(
             movement.Days,
             movement.ReferenceType,
             movement.ReferenceId,
-            movement.State);
+            movement.State,
+            movement.VinculoLaboralId,
+            movement.EarningPeriodId,
+            movement.PostingKey,
+            movement.ReversalOfMovementId,
+            movement.SourceSystem);
 
     private static void ValidateMagnitude(decimal days, string operation)
     {
@@ -814,3 +1431,4 @@ public sealed class VacationMovementService(
         VacationRequest Request,
         List<VacationAssignmentDraft> Lines);
 }
+
