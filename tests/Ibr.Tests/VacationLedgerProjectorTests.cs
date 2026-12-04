@@ -311,7 +311,7 @@ public sealed class VacationLedgerProjectorTests
     }
 
     [Fact]
-    public void Un_reverso_historico_sin_enlace_conserva_su_signo_de_reverso()
+    public void Un_negativo_historico_sin_enlace_no_cancela_el_original_y_queda_en_revision()
     {
         var projection = VacationLedgerProjector.Build(
         [
@@ -321,8 +321,8 @@ public sealed class VacationLedgerProjectorTests
         ]);
 
         var row = Assert.Single(projection);
-        Assert.Equal(0m, row.Tomadas);
-        Assert.Equal(30m, row.Saldo);
+        Assert.Equal(10m, row.Tomadas);
+        Assert.Equal(20m, row.Saldo);
     }
 
     [Fact]

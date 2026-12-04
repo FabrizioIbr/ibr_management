@@ -40,15 +40,17 @@ public static class VacationLedgerProjector
     {
         ArgumentNullException.ThrowIfNull(movements);
 
-        var views = movements.Select(movement => new MovementView(
-            movement.Id,
-            movement.Type,
-            movement.Bag,
-            movement.Period,
-            NormalizeLegacySign(movement.Type, movement.Bag, movement.Days),
-            movement.EsAcumulada,
-            IsOpening(movement.ReferenceType),
-            IsActive(movement.State)));
+        var views = movements
+            .Where(movement => !RequiresReview(movement))
+            .Select(movement => new MovementView(
+                movement.Id,
+                movement.Type,
+                movement.Bag,
+                movement.Period,
+                NormalizeLegacySign(movement.Type, movement.Bag, movement.Days),
+                movement.EsAcumulada,
+                IsOpening(movement.ReferenceType),
+                IsActive(movement.State)));
 
         return BuildCore(views, allocations);
     }
@@ -66,15 +68,17 @@ public static class VacationLedgerProjector
         var list = entries.ToList();
         var byId = list.Where(entry => entry.Id != 0).ToDictionary(entry => entry.Id);
 
-        var views = list.Select(entry => new MovementView(
-            entry.Id,
-            entry.Type,
-            entry.Bag,
-            entry.Period,
-            NormalizeEntryDays(entry, byId),
-            entry.EsAcumulada,
-            IsOpening(entry.ReferenceType),
-            entry.IsActive));
+        var views = list
+            .Where(entry => !RequiresReview(entry))
+            .Select(entry => new MovementView(
+                entry.Id,
+                entry.Type,
+                entry.Bag,
+                entry.Period,
+                NormalizeEntryDays(entry, byId),
+                entry.EsAcumulada,
+                IsOpening(entry.ReferenceType),
+                entry.IsActive));
 
         return BuildCore(views, allocations);
     }
@@ -333,6 +337,34 @@ public static class VacationLedgerProjector
     }
 
     /// <summary>
+    /// Un histórico negativo sin enlace no es un reverso demostrado: queda en revisión, no acredita
+    /// disponibilidad y conserva la evidencia original.
+    /// </summary>
+    public static bool RequiresReview(VacationLedgerEntry entry)
+    {
+        ArgumentNullException.ThrowIfNull(entry);
+        return IsHistoricalType(entry.Type)
+            && entry.Days < 0m
+            && entry.ReversalOfMovementId is null;
+    }
+
+    /// <summary>
+    /// Equivalente para la entidad persistida, que todavía no expone el enlace de reverso: todo
+    /// histórico negativo es ambiguo y queda en revisión.
+    /// </summary>
+    public static bool RequiresReview(VacationMovement movement)
+    {
+        ArgumentNullException.ThrowIfNull(movement);
+        return IsHistoricalType(movement.Type) && movement.Days < 0m;
+    }
+
+    private static bool IsHistoricalType(string type) =>
+        type is VacationMovementType.Ganadas
+            or VacationMovementType.Tomadas
+            or VacationMovementType.Compensadas
+            or VacationMovementType.Vencidas;
+
+    /// <summary>
     /// Normaliza el asiento original. Si es una contrapartida enlazada, el importe contable es el
     /// inverso exacto del original ya normalizado (evita que un reverso histórico se normalice dos
     /// veces y reste el doble).
@@ -345,6 +377,9 @@ public static class VacationLedgerProjector
             && originalId != entry.Id
             && byId.TryGetValue(originalId, out var original))
         {
+            // Una contrapartida de un histórico ambiguo no puede acreditar por sí sola.
+            if (RequiresReview(original)) return 0m;
+
             return -NormalizeLegacySign(original.Type, original.Bag, original.Days);
         }
 
@@ -353,15 +388,13 @@ public static class VacationLedgerProjector
 
     private static decimal NormalizeLegacySign(string type, string? bag, decimal days) => type switch
     {
-        // En los tipos históricos la magnitud positiva es el hecho original y la negativa es su
-        // reverso. Se invierte la dirección del consumo sin destruir el signo del reverso.
-        VacationMovementType.Ganadas => days,
-        VacationMovementType.Tomadas => -days,
-        VacationMovementType.Compensadas => -days,
-        // Vencimiento histórico de la bolsa legal: sale de Legales. Las filas de vencidas recibidas
-        // conservan su signo para no invertir acumulaciones legítimas.
+        // Los históricos positivos se normalizan por su naturaleza contable. Un histórico negativo
+        // sin enlace nunca llega aquí porque queda en revisión.
+        VacationMovementType.Ganadas => Math.Abs(days),
+        VacationMovementType.Tomadas => -Math.Abs(days),
+        VacationMovementType.Compensadas => -Math.Abs(days),
         VacationMovementType.Vencidas when string.Equals(bag, VacationMovementBag.Legales, StringComparison.OrdinalIgnoreCase)
-            => -days,
+            => -Math.Abs(days),
         _ => days,
     };
 

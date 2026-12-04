@@ -158,6 +158,9 @@ public sealed record VacationLedgerAccountSummary(
     /// <summary>Retenciones por vínculo que no se distribuyen por FIFO.</summary>
     public IReadOnlyList<VacationVinculoHold> Holds { get; init; } = [];
 
+    /// <summary>Históricos negativos sin enlace: evidencia conservada, sin disponibilidad operativa.</summary>
+    public IReadOnlyList<VacationLedgerEntry> ReviewEntries { get; init; } = [];
+
     public IReadOnlyList<VacationLedgerAccountRow> SuspenseRows =>
         Rows.Where(row => row.SaldoEnSuspense != 0m).ToList();
 
@@ -215,10 +218,8 @@ public sealed record VacationLedgerAccountSummary(
             return new VacationConsumptionCheck(false, periodAvailable, vinculoAvailable, TotalDisponible,
                 "Disponibilidad del vínculo insuficiente después de reservas y suspense.");
 
-        if (TotalDisponible < days)
-            return new VacationConsumptionCheck(false, periodAvailable, vinculoAvailable, TotalDisponible,
-                "Disponibilidad global insuficiente.");
-
+        // TotalDisponible es informativo: un déficit global causado por otro vínculo no veta una
+        // operación local con período y vínculo suficientes.
         return new VacationConsumptionCheck(true, periodAvailable, vinculoAvailable, TotalDisponible, null);
     }
 

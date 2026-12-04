@@ -413,6 +413,69 @@ public sealed class VacationLedgerAccountsTests
         Assert.Contains("Sin cuenta operativa", summary.PuedeConsumir(1, "BUK:1:2024-01-01", Period, 1m).Motivo);
     }
 
+    [Fact]
+    public void Un_negativo_historico_ambiguo_no_incrementa_disponibilidad_y_queda_en_revision()
+    {
+        var summary = VacationLedgerAccounts.Build(
+        [
+            Entry(1, VacationMovementType.Ganadas, VacationMovementBag.Legales, 30m),
+            Entry(2, VacationMovementType.Tomadas, VacationMovementBag.Legales, 10m),
+            Entry(3, VacationMovementType.Tomadas, VacationMovementBag.Legales, -10m),
+        ]);
+
+        var row = Assert.Single(summary.Rows);
+        Assert.Equal(10m, row.GoceEfectivo);
+        Assert.Equal(20m, row.SaldoPendiente);
+        Assert.Equal(20m, summary.TotalDisponible);
+
+        var review = Assert.Single(summary.ReviewEntries);
+        Assert.Equal(3, review.Id);
+        Assert.Equal(-10m, review.Days);
+    }
+
+    [Fact]
+    public void Un_reverso_de_un_negativo_ambiguo_requiere_revision()
+    {
+        var entries = new[]
+        {
+            Entry(1, VacationMovementType.Tomadas, VacationMovementBag.Legales, -10m),
+            Entry(2, VacationMovementType.Tomadas, VacationMovementBag.Legales, 10m, reversalOf: 1),
+        };
+
+        var errors = VacationLedgerReversals.Validate(entries);
+        Assert.Contains(errors, error => error.Contains("requiere revisión"));
+        Assert.Throws<InvalidOperationException>(() => VacationLedgerAccounts.Build(entries));
+    }
+
+    [Fact]
+    public void Un_vinculo_deficitario_no_bloquea_otro_con_saldo_suficiente()
+    {
+        const string vinculo1 = "BUK:1:2024-01-01";
+        const string vinculo2 = "BUK:2:2024-01-01";
+
+        var summary = VacationLedgerAccounts.Build(
+        [
+            Entry(1, VacationMovementType.Devengo, VacationMovementBag.Legales, 10m,
+                vinculo: vinculo1, employeeId: 1),
+            Entry(2, VacationMovementType.Devengo, VacationMovementBag.Legales, 10m,
+                vinculo: vinculo2, employeeId: 2),
+            Entry(3, VacationMovementType.Compensacion, VacationMovementBag.Legales, -20m, period: null,
+                vinculo: vinculo2, employeeId: 2),
+        ]);
+
+        Assert.Equal(0m, summary.TotalDisponible);
+
+        var allowed = summary.PuedeConsumir(1, vinculo1, Period, 10m);
+        Assert.True(allowed.Allowed);
+        Assert.Equal(10m, allowed.DisponiblePeriodo);
+        Assert.Equal(10m, allowed.DisponibleVinculo);
+        Assert.Equal(0m, allowed.DisponibleGlobal);
+
+        var blocked = summary.PuedeConsumir(2, vinculo2, Period, 1m);
+        Assert.False(blocked.Allowed);
+        Assert.True(blocked.DisponibleVinculo < 0m);
+    }
+
     private static VacationLedgerEntry Entry(
         int id,
         string type,

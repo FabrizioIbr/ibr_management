@@ -22,8 +22,14 @@ public static class VacationLedgerAccounts
             throw new InvalidOperationException(string.Join(" ", reversalErrors));
 
         var active = all.Where(entry => entry.IsActive).ToList();
-        var suspenseEntries = active.Where(IsSuspenseCompensation).ToList();
-        var accountEntries = active.Where(entry => !IsSuspenseCompensation(entry)).ToList();
+        var reviewEntries = active
+            .Where(VacationLedgerProjector.RequiresReview)
+            .ToList();
+        var nonReview = active
+            .Where(entry => !VacationLedgerProjector.RequiresReview(entry))
+            .ToList();
+        var suspenseEntries = nonReview.Where(IsSuspenseCompensation).ToList();
+        var accountEntries = nonReview.Where(entry => !IsSuspenseCompensation(entry)).ToList();
 
         var uniqueReservations = BuildUniqueReservations(reservations, out var conflicts);
         var totalReservations = uniqueReservations.Values.Sum(day => day.Days);
@@ -173,6 +179,7 @@ public static class VacationLedgerAccounts
             TotalNoOperativo = totalNoOperativo,
             ReservasSinAsignar = unassignedOperationalReservations,
             Holds = holds,
+            ReviewEntries = reviewEntries,
         };
     }
 
@@ -391,6 +398,12 @@ public static class VacationLedgerReversals
             if (!original.IsActive)
             {
                 errors.Add($"El asiento original {original.Id} está excluido y además tiene contrapartida vigente.");
+                continue;
+            }
+
+            if (VacationLedgerProjector.RequiresReview(original))
+            {
+                errors.Add($"La contrapartida {reversal.Id} revierte un histórico negativo sin enlace; requiere revisión.");
                 continue;
             }
 
