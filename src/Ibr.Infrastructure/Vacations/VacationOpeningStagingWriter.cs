@@ -125,6 +125,21 @@ public sealed class VacationOpeningStagingWriter(
                 return Convert.ToInt32(existing);
         }
 
+        await using (var openLote = connection.CreateCommand())
+        {
+            openLote.Transaction = transaction;
+            openLote.CommandText =
+                "SELECT TOP 1 Alcance FROM Remapeo_Lotes WHERE EmployeeID = @employee AND Estado = 'Abierto';";
+            Add(openLote, "@employee", employeeId);
+            var other = await openLote.ExecuteScalarAsync(cancellationToken);
+            if (other is not null && other != DBNull.Value
+                && !string.Equals(Convert.ToString(other), alcance, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidOperationException(
+                    $"El empleado {employeeId} ya tiene un lote abierto de otra corrida: {other}.");
+            }
+        }
+
         await using var insert = connection.CreateCommand();
         insert.Transaction = transaction;
         insert.CommandText =
@@ -153,6 +168,7 @@ public sealed class VacationOpeningStagingWriter(
         await using var command = connection.CreateCommand();
         command.Transaction = transaction;
         command.CommandText =
+            "IF NOT EXISTS (SELECT 1 FROM Vacaciones_Movimientos_Temp WHERE PostingKey = @posting) " +
             "INSERT INTO Vacaciones_Movimientos_Temp " +
             "(LoteID, EmployeeID, TipoMovimiento, Bolsa, Periodo, Fecha, Dias, ReferenciaTipo, ReferenciaID, " +
             " EstadoTemp, MovimientoOficialID, VinculoLaboralId, EarningPeriodId, PostingKey, ReversalOfMovementId, " +
@@ -188,6 +204,8 @@ public sealed class VacationOpeningStagingWriter(
         await using var command = connection.CreateCommand();
         command.Transaction = transaction;
         command.CommandText =
+            "IF NOT EXISTS (SELECT 1 FROM Vacaciones_LedgerFinal_Temp " +
+            "WHERE LoteID = @lote AND EmployeeID = @employee AND Periodo = @period AND Tipo = 'Legales') " +
             "INSERT INTO Vacaciones_LedgerFinal_Temp " +
             "(LoteID, EmployeeID, Periodo, InicioPeriodo, FinPeriodo, MaximoGoce, Tipo, Ganadas, Tomadas, " +
             " Compensadas, Adelantadas, Vencidas, Truncas, Acumuladas, SaldoPendiente, EstadoTemp, CalculadoEl, " +
@@ -245,6 +263,9 @@ public sealed class VacationOpeningStagingWriter(
         await using var command = connection.CreateCommand();
         command.Transaction = transaction;
         command.CommandText =
+            "IF NOT EXISTS (SELECT 1 FROM Solicitud_Asignaciones_Temp " +
+            "WHERE LoteID = @lote AND VacationID = @vacation AND TempMovimientoID = @movement " +
+            "AND Bolsa = @bag AND Periodo = @period) " +
             "INSERT INTO Solicitud_Asignaciones_Temp " +
             "(LoteID, VacationID, TempMovimientoID, Bolsa, Periodo, Dias, Politica, EstadoTemp, VinculoLaboralId, EarningPeriodId) " +
             "VALUES (@lote, @vacation, @movement, @bag, @period, @days, NULL, 'Borrador', @vinculo, @earning);";
@@ -269,6 +290,8 @@ public sealed class VacationOpeningStagingWriter(
         await using var command = connection.CreateCommand();
         command.Transaction = transaction;
         command.CommandText =
+            "IF NOT EXISTS (SELECT 1 FROM Convenios_Acumulacion_Temp " +
+            "WHERE LoteID = @lote AND EmployeeID = @employee AND PeriodoAcumulado = @period) " +
             "INSERT INTO Convenios_Acumulacion_Temp " +
             "(LoteID, EmployeeID, PeriodoAcumulado, DiasAcumulados, FechaDocumento, NumeroDocumentoLegal, Estado, " +
             " DocumentoSubidoBuk, DocumentoFirmado, TempMovimientoID, MovimientoOficialID, EstadoTemp, VinculoLaboralId) " +
