@@ -67,6 +67,18 @@ public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContex
 		return await planningLedgerReader.LoadAsync(db, employeeIds, asOf, cancellationToken);
 	}
 
+	/// <summary>
+	/// Fase 7: cuando el planificador usa el OpeningRun Temp como fuente de validación,
+	/// las escrituras de planificación quedan bloqueadas. La fuente oficial no se toca.
+	/// </summary>
+	private VacationPlanResult? PlanningWriteBlocked() =>
+		planningLedgerReader is OpeningPlanningLedgerReader
+			? new VacationPlanResult(
+				false,
+				null,
+				"Modo de validación OpeningPlanning: solo lectura. No se guardan planificaciones ni se modifica Azure.")
+			: null;
+
 	private static readonly string[] PendingStatuses = new string[2] { "submitted", "pre_approved" };
 
 	private static readonly TimeSpan TeamCacheDuration = TimeSpan.FromSeconds(20L);
@@ -738,6 +750,7 @@ public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContex
 
 	public async Task<VacationPlanResult> PlanificarAsync(int bossEmployeeId, int targetEmployeeId, DateOnly start, DateOnly end, bool unrestricted, string? observaciones = null, string? createdByEmail = null, CancellationToken cancellationToken = default(CancellationToken))
 	{
+		if (PlanningWriteBlocked() is { } blocked) return blocked;
 		if (writeGuard != null)
 		{
 			await writeGuard.EnsureCanWriteAsync(cancellationToken);
@@ -848,6 +861,7 @@ public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContex
 
 	public async Task<VacationPlanResult> ActualizarPlanAsync(int bossEmployeeId, int planId, DateOnly start, DateOnly end, bool unrestricted, string? observaciones = null, CancellationToken cancellationToken = default(CancellationToken))
 	{
+		if (PlanningWriteBlocked() is { } blocked) return blocked;
 		if (writeGuard != null)
 		{
 			await writeGuard.EnsureCanWriteAsync(cancellationToken);
@@ -950,6 +964,7 @@ public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContex
 		bool unrestricted, string? observaciones = null, string? createdByEmail = null,
 		CancellationToken cancellationToken = default)
 	{
+		if (PlanningWriteBlocked() is { } blocked) return blocked;
 		if (writeGuard != null) await writeGuard.EnsureCanWriteAsync(cancellationToken);
 		if (targetEmployeeId <= 0) return new VacationPlanResult(false, null, "Colaborador no válido.");
 
@@ -1019,6 +1034,7 @@ public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContex
 		bool unrestricted, string? observaciones = null,
 		CancellationToken cancellationToken = default)
 	{
+		if (PlanningWriteBlocked() is { } blocked) return blocked;
 		if (writeGuard != null) await writeGuard.EnsureCanWriteAsync(cancellationToken);
 		await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
 		var plan = await db.VacationPlans.FirstOrDefaultAsync(p => p.Id == planId, cancellationToken);
@@ -1261,6 +1277,7 @@ public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContex
 
 	public async Task<VacationPlanResult> EliminarPlanAsync(int bossEmployeeId, int planId, bool unrestricted, string? motivo = null, CancellationToken cancellationToken = default(CancellationToken))
 	{
+		if (PlanningWriteBlocked() is { } blocked) return blocked;
 		if (writeGuard != null)
 		{
 			await writeGuard.EnsureCanWriteAsync(cancellationToken);
@@ -1407,6 +1424,7 @@ public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContex
 
 	public async Task<VacationPlanResult> AjustarPlanASolicitudAsync(int bossEmployeeId, int planId, int vacationId, bool unrestricted, CancellationToken cancellationToken = default(CancellationToken))
 	{
+		if (PlanningWriteBlocked() is { } blocked) return blocked;
 		if (writeGuard != null)
 		{
 			await writeGuard.EnsureCanWriteAsync(cancellationToken);
@@ -1465,6 +1483,7 @@ public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContex
 
 	public async Task<VacationPlanResult> EmparejarPlanConSolicitudAsync(int bossEmployeeId, int planId, int vacationId, bool unrestricted, CancellationToken cancellationToken = default(CancellationToken))
 	{
+		if (PlanningWriteBlocked() is { } blocked) return blocked;
 		if (writeGuard != null) await writeGuard.EnsureCanWriteAsync(cancellationToken);
 		await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
 		var plan = await db.VacationPlans.FirstOrDefaultAsync(candidate => candidate.Id == planId, cancellationToken);
@@ -1489,6 +1508,7 @@ public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContex
 	}
 	public async Task<VacationPlanResult> VincularSolicitudAMatrizAsync(int bossEmployeeId, int vacationId, bool unrestricted, string? createdByEmail = null, CancellationToken cancellationToken = default(CancellationToken))
 	{
+		if (PlanningWriteBlocked() is { } blocked) return blocked;
 		if (writeGuard != null)
 		{
 			await writeGuard.EnsureCanWriteAsync(cancellationToken);
