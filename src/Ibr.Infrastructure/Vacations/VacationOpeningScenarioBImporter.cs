@@ -34,6 +34,8 @@ public sealed class VacationOpeningScenarioBImporter : IVacationOpeningScenarioB
             [$"{ScenarioFolder}/escenarioB846_alternativa_derechos_por_empleado.csv"] = "4C61FF72AA394F6E323B6D5B9F3DFEF43BE68622DDF8C5D2A4D6448E870B11F6",
             [$"{ScenarioFolder}/evidencia_manual_derechos_reducidos.csv"] = "2F4EBCB5AFFC14FE6033DA86B82076ECCA414CD4D517DB4AFF3A0E449E1EA992",
             [$"{ScenarioFolder}/compensaciones_globales_sin_periodo.csv"] = "BB48A21809959E3F863A5C60D955B80B63B30A6286C87024B38FD47E9BE6DA7D",
+            [$"{ScenarioFolder}/solicitudes_escenarioB_detalle.csv"] = "983A52C353FC8B156B906FE0EC3589CFD188D942EB7F905B3B42589A27183440",
+            [$"{ScenarioFolder}/reservas_escenarioB_detalle.csv"] = "C7A214EC07D985C8684D716808879C68143082BFA0D0A2AE7417A29AD143B82B",
         };
 
     public Task<VacationOpeningScenarioBData> LoadAsync(
@@ -71,6 +73,7 @@ public sealed class VacationOpeningScenarioBImporter : IVacationOpeningScenarioB
 
         var employeeMap = ReadEmployees(scenarioEmployeePath);
         var candidates = new List<VacationOpeningCandidate>();
+        var goceEvidence = new Dictionary<(int EmployeeId, string Period), decimal>();
 
         if (File.Exists(scenarioPeriodPath))
         {
@@ -85,6 +88,10 @@ public sealed class VacationOpeningScenarioBImporter : IVacationOpeningScenarioB
                     ? employee.Confidence
                     : NormalizeConfidence(Get(row, "ConfianzaDerecho"));
 
+                var solicitudesGoce = Decimal(row, "SolicitudesGoceEfectivoHasta03DicNoDuplicadas");
+                if (solicitudesGoce != 0m)
+                    goceEvidence[(employeeId, period)] = solicitudesGoce;
+
                 candidates.Add(new VacationOpeningCandidate(
                     employeeId,
                     $"BUK:{employeeId}:{hireDate:yyyy-MM-dd}",
@@ -92,7 +99,7 @@ public sealed class VacationOpeningScenarioBImporter : IVacationOpeningScenarioB
                     VacationMovementBag.Legales,
                     Decimal(row, "DerechosAnualesAl30Nov"),
                     Decimal(row, "TruncasAl30Nov"),
-                    Decimal(row, "MacroGoce") + Decimal(row, "SolicitudesGoceEfectivoHasta03DicNoDuplicadas"),
+                    Decimal(row, "MacroGoce") + solicitudesGoce,
                     Decimal(row, "CompensacionesMacro"),
                     Decimal(row, "ReservasAprobadasUnicasPost03Dic"),
                     confidence,
@@ -110,7 +117,6 @@ public sealed class VacationOpeningScenarioBImporter : IVacationOpeningScenarioB
                 if (!TryInt(row, "EmployeeID", out var employeeId)) continue;
                 var days = Math.Abs(Decimal(row, "Dias"));
                 if (days == 0m) continue;
-                var period = Get(row, "Periodo");
                 var confidence = employeeMap.TryGetValue(employeeId, out var employee)
                     ? employee.Confidence
                     : VacationOpeningConfidence.Media;
@@ -120,7 +126,7 @@ public sealed class VacationOpeningScenarioBImporter : IVacationOpeningScenarioB
                     employeeMap.TryGetValue(employeeId, out var emp)
                         ? $"BUK:{employeeId}:{emp.HireDate:yyyy-MM-dd}"
                         : string.Empty,
-                    string.IsNullOrWhiteSpace(period) ? "PENDIENTE_ASIGNACION" : period,
+                    string.Empty,
                     VacationMovementBag.Legales,
                     0m, 0m, 0m,
                     days,
@@ -156,18 +162,20 @@ public sealed class VacationOpeningScenarioBImporter : IVacationOpeningScenarioB
                     $"{ScenarioFolder}/solicitudes_escenarioB_detalle.csv"));
 
                 if (daysGoce <= 0m) continue;
-                var period = VacationPeriodResolver.Resolve(start.Value, employee.HireDate);
-                if (period is null) continue;
-
-                assignments.Add(new VacationOpeningStageAssignment(
+                var vinculo = $"BUK:{employeeId}:{employee.HireDate:yyyy-MM-dd}";
+                assignments.AddRange(VacationOpeningAssignmentDistributor.Distribute(
                     employeeId,
                     vacationId,
-                    $"BUK:{employeeId}:{employee.HireDate:yyyy-MM-dd}",
-                    period.Label,
-                    VacationMovementBag.Legales,
-                    daysGoce));
+                    start.Value,
+                    end.Value,
+                    daysGoce,
+                    employee.HireDate,
+                    vinculo,
+                    VacationMovementBag.Legales));
             }
         }
+
+        var assignmentMismatches = ValidateAssignments(assignments, goceEvidence);
 
         var reservationRequests = 0;
         var reservationDays = 0m;
@@ -189,8 +197,37 @@ public sealed class VacationOpeningScenarioBImporter : IVacationOpeningScenarioB
         _ = employeePath; // La fuente se valida por hash; no se persisten DNI/nombres.
 
         return Task.FromResult(new VacationOpeningScenarioBData(
-            root, candidates, employees, hashes, missing, mismatches,
+            root, candidates, employees, hashes, missing, mismatches, assignmentMismatches,
             requests, assignments, reservationRequests, reservationDays));
+    }
+
+    private static IReadOnlyList<string> ValidateAssignments(
+        IReadOnlyList<VacationOpeningStageAssignment> assignments,
+        IReadOnlyDictionary<(int EmployeeId, string Period), decimal> goceEvidence)
+    {
+        var mismatches = new List<string>();
+        var assignmentTotals = assignments
+            .GroupBy(assignment => (assignment.EmployeeId, assignment.Period))
+            .ToDictionary(group => group.Key, group => group.Sum(assignment => assignment.Days));
+
+        var keys = assignmentTotals.Keys
+            .Concat(goceEvidence.Keys)
+            .Distinct()
+            .OrderBy(key => key.EmployeeId)
+            .ThenBy(key => key.Period, StringComparer.Ordinal);
+
+        foreach (var key in keys)
+        {
+            var assigned = assignmentTotals.GetValueOrDefault(key);
+            var evidence = goceEvidence.GetValueOrDefault(key);
+            if (Math.Abs(assigned - evidence) <= 0.005m) continue;
+
+            mismatches.Add(
+                $"Empleado {key.EmployeeId}, período {key.Period}: asignaciones {assigned:0.##} " +
+                $"distintas de evidencia {evidence:0.##}.");
+        }
+
+        return mismatches;
     }
 
     private static Dictionary<int, VacationOpeningEmployeeSource> ReadEmployees(string path)

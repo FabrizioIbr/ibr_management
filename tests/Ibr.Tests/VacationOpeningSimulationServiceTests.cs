@@ -64,6 +64,8 @@ public sealed class VacationOpeningSimulationServiceTests : IAsyncLifetime
         Assert.NotEmpty(result.MissingFiles);
         Assert.Contains(result.MissingFiles, path => path.Contains("empleados.csv"));
         Assert.Contains(result.MissingFiles, path => path.Contains("escenarioB846_por_empleado_periodo.csv"));
+        Assert.Contains(result.MissingFiles, path => path.Contains("solicitudes_escenarioB_detalle.csv"));
+        Assert.Contains(result.MissingFiles, path => path.Contains("reservas_escenarioB_detalle.csv"));
     }
 
     [Fact]
@@ -109,7 +111,9 @@ public sealed class VacationOpeningSimulationServiceTests : IAsyncLifetime
             [Candidate(compensaciones: 3m, compensationWithoutPeriod: true)]));
 
         var item = Assert.Single(result.Items);
+        Assert.True(item.IsSuspense);
         Assert.Equal(3m, item.Suspense);
+        Assert.Equal(0m, item.Compensaciones);
         Assert.Equal(20m, item.Neto);
         Assert.Equal(1, result.Suspense);
     }

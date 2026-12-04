@@ -30,6 +30,8 @@ public sealed class VacationOpeningSimulationService(
         "db/db_queries/auditoria_reconstruccion/escenarioB_846_2026-11-30_derechos_2026-12-03_aprobaciones/escenarioB846_alternativa_derechos_por_empleado.csv",
         "db/db_queries/auditoria_reconstruccion/escenarioB_846_2026-11-30_derechos_2026-12-03_aprobaciones/evidencia_manual_derechos_reducidos.csv",
         "db/db_queries/auditoria_reconstruccion/escenarioB_846_2026-11-30_derechos_2026-12-03_aprobaciones/compensaciones_globales_sin_periodo.csv",
+        "db/db_queries/auditoria_reconstruccion/escenarioB_846_2026-11-30_derechos_2026-12-03_aprobaciones/solicitudes_escenarioB_detalle.csv",
+        "db/db_queries/auditoria_reconstruccion/escenarioB_846_2026-11-30_derechos_2026-12-03_aprobaciones/reservas_escenarioB_detalle.csv",
     ];
 
     public async Task<VacationOpeningSimulationResult> SimulateAsync(
@@ -161,13 +163,16 @@ public sealed class VacationOpeningSimulationService(
             if (existingOpening)
                 reasons.Add("Ya existe una apertura publicada para el vínculo/período.");
 
+            var compensacionesPeriodo = candidate.CompensationWithoutPeriod
+                ? 0m
+                : candidate.Compensaciones;
             var suspense = candidate.CompensationWithoutPeriod
                 ? candidate.Compensaciones
                 : 0m;
 
             var neto = candidate.DerechosGenerados + candidate.TruncasGeneradas
                        - candidate.GoceEfectivo
-                       - (candidate.CompensationWithoutPeriod ? 0m : candidate.Compensaciones);
+                       - compensacionesPeriodo;
 
             var bukBalance = employee?.SaldoActualBuk;
             decimal? bukDifference = bukBalance is null ? null : neto - bukBalance.Value;
@@ -182,7 +187,8 @@ public sealed class VacationOpeningSimulationService(
                 candidate.Compensaciones,
                 candidate.ReservasAprobadas,
                 candidate.Confidence,
-                candidate.SourceRowKey);
+                candidate.SourceRowKey,
+                candidate.CompensationWithoutPeriod);
 
             var postingKey = BuildPostingKey(request.OpeningRunId, candidate);
             var requiresReview = reasons.Count > 0;
@@ -198,7 +204,7 @@ public sealed class VacationOpeningSimulationService(
                 candidate.DerechosGenerados,
                 candidate.TruncasGeneradas,
                 candidate.GoceEfectivo,
-                candidate.Compensaciones,
+                compensacionesPeriodo,
                 candidate.ReservasAprobadas,
                 neto,
                 suspense,
@@ -206,7 +212,8 @@ public sealed class VacationOpeningSimulationService(
                 bukDifference,
                 postingKey,
                 sourceHash,
-                requiresReview));
+                requiresReview,
+                candidate.CompensationWithoutPeriod));
         }
 
         var totals = items

@@ -67,7 +67,8 @@ public sealed record VacationOpeningCandidateResult(
     decimal? BukDifference,
     string PostingKey,
     string SourceHash,
-    bool RequiresReview);
+    bool RequiresReview,
+    bool IsSuspense = false);
 
 public sealed record VacationOpeningTotal(
     int EmployeeId,
@@ -119,6 +120,7 @@ public sealed record VacationOpeningScenarioBData(
     IReadOnlyDictionary<string, string> SourceHashes,
     IReadOnlyList<string> MissingFiles,
     IReadOnlyList<string> HashMismatches,
+    IReadOnlyList<string> AssignmentMismatches,
     IReadOnlyList<VacationOpeningRequestEvidence> Requests,
     IReadOnlyList<VacationOpeningStageAssignment> Assignments,
     int ReservationRequests,

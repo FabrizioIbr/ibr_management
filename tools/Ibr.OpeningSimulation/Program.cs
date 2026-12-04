@@ -9,11 +9,18 @@ using Microsoft.EntityFrameworkCore;
 var source = GetOption(args, "--source");
 if (string.IsNullOrWhiteSpace(source))
 {
-    Console.Error.WriteLine("Uso: dotnet run -- --source <raiz> [--run 1] [--cutoff 2026-11-30] [--report <ruta.csv>]");
+    Console.Error.WriteLine(
+        "Uso: dotnet run -- --source <raiz> --run <id> [--cutoff 2026-11-30] [--report <ruta.csv>]");
     return 2;
 }
 
-var runId = int.TryParse(GetOption(args, "--run"), out var parsedRun) ? parsedRun : 1;
+var runText = GetOption(args, "--run");
+if (string.IsNullOrWhiteSpace(runText) || !int.TryParse(runText, out var runId) || runId <= 0)
+{
+    Console.Error.WriteLine("Falta --run <id> válido. Es obligatorio para toda corrida; no hay valor por defecto.");
+    return 2;
+}
+
 var cutoff = DateOnly.TryParse(GetOption(args, "--cutoff"), CultureInfo.InvariantCulture, out var parsedCutoff)
     ? parsedCutoff
     : new DateOnly(2026, 11, 30);
@@ -21,7 +28,9 @@ var reportPath = GetOption(args, "--report");
 
 var importer = new VacationOpeningScenarioBImporter();
 var data = await importer.LoadAsync(source);
-var sourceIntegrityOk = data.MissingFiles.Count == 0 && data.HashMismatches.Count == 0;
+var sourceIntegrityOk = data.MissingFiles.Count == 0
+                        && data.HashMismatches.Count == 0
+                        && data.AssignmentMismatches.Count == 0;
 
 await using var connection = new SqliteConnection("Data Source=:memory:");
 await connection.OpenAsync();
@@ -88,6 +97,28 @@ Console.WriteLine($"Mapeo solicitudes: filas={data.Requests.Count}; " +
                   $"días goce solicitud={data.Requests.Sum(item => item.DaysGoce):0.##}; " +
                   $"asignaciones preparadas={data.Assignments.Count} ({data.Assignments.Sum(a => a.Days):0.##} días); " +
                   $"reservas={data.ReservationRequests}/{data.ReservationDays:0.##} días");
+var sample34484 = data.Assignments
+    .Where(item => item.VacationId == 34484)
+    .OrderBy(item => item.Period)
+    .Select(item => $"{item.Period}={item.Days:0.##}")
+    .ToList();
+Console.WriteLine($"VacationID 34484: {string.Join(", ", sample34484)}");
+var projectionErrors = result.Items
+    .Where(item => item.Neto != item.DerechosGenerados + item.TruncasGeneradas
+                   - item.GoceEfectivo - item.Compensaciones)
+    .ToList();
+Console.WriteLine(projectionErrors.Count == 0
+    ? "Cuadre interno movimientos/Ledger por candidato: OK"
+    : $"Cuadre interno movimientos/Ledger: {projectionErrors.Count} diferencias");
+Console.WriteLine(data.AssignmentMismatches.Count == 0
+    ? "Cuadre asignaciones vs evidencia por empleado/período: OK"
+    : $"Cuadre asignaciones vs evidencia: {data.AssignmentMismatches.Count} diferencias");
+Console.WriteLine($"Disponible candidato (ledger - suspense - reservas): " +
+                  $"{result.BukComparisons.Sum(item => item.SaldoCandidato):0.##} días");
+Console.WriteLine($"Verificación esperada: suspense=45.00; reservas=92.00; asignaciones=938.00; " +
+                  $"disponible=16116.91. Observado: suspense={result.Totals.Sum(t => t.Suspense):0.##}; " +
+                  $"reservas={data.ReservationDays:0.##}; asignaciones={data.Assignments.Sum(a => a.Days):0.##}; " +
+                  $"disponible={result.BukComparisons.Sum(item => item.SaldoCandidato):0.##}.");
 
 if (data.MissingFiles.Count > 0)
 {
@@ -99,6 +130,12 @@ if (data.HashMismatches.Count > 0)
 {
     Console.WriteLine("Hashes no coincidentes:");
     foreach (var mismatch in data.HashMismatches) Console.WriteLine($"  - {mismatch}");
+}
+
+if (data.AssignmentMismatches.Count > 0)
+{
+    Console.WriteLine("Asignaciones que no cuadran con la evidencia:");
+    foreach (var mismatch in data.AssignmentMismatches) Console.WriteLine($"  - {mismatch}");
 }
 
 var stageConnection = GetOption(args, "--stage-connection");
@@ -119,11 +156,15 @@ if (!string.IsNullOrWhiteSpace(stageConnection))
     var stageOptions = new DbContextOptionsBuilder<IbrDbContext>()
         .UseSqlServer(stageConnection)
         .Options;
-    var writer = new VacationOpeningStagingWriter(new SqlServerFactory(stageOptions));
-    var staged = await writer.StageAsync(new VacationOpeningStagingRequest(
+    var stagingRequest = new VacationOpeningStagingRequest(
         runId, cutoff, result.Items,
         Assignments: data.Assignments,
-        SourceIntegrityOk: sourceIntegrityOk));
+        SourceIntegrityOk: sourceIntegrityOk);
+    var contentHash = VacationOpeningLoteIdentity.ComputeContentHash(stagingRequest);
+    var scope = VacationOpeningLoteIdentity.BuildScope(runId, cutoff);
+    Console.WriteLine($"Staging: alcance={scope}; huella={contentHash}");
+    var writer = new VacationOpeningStagingWriter(new SqlServerFactory(stageOptions));
+    var staged = await writer.StageAsync(stagingRequest);
     Console.WriteLine($"Staging Temp: lotes={staged.Lotes}, movimientos={staged.Movimientos}, " +
                       $"ledger={staged.LedgerRows}, asignaciones={staged.Assignments}, " +
                       $"convenios={staged.Conventions}, committed={staged.Committed}");
