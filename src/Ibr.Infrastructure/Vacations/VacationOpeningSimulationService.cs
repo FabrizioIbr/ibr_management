@@ -46,7 +46,7 @@ public sealed class VacationOpeningSimulationService(
                 missingFiles.Count == 0
                     ? "No se recibieron candidatos de reconstrucción."
                     : "Faltan archivos fuente de la reconstrucción.",
-                missingFiles, 0, 0, 0, 0, 0, [], []);
+                missingFiles, 0, 0, 0, 0, 0, [], [], []);
         }
 
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
@@ -58,7 +58,7 @@ public sealed class VacationOpeningSimulationService(
             return new VacationOpeningSimulationResult(
                 true,
                 $"La corrida de apertura {request.OpeningRunId} ya tiene movimientos publicados.",
-                missingFiles, 0, 0, 0, 0, 0, [], []);
+                missingFiles, 0, 0, 0, 0, 0, [], [], []);
         }
 
         var employees = await db.Employees
@@ -198,6 +198,26 @@ public sealed class VacationOpeningSimulationService(
             .ThenBy(total => total.Bag)
             .ToList();
 
+        var comparisons = items
+            .GroupBy(item => item.EmployeeId)
+            .Select(group =>
+            {
+                var balance = group.Sum(item => item.Neto)
+                              - group.Sum(item => item.Suspense)
+                              - group.Sum(item => item.ReservasAprobadas);
+                var buk = employees.TryGetValue(group.Key, out var employee)
+                    ? employee.SaldoActualBuk
+                    : null;
+                return new VacationOpeningBukComparison(
+                    group.Key,
+                    group.Count(),
+                    balance,
+                    buk,
+                    buk is null ? null : balance - buk.Value);
+            })
+            .OrderBy(item => item.EmployeeId)
+            .ToList();
+
         return new VacationOpeningSimulationResult(
             false,
             null,
@@ -209,7 +229,8 @@ public sealed class VacationOpeningSimulationService(
             items.Count(item => string.Equals(item.Confidence, VacationOpeningConfidence.Baja,
                 StringComparison.OrdinalIgnoreCase)),
             items,
-            totals);
+            totals,
+            comparisons);
     }
 
     private static IReadOnlyList<string> ProbeFiles(string? sourceRoot)

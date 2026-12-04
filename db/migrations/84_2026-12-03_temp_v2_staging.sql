@@ -55,6 +55,12 @@ GO
 IF COL_LENGTH('dbo.Vacaciones_LedgerFinal_Temp', 'Confianza') IS NULL
     ALTER TABLE dbo.Vacaciones_LedgerFinal_Temp ADD Confianza VARCHAR(10) NULL;
 GO
+IF COL_LENGTH('dbo.Vacaciones_LedgerFinal_Temp', 'ReservasAprobadas') IS NULL
+    ALTER TABLE dbo.Vacaciones_LedgerFinal_Temp ADD ReservasAprobadas DECIMAL(10,2) NOT NULL CONSTRAINT DF_Ledger_Temp_Reservas DEFAULT (0);
+GO
+IF COL_LENGTH('dbo.Vacaciones_LedgerFinal_Temp', 'Suspense') IS NULL
+    ALTER TABLE dbo.Vacaciones_LedgerFinal_Temp ADD Suspense DECIMAL(10,2) NOT NULL CONSTRAINT DF_Ledger_Temp_Suspense DEFAULT (0);
+GO
 
 IF COL_LENGTH('dbo.Solicitud_Asignaciones_Temp', 'VinculoLaboralId') IS NULL
     ALTER TABLE dbo.Solicitud_Asignaciones_Temp ADD VinculoLaboralId NVARCHAR(80) NULL;

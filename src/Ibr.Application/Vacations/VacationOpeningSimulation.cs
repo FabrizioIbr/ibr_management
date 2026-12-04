@@ -43,7 +43,8 @@ public sealed record VacationOpeningSimulationResult(
     int Suspense,
     int LowConfidence,
     IReadOnlyList<VacationOpeningCandidateResult> Items,
-    IReadOnlyList<VacationOpeningTotal> Totals);
+    IReadOnlyList<VacationOpeningTotal> Totals,
+    IReadOnlyList<VacationOpeningBukComparison> BukComparisons);
 
 public sealed record VacationOpeningCandidateResult(
     int EmployeeId,
@@ -79,9 +80,76 @@ public sealed record VacationOpeningTotal(
     decimal Neto,
     decimal Suspense);
 
+public sealed record VacationOpeningBukComparison(
+    int EmployeeId,
+    int Candidates,
+    decimal SaldoCandidato,
+    decimal? SaldoBuk,
+    decimal? Diferencia);
+
 public interface IVacationOpeningSimulationService
 {
     Task<VacationOpeningSimulationResult> SimulateAsync(
         VacationOpeningSimulationRequest request,
+        CancellationToken cancellationToken = default);
+}
+
+public sealed record VacationOpeningEmployeeSource(
+    int EmployeeId,
+    DateOnly HireDate,
+    decimal? BukBalance,
+    string Confidence);
+
+public sealed record VacationOpeningScenarioBData(
+    string SourceRoot,
+    IReadOnlyList<VacationOpeningCandidate> Candidates,
+    IReadOnlyList<VacationOpeningEmployeeSource> Employees,
+    IReadOnlyDictionary<string, string> SourceHashes,
+    IReadOnlyList<string> MissingFiles,
+    IReadOnlyList<string> HashMismatches);
+
+public interface IVacationOpeningScenarioBImporter
+{
+    Task<VacationOpeningScenarioBData> LoadAsync(
+        string sourceRoot,
+        CancellationToken cancellationToken = default);
+}
+
+public sealed record VacationOpeningStageAssignment(
+    int EmployeeId,
+    int VacationId,
+    string VinculoLaboralId,
+    string Period,
+    string Bag,
+    decimal Days);
+
+public sealed record VacationOpeningStageConvention(
+    int EmployeeId,
+    string VinculoLaboralId,
+    string Period,
+    decimal Days,
+    string? DocumentNumber,
+    DateOnly DocumentDate);
+
+public sealed record VacationOpeningStagingRequest(
+    int OpeningRunId,
+    DateOnly CutoffDate,
+    IReadOnlyList<VacationOpeningCandidateResult> Items,
+    IReadOnlyList<VacationOpeningStageAssignment>? Assignments = null,
+    IReadOnlyList<VacationOpeningStageConvention>? Conventions = null,
+    string Actor = "OpeningStaging");
+
+public sealed record VacationOpeningStagingResult(
+    int Lotes,
+    int Movimientos,
+    int LedgerRows,
+    int Assignments,
+    int Conventions,
+    bool Committed);
+
+public interface IVacationOpeningStagingWriter
+{
+    Task<VacationOpeningStagingResult> StageAsync(
+        VacationOpeningStagingRequest request,
         CancellationToken cancellationToken = default);
 }
