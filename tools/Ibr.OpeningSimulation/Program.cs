@@ -357,9 +357,11 @@ if (!string.IsNullOrWhiteSpace(stageConnection))
         .UseSqlServer(stageConnection)
         .Options;
     var stagingRequest = new VacationOpeningStagingRequest(
-        runId, cutoff, result.Items,
-        Assignments: data.Assignments,
-        SourceIntegrityOk: sourceIntegrityOk);
+        runId, cutoff,
+        correctedScenario?.Items ?? result.Items,
+        Assignments: correctedScenario?.Assignments ?? data.Assignments,
+        SourceIntegrityOk: sourceIntegrityOk,
+        SupersedeOpeningRunId: supersedeRunId);
     var contentHash = VacationOpeningLoteIdentity.ComputeContentHash(stagingRequest);
     var scope = VacationOpeningLoteIdentity.BuildScope(runId, cutoff);
     Console.WriteLine($"Staging: alcance={scope}; huella={contentHash}");
