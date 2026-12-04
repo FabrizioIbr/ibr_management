@@ -11,6 +11,7 @@ namespace Ibr.Tests;
 /// Requiere IBR_OPENING_AZURE_TEST_CONNECTION apuntando a una base de pruebas aislada con
 /// migraciones 83, 84 y 85 aplicadas.
 /// </summary>
+[Collection("SqlServerIntegration")]
 public sealed class VacationOpeningPromotionSqlServerTests
 {
     private const string TestConnectionVariable = "IBR_OPENING_AZURE_TEST_CONNECTION";

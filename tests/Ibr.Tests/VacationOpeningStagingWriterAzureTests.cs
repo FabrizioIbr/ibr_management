@@ -21,6 +21,7 @@ public sealed class AzureOpeningFactAttribute : FactAttribute
     }
 }
 
+[Collection("SqlServerIntegration")]
 public sealed class VacationOpeningStagingWriterAzureTests
 {
     private const string TestConnectionVariable = "IBR_OPENING_AZURE_TEST_CONNECTION";
