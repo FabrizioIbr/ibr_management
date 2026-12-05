@@ -63,7 +63,9 @@ public sealed class VacationC4EvidenceIncorporationTests
             .ToListAsync();
         Assert.Equal(3, evidence.Count);
         Assert.Contains(evidence, movement => movement.Type == VacationMovementType.Devengo && movement.Days == 30m);
-        Assert.Contains(evidence, movement => movement.Type == VacationMovementType.Goce && movement.Days == -20m);
+        Assert.Contains(evidence, movement => movement.Type == VacationMovementType.Ajuste
+            && movement.Days == -20m
+            && movement.SourceRecordKey == VacationOpeningComponent.Goce);
         Assert.Contains(evidence, movement => movement.Type == VacationMovementType.Truncas && movement.Days == 2m);
         Assert.All(evidence, movement =>
         {

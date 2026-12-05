@@ -143,7 +143,7 @@ internal static class VacationC4EvidenceIncorporation
                     VinculoLaboralId = vinculo,
                     PostingKey = postingKey,
                     SourceSystem = VacationMovementSource.Historico,
-                    SourceRecordKey = $"{EvidencePrefix}{component.Name}",
+                    SourceRecordKey = component.SourceRecordKey ?? $"{EvidencePrefix}{component.Name}",
                     OpeningRunId = row.OpeningRunId,
                     Confidence = row.Confidence,
                 });
@@ -204,15 +204,15 @@ internal static class VacationC4EvidenceIncorporation
         var advanced = Math.Min(Math.Max(0m, row.AdvancedDays), Math.Max(0m, row.TakenDays));
         var regularTaken = Math.Max(0m, row.TakenDays) - advanced;
         if (regularTaken != 0m)
-            components.Add(new EvidenceComponent("Tomadas", VacationMovementType.Goce,
-                baseBag, -regularTaken, false));
+            components.Add(new EvidenceComponent("Tomadas", VacationMovementType.Ajuste,
+                baseBag, -regularTaken, false, VacationOpeningComponent.Goce));
         if (advanced != 0m)
-            components.Add(new EvidenceComponent("Adelantadas", VacationMovementType.Goce,
-                VacationMovementBag.Adelantadas, -advanced, false));
+            components.Add(new EvidenceComponent("Adelantadas", VacationMovementType.Ajuste,
+                VacationMovementBag.Adelantadas, -advanced, false, VacationOpeningComponent.Goce));
 
         if (row.CompensatedDays != 0m)
-            components.Add(new EvidenceComponent("Compensadas", VacationMovementType.Compensacion,
-                baseBag, -row.CompensatedDays, false));
+            components.Add(new EvidenceComponent("Compensadas", VacationMovementType.Ajuste,
+                baseBag, -row.CompensatedDays, false, VacationOpeningComponent.Compensaciones));
 
         if (bag == VacationLedgerCategory.Legales && row.ExpiredDays != 0m)
             components.Add(new EvidenceComponent("Vencidas", VacationMovementType.Vencimiento,
@@ -263,5 +263,6 @@ internal static class VacationC4EvidenceIncorporation
         string Type,
         string Bag,
         decimal Days,
-        bool EsAcumulada);
+        bool EsAcumulada,
+        string? SourceRecordKey = null);
 }
