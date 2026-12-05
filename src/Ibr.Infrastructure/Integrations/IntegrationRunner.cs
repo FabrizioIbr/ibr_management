@@ -6,6 +6,7 @@ using Ibr.Infrastructure.Persistence;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
+using System.Diagnostics;
 
 namespace Ibr.Infrastructure.Integrations;
 
@@ -83,6 +84,11 @@ internal sealed class IntegrationRunner(
                 $"El endpoint «{endpoint.Code}» ya tiene una ejecución en curso; espera a que termine.", exception);
         }
 
+        var runWatch = Stopwatch.StartNew();
+        logger.LogInformation(
+            "Ejecución #{RunId} del endpoint {EndpointId} iniciada ({Trigger}).",
+            run.RunId, endpointId, triggerType);
+
         try
         {
             var job = jobs.FirstOrDefault(candidate =>
@@ -97,18 +103,24 @@ internal sealed class IntegrationRunner(
 
             var counts = await job.RunAsync(context, cancellationToken);
             // El trabajo ya terminó: la bitácora se cierra aunque el token de apagado se haya disparado.
-            return await CloseAsync(db, run, ResolveStatus(counts), counts, error: null, CancellationToken.None);
+            var summary = await CloseAsync(db, run, ResolveStatus(counts), counts, error: null, CancellationToken.None);
+            runWatch.Stop();
+            logger.LogInformation(
+                "Ejecución #{RunId} del endpoint {EndpointId} finalizó en {Status} tras {ElapsedMs} ms.",
+                run.RunId, endpointId, summary.Status, runWatch.ElapsedMilliseconds);
+            return summary;
         }
         catch (Exception exception)
         {
+            runWatch.Stop();
             // El mensaje se guarda en la bitácora: los mensajes de integración nombran claves, nunca valores.
             if (IsCancellation(exception, cancellationToken))
             {
-                logger.LogDebug(exception, "Ejecución #{RunId} del endpoint {EndpointId} cancelada.", run.RunId, endpointId);
+                logger.LogDebug(exception, "Ejecución #{RunId} del endpoint {EndpointId} cancelada tras {ElapsedMs} ms.", run.RunId, endpointId, runWatch.ElapsedMilliseconds);
             }
             else
             {
-                logger.LogError(exception, "Falló la ejecución #{RunId} del endpoint {EndpointId}.", run.RunId, endpointId);
+                logger.LogError(exception, "Falló la ejecución #{RunId} del endpoint {EndpointId} tras {ElapsedMs} ms.", run.RunId, endpointId, runWatch.ElapsedMilliseconds);
             }
 
             // Cierre con token independiente: la corrida nunca debe quedar permanentemente en Running.

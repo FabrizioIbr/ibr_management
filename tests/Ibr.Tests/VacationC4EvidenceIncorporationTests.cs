@@ -1,4 +1,5 @@
-﻿using Ibr.Domain.Entities;
+using Ibr.Application.Time;
+using Ibr.Domain.Entities;
 using Ibr.Infrastructure.Persistence;
 using Ibr.Infrastructure.Vacations;
 using Microsoft.Data.Sqlite;
@@ -53,8 +54,8 @@ public sealed class VacationC4EvidenceIncorporationTests
         await db.SaveChangesAsync();
 
         var clock = new FixedClock(new DateTimeOffset(2026, 12, 4, 15, 0, 0, TimeSpan.Zero));
-        await VacationOfficialLedgerProjection.SynchronizeAsync(db, [9001], AsOf, clock);
-        await VacationOfficialLedgerProjection.SynchronizeAsync(db, [9001], AsOf, clock);
+        await VacationC4EvidenceIncorporation.EnsureAsync(db, [9001], AsOf, clock.UtcStamp());
+        await VacationC4EvidenceIncorporation.EnsureAsync(db, [9001], AsOf, clock.UtcStamp());
 
         var evidence = await db.VacationMovements
             .Where(movement => movement.EmployeeId == 9001
@@ -128,8 +129,8 @@ public sealed class VacationC4EvidenceIncorporationTests
         await db.SaveChangesAsync();
 
         var clock = new FixedClock(new DateTimeOffset(2026, 12, 4, 15, 0, 0, TimeSpan.Zero));
-        await VacationOfficialLedgerProjection.SynchronizeAsync(db, [9002], AsOf, clock);
-        await VacationOfficialLedgerProjection.SynchronizeAsync(db, [9002], AsOf, clock);
+        await VacationC4EvidenceIncorporation.EnsureAsync(db, [9002], AsOf, clock.UtcStamp());
+        await VacationC4EvidenceIncorporation.EnsureAsync(db, [9002], AsOf, clock.UtcStamp());
 
         var evidence = await db.VacationMovements
             .Where(movement => movement.EmployeeId == 9002
@@ -218,7 +219,7 @@ public sealed class VacationC4EvidenceIncorporationTests
         await db.SaveChangesAsync();
 
         var clock = new FixedClock(new DateTimeOffset(2026, 12, 4, 15, 0, 0, TimeSpan.Zero));
-        await VacationOfficialLedgerProjection.SynchronizeAsync(db, [9003], AsOf, clock);
+        await VacationC4EvidenceIncorporation.EnsureAsync(db, [9003], AsOf, clock.UtcStamp());
 
         Assert.False(await db.VacationMovements.AnyAsync(movement =>
             movement.EmployeeId == 9003
@@ -263,7 +264,7 @@ public sealed class VacationC4EvidenceIncorporationTests
         await db.SaveChangesAsync();
 
         var clock = new FixedClock(new DateTimeOffset(2026, 12, 4, 15, 0, 0, TimeSpan.Zero));
-        await VacationOfficialLedgerProjection.SynchronizeAsync(db, [9004], AsOf, clock);
+        await VacationC4EvidenceIncorporation.EnsureAsync(db, [9004], AsOf, clock.UtcStamp());
 
         Assert.False(await db.VacationMovements.AnyAsync(movement =>
             movement.EmployeeId == 9004

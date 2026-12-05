@@ -3,7 +3,9 @@ using Ibr.Application.Auth;
 using Ibr.Application.Vacations;
 using Ibr.Domain.Entities;
 using Ibr.Infrastructure.Persistence;
+using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
+using System.Data;
 using System.Data.Common;
 
 namespace Ibr.Infrastructure.Vacations;
@@ -128,7 +130,6 @@ public sealed class VacationPlanningGate(
             {
                 if (!await NonSqlGate.WaitAsync(timeoutMilliseconds, cancellationToken))
                 {
-                    await db.DisposeAsync();
                     throw new VacationPlanningSyncRunningException();
                 }
 
@@ -137,25 +138,75 @@ public sealed class VacationPlanningGate(
 
             await db.Database.OpenConnectionAsync(cancellationToken);
             var connection = db.Database.GetDbConnection();
-            await using var command = connection.CreateCommand();
-            command.CommandText = "DECLARE @result int; EXEC @result = sys.sp_getapplock @Resource=@resource, @LockMode=@mode, @LockOwner='Session', @LockTimeout=@timeout; SELECT @result;";
-            Add(command, "@resource", LockResource);
-            Add(command, "@mode", lockMode);
-            Add(command, "@timeout", timeoutMilliseconds);
-            var result = Convert.ToInt32(await command.ExecuteScalarAsync(cancellationToken));
+            int result;
+            await using (var command = connection.CreateCommand())
+            {
+                command.CommandText = "DECLARE @result int; EXEC @result = sys.sp_getapplock @Resource=@resource, @LockMode=@mode, @LockOwner='Session', @LockTimeout=@timeout; SELECT @result;";
+                Add(command, "@resource", LockResource);
+                Add(command, "@mode", lockMode);
+                Add(command, "@timeout", timeoutMilliseconds);
+                result = Convert.ToInt32(await command.ExecuteScalarAsync(cancellationToken));
+            }
+
             if (result < 0)
             {
-                await db.Database.CloseConnectionAsync();
-                await db.DisposeAsync();
                 throw new VacationPlanningSyncRunningException();
+            }
+
+            if (cancellationToken.IsCancellationRequested)
+            {
+                await ReleaseAppLockAsync(db);
+                throw new OperationCanceledException(cancellationToken);
             }
 
             return new PlanningLease(db, releaseSemaphore: false);
         }
         catch
         {
+            await SafeCloseAsync(db);
             await db.DisposeAsync();
             throw;
+        }
+    }
+
+    private static async Task ReleaseAppLockAsync(IbrDbContext db)
+    {
+        if (!db.Database.IsSqlServer()) return;
+
+        try
+        {
+            var connection = db.Database.GetDbConnection();
+            if (connection.State != ConnectionState.Open)
+            {
+                await connection.OpenAsync(CancellationToken.None);
+            }
+
+            await using var command = connection.CreateCommand();
+            command.CommandText = "IF APPLOCK_MODE('public', @resource, 'Session') IS NOT NULL " +
+                                  "EXEC sys.sp_releaseapplock @Resource=@resource, @LockOwner='Session';";
+            Add(command, "@resource", LockResource);
+            await command.ExecuteNonQueryAsync(CancellationToken.None);
+        }
+        catch
+        {
+            if (db.Database.GetDbConnection() is SqlConnection sqlConnection)
+            {
+                SqlConnection.ClearPool(sqlConnection);
+            }
+        }
+    }
+
+    private static async Task SafeCloseAsync(IbrDbContext db)
+    {
+        try
+        {
+            if (db.Database.IsSqlServer())
+            {
+                await db.Database.CloseConnectionAsync();
+            }
+        }
+        catch
+        {
         }
     }
 
@@ -181,9 +232,13 @@ public sealed class VacationPlanningGate(
         public async ValueTask DisposeAsync()
         {
             if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
-            if (releaseSemaphore) NonSqlGate.Release();
-            if (db.Database.IsSqlServer())
-                await db.Database.CloseConnectionAsync();
+            if (releaseSemaphore)
+            {
+                NonSqlGate.Release();
+            }
+
+            await ReleaseAppLockAsync(db);
+            await SafeCloseAsync(db);
             await db.DisposeAsync();
         }
     }

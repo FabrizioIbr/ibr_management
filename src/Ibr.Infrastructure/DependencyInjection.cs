@@ -248,6 +248,7 @@ public static class DependencyInjection
         services.AddScoped<IVacationHistoryService, VacationHistoryService>();
         services.AddScoped<IVacationLedgerReferenceService, VacationLedgerReferenceService>();
         services.AddScoped<IVacationPlanningGate, VacationPlanningGate>();
+        services.AddScoped<IVacationC4RecoveryService, VacationC4RecoveryService>();
         services.AddScoped<IVacationLedgerConsolidator, VacationLedgerConsolidatorService>();
         // Capa 1 (reset 4 capas): guarda el Excel crudo en Vacaciones_ReporteExcel, sin transformar.
         services.AddScoped<IReporteExcelImportService>(provider => new ReporteExcelImportService(

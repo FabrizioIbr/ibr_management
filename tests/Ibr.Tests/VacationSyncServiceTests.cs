@@ -19,7 +19,7 @@ namespace Ibr.Tests;
 public sealed class VacationSyncServiceTests : IAsyncLifetime
 {
     // 2026-11-19: la compensación con vencimiento 2026-05-01 ya venció; la de 2027-07-31 sigue vigente.
-    private static readonly FixedClock Clock = new(new DateTimeOffset(2026, 11, 19, 17, 0, 0, TimeSpan.Zero));
+    private static readonly FixedClock Clock = new(new DateTimeOffset(2026, 11, 19, 8, 0, 0, TimeSpan.Zero));
 
     private SqliteConnection _connection = null!;
     private DbContextOptions<IbrDbContext> _options = null!;
@@ -324,7 +324,8 @@ public sealed class VacationSyncServiceTests : IAsyncLifetime
         _client.Earned = [Earned(8, "2026-08-01", 12.5m, proportional: true)];
 
         var service = CreateService();
-        await service.SyncAsync(connectionId: 1);
+        var result = await service.SyncAsync(connectionId: 1);
+        Assert.Equal(0, result.Failed);
 
         await using (var db = new IbrDbContext(_options))
         {
@@ -1081,7 +1082,7 @@ public sealed class VacationSyncServiceTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task SyncAsync_full_first_pass_then_only_changed_or_pending_incremental()
+    public async Task SyncAsync_full_first_pass_then_incremental_cycles_do_not_sync_balances()
     {
         const int firstId = 7147;
         const int secondId = 6761;
@@ -1113,23 +1114,20 @@ public sealed class VacationSyncServiceTests : IAsyncLifetime
         Assert.Equal(0, first.BalancesSkipped);
         var callsAfterFirst = _client.AvailableCalls.Count;
 
-        // 12:00 Lima del mismo día: sin solicitudes nuevas, no se vuelve a pedir saldo.
         var noon = new FixedClock(new DateTimeOffset(2026, 12, 3, 17, 0, 0, TimeSpan.Zero));
         var second = await CreateService(noon).SyncAsync(connectionId: 1);
 
         Assert.Equal(0, second.BalancesProcessed);
-        Assert.Equal(2, second.BalancesSkipped);
+        Assert.Equal(0, second.BalancesSkipped);
         Assert.Equal(callsAfterFirst, _client.AvailableCalls.Count);
 
-        // Una solicitud modificada del primer empleado obliga a refrescar solo su saldo.
+        // Un cambio de solicitud en el ciclo incremental no dispara vacations_available.
         _client.Requests.Add(BukRequest(7001, firstId, "2027-01-10", "2027-01-12", "submitted",
             requestedAt: "2026-12-02"));
         var third = await CreateService(noon).SyncAsync(connectionId: 1);
 
-        Assert.Equal(1, third.BalancesProcessed);
-        Assert.Equal(1, third.BalancesSkipped);
-        Assert.Equal(callsAfterFirst + 1, _client.AvailableCalls.Count);
-        Assert.Equal(firstId, _client.AvailableCalls[^1]);
+        Assert.Equal(0, third.BalancesProcessed);
+        Assert.Equal(callsAfterFirst, _client.AvailableCalls.Count);
     }
 
     [Fact]
@@ -1175,7 +1173,7 @@ public sealed class VacationSyncServiceTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task SyncAsync_partial_morning_failure_retries_at_noon_and_stays_clean_at_17()
+    public async Task SyncAsync_balance_failure_is_not_retried_on_incremental_cycles()
     {
         const int firstId = 7147;
         const int failingId = 6761;
@@ -1197,24 +1195,23 @@ public sealed class VacationSyncServiceTests : IAsyncLifetime
             Assert.Null((await db.Employees.SingleAsync(candidate => candidate.EmployeeId == failingId)).SaldosBukSyncAt);
         }
 
-        // A las 12:00 se reintenta solo el pendiente.
+        // Los ciclos de 12:00 y 17:00 no vuelven a consultar vacations_available.
         _client.AvailableFailures.Remove(failingId);
+        var callsAfterMorning = _client.AvailableCalls.Count;
         var noon = new FixedClock(new DateTimeOffset(2026, 12, 3, 17, 0, 0, TimeSpan.Zero));
         var second = await CreateService(noon).SyncAsync(connectionId: 1);
-        Assert.Equal(1, second.BalancesProcessed);
-        Assert.Equal(1, second.BalancesUpdated);
-        Assert.Equal(1, second.BalancesSkipped);
+        Assert.Equal(0, second.BalancesProcessed);
+        Assert.Equal(0, second.BalancesUpdated);
         Assert.Equal(0, second.BalancesFailed);
 
-        // A las 17:00 no queda nada pendiente.
         var evening = new FixedClock(new DateTimeOffset(2026, 12, 3, 22, 0, 0, TimeSpan.Zero));
         var third = await CreateService(evening).SyncAsync(connectionId: 1);
         Assert.Equal(0, third.BalancesProcessed);
-        Assert.Equal(2, third.BalancesSkipped);
+        Assert.Equal(callsAfterMorning, _client.AvailableCalls.Count);
     }
 
     [Fact]
-    public async Task SyncAsync_after_restart_uses_persisted_timestamps()
+    public async Task SyncAsync_incremental_cycle_does_not_sync_balances_after_restart()
     {
         const int firstId = 7147;
         const int secondId = 6761;
@@ -1228,12 +1225,12 @@ public sealed class VacationSyncServiceTests : IAsyncLifetime
         Assert.Equal(2, first.BalancesProcessed);
         var callsAfterMorning = _client.AvailableCalls.Count;
 
-        // Nueva instancia del servicio: simula reinicio del proceso de Azure sin memoria previa.
+        // Nueva instancia del servicio: el ciclo incremental sigue sin tocar saldos.
         var noon = new FixedClock(new DateTimeOffset(2026, 12, 3, 17, 0, 0, TimeSpan.Zero));
         var second = await CreateService(noon).SyncAsync(connectionId: 1);
 
         Assert.Equal(0, second.BalancesProcessed);
-        Assert.Equal(2, second.BalancesSkipped);
+        Assert.Equal(0, second.BalancesSkipped);
         Assert.Equal(callsAfterMorning, _client.AvailableCalls.Count);
     }
 
@@ -1271,8 +1268,8 @@ public sealed class VacationSyncServiceTests : IAsyncLifetime
         await SeedEmployeeAsync(futureId, "Ingreso Programado", new DateOnly(2026, 12, 17));
         _client.Available[futureId] = Available(futureId, ("legales", 15.00m));
 
-        // 2026-12-16 12:00 en Lima: todavía no es elegible para saldos.
-        var clock = new FixedClock(new DateTimeOffset(2026, 12, 16, 17, 0, 0, TimeSpan.Zero));
+        // 2026-12-16 03:00 en Lima: todavía no es elegible para saldos.
+        var clock = new FixedClock(new DateTimeOffset(2026, 12, 16, 8, 0, 0, TimeSpan.Zero));
         var service = CreateService(clock);
 
         var before = await service.SyncAsync(connectionId: 1);
@@ -1352,6 +1349,75 @@ public sealed class VacationSyncServiceTests : IAsyncLifetime
         }
     }
 
+    [Fact]
+    public async Task SyncAsync_full_pass_reads_local_payroll_without_employees_active_or_definitions()
+    {
+        _client.Available[6887] = Available(6887, ("legales", 10m));
+
+        var result = await CreateService().SyncAsync(connectionId: 1);
+
+        Assert.Equal(0, _client.EmployeesActiveCalls);
+        Assert.Equal(0, _client.DefinitionsCalls);
+        Assert.Equal(new[] { 6887 }, _client.EarnedCalls);
+        Assert.Contains(6887, _client.AvailableCalls);
+        Assert.Equal(0, result.Failed);
+    }
+
+    [Fact]
+    public async Task SyncAsync_incremental_reads_earned_only_for_new_vinculos()
+    {
+        const int existingId = 7147;
+        const int newId = 6761;
+        var hireDate = new DateOnly(2026, 8, 1);
+        await SeedEmployeeAsync(existingId, "Existente con vínculo", hireDate);
+
+        await using (var seed = new IbrDbContext(_options))
+        {
+            seed.VacationMovements.Add(new VacationMovement
+            {
+                EmployeeId = existingId,
+                Type = VacationMovementType.Devengo,
+                Bag = VacationMovementBag.Legales,
+                Period = "2026-2027",
+                Date = hireDate,
+                Days = 30m,
+                ReferenceType = VacationMovementReference.Manual,
+                State = VacationMovementState.Vigente,
+                CreatedBy = "tester",
+                CreatedAt = DateTime.UtcNow,
+                VinculoLaboralId = $"BUK:{existingId}:{hireDate:yyyy-MM-dd}",
+                EarningPeriodId = "2026-2027",
+                PostingKey = $"V2:{existingId}:30",
+                SourceSystem = VacationMovementSource.Buk,
+            });
+            await seed.SaveChangesAsync();
+        }
+
+        var noon = new FixedClock(new DateTimeOffset(2026, 11, 19, 17, 0, 0, TimeSpan.Zero));
+        _client.Earned = [];
+        await CreateService(noon).SyncAsync(connectionId: 1);
+        Assert.Empty(_client.EarnedCalls);
+
+        await AddActiveEmployeeAsync(newId, "Nuevo vínculo", hireDate);
+        await CreateService(noon).SyncAsync(connectionId: 1);
+
+        Assert.Equal(new[] { newId }, _client.EarnedCalls);
+        Assert.DoesNotContain(existingId, _client.EarnedCalls);
+    }
+
+    [Fact]
+    public async Task SyncAsync_incremental_does_not_read_vacations_available()
+    {
+        await SeedEmployeeAsync(7147, "Sin saldo incremental");
+        _client.Available[7147] = Available(7147, ("legales", 10m));
+
+        var noon = new FixedClock(new DateTimeOffset(2026, 11, 19, 17, 0, 0, TimeSpan.Zero));
+        var result = await CreateService(noon).SyncAsync(connectionId: 1);
+
+        Assert.Empty(_client.AvailableCalls);
+        Assert.Equal(0, result.BalancesProcessed);
+    }
+
     private async Task AddActiveEmployeeAsync(int employeeId, string fullName, DateOnly? hireDate = null)
     {
         await using var db = new IbrDbContext(_options);
@@ -1389,7 +1455,7 @@ public sealed class VacationSyncServiceTests : IAsyncLifetime
         VacationBukLedgerOptions? bukLedger = null,
         IVacationBukLedgerPostingService? bukPosting = null)
     {
-        var options = new BukOptions { CompanyId = 2 };
+        var options = new BukOptions { CompanyId = 2, MaxDegreeOfParallelism = 1 };
         configure?.Invoke(options);
         return new VacationSyncService(
             new TestDbContextFactory(_options),
@@ -1408,6 +1474,11 @@ public sealed class VacationSyncServiceTests : IAsyncLifetime
         var createdAt = new DateTime(2026, 8, 1, 0, 0, 0, DateTimeKind.Utc);
 
         await using var db = new IbrDbContext(_options);
+        foreach (var other in await db.Employees.Where(employee => employee.EmployeeId != employeeId).ToListAsync())
+        {
+            other.Status = "inactivo";
+        }
+
         db.Employees.Add(new Employee
         {
             EmployeeId = employeeId,
@@ -1498,6 +1569,11 @@ public sealed class VacationSyncServiceTests : IAsyncLifetime
     private async Task SeedEmployeeAsync(int employeeId, string fullName, DateOnly? hireDate = null)
     {
         await using var db = new IbrDbContext(_options);
+        foreach (var other in await db.Employees.Where(employee => employee.EmployeeId != employeeId).ToListAsync())
+        {
+            other.Status = "inactivo";
+        }
+
         db.Employees.Add(new Employee
         {
             EmployeeId = employeeId,
@@ -1592,6 +1668,12 @@ public sealed class VacationSyncServiceTests : IAsyncLifetime
 
         public List<BukVacationRequest> Requests { get; set; } = [];
 
+        public int EmployeesActiveCalls { get; private set; }
+
+        public int DefinitionsCalls { get; private set; }
+
+        public List<int> EarnedCalls { get; } = [];
+
         /// <summary>Solicitudes que solo aparecen al consultar explícitamente status=approved.</summary>
         public List<BukVacationRequest> ApprovedFeed { get; } = [];
 
@@ -1616,8 +1698,11 @@ public sealed class VacationSyncServiceTests : IAsyncLifetime
         public Task<IReadOnlyList<BukCargo>> GetCargosAsync(int connectionId, CancellationToken cancellationToken) =>
             Task.FromResult<IReadOnlyList<BukCargo>>([]);
 
-        public Task<IReadOnlyList<BukEmployee>> GetEmployeesAsync(int connectionId, CancellationToken cancellationToken) =>
-            Task.FromResult<IReadOnlyList<BukEmployee>>(Active);
+        public Task<IReadOnlyList<BukEmployee>> GetEmployeesAsync(int connectionId, CancellationToken cancellationToken)
+        {
+            EmployeesActiveCalls++;
+            return Task.FromResult<IReadOnlyList<BukEmployee>>(Active);
+        }
 
         public Task<IReadOnlyList<BukEmployee>> GetEmployeesHistoryAsync(
             int connectionId, string path, CancellationToken cancellationToken) =>
@@ -1632,8 +1717,11 @@ public sealed class VacationSyncServiceTests : IAsyncLifetime
             Task.FromResult(Active.SingleOrDefault(employee => employee.Id == employeeId));
 
         public Task<IReadOnlyList<BukEarnedVacation>> GetEarnedVacationsAsync(
-            int connectionId, int employeeId, CancellationToken cancellationToken) =>
-            Task.FromResult<IReadOnlyList<BukEarnedVacation>>(Earned);
+            int connectionId, int employeeId, CancellationToken cancellationToken)
+        {
+            EarnedCalls.Add(employeeId);
+            return Task.FromResult<IReadOnlyList<BukEarnedVacation>>(Earned);
+        }
 
         public BukVacationRequestFilter? LastFilter { get; private set; }
 
@@ -1684,8 +1772,11 @@ public sealed class VacationSyncServiceTests : IAsyncLifetime
         }
 
         public Task<IReadOnlyList<BukVacationDefinition>> GetVacationDefinitionsAsync(
-            int connectionId, CancellationToken cancellationToken) =>
-            Task.FromResult<IReadOnlyList<BukVacationDefinition>>([]);
+            int connectionId, CancellationToken cancellationToken)
+        {
+            DefinitionsCalls++;
+            return Task.FromResult<IReadOnlyList<BukVacationDefinition>>([]);
+        }
     }
 }
 

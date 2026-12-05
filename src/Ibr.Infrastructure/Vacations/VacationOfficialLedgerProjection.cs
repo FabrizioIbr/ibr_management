@@ -23,9 +23,6 @@ internal static class VacationOfficialLedgerProjection
         var ids = employeeIds.Where(id => id > 0).Distinct().ToArray();
         if (ids.Length == 0) return;
 
-        await VacationC4EvidenceIncorporation.EnsureAsync(
-            db, ids, asOf, clock.UtcStamp(), cancellationToken, VacationSystemWriteGuard.Instance);
-
         var reader = new OfficialV2PlanningLedgerReader(clock);
         var snapshot = await reader.LoadAsync(db, ids, asOf, cancellationToken);
         var projected = snapshot.Rows
