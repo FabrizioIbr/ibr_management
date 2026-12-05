@@ -91,9 +91,11 @@
 
 .ibr-detail__meta .rz-icon { font-size: 1rem; }
 
+.ibr-buckets-heading { display: flex; justify-content: space-between; align-items: baseline; gap: 1rem; margin-bottom: .75rem; color: var(--ibr-text-muted); font-size: .85rem; }
+.ibr-buckets-heading strong { color: var(--ibr-text); font-size: 1.25rem; margin-left: .35rem; }
 .ibr-buckets {
     display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: repeat(4, minmax(0, 1fr));
     gap: .75rem;
 }
 
@@ -162,7 +164,7 @@
 .ibr-bucket--truncas { border-left-color: #0EA5E9; background: #F0F9FF; }
 .ibr-bucket--truncas .ibr-bucket__value { color: #0284C7; }
 .ibr-bucket__value--warning { color: var(--ibr-warning); }
-.ibr-bucket__value--success { color: var(--ibr-success); }
+.ibr-bucket .ibr-bucket__value--success { color: var(--ibr-success); }
 .ibr-earned-split { display: flex; flex-wrap: wrap; gap: .65rem; font-size: 1.15rem; font-weight: 750; font-variant-numeric: tabular-nums; }
 .ibr-earned-split small { display: block; font-size: .7rem; font-weight: 650; }
 .ibr-earned-split__soon { color: var(--ibr-warning); }

@@ -86,12 +86,8 @@
                     var seisMeses = OfficialBucket(oficial, "alto");
                     var disponibles = OfficialBucket(oficial, "disponibles");
                     var truncas = OfficialBucket(oficial, "truncas");
+                    <div class="ibr-buckets-heading"><span>Estado actual</span><span>Saldo vacacional total <strong>@Days(oficial.TotalBalance)</strong></span></div>
                     <div class="ibr-buckets">
-                        <div class="ibr-bucket ibr-bucket--total">
-                            <span class="ibr-bucket__label">Saldo vacacional total</span>
-                            <strong class="ibr-bucket__value">@Days(oficial.TotalBalance)</strong>
-                            <span class="ibr-bucket__hint">Composición oficial V2</span>
-                        </div>
                         <div class="ibr-bucket ibr-bucket--vencido">
                             <span class="ibr-bucket__label">Días Vencidos (Regularización)</span>
                             <strong class="ibr-bucket__value">@Days(vencidas?.AvailableDays ?? 0m)</strong>
@@ -102,22 +98,24 @@
                             <strong class="ibr-bucket__value">@Days(acumuladas?.AvailableDays ?? 0m)</strong>
                             <span class="ibr-bucket__hint">Convenio de acumulación vigente.</span>
                         </div>
-                        <div class="ibr-bucket ibr-bucket--ganados">
-                            <span class="ibr-bucket__label">Días ganados</span>
+                        <div class="ibr-bucket @(((porVencer?.AvailableDays ?? 0m) > 0 || (seisMeses?.AvailableDays ?? 0m) > 0) ? "ibr-bucket--por-vencer" : "ibr-bucket--disponible")">
+                            <span class="ibr-bucket__label">@(((porVencer?.AvailableDays ?? 0m) > 0 || (seisMeses?.AvailableDays ?? 0m) > 0) ? "Días por vencer" : "Días ganados disponibles")</span>
                             @if (((porVencer?.AvailableDays ?? 0m) > 0 || (seisMeses?.AvailableDays ?? 0m) > 0) && (disponibles?.AvailableDays ?? 0m) > 0)
                             {
                                 <div class="ibr-earned-split">
-                                    @if ((porVencer?.AvailableDays ?? 0m) > 0) { <span class="ibr-earned-split__soon">@Days(porVencer!.AvailableDays) <small>por vencer en menos de 3 meses</small></span> }
-                                    @if ((seisMeses?.AvailableDays ?? 0m) > 0) { <span class="ibr-earned-split__soon">@Days(seisMeses!.AvailableDays) <small>por vencer entre 3 y 6 meses</small></span> }
-                                    <span class="ibr-earned-split__available">@Days(disponibles!.AvailableDays) <small>disponibles</small></span>
+                                    @if ((porVencer?.AvailableDays ?? 0m) > 0) { <span><strong class="ibr-bucket__value">@Days(porVencer!.AvailableDays)</strong><small>Hasta 3 meses</small></span> }
+                                    @if ((seisMeses?.AvailableDays ?? 0m) > 0) { <span><strong class="ibr-bucket__value">@Days(seisMeses!.AvailableDays)</strong><small>3 a 6 meses</small></span> }
+                                    <span><strong class="ibr-bucket__value ibr-bucket__value--success">@Days(disponibles!.AvailableDays)</strong><small>Disponibles</small></span>
                                 </div>
                             }
                             else if ((porVencer?.AvailableDays ?? 0m) > 0 || (seisMeses?.AvailableDays ?? 0m) > 0)
                             {
-                                @if ((porVencer?.AvailableDays ?? 0m) > 0) { <strong class="ibr-bucket__value ibr-bucket__value--warning">@Days(porVencer!.AvailableDays) <small>por vencer en menos de 3 meses</small></strong> }
-                                @if ((seisMeses?.AvailableDays ?? 0m) > 0) { <strong class="ibr-bucket__value ibr-bucket__value--warning">@Days(seisMeses!.AvailableDays) <small>por vencer entre 3 y 6 meses</small></strong> }
+                                @if ((porVencer?.AvailableDays ?? 0m) > 0) { <strong class="ibr-bucket__value">@Days(porVencer!.AvailableDays)</strong><span class="ibr-bucket__hint">Hasta 3 meses</span> }
+                                @if ((seisMeses?.AvailableDays ?? 0m) > 0) { <strong class="ibr-bucket__value">@Days(seisMeses!.AvailableDays)</strong><span class="ibr-bucket__hint">3 a 6 meses</span> }
                                 <span class="ibr-bucket__hint">Por vencer en los próximos 6 meses.</span>
                             }
+                            @if (porVencer?.Expiration is { } fecha) { <span class="ibr-bucket__hint">Vence: @Format(fecha)</span> }
+                            else if (seisMeses?.Expiration is { } fechaAlta) { <span class="ibr-bucket__hint">Vence: @Format(fechaAlta)</span> }
                             else
                             {
                                 <strong class="ibr-bucket__value ibr-bucket__value--success">@Days(disponibles?.AvailableDays ?? 0m)</strong>
