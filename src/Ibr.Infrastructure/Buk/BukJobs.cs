@@ -125,6 +125,11 @@ internal sealed class BukVacationsJob(IVacationSyncService sync) : IIntegrationJ
         // Los empleados que fallaron no abortan la corrida: viajan en Notes y quedan en la
         // bitácora (IntegrationRuns.ErrorMessage) para reintentarlos con «vacation-employee».
         var notes = new List<string>();
+        if (result.OmittedByEligibility > 0)
+        {
+            notes.Add($"Omitidos por ingreso futuro: {result.OmittedByEligibility}. IDs: {result.OmittedIds}");
+        }
+
         if (result.Failed > 0)
         {
             notes.Add($"Fallidos: {result.Failed} de la nómina objetivo. IDs: {result.FailedIds}");

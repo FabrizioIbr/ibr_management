@@ -47,8 +47,16 @@ internal sealed class VacationSyncService(
 
         // La lista a refrescar viene de Buk (employees/active), no de la tabla local:
         // solo se sincronizan los activos que ya existen en Empleados (la FK lo exige).
-        var targetIds = await ResolveActiveEmployeesAsync(connectionId, localIds, cancellationToken);
+        // Se excluyen los ingresos con HireDate posterior a hoy (fecha de Lima): todavía no
+        // tienen saldo que sincronizar y se registran como omitidos por elegibilidad, no fallidos.
         var today = clock.PeruToday();
+        var eligibility = await ResolveActiveEmployeesAsync(connectionId, db, localIds, today, cancellationToken);
+        var targetIds = eligibility.Eligible;
+        var omittedFutureHires = eligibility.OmittedFutureHires;
+        var balanceTargetIds = targetIds
+            .Concat(omittedFutureHires.Select(item => item.EmployeeId))
+            .Distinct()
+            .ToList();
 
         var periods = 0;
         var requests = 0;
@@ -63,8 +71,14 @@ internal sealed class VacationSyncService(
             dbContextFactory, VacationSystemWriteGuard.Instance, clock);
 
         logger.LogInformation(
-            "Vacaciones: refrescando {Count} empleados activos de Buk (concurrencia {Concurrency}).",
-            targetIds.Count, concurrency);
+            "Vacaciones: refrescando {Count} empleados activos de Buk (concurrencia {Concurrency}). Omitidos por ingreso futuro (HireDate > {Today}): {Omitted}.",
+            targetIds.Count, concurrency, today, omittedFutureHires.Count);
+        if (omittedFutureHires.Count > 0)
+        {
+            logger.LogInformation(
+                "Vacaciones: ingresos futuros omitidos por elegibilidad: {Details}.",
+                string.Join(", ", omittedFutureHires.Take(100).Select(item => $"{item.EmployeeId}@{item.HireDate:yyyy-MM-dd}")));
+        }
 
         // Un DbContext por empleado (DbContext no es thread-safe); las dos lecturas de Buk del mismo
         // empleado salen en paralelo y TODO lo de ese empleado se persiste en UN solo SaveChanges.
@@ -225,7 +239,7 @@ internal sealed class VacationSyncService(
             balances = await SyncBalancesAsync(
                 db,
                 connectionId,
-                targetIds,
+                balanceTargetIds,
                 changedRequestEmployeeIds,
                 cancellationToken);
         }
@@ -237,40 +251,100 @@ internal sealed class VacationSyncService(
         // Un fallido por empleado queda aislado: se registra, se cuenta y la corrida sigue.
         var failedIds = failed.Count == 0
             ? null
-            : string.Join(", ", failed.Take(100)) + (failed.Count > 100 ? $" … (+{failed.Count - 100} más)" : string.Empty);
+            : string.Join(", ", failed.Take(100)) + (failed.Count > 100 ? $" . (+{failed.Count - 100} más)" : string.Empty);
+        var omittedIds = omittedFutureHires.Count == 0
+            ? null
+            : string.Join(", ", omittedFutureHires.Take(100).Select(item => item.EmployeeId))
+                + (omittedFutureHires.Count > 100 ? $" … (+{omittedFutureHires.Count - 100} más)" : string.Empty);
 
         logger.LogInformation(
-            "Sincronización de vacaciones completada. Objetivo: {Targets} activos. Procesados: {Processed}. Fallidos: {Failed} [{FailedIds}]. Truncas ApiBuk: {Periods}. Solicitudes nuevas: {Requests}. C4 actualizados: {Ledger}. Planes: {Created} creados, {Adjusted} ajustados, {Confirmed} confirmados, {Deleted} eliminados, {Reopened} reabiertos. Saldos Buk: {BalancesProcessed} procesados, {BalancesUpdated} actualizados, {BalancesSkipped} omitidos, {BalancesFailed} fallidos, {BalancesOmitted} omitidos por ingreso futuro.",
-            targetIds.Count, processed, failed.Count, failedIds, periods, requests, ledgerUpdated,
+            "Sincronización de vacaciones completada. Objetivo: {Targets} activos. Omitidos por ingreso futuro: {Omitted}. Procesados: {Processed}. Fallidos: {Failed} [{FailedIds}]. Truncas ApiBuk: {Periods}. Solicitudes nuevas: {Requests}. C4 actualizados: {Ledger}. Planes: {Created} creados, {Adjusted} ajustados, {Confirmed} confirmados, {Deleted} eliminados, {Reopened} reabiertos. Saldos Buk: {BalancesProcessed} procesados, {BalancesUpdated} actualizados, {BalancesSkipped} omitidos, {BalancesFailed} fallidos, {BalancesOmitted} omitidos por ingreso futuro.",
+            targetIds.Count, omittedFutureHires.Count, processed, failed.Count, failedIds, periods, requests, ledgerUpdated,
             reconciliation.Created, reconciliation.Adjusted, reconciliation.Confirmed, reconciliation.Deleted, reconciliation.Reopened,
             balances.Processed, balances.Updated, balances.Skipped, balances.Failed, balances.OmittedFutureHire);
         return new VacationSyncResult(
             periods, requests, 0, ledgerUpdated, failed.Count, failedIds,
             balances.Processed, balances.Updated, balances.Skipped, balances.Failed,
-            balances.OmittedFutureHire, balances.OmittedFutureHireIds);
+            balances.OmittedFutureHire, balances.OmittedFutureHireIds,
+            omittedFutureHires.Count, omittedIds);
     }
 
     /// <summary>
-    /// Ids a refrescar: los empleados activos que reporta Buk (employees/active) y que ya están
-    /// registrados localmente. Si el listado falla o viene vacío, se usa la nómina local.
+    /// Ids elegibles para refrescar: los empleados activos que reporta Buk (employees/active) y que
+    /// ya están registrados localmente, excluyendo los ingresos con <c>HireDate</c> posterior a
+    /// <paramref name="today"/>. Si el listado falla o viene vacío, se usa la nómina local.
     /// </summary>
-    private async Task<List<int>> ResolveActiveEmployeesAsync(int connectionId, IReadOnlySet<int> localIds, CancellationToken cancellationToken)
+    private async Task<ActiveEmployeesEligibility> ResolveActiveEmployeesAsync(
+        int connectionId,
+        IbrDbContext db,
+        IReadOnlySet<int> localIds,
+        DateOnly today,
+        CancellationToken cancellationToken)
     {
+        IReadOnlyList<int> candidates;
         try
         {
             var active = await bukApiClient.GetEmployeesAsync(connectionId, cancellationToken);
             var targets = active.Select(employee => employee.Id).Where(localIds.Contains).Distinct().ToList();
-            if (targets.Count > 0) return targets;
-
-            logger.LogWarning("Buk devolvió 0 empleados activos en employees/active; se refrescará la nómina local ({Count}).", localIds.Count);
+            if (targets.Count > 0)
+            {
+                candidates = targets;
+            }
+            else
+            {
+                logger.LogWarning("Buk devolvió 0 empleados activos en employees/active; se refrescará la nómina local ({Count}).", localIds.Count);
+                candidates = [.. localIds];
+            }
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
             logger.LogError(exception, "No se pudo listar employees/active; se usará la nómina local para la sincronización de vacaciones.");
+            candidates = [.. localIds];
         }
 
-        return [.. localIds];
+        return await SplitByEligibilityAsync(db, candidates, today, cancellationToken);
     }
+
+    /// <summary>
+    /// Separa los candidatos en elegibles y omitidos por ingreso futuro. Un <c>HireDate</c> nulo no
+    /// bloquea: no se puede afirmar que el ingreso sea futuro. Al comparar contra la fecha de Lima
+    /// de cada corrida, el colaborador entra automáticamente el día de su ingreso.
+    /// </summary>
+    private static async Task<ActiveEmployeesEligibility> SplitByEligibilityAsync(
+        IbrDbContext db,
+        IReadOnlyList<int> candidates,
+        DateOnly today,
+        CancellationToken cancellationToken)
+    {
+        var ids = candidates.ToHashSet();
+        var hireDates = await db.Employees
+            .Where(employee => ids.Contains(employee.EmployeeId))
+            .Select(employee => new { employee.EmployeeId, employee.HireDate })
+            .ToDictionaryAsync(row => row.EmployeeId, row => row.HireDate, cancellationToken);
+
+        var eligible = new List<int>(candidates.Count);
+        var omitted = new List<FutureHire>();
+        foreach (var employeeId in candidates)
+        {
+            var hireDate = hireDates.TryGetValue(employeeId, out var value) ? value : null;
+            if (hireDate is { } date && date > today)
+            {
+                omitted.Add(new FutureHire(employeeId, date));
+            }
+            else
+            {
+                eligible.Add(employeeId);
+            }
+        }
+
+        return new ActiveEmployeesEligibility(eligible, omitted);
+    }
+
+    private sealed record FutureHire(int EmployeeId, DateOnly HireDate);
+
+    private sealed record ActiveEmployeesEligibility(
+        IReadOnlyList<int> Eligible,
+        IReadOnlyList<FutureHire> OmittedFutureHires);
 
     public async Task<VacationSyncResult> SyncEmployeeAsync(int connectionId, int employeeId, CancellationToken cancellationToken = default)
     {

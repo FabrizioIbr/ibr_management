@@ -1297,6 +1297,61 @@ public sealed class VacationSyncServiceTests : IAsyncLifetime
         Assert.NotNull(employee.SaldosBukSyncAt);
     }
 
+    [Fact]
+    public async Task SyncAsync_omits_future_hire_as_eligibility_without_counting_it_as_failed()
+    {
+        const int futureHireId = 7010;
+        var hireDate = new DateOnly(2026, 12, 17);
+        await SeedEmployeeAsync(futureHireId, "Ingreso Futuro", hireDate);
+
+        _client.Earned = [Earned(8, "2026-12-17", 2.5m, proportional: true)];
+
+        var result = await CreateService().SyncAsync(connectionId: 1);
+
+        // El ingreso futuro no se procesa ni se marca como fallido: queda omitido por elegibilidad.
+        Assert.Equal(0, result.Failed);
+        Assert.Equal(1, result.OmittedByEligibility);
+        Assert.NotNull(result.OmittedIds);
+        Assert.Contains(futureHireId.ToString(), result.OmittedIds);
+
+        await using var db = new IbrDbContext(_options);
+        Assert.Empty(await db.LedgerFinales.Where(row => row.EmployeeId == futureHireId).ToListAsync());
+        Assert.Empty(await db.PeriodosApiBuk.Where(row => row.EmployeeId == futureHireId).ToListAsync());
+    }
+
+    [Fact]
+    public async Task SyncAsync_includes_future_hire_automatically_when_hire_date_arrives()
+    {
+        const int futureHireId = 7011;
+        var hireDate = new DateOnly(2026, 12, 17);
+        await SeedEmployeeAsync(futureHireId, "Ingreso Programado", hireDate);
+        _client.Earned = [Earned(8, "2026-12-17", 2.5m, proportional: true)];
+
+        // 2026-12-16 12:00 en Lima: todavía no es elegible.
+        var clock = new FixedClock(new DateTimeOffset(2026, 12, 16, 17, 0, 0, TimeSpan.Zero));
+        var service = CreateService(clock);
+
+        var before = await service.SyncAsync(connectionId: 1);
+        Assert.Equal(1, before.OmittedByEligibility);
+        Assert.Equal(0, before.Failed);
+        await using (var db = new IbrDbContext(_options))
+        {
+            Assert.Empty(await db.LedgerFinales.Where(row => row.EmployeeId == futureHireId).ToListAsync());
+        }
+
+        // Al llegar la fecha de ingreso (2026-12-17 en Lima) entra solo al flujo.
+        clock.Advance(TimeSpan.FromDays(1));
+        var onHireDate = await service.SyncAsync(connectionId: 1);
+
+        Assert.Equal(0, onHireDate.OmittedByEligibility);
+        Assert.Equal(0, onHireDate.Failed);
+        await using (var db = new IbrDbContext(_options))
+        {
+            var rows = await db.LedgerFinales.Where(row => row.EmployeeId == futureHireId).ToListAsync();
+            Assert.Equal(2, rows.Count);
+        }
+    }
+
     private async Task AddActiveEmployeeAsync(int employeeId, string fullName, DateOnly? hireDate = null)
     {
         await using var db = new IbrDbContext(_options);

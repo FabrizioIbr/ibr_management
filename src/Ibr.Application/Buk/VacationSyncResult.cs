@@ -7,7 +7,8 @@
 /// y compensaciones vigentes de la API (con el Saldo recalculado).
 /// <see cref="BalancesOmittedByEligibility"/> cuenta los ingresos futuros (<c>HireDate</c>
 /// posterior a hoy en Lima) excluidos de la sincronización de saldos; no son fallidos y entran
-/// automáticamente cuando llega su fecha de ingreso.
+/// automáticamente cuando llega su fecha de ingreso. <see cref="OmittedByEligibility"/> cuenta los
+/// ingresos futuros excluidos de toda la corrida (no solo de saldos).
 /// </summary>
 public sealed record VacationSyncResult(
     int Periods,
@@ -21,4 +22,6 @@ public sealed record VacationSyncResult(
     int BalancesSkipped = 0,
     int BalancesFailed = 0,
     int BalancesOmittedByEligibility = 0,
-    string? BalancesOmittedIds = null);
+    string? BalancesOmittedIds = null,
+    int OmittedByEligibility = 0,
+    string? OmittedIds = null);
