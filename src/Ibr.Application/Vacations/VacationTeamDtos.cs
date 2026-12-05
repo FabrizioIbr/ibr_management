@@ -688,15 +688,6 @@ public sealed record VacationLedgerRowDto(
     decimal Compensadas = 0m);
 
 /// <summary>Composición operativa calculada en servidor desde el Ledger oficial V2.</summary>
-public sealed record VacationBalanceCompositionDto(
-    decimal DiasVencidos,
-    decimal DiasAcumulados,
-    decimal DiasGanadosPorVencer,
-    decimal DiasGanadosDisponibles,
-    decimal DiasProporcionales,
-    decimal DiasEnSuspense,
-    decimal SaldoTotal);
-
 /// <summary>Resumen explicativo de un colaborador para el drawer de saldos.</summary>
 public sealed record VacationColaboradorResumenDto(
     int EmployeeId,
@@ -739,7 +730,7 @@ public sealed record VacationColaboradorResumenDto(
     decimal DiasAcumulados = 0,
     /// <summary>Detalle contable protegido; solo se entrega a usuarios con permisos de auditoría vacacional.</summary>
     IReadOnlyList<VacationLedgerRowDto>? Ledger = null,
-    VacationBalanceCompositionDto? ComposicionOficial = null)
+    VacationPlanContextDto? ComposicionOficial = null)
 {
     public decimal TotalBuk => (BukLegales ?? CajaADisponible) + (BukLegalesVencidas ?? CajaBDisponible);
 

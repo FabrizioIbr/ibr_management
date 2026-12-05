@@ -661,8 +661,10 @@ public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContex
 					IReadOnlyList<VacationLedgerRowDto> ledger = includeAudit
 						? await GetLedgerAuditRowsAsync(db, targetEmployeeId, cancellationToken)
 						: Array.Empty<VacationLedgerRowDto>();
-					var officialComposition = await GetOfficialBalanceCompositionAsync(db, targetEmployeeId, today, cancellationToken);
 					VacationBalanceDto ledgerBalance = (await GetBalancesAsync(bossEmployeeId, unrestricted, cancellationToken)).FirstOrDefault((VacationBalanceDto balance) => balance.EmployeeId == targetEmployeeId);
+					var officialComposition = planningLedgerReader is OfficialV2PlanningLedgerReader
+						? await GetPlanContextCoreAsync(bossEmployeeId, targetEmployeeId, unrestricted, reconcilePlanning: false, cancellationToken)
+						: null;
 					disponibles = (esMaster ? (vacations.DiasNormales + vacations.DiasTruncas) : (vacations?.CurrentBalance ?? Math.Max(0m, disponibles)));
 					vencidos = (esMaster ? vacations.DiasPrioritarios : (vacations?.CajaBDisponible ?? vencidos));
 					if ((object)ledgerBalance != null)
@@ -734,61 +736,6 @@ public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContex
 				row.PeriodStartDate,
 				row.PeriodEndDate,
 				row.CompensatedDays)).ToListAsync(cancellationToken);
-	}
-
-	private async Task<VacationBalanceCompositionDto?> GetOfficialBalanceCompositionAsync(
-		IbrDbContext db,
-		int employeeId,
-		DateOnly today,
-		CancellationToken cancellationToken)
-	{
-		if (planningLedgerReader is not OfficialV2PlanningLedgerReader) return null;
-
-		var snapshot = await planningLedgerReader.LoadAsync(db, [employeeId], today, cancellationToken);
-		if (snapshot.BlockedEmployees.Contains(employeeId)) return null;
-
-		var rows = snapshot.Rows.Where(row => row.EmployeeId == employeeId && row.IsCurrent && row.PendingBalance > 0m).ToList();
-		decimal vencidos = 0m, acumulados = 0m, porVencer = 0m, disponiblesGanados = 0m, truncas = 0m;
-		var limit = today.AddMonths(6);
-		foreach (var row in rows)
-		{
-			var saldo = Math.Max(0m, row.PendingBalance);
-			if (string.Equals(row.BagType, VacationLedgerCategory.LegalesVencidas, StringComparison.OrdinalIgnoreCase))
-			{
-				var rescated = Math.Clamp(row.AccumulatedDays, 0m, saldo);
-				acumulados += rescated;
-				vencidos += saldo - rescated;
-				continue;
-			}
-
-			if (string.Equals(row.BagType, VacationLedgerCategory.LegalesAcumuladas, StringComparison.OrdinalIgnoreCase))
-			{
-				acumulados += saldo;
-				continue;
-			}
-
-			var proportional = string.Equals(row.BagType, VacationLedgerCategory.Legales, StringComparison.OrdinalIgnoreCase)
-				? Math.Clamp(row.TruncatedDays, 0m, saldo)
-				: 0m;
-			truncas += proportional;
-			var earned = Math.Max(0m, saldo - proportional - Math.Clamp(row.AccumulatedDays, 0m, saldo - proportional));
-			if (row.MaxUseDate is { } expiration && expiration < today)
-			{
-				vencidos += earned;
-			}
-			else if (row.MaxUseDate is { } upcoming && upcoming <= limit)
-			{
-				porVencer += earned;
-			}
-			else
-			{
-				disponiblesGanados += earned;
-			}
-		}
-
-		var suspense = snapshot.SuspenseByEmployee.GetValueOrDefault(employeeId);
-		var total = vencidos + acumulados + porVencer + disponiblesGanados + truncas - suspense;
-		return new VacationBalanceCompositionDto(vencidos, acumulados, porVencer, disponiblesGanados, truncas, suspense, total);
 	}
 
 	private async Task<IReadOnlyList<VacationLedgerRowDto>> GetLedgerAuditRowsAsync(IbrDbContext db, int employeeId, CancellationToken cancellationToken)
@@ -1693,6 +1640,9 @@ public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContex
 	}
 
 	public async Task<VacationMatrizDto> GetMatrizAsync(int bossEmployeeId, bool unrestricted, int horizonMonths = 4, CancellationToken cancellationToken = default(CancellationToken))
+		=> await GetMatrizCoreAsync(bossEmployeeId, unrestricted, horizonMonths, reconcilePlanning: true, cancellationToken);
+
+	private async Task<VacationMatrizDto> GetMatrizCoreAsync(int bossEmployeeId, bool unrestricted, int horizonMonths, bool reconcilePlanning, CancellationToken cancellationToken)
 	{
 		IReadOnlyList<VacationBalanceDto> balances = await GetBalancesAsync(bossEmployeeId, unrestricted, cancellationToken);
 		DateOnly now = clock.PeruToday();
@@ -1716,22 +1666,25 @@ public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContex
 			int[] employeeIds = balances.Select((VacationBalanceDto vacationBalanceDto) => vacationBalanceDto.EmployeeId).ToArray();
 			Dictionary<int, Employee> accrualEmployees = (await GetTeamEmployeesAsync(db, bossEmployeeId, unrestricted, cancellationToken)).ToDictionary((Employee employee) => employee.EmployeeId);
 			logger.LogInformation("[DIAG-COVERAGE] GetMatriz: {EmployeeCount} colaboradores; inicio reconciliación.", employeeIds.Length);
-			try
+			if (reconcilePlanning)
 			{
-				if (vacationPlanningGate is null)
+				try
 				{
-					await VacationPlanReconciler.ReconcileAsync(db, employeeIds, clock, cancellationToken, planningLedgerReader);
-				}
-				else if (await vacationPlanningGate.TryEnterPlanningReconciliationAsync(cancellationToken) is { } reconciliationLease)
-				{
-					await using (reconciliationLease)
+					if (vacationPlanningGate is null)
+					{
 						await VacationPlanReconciler.ReconcileAsync(db, employeeIds, clock, cancellationToken, planningLedgerReader);
+					}
+					else if (await vacationPlanningGate.TryEnterPlanningReconciliationAsync(cancellationToken) is { } reconciliationLease)
+					{
+						await using (reconciliationLease)
+							await VacationPlanReconciler.ReconcileAsync(db, employeeIds, clock, cancellationToken, planningLedgerReader);
+					}
 				}
-			}
-			catch (Exception exception)
-			{
-				logger.LogError(exception, "[DIAG-COVERAGE] GetMatriz falló en VacationPlanReconciler. Empleados={EmployeeIds}.", string.Join(',', employeeIds));
-				throw;
+				catch (Exception exception)
+				{
+					logger.LogError(exception, "[DIAG-COVERAGE] GetMatriz falló en VacationPlanReconciler. Empleados={EmployeeIds}.", string.Join(',', employeeIds));
+					throw;
+				}
 			}
 			List<VacationRequest> requests = await (from request in db.VacationRequests.AsNoTracking()
 				where employeeIds.Contains(request.EmployeeId) && request.VacationId > 0 && request.Status != "rejected" && request.Status != "cancelled" && request.Status != "canceled" && request.RequiereAuditoria != (bool?)true && request.EndDate >= firstMonth
@@ -2104,9 +2057,12 @@ public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContex
 		return result;
 	}
 
-	public async Task<VacationPlanContextDto?> GetPlanContextAsync(int bossEmployeeId, int targetEmployeeId, bool unrestricted, CancellationToken cancellationToken = default(CancellationToken))
+	public Task<VacationPlanContextDto?> GetPlanContextAsync(int bossEmployeeId, int targetEmployeeId, bool unrestricted, CancellationToken cancellationToken = default(CancellationToken))
+		=> GetPlanContextCoreAsync(bossEmployeeId, targetEmployeeId, unrestricted, reconcilePlanning: true, cancellationToken);
+
+	private async Task<VacationPlanContextDto?> GetPlanContextCoreAsync(int bossEmployeeId, int targetEmployeeId, bool unrestricted, bool reconcilePlanning, CancellationToken cancellationToken)
 	{
-		VacationMatrizRowDto row = (await GetMatrizAsync(bossEmployeeId, unrestricted, cancellationToken: cancellationToken)).Rows.FirstOrDefault((VacationMatrizRowDto candidate) => candidate.EmployeeId == targetEmployeeId);
+		VacationMatrizRowDto row = (await GetMatrizCoreAsync(bossEmployeeId, unrestricted, horizonMonths: 4, reconcilePlanning, cancellationToken)).Rows.FirstOrDefault((VacationMatrizRowDto candidate) => candidate.EmployeeId == targetEmployeeId);
 		if ((object)row == null)
 		{
 			return null;

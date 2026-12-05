@@ -80,42 +80,53 @@
                 <RadzenTabsItem Text="Resumen">
                     @if (resumen.ComposicionOficial is { } oficial)
                     {
+                    var vencidas = OfficialBucket(oficial, "vencidas");
+                    var acumuladas = OfficialBucket(oficial, "acumuladas");
+                    var porVencer = OfficialBucket(oficial, "por_vencer");
+                    var seisMeses = OfficialBucket(oficial, "alto");
+                    var disponibles = OfficialBucket(oficial, "disponibles");
+                    var truncas = OfficialBucket(oficial, "truncas");
                     <div class="ibr-buckets">
                         <div class="ibr-bucket ibr-bucket--total">
                             <span class="ibr-bucket__label">Saldo vacacional total</span>
-                            <strong class="ibr-bucket__value">@Days(oficial.SaldoTotal)</strong>
-                            <span class="ibr-bucket__hint">Composición oficial V2@(oficial.DiasEnSuspense > 0 ? $" · {Days(oficial.DiasEnSuspense)} d en suspense" : "")</span>
+                            <strong class="ibr-bucket__value">@Days(oficial.TotalBalance)</strong>
+                            <span class="ibr-bucket__hint">Composición oficial V2</span>
                         </div>
                         <div class="ibr-bucket ibr-bucket--vencido">
                             <span class="ibr-bucket__label">Días Vencidos (Regularización)</span>
-                            <strong class="ibr-bucket__value">@Days(oficial.DiasVencidos)</strong>
+                            <strong class="ibr-bucket__value">@Days(vencidas?.AvailableDays ?? 0m)</strong>
                             <span class="ibr-bucket__hint">Ya vencieron: se consumen primero.</span>
                         </div>
                         <div class="ibr-bucket ibr-bucket--acumulado">
                             <span class="ibr-bucket__label">Días Acumulados (Última oportunidad)</span>
-                            <strong class="ibr-bucket__value">@Days(oficial.DiasAcumulados)</strong>
+                            <strong class="ibr-bucket__value">@Days(acumuladas?.AvailableDays ?? 0m)</strong>
                             <span class="ibr-bucket__hint">Convenio de acumulación vigente.</span>
                         </div>
                         <div class="ibr-bucket ibr-bucket--ganados">
                             <span class="ibr-bucket__label">Días ganados</span>
-                            @if (oficial.DiasGanadosPorVencer > 0 && oficial.DiasGanadosDisponibles > 0)
+                            @if (((porVencer?.AvailableDays ?? 0m) > 0 || (seisMeses?.AvailableDays ?? 0m) > 0) && (disponibles?.AvailableDays ?? 0m) > 0)
                             {
-                                <div class="ibr-earned-split"><span class="ibr-earned-split__soon">@Days(oficial.DiasGanadosPorVencer) <small>por vencer</small></span><span class="ibr-earned-split__available">@Days(oficial.DiasGanadosDisponibles) <small>disponibles</small></span></div>
+                                <div class="ibr-earned-split">
+                                    @if ((porVencer?.AvailableDays ?? 0m) > 0) { <span class="ibr-earned-split__soon">@Days(porVencer!.AvailableDays) <small>por vencer en menos de 3 meses</small></span> }
+                                    @if ((seisMeses?.AvailableDays ?? 0m) > 0) { <span class="ibr-earned-split__soon">@Days(seisMeses!.AvailableDays) <small>por vencer entre 3 y 6 meses</small></span> }
+                                    <span class="ibr-earned-split__available">@Days(disponibles!.AvailableDays) <small>disponibles</small></span>
+                                </div>
                             }
-                            else if (oficial.DiasGanadosPorVencer > 0)
+                            else if ((porVencer?.AvailableDays ?? 0m) > 0 || (seisMeses?.AvailableDays ?? 0m) > 0)
                             {
-                                <strong class="ibr-bucket__value ibr-bucket__value--warning">@Days(oficial.DiasGanadosPorVencer)</strong>
+                                @if ((porVencer?.AvailableDays ?? 0m) > 0) { <strong class="ibr-bucket__value ibr-bucket__value--warning">@Days(porVencer!.AvailableDays) <small>por vencer en menos de 3 meses</small></strong> }
+                                @if ((seisMeses?.AvailableDays ?? 0m) > 0) { <strong class="ibr-bucket__value ibr-bucket__value--warning">@Days(seisMeses!.AvailableDays) <small>por vencer entre 3 y 6 meses</small></strong> }
                                 <span class="ibr-bucket__hint">Por vencer en los próximos 6 meses.</span>
                             }
                             else
                             {
-                                <strong class="ibr-bucket__value ibr-bucket__value--success">@Days(oficial.DiasGanadosDisponibles)</strong>
+                                <strong class="ibr-bucket__value ibr-bucket__value--success">@Days(disponibles?.AvailableDays ?? 0m)</strong>
                                 <span class="ibr-bucket__hint">Disponibles; vencen en más de 6 meses.</span>
                             }
                         </div>
                         <div class="ibr-bucket ibr-bucket--truncas">
                             <span class="ibr-bucket__label">Días proporcionales (truncas)</span>
-                            <strong class="ibr-bucket__value">@Days(oficial.DiasProporcionales)</strong>
+                            <strong class="ibr-bucket__value">@Days(truncas?.AvailableDays ?? 0m)</strong>
                             <span class="ibr-bucket__hint">Derecho proporcional, separado de los días ganados.</span>
                         </div>
                     </div>
@@ -335,6 +346,9 @@
     };
 
     private static string Days(decimal value) => value.ToString("0.##", CultureInfo.InvariantCulture);
+
+    private static VacationPlanBucketDto? OfficialBucket(VacationPlanContextDto composition, string kind) =>
+        composition.Buckets.FirstOrDefault(bucket => string.Equals(bucket.Kind, kind, StringComparison.Ordinal));
 
     private static string Format(DateOnly value) => value.ToString("dd/MM/yyyy", CultureInfo.InvariantCulture);
 }
