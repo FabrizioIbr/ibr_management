@@ -273,11 +273,13 @@ public sealed class VacationLedgerV2SqlServerTests
 
                 await VacationOfficialLedgerProjection.SynchronizeAsync(
                     db, [employeeId], new DateOnly(2026, 11, 19), clock);
-                Assert.False(await db.LedgerFinales.AnyAsync(row =>
+                var projected = await db.LedgerFinales.SingleAsync(row =>
                     row.EmployeeId == employeeId
                     && row.Period == period
                     && row.BagType == VacationLedgerCategory.Legales
-                    && row.IsCurrent));
+                    && row.IsCurrent);
+                Assert.Equal(0m, projected.PendingBalance);
+                Assert.NotEqual(12m, projected.PendingBalance);
             }
         }
         finally

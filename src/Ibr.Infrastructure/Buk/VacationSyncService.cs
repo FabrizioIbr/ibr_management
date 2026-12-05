@@ -19,17 +19,12 @@ internal sealed class VacationSyncService(
     ILogger<VacationSyncService> logger,
     TimeProvider clock,
     IIndicatorSnapshotService? snapshots = null,
-    IOptions<VacationLedgerV2Options>? ledgerV2 = null,
     IVacationMovementService? movementService = null,
     IOptions<VacationBukLedgerOptions>? bukLedger = null,
     IVacationBukLedgerPostingService? bukPosting = null) : IVacationSyncService
 {
     /// <summary>Solicitudes por transacción para no bloquear <c>Solicitudes_Vacaciones</c> toda la corrida.</summary>
     private const int SaveBatchSize = 100;
-
-    /// <summary>Marca del movimiento de truncas creado por la sincronización de ApiBuk.</summary>
-    private const string TruncasApiReason = "Truncas API";
-    private const string TruncasApiActor = "API Buk";
 
     public async Task<VacationSyncResult> SyncAsync(int connectionId, CancellationToken cancellationToken = default)
     {
@@ -64,11 +59,8 @@ internal sealed class VacationSyncService(
         var concurrency = Math.Clamp(options.Value.MaxDegreeOfParallelism, 1, 16);
         // Ya no existe el lote de Excel publicado: se sincroniza toda la información que devuelve Buk.
         DateOnly? cutoff = null;
-        var ledgerV2Enabled = ledgerV2?.Value.OfficialEnabled == true;
-        var closeService = ledgerV2Enabled
-            ? movementService ?? new VacationMovementService(
-                dbContextFactory, VacationSystemWriteGuard.Instance, clock)
-            : null;
+        var closeService = movementService ?? new VacationMovementService(
+            dbContextFactory, VacationSystemWriteGuard.Instance, clock);
 
         logger.LogInformation(
             "Vacaciones: refrescando {Count} empleados activos de Buk (concurrencia {Concurrency}).",
@@ -104,62 +96,42 @@ internal sealed class VacationSyncService(
                         stagedPeriods = await UpsertApiPeriodsAsync(
                             worker, employeeId, FilterCronRows(earned!, cutoff), incremental: true, saveChanges: false, token);
 
-                        if (ledgerV2Enabled)
+                        var onboardingEvidence = earned!;
+                        var onboarding = await VacationEmployeeLedgerOnboarding.ApplyAsync(
+                            worker, closeService, employeeId, onboardingEvidence,
+                            today, clock.UtcStamp(), token);
+                        LogOnboardingResult(employeeId, onboarding);
+
+                        var close = await VacationPeriodCloseV2.ApplyAsync(
+                            worker, closeService, employeeId, today, clock.UtcStamp(), token);
+                        LogCloseResult(employeeId, close);
+                        earned = ExcludeClosedProportional(onboardingEvidence, close.ClosedPeriods);
+                        var v2Changed = onboarding.Onboarded || close.Closed > 0;
+
+                        if (!onboarding.Onboarded && onboarding.Kind == "Ingreso futuro")
                         {
-                            var onboardingEvidence = earned!;
-                            var onboarding = await VacationEmployeeLedgerOnboarding.ApplyAsync(
-                                worker, closeService!, employeeId, onboardingEvidence,
-                                today, clock.UtcStamp(), token);
-                            LogOnboardingResult(employeeId, onboarding);
-
-                            var close = await VacationPeriodCloseV2.ApplyAsync(
-                                worker, closeService!, employeeId, today, clock.UtcStamp(), token);
-                            LogCloseResult(employeeId, close);
-                            earned = ExcludeClosedProportional(onboardingEvidence, close.ClosedPeriods);
-                            var v2Changed = onboarding.Onboarded || close.Closed > 0;
-
-                            if (!onboarding.Onboarded && onboarding.Kind == "Ingreso futuro")
-                            {
-                                earned = [];
-                            }
-                            else
-                            {
-                                var truncas = await VacationBukTruncasPosting.ApplyAsync(
-                                    worker, closeService!, employeeId, onboardingEvidence,
-                                    today, token);
-                                LogTruncasResult(employeeId, truncas);
-                                v2Changed |= truncas.Posted;
-                            }
-
-                            if (v2Changed) projectionIds.TryAdd(employeeId, 0);
+                            earned = [];
+                        }
+                        else
+                        {
+                            var truncas = await VacationBukTruncasPosting.ApplyAsync(
+                                worker, closeService, employeeId, onboardingEvidence,
+                                today, token);
+                            LogTruncasResult(employeeId, truncas);
+                            v2Changed |= truncas.Posted;
                         }
 
-                        // C4 vigente: actualiza Truncas del periodo actual y recalcula el Saldo.
-                        stagedLedger = await ActualizarC4DesdeApiAsync(
-                            worker, employeeId, earned!, saveChanges: false, syncCompensations: false, cutoff, token);
-                        if (ledgerV2Enabled && stagedLedger) projectionIds.TryAdd(employeeId, 0);
+                        if (v2Changed)
+                        {
+                            projectionIds.TryAdd(employeeId, 0);
+                            stagedLedger = true;
+                        }
                     }
                     catch (Exception exception) when (exception is not OperationCanceledException)
                     {
-                        logger.LogError(exception, "EmployeeID {EmployeeId}: error preparando el espejo ApiBuk/C4.", employeeId);
+                        logger.LogError(exception, "EmployeeID {EmployeeId}: error preparando el Ledger V2.", employeeId);
                         ok = false;
                     }
-                }
-
-                // El aniversario se procesa después de refrescar las truncas de ApiBuk: así el
-                // cierre convierte el valor más reciente y no uno desactualizado.
-                try
-                {
-                    if (!ledgerV2Enabled)
-                    {
-                        await VacationPeriodRollover.ApplyAsync(
-                            worker, employeeId, clock.PeruToday(), clock.UtcStamp(), token);
-                    }
-                }
-                catch (Exception exception) when (exception is not OperationCanceledException)
-                {
-                    logger.LogError(exception, "EmployeeID {EmployeeId}: error cerrando el periodo por aniversario.", employeeId);
-                    ok = false;
                 }
 
                 try
@@ -223,16 +195,14 @@ internal sealed class VacationSyncService(
 
             // El posting revisa todo el universo pendiente: así clasifica también las
             // solicitudes que ya estaban en la base antes de habilitar esta integración.
-            var postingEmployeeIds = ledgerV2Enabled
-                ? await ProcessAllBukPostingAsync(cancellationToken)
-                : [];
+            var postingEmployeeIds = await ProcessAllBukPostingAsync(cancellationToken);
 
             var projectionTargets = projectionIds.Keys
                 .Concat(upsert.EmployeeIds)
                 .Concat(postingEmployeeIds)
                 .Distinct()
                 .ToList();
-            if (ledgerV2Enabled && projectionTargets.Count > 0)
+            if (projectionTargets.Count > 0)
             {
                 await VacationOfficialLedgerProjection.SynchronizeAsync(
                     db, projectionTargets, today, clock, cancellationToken);
@@ -325,48 +295,36 @@ internal sealed class VacationSyncService(
         await Task.WhenAll(earnedTask, availableTask);
         var earned = earnedTask.Result;
         var today = clock.PeruToday();
-        var ledgerV2Enabled = ledgerV2?.Value.OfficialEnabled == true;
-        var closeService = ledgerV2Enabled
-            ? movementService ?? new VacationMovementService(
-                dbContextFactory, VacationSystemWriteGuard.Instance, clock)
-            : null;
+        var closeService = movementService ?? new VacationMovementService(
+            dbContextFactory, VacationSystemWriteGuard.Instance, clock);
 
         var periods = await UpsertApiPeriodsAsync(db, employeeId, earned, incremental: false, saveChanges: false, cancellationToken);
 
-        if (ledgerV2Enabled)
+        var onboardingEvidence = earned;
+        var onboarding = await VacationEmployeeLedgerOnboarding.ApplyAsync(
+            db, closeService, employeeId, onboardingEvidence,
+            today, clock.UtcStamp(), cancellationToken);
+        LogOnboardingResult(employeeId, onboarding);
+
+        var close = await VacationPeriodCloseV2.ApplyAsync(
+            db, closeService, employeeId, today, clock.UtcStamp(), cancellationToken);
+        LogCloseResult(employeeId, close);
+        earned = ExcludeClosedProportional(onboardingEvidence, close.ClosedPeriods);
+
+        var ledgerChanged = onboarding.Onboarded || close.Closed > 0;
+        if (!onboarding.Onboarded && onboarding.Kind == "Ingreso futuro")
         {
-            var onboardingEvidence = earned;
-            var onboarding = await VacationEmployeeLedgerOnboarding.ApplyAsync(
-                db, closeService!, employeeId, onboardingEvidence,
-                today, clock.UtcStamp(), cancellationToken);
-            LogOnboardingResult(employeeId, onboarding);
-
-            var close = await VacationPeriodCloseV2.ApplyAsync(
-                db, closeService!, employeeId, today, clock.UtcStamp(), cancellationToken);
-            LogCloseResult(employeeId, close);
-            earned = ExcludeClosedProportional(onboardingEvidence, close.ClosedPeriods);
-
-            if (!onboarding.Onboarded && onboarding.Kind == "Ingreso futuro")
-            {
-                earned = [];
-            }
-            else
-            {
-                var truncas = await VacationBukTruncasPosting.ApplyAsync(
-                    db, closeService!, employeeId, onboardingEvidence, today, cancellationToken);
-                LogTruncasResult(employeeId, truncas);
-            }
+            earned = [];
+        }
+        else
+        {
+            var truncas = await VacationBukTruncasPosting.ApplyAsync(
+                db, closeService, employeeId, onboardingEvidence, today, cancellationToken);
+            LogTruncasResult(employeeId, truncas);
+            ledgerChanged |= truncas.Posted;
         }
 
-        // C4: truncas y compensaciones vigentes de la API al periodo actual + Saldo recalculado.
-        var ledgerUpdated = await ActualizarC4DesdeApiAsync(
-            db, employeeId, earned, saveChanges: false, syncCompensations: true, cutoff: null, cancellationToken) ? 1 : 0;
-
-        if (!ledgerV2Enabled)
-        {
-            await VacationPeriodRollover.ApplyAsync(
-                db, employeeId, clock.PeruToday(), clock.UtcStamp(), cancellationToken);
-        }
+        var ledgerUpdated = ledgerChanged ? 1 : 0;
 
         var available = availableTask.Result;
         var balanceApplied = TryMapBalances(available, out var saldoActual, out var saldoLegales, out var saldoVencidas);
@@ -399,12 +357,9 @@ internal sealed class VacationSyncService(
 
         // El escaneo manual también deja los planes alineados con Buk en el mismo instante.
         var reconciliation = await VacationPlanReconciler.ReconcileAsync(db, [employeeId], clock, cancellationToken);
-        if (ledgerV2Enabled)
-        {
-            await ProcessBukPostingAsync([employeeId], cancellationToken);
-            await VacationOfficialLedgerProjection.SynchronizeAsync(
-                db, [employeeId], today, clock, cancellationToken);
-        }
+        await ProcessBukPostingAsync([employeeId], cancellationToken);
+        await VacationOfficialLedgerProjection.SynchronizeAsync(
+            db, [employeeId], today, clock, cancellationToken);
         await RefreshSnapshotsAsync([employeeId], upsert.Months, cancellationToken);
 
         logger.LogInformation(
@@ -696,186 +651,6 @@ internal sealed class VacationSyncService(
         {
             return (default, exception);
         }
-    }
-
-    /// <summary>
-    /// Actualización automática de C4 tras sincronizar ApiBuk: en la fila <c>Legales</c> del periodo
-    /// actual se fijan <c>Truncas</c> (devengos proporcionales de la API) y <c>Compensadas</c> (si hubo
-    /// una compensación vigente nueva), y el <c>Saldo</c> se recalcula SIEMPRE con la fórmula
-    /// (Ganadas − Tomadas − Compensadas − Vencidas) + Truncas (Adelantadas no se resta: duplica a
-    /// Tomadas). Con <paramref name="saveChanges"/> en falso deja la fila en staging: el llamado
-    /// guarda una sola vez por empleado.
-    /// </summary>
-    private async Task<bool> ActualizarC4DesdeApiAsync(
-        IbrDbContext db,
-        int employeeId,
-        IReadOnlyList<BukEarnedVacation> earned,
-        bool saveChanges,
-        bool syncCompensations,
-        DateOnly? cutoff,
-        CancellationToken cancellationToken)
-    {
-        var today = clock.PeruToday();
-        var truncas = 0m;
-        var compensadas = 0m;
-        DateOnly? inicioTrunca = null;
-        var hayProporcionales = false;
-        var hayCompensaciones = false;
-
-        foreach (var item in earned)
-        {
-            var start = ParseDate(item.PeriodStartDate);
-            if (start is null) continue;
-
-            if (item.Proportional == true)
-            {
-                // El cron nunca recalcula truncas anteriores a la FechaCorte del Excel limpio.
-                if (cutoff is { } corte && start < corte) continue;
-
-                hayProporcionales = true;
-                truncas += item.EarnedDays;
-                if (inicioTrunca is null || start > inicioTrunca)
-                {
-                    inicioTrunca = start;
-                }
-            }
-            else if (syncCompensations && item.Compensated == true)
-            {
-                var expiration = ParseDate(item.ExpirationDate);
-                if (expiration is null || expiration > today)
-                {
-                    hayCompensaciones = true;
-                    compensadas += item.EarnedDays;
-                }
-            }
-        }
-
-        // Si el periodo ya se cerró por aniversario, sus truncas ya son ganadas. ApiBuk puede
-        // seguir reportando la trunca antigua; no se debe volver a escribir.
-        if (inicioTrunca is { } inicioCerrado)
-        {
-            var finCerrado = inicioCerrado.AddYears(1).AddDays(-1);
-            var etiquetaCerrada = $"{inicioCerrado.Year}-{finCerrado.Year}";
-            var periodoCerrado = await db.VacationMovements
-                .AsNoTracking()
-                .AnyAsync(movement => movement.EmployeeId == employeeId
-                                      && movement.Period == etiquetaCerrada
-                                      && movement.Type == VacationMovementType.Devengo
-                                      && movement.ReferenceType == VacationMovementReference.Cierre
-                                      && movement.Reason == "Cierre por aniversario"
-                                      && movement.State == VacationMovementState.Vigente,
-                    cancellationToken);
-            if (periodoCerrado)
-            {
-                hayProporcionales = false;
-                truncas = 0m;
-                inicioTrunca = null;
-            }
-        }
-
-        if (!hayProporcionales && !hayCompensaciones) return false;
-
-        var legales = await db.LedgerFinales
-            .Where(row => row.EmployeeId == employeeId
-                && row.BagType == VacationLedgerCategory.Legales
-                && row.IsCurrent)
-            .ToListAsync(cancellationToken);
-
-        // El aniversario puede estrenar un periodo que C4 todavía no tiene. Se crea la fila
-        // estructural para que las primeras truncas de ApiBuk tengan dónde escribirse.
-        if (inicioTrunca is { } inicioNuevo)
-        {
-            var finNuevo = inicioNuevo.AddYears(1).AddDays(-1);
-            var etiqueta = $"{inicioNuevo.Year}-{finNuevo.Year}";
-            var nueva = legales.FirstOrDefault(row =>
-                row.Period == etiqueta || row.PeriodStartDate == inicioNuevo);
-            if (nueva is null)
-            {
-                nueva = new VacationLedgerFinal
-                {
-                    EmployeeId = employeeId,
-                    Period = etiqueta,
-                    PeriodStartDate = inicioNuevo,
-                    PeriodEndDate = finNuevo,
-                    MaxUseDate = finNuevo.AddYears(1),
-                    BagType = VacationLedgerCategory.Legales,
-                    IsCurrent = true,
-                    CalculatedAt = clock.UtcStamp(),
-                };
-                db.LedgerFinales.Add(nueva);
-                legales.Add(nueva);
-            }
-            else
-            {
-                nueva.PeriodStartDate ??= inicioNuevo;
-                nueva.PeriodEndDate ??= finNuevo;
-            }
-
-            VacationLedgerDates.EnsureMaxUseDate(nueva);
-        }
-
-        if (legales.Count == 0)
-        {
-            logger.LogWarning(
-                "EmployeeID {EmployeeId}: sin filas Legales vigentes en Vacaciones_LedgerFinal; no se pudieron refrescar las truncas de la API.",
-                employeeId);
-            return false;
-        }
-
-        // Fila destino: el periodo al que pertenece la trunca; si C4 no lo tiene, la bolsa en curso
-        // (inicio <= hoy) y, a falta de esa, la más reciente (criterio del consolidador final).
-        var destino = (inicioTrunca is { } inicio ? legales.FirstOrDefault(row => row.PeriodStartDate == inicio) : null)
-            ?? legales
-                .Where(row => row.PeriodStartDate is { } fecha && fecha <= today)
-                .OrderByDescending(row => row.PeriodStartDate)
-                .FirstOrDefault()
-            ?? legales.OrderByDescending(row => row.PeriodStartDate).First();
-
-        // Regla dura: nada anterior al corte publicado se modifica desde el cron.
-        if (cutoff is { } cortePublicado
-            && destino.PeriodStartDate is { } inicioDestino
-            && inicioDestino < cortePublicado)
-        {
-            logger.LogInformation(
-                "EmployeeID {EmployeeId}: se ignora el periodo {Periodo} porque es anterior al corte {Cutoff}.",
-                employeeId, destino.Period, cortePublicado.ToString("yyyy-MM-dd"));
-            return false;
-        }
-
-        var changed = false;
-        if (hayProporcionales && destino.TruncatedDays != truncas)
-        {
-            destino.TruncatedDays = truncas;
-            changed = true;
-        }
-
-        // Compensadas solo en el escaneo manual: en el cron las gestiona el asistente de importación.
-        if (hayCompensaciones && compensadas > 0m && destino.CompensatedDays != compensadas)
-        {
-            destino.CompensatedDays = compensadas;
-            changed = true;
-        }
-
-        if (!changed) return false;
-
-        // Con el Ledger V2 oficial activo, el saldo lo manda el libro de movimientos.
-        // El cron solo mantiene Truncas/Compensadas como evidencia y no recalcula el pendiente
-        // para no pisar los saldos de la apertura promovida.
-        if (ledgerV2?.Value.OfficialEnabled != true)
-        {
-            VacationLedgerBalance.Recalculate(destino);
-        }
-
-        destino.CalculatedAt = clock.UtcStamp();
-        if (saveChanges)
-        {
-            await db.SaveChangesAsync(cancellationToken);
-        }
-
-        logger.LogInformation(
-            "C4 del colaborador {EmployeeId} ({Periodo}): Truncas {Truncas}, Compensadas {Compensadas}, Saldo recalculado {Saldo}.",
-            employeeId, destino.Period, destino.TruncatedDays, destino.CompensatedDays, destino.PendingBalance);
-        return true;
     }
 
     public async Task<int> SyncDefinitionsAsync(int connectionId, CancellationToken cancellationToken = default)

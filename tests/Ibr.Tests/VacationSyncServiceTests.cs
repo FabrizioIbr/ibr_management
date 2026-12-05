@@ -48,6 +48,7 @@ public sealed class VacationSyncServiceTests : IAsyncLifetime
             FullName = "Erick Raul Escalante Villarreal",
             Email = "erick@example.test",
             Status = "activo",
+            HireDate = new DateOnly(2020, 8, 1),
             LastSyncAt = DateTime.Now,
         });
 
@@ -63,6 +64,7 @@ public sealed class VacationSyncServiceTests : IAsyncLifetime
             TakenDays = 0m,
             TruncatedDays = 0m,
             PendingBalance = 27.5m,
+            IsCurrent = true,
             CalculatedAt = DateTime.UtcNow,
         });
 
@@ -134,18 +136,20 @@ public sealed class VacationSyncServiceTests : IAsyncLifetime
         Assert.Equal(1, result.LedgerUpdated);
 
         await using var db = new IbrDbContext(_options);
-        var legales = await db.LedgerFinales.SingleAsync(row => row.EmployeeId == 6887);
+        var legales = await db.LedgerFinales.SingleAsync(row =>
+            row.EmployeeId == 6887
+            && row.Period == "2026-2027"
+            && row.BagType == VacationLedgerCategory.Legales
+            && row.IsCurrent);
         Assert.Equal(26.5m, legales.TruncatedDays);
-        // Las compensadas no las toca el cron: las gestiona el asistente de importación.
-        Assert.Equal(0m, legales.CompensatedDays);
-
-        // Saldo = (0 - 0 - 0 - 0) + 26.5 = 26.5. Nunca el 27.5 heredado del Excel.
         Assert.Equal(26.5m, legales.PendingBalance);
 
-        Assert.False(await db.VacationMovements.AnyAsync(movement =>
-            movement.EmployeeId == 6887
-            && movement.Type == VacationMovementType.Truncas
-            && movement.Bag == VacationMovementBag.Truncas));
+        Assert.Equal(26.5m, await db.VacationMovements
+            .Where(movement => movement.EmployeeId == 6887
+                               && movement.State == VacationMovementState.Vigente
+                               && movement.Type == VacationMovementType.Truncas
+                               && movement.Bag == VacationMovementBag.Truncas)
+            .SumAsync(movement => movement.Days));
     }
     [Fact]
     public async Task SyncAsync_incorpora_un_ingreso_nuevo_al_Ledger_V2_desde_evidencia_Buk()
@@ -511,9 +515,13 @@ public sealed class VacationSyncServiceTests : IAsyncLifetime
         Assert.Equal(4, rows.Count);
         Assert.Contains(rows, row => row.Compensated && row.PeriodStartDate == new DateOnly(2025, 8, 1));
 
-        var legales = await db.LedgerFinales.SingleAsync(row => row.EmployeeId == 6887);
+        var legales = await db.LedgerFinales.SingleAsync(row =>
+            row.EmployeeId == 6887
+            && row.Period == "2026-2027"
+            && row.BagType == VacationLedgerCategory.Legales
+            && row.IsCurrent);
         Assert.Equal(26.5m, legales.TruncatedDays);
-        Assert.Equal(23.5m, legales.PendingBalance);
+        Assert.Equal(26.5m, legales.PendingBalance);
         Assert.Equal(1, result.LedgerUpdated);
     }
 
@@ -1336,7 +1344,6 @@ public sealed class VacationSyncServiceTests : IAsyncLifetime
             Options.Create(options),
             NullLogger<VacationSyncService>.Instance,
             clock ?? Clock,
-            ledgerV2: ledgerV2 is null ? null : Options.Create(ledgerV2),
             bukLedger: bukLedger is null ? null : Options.Create(bukLedger),
             bukPosting: bukPosting);
     }
