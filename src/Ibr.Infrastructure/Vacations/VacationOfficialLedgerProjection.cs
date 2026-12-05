@@ -23,6 +23,9 @@ internal static class VacationOfficialLedgerProjection
         var ids = employeeIds.Where(id => id > 0).Distinct().ToArray();
         if (ids.Length == 0) return;
 
+        await VacationC4EvidenceIncorporation.EnsureAsync(
+            db, ids, asOf, clock.UtcStamp(), cancellationToken, VacationSystemWriteGuard.Instance);
+
         var reader = new OfficialV2PlanningLedgerReader(clock);
         var snapshot = await reader.LoadAsync(db, ids, asOf, cancellationToken);
         var projected = snapshot.Rows
@@ -31,12 +34,44 @@ internal static class VacationOfficialLedgerProjection
             .Select(group => group.First())
             .ToList();
 
+        var conventionPeriods = (await db.VacationMovements
+                .AsNoTracking()
+                .Where(movement => ids.Contains(movement.EmployeeId)
+                                   && movement.State == VacationMovementState.Vigente
+                                   && movement.Type == VacationMovementType.Vencimiento
+                                   && movement.ReferenceType == "Convenio")
+                .GroupBy(movement => new { movement.EmployeeId, movement.Period })
+                .Select(group => new { group.Key.EmployeeId, group.Key.Period, Days = group.Sum(item => item.Days) })
+                .ToListAsync(cancellationToken))
+            .Where(group => group.Days > 0.01m)
+            .Select(group => (group.EmployeeId, group.Period))
+            .ToHashSet();
+
         var current = await db.LedgerFinales
             .Where(row => ids.Contains(row.EmployeeId) && row.IsCurrent)
             .ToListAsync(cancellationToken);
         var currentByKey = current
             .GroupBy(row => (row.EmployeeId, row.Period, row.BagType))
             .ToDictionary(group => group.Key, group => group.First());
+
+        var legalMaxUse = projected
+            .Where(row => row.BagType == VacationLedgerCategory.Legales)
+            .GroupBy(row => (row.EmployeeId, row.Period))
+            .ToDictionary(group => group.Key, group => group.First().MaxUseDate);
+        foreach (var legal in current.Where(row => row.BagType == VacationLedgerCategory.Legales))
+        {
+            legalMaxUse.TryAdd((legal.EmployeeId, legal.Period), legal.MaxUseDate);
+        }
+
+        foreach (var source in projected.Where(row => row.BagType == VacationLedgerCategory.LegalesVencidas))
+        {
+            if (!legalMaxUse.TryGetValue((source.EmployeeId, source.Period), out var baseDate))
+                baseDate = source.MaxUseDate;
+
+            source.MaxUseDate = conventionPeriods.Contains((source.EmployeeId, source.Period))
+                ? baseDate?.AddYears(1)
+                : baseDate;
+        }
         var projectedKeys = projected
             .Select(row => (row.EmployeeId, row.Period, row.BagType))
             .ToHashSet();

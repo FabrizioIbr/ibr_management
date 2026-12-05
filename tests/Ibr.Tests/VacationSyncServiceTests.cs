@@ -1,4 +1,4 @@
-using Ibr.Application.Vacations;
+﻿using Ibr.Application.Vacations;
 using Ibr.Domain.Entities;
 using Ibr.Infrastructure.Buk;
 using Ibr.Infrastructure.Persistence;
@@ -162,7 +162,7 @@ public sealed class VacationSyncServiceTests : IAsyncLifetime
             Earned(8, "2026-08-01", 2.5m, proportional: true),
         ];
 
-        var service = CreateService(ledgerV2: new VacationLedgerV2Options { OfficialEnabled = true });
+        var service = CreateService();
         await service.SyncAsync(connectionId: 1);
 
         await using var db = new IbrDbContext(_options);
@@ -227,7 +227,7 @@ public sealed class VacationSyncServiceTests : IAsyncLifetime
 
         _client.Earned = [Earned(8, "2026-08-01", 30m)];
 
-        var service = CreateService(ledgerV2: new VacationLedgerV2Options { OfficialEnabled = true });
+        var service = CreateService();
         await service.SyncAsync(connectionId: 1);
 
         await using var db = new IbrDbContext(_options);
@@ -265,7 +265,7 @@ public sealed class VacationSyncServiceTests : IAsyncLifetime
 
         _client.Earned = [Earned(8, "2026-08-01", 30m)];
 
-        var service = CreateService(ledgerV2: new VacationLedgerV2Options { OfficialEnabled = true });
+        var service = CreateService();
         await service.SyncAsync(connectionId: 1);
 
         await using var db = new IbrDbContext(_options);
@@ -284,7 +284,7 @@ public sealed class VacationSyncServiceTests : IAsyncLifetime
         await SeedEmployeeAsync(employeeId, "Ingreso sin evidencia", new DateOnly(2026, 8, 1));
         _client.Earned = [];
 
-        var service = CreateService(ledgerV2: new VacationLedgerV2Options { OfficialEnabled = true });
+        var service = CreateService();
         await service.SyncAsync(connectionId: 1);
 
         await using var db = new IbrDbContext(_options);
@@ -323,7 +323,7 @@ public sealed class VacationSyncServiceTests : IAsyncLifetime
 
         _client.Earned = [Earned(8, "2026-08-01", 12.5m, proportional: true)];
 
-        var service = CreateService(ledgerV2: new VacationLedgerV2Options { OfficialEnabled = true });
+        var service = CreateService();
         await service.SyncAsync(connectionId: 1);
 
         await using (var db = new IbrDbContext(_options))
@@ -394,7 +394,6 @@ public sealed class VacationSyncServiceTests : IAsyncLifetime
 
         var service = CreateService(
             clock,
-            ledgerV2: new VacationLedgerV2Options { OfficialEnabled = true },
             bukLedger: new VacationBukLedgerOptions { Enabled = true, DryRun = false, MaxRequests = 50 },
             bukPosting: posting);
 
@@ -422,7 +421,7 @@ public sealed class VacationSyncServiceTests : IAsyncLifetime
             Earned(8, "2026-12-17", 2.5m, proportional: true),
         ];
 
-        var service = CreateService(ledgerV2: new VacationLedgerV2Options { OfficialEnabled = true });
+        var service = CreateService();
         await service.SyncAsync(connectionId: 1);
 
         await using var db = new IbrDbContext(_options);
@@ -437,7 +436,7 @@ public sealed class VacationSyncServiceTests : IAsyncLifetime
         var hireDate = new DateOnly(2025, 8, 1);
         await SeedV2OpeningAsync(employeeId, hireDate, blocked: false);
 
-        var service = CreateService(ledgerV2: new VacationLedgerV2Options { OfficialEnabled = true });
+        var service = CreateService();
         await service.SyncAsync(connectionId: 1);
 
         await using var db = new IbrDbContext(_options);
@@ -493,7 +492,7 @@ public sealed class VacationSyncServiceTests : IAsyncLifetime
         const int employeeId = 7302;
         await SeedV2OpeningAsync(employeeId, new DateOnly(2025, 8, 1), blocked: true);
 
-        var service = CreateService(ledgerV2: new VacationLedgerV2Options { OfficialEnabled = true });
+        var service = CreateService();
         await service.SyncAsync(connectionId: 1);
 
         await using var db = new IbrDbContext(_options);
@@ -1332,7 +1331,6 @@ public sealed class VacationSyncServiceTests : IAsyncLifetime
     private VacationSyncService CreateService(
         TimeProvider? clock = null,
         Action<BukOptions>? configure = null,
-        VacationLedgerV2Options? ledgerV2 = null,
         VacationBukLedgerOptions? bukLedger = null,
         IVacationBukLedgerPostingService? bukPosting = null)
     {

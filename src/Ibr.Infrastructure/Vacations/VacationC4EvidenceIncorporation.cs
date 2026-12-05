@@ -1,0 +1,178 @@
+﻿using Ibr.Application.Auth;
+using Ibr.Application.Ceses;
+using Ibr.Application.Vacations;
+using Ibr.Domain.Entities;
+using Ibr.Infrastructure.Persistence;
+using Microsoft.EntityFrameworkCore;
+
+namespace Ibr.Infrastructure.Vacations;
+
+/// <summary>
+/// Incorpora a V2 las cuentas que solo existen como evidencia en C4. Publica un único asiento de
+/// apertura por empleado/período/bolsa con el saldo neto evidencial, sin descomponer derechos ni
+/// consumos históricos ni duplicar cuentas que ya tienen movimientos V2.
+/// </summary>
+internal static class VacationC4EvidenceIncorporation
+{
+    private const string EvidencePrefix = "C4Evidence:";
+    private const string Actor = "Incorporación C4";
+    private const string Reason = "Evidencia histórica C4";
+
+    public static async Task<int> EnsureAsync(
+        IbrDbContext db,
+        IReadOnlyCollection<int> employeeIds,
+        DateOnly asOf,
+        DateTime now,
+        CancellationToken cancellationToken = default,
+        IImpersonationWriteGuard? writeGuard = null)
+    {
+        if (writeGuard is not null) await writeGuard.EnsureCanWriteAsync(cancellationToken);
+
+        var ids = employeeIds.Where(id => id > 0).Distinct().ToArray();
+        if (ids.Length == 0) return 0;
+
+        var ledger = await db.LedgerFinales
+            .AsNoTracking()
+            .Where(row => ids.Contains(row.EmployeeId))
+            .ToListAsync(cancellationToken);
+        if (ledger.Count == 0) return 0;
+
+        var evidence = ledger
+            .GroupBy(row => (row.EmployeeId, row.Period, Bag: VacationOpeningClassificationEvidence.ResolveBag(row, asOf)))
+            .Select(group => group
+                .OrderByDescending(row => row.IsCurrent)
+                .ThenByDescending(row => row.CalculatedAt)
+                .First())
+            .Where(row => !VacationLedgerProjector.IsEmpty(row) && Math.Abs(row.PendingBalance) > 0.01m)
+            .ToList();
+        if (evidence.Count == 0) return 0;
+
+        var movements = await db.VacationMovements
+            .AsNoTracking()
+            .Where(movement => ids.Contains(movement.EmployeeId)
+                               && movement.State == VacationMovementState.Vigente)
+            .ToListAsync(cancellationToken);
+        var movementIds = movements.Select(movement => movement.Id).ToArray();
+        var allocations = movementIds.Length == 0
+            ? []
+            : await db.VacationRequestAssignments
+                .AsNoTracking()
+                .Where(assignment => movementIds.Contains(assignment.MovementId))
+                .Select(assignment => new VacationMovementAllocation(
+                    assignment.MovementId,
+                    assignment.Bag,
+                    assignment.Period,
+                    assignment.Days))
+                .ToListAsync(cancellationToken);
+
+        var enrichedEntries = VacationOpeningClassificationEvidence.EnrichEntries(movements, ledger, asOf);
+        var enrichedAllocations = VacationOpeningClassificationEvidence.EnrichAllocations(
+            allocations, movements, ledger, asOf);
+
+        var represented = new HashSet<(int EmployeeId, string Period, string Bag)>();
+        foreach (var entry in enrichedEntries)
+        {
+            if (entry.EmployeeId <= 0 || string.IsNullOrWhiteSpace(entry.Period)) continue;
+            if (Category(entry.ClassificationBag ?? entry.Bag) is not { } bag) continue;
+            represented.Add((entry.EmployeeId, entry.Period, bag));
+        }
+
+        foreach (var allocation in enrichedAllocations)
+        {
+            if (string.IsNullOrWhiteSpace(allocation.Period)) continue;
+            if (Category(allocation.Bag) is not { } bag) continue;
+            var movement = movements.FirstOrDefault(item => item.Id == allocation.MovementId);
+            if (movement is null || movement.EmployeeId <= 0) continue;
+            represented.Add((movement.EmployeeId, allocation.Period, bag));
+        }
+
+        var employees = await db.Employees
+            .AsNoTracking()
+            .Where(employee => ids.Contains(employee.EmployeeId))
+            .Select(employee => new { employee.EmployeeId, employee.HireDate })
+            .ToDictionaryAsync(employee => employee.EmployeeId, employee => employee.HireDate, cancellationToken);
+
+        var existingPostingKeys = await db.VacationMovements
+            .AsNoTracking()
+            .Where(movement => ids.Contains(movement.EmployeeId)
+                               && movement.PostingKey != null
+                               && movement.PostingKey.StartsWith(EvidencePrefix))
+            .Select(movement => movement.PostingKey!)
+            .ToListAsync(cancellationToken);
+        var existingKeys = existingPostingKeys.ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        var created = 0;
+        foreach (var row in evidence)
+        {
+            var bag = VacationOpeningClassificationEvidence.ResolveBag(row, asOf);
+            var key = (row.EmployeeId, row.Period ?? string.Empty, bag);
+            if (represented.Contains(key)) continue;
+
+            var postingKey = $"{EvidencePrefix}{row.EmployeeId}:{row.Period}:{bag}:Neto";
+            if (existingKeys.Contains(postingKey)) continue;
+
+            var vinculo = !string.IsNullOrWhiteSpace(row.VinculoLaboralId)
+                ? row.VinculoLaboralId.Trim()
+                : employees.GetValueOrDefault(row.EmployeeId) is { } hireDate
+                    ? CesesClaves.VinculoLaboralId(row.EmployeeId, hireDate)
+                    : $"C4:{row.EmployeeId}:{row.Period}";
+
+            db.VacationMovements.Add(new VacationMovement
+            {
+                EmployeeId = row.EmployeeId,
+                Type = VacationMovementType.Ajuste,
+                Bag = MovementBag(bag),
+                Period = row.Period,
+                EarningPeriodId = string.IsNullOrWhiteSpace(row.EarningPeriodId) ? row.Period : row.EarningPeriodId,
+                Date = row.MaxUseDate ?? new DateOnly(asOf.Year, 1, 1),
+                Days = row.PendingBalance,
+                ReferenceType = VacationMovementReference.Apertura,
+                ReferenceId = row.OpeningRunId,
+                Reason = Reason,
+                State = VacationMovementState.Vigente,
+                CreatedBy = Actor,
+                CreatedAt = now,
+                VinculoLaboralId = vinculo,
+                PostingKey = postingKey,
+                SourceSystem = VacationMovementSource.Historico,
+                SourceRecordKey = $"{EvidencePrefix}Neto",
+                OpeningRunId = row.OpeningRunId,
+                Confidence = row.Confidence,
+            });
+
+            existingKeys.Add(postingKey);
+            represented.Add(key);
+            created++;
+        }
+
+        if (created > 0) await db.SaveChangesAsync(cancellationToken);
+        return created;
+    }
+
+    private static string? Category(string? bag)
+    {
+        if (string.IsNullOrWhiteSpace(bag)) return null;
+        var normalized = bag.Trim();
+        if (normalized == VacationMovementBag.Adelantada) normalized = VacationMovementBag.Adelantadas;
+
+        if (normalized == VacationMovementBag.Legales
+            || normalized == VacationMovementBag.Truncas
+            || normalized == VacationMovementBag.Adelantadas)
+            return VacationLedgerCategory.Legales;
+        if (normalized == VacationMovementBag.LegalesVencidas
+            || normalized == VacationMovementBag.LegalesVencidasAcumuladas)
+            return VacationLedgerCategory.LegalesVencidas;
+        if (normalized == VacationMovementBag.Acumuladas
+            || normalized == VacationLedgerCategory.LegalesAcumuladas)
+            return VacationLedgerCategory.LegalesAcumuladas;
+
+        return normalized;
+    }
+
+    private static string MovementBag(string category) => category switch
+    {
+        VacationLedgerCategory.LegalesVencidas => VacationMovementBag.LegalesVencidas,
+        VacationLedgerCategory.LegalesAcumuladas => VacationMovementBag.Acumuladas,
+        _ => VacationMovementBag.Legales,
+    };
+}

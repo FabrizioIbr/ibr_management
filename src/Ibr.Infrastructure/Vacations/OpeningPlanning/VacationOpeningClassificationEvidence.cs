@@ -17,6 +17,12 @@ internal static class VacationOpeningClassificationEvidence
     {
         var classification = BuildClassification(ledger, asOf);
         var accumulatedAttached = new HashSet<(int EmployeeId, string Period)>();
+        var explicitAccumulated = movements
+            .Where(movement => movement.EsAcumulada
+                               && movement.State == VacationMovementState.Vigente
+                               && !string.IsNullOrWhiteSpace(movement.Period))
+            .Select(movement => (movement.EmployeeId, movement.Period!))
+            .ToHashSet();
         var entries = new List<VacationLedgerEntry>(movements.Count);
 
         foreach (var movement in movements.OrderBy(movement => movement.Id))
@@ -30,12 +36,14 @@ internal static class VacationOpeningClassificationEvidence
 
             if (IsOpening(movement)
                 && !string.IsNullOrWhiteSpace(movement.Period)
-                && classification.TryGetValue((movement.EmployeeId, movement.Period), out var evidence))
+                && classification.TryGetValue((movement.EmployeeId, movement.Period), out var candidates)
+                && Pick(candidates, movement.Bag, asOf) is { } evidence)
             {
                 entry = entry with { ClassificationBag = ResolveBag(evidence, asOf) };
 
                 if (IsLegalBag(movement.Bag)
                     && evidence.AccumulatedDays > 0m
+                    && !explicitAccumulated.Contains((movement.EmployeeId, movement.Period))
                     && accumulatedAttached.Add((movement.EmployeeId, movement.Period)))
                 {
                     entry = entry with { AccumulatedEvidence = evidence.AccumulatedDays };
@@ -68,8 +76,9 @@ internal static class VacationOpeningClassificationEvidence
                     ? allocation.Period
                     : movement.Period ?? movement.EarningPeriodId;
                 if (string.IsNullOrWhiteSpace(period)
-                    || !classification.TryGetValue((movement.EmployeeId, period), out var evidence)
-                    || !IsLegalBag(allocation.Bag))
+                    || !classification.TryGetValue((movement.EmployeeId, period), out var candidates)
+                    || !IsLegalBag(allocation.Bag)
+                    || Pick(candidates, allocation.Bag, asOf) is not { } evidence)
                 {
                     return allocation;
                 }
@@ -79,21 +88,43 @@ internal static class VacationOpeningClassificationEvidence
             .ToList();
     }
 
-    private static Dictionary<(int EmployeeId, string Period), VacationLedgerFinal> BuildClassification(
+    private static Dictionary<(int EmployeeId, string Period), List<VacationLedgerFinal>> BuildClassification(
         IReadOnlyList<VacationLedgerFinal> ledger,
         DateOnly asOf) =>
         ledger
             .Where(row => IsLegalBag(row.BagType))
             .GroupBy(row => (row.EmployeeId, row.Period))
-            .ToDictionary(
-                group => group.Key,
-                group => group
-                    .OrderByDescending(row => !string.Equals(
-                        ResolveBag(row, asOf),
-                        VacationLedgerCategory.Legales,
-                        StringComparison.OrdinalIgnoreCase))
-                    .ThenByDescending(row => row.CalculatedAt)
-                    .First());
+            .ToDictionary(group => group.Key, group => group.ToList());
+
+    private static VacationLedgerFinal? Pick(
+        IReadOnlyList<VacationLedgerFinal> candidates,
+        string? movementBag,
+        DateOnly asOf)
+    {
+        if (candidates.Count == 0) return null;
+
+        var wantsExpired = string.Equals(movementBag, VacationMovementBag.LegalesVencidas, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(movementBag, VacationMovementBag.LegalesVencidasAcumuladas, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(movementBag, VacationMovementBag.Acumuladas, StringComparison.OrdinalIgnoreCase);
+
+        var ordered = candidates
+            .OrderByDescending(row => row.CalculatedAt)
+            .ThenByDescending(row => row.IsCurrent)
+            .ToList();
+
+        if (wantsExpired)
+        {
+            return ordered.FirstOrDefault(row =>
+                       !string.Equals(ResolveBag(row, asOf), VacationLedgerCategory.Legales, StringComparison.OrdinalIgnoreCase))
+                   ?? ordered[0];
+        }
+
+        return ordered.FirstOrDefault(row =>
+                   string.Equals(ResolveBag(row, asOf), VacationLedgerCategory.Legales, StringComparison.OrdinalIgnoreCase))
+               ?? ordered.FirstOrDefault(row =>
+                   !string.Equals(ResolveBag(row, asOf), VacationLedgerCategory.Legales, StringComparison.OrdinalIgnoreCase))
+               ?? ordered[0];
+    }
 
     private static bool IsOpening(VacationMovement movement) =>
         string.Equals(movement.ReferenceType, VacationMovementReference.Apertura, StringComparison.OrdinalIgnoreCase)
@@ -111,7 +142,7 @@ internal static class VacationOpeningClassificationEvidence
     /// C4 es la evidencia de la clasificación original. Un período abierto como Legales que ya
     /// superó su máximo goce se proyecta como vencido sin tocar su saldo.
     /// </summary>
-    private static string ResolveBag(VacationLedgerFinal evidence, DateOnly asOf) =>
+    internal static string ResolveBag(VacationLedgerFinal evidence, DateOnly asOf) =>
         string.Equals(evidence.BagType, VacationLedgerCategory.Legales, StringComparison.OrdinalIgnoreCase)
         && evidence.MaxUseDate is { } maxUse
         && maxUse < asOf

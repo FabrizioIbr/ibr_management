@@ -80,70 +80,26 @@ public sealed class VacationHistoryService(
 
         EnsureProjectionHasSense(projection);
 
-        var byKey = currentRows.ToDictionary(
-            row => (row.Period, row.BagType),
-            row => row);
-
         var now = clock.UtcStamp();
-        var created = 0;
-        var updated = 0;
-
-        foreach (var projected in projection)
-        {
-            if (!byKey.TryGetValue((projected.Period, projected.BagType), out var row))
-            {
-                row = new VacationLedgerFinal
-                {
-                    EmployeeId = employeeId,
-                    Period = projected.Period,
-                    BagType = projected.BagType,
-                    IsCurrent = true,
-                    CalculatedAt = now,
-                };
-                db.LedgerFinales.Add(row);
-                byKey[(projected.Period, projected.BagType)] = row;
-                created++;
-            }
-            else
-            {
-                updated++;
-            }
-
-            row.EarnedDays = projected.Ganadas;
-            row.TakenDays = projected.Tomadas;
-            row.CompensatedDays = projected.Compensadas;
-            row.AdvancedDays = projected.Adelantadas;
-            row.ExpiredDays = projected.Vencidas;
-            row.TruncatedDays = projected.BagType == VacationLedgerCategory.Legales ? row.TruncatedDays : 0m;
-            row.AccumulatedDays = projected.Acumuladas;
-            row.PendingBalance = projected.Saldo;
-            row.IsCurrent = true;
-            row.CalculatedAt = now;
-
-            if (projected.BagType != VacationLedgerCategory.LegalesAcumuladas)
-            {
-                VacationLedgerBalance.Recalculate(row);
-                row.PendingBalance = projected.Saldo + row.TruncatedDays;
-            }
-        }
-
-        var projectedKeys = projection
+        var before = currentRows
             .Select(row => (row.Period, row.BagType))
             .ToHashSet();
 
-        var retired = 0;
-        foreach (var row in currentRows)
-        {
-            if (projectedKeys.Contains((row.Period, row.BagType))) continue;
-            if (VacationLedgerProjector.IsEmpty(row)) continue;
-            row.IsCurrent = false;
-            row.CalculatedAt = now;
-            retired++;
-        }
+        await VacationOfficialLedgerProjection.SynchronizeAsync(
+            db, [employeeId], asOf, clock, cancellationToken);
 
-        await db.SaveChangesAsync(cancellationToken);
+        var afterRows = await db.LedgerFinales
+            .AsNoTracking()
+            .Where(row => row.EmployeeId == employeeId && row.IsCurrent)
+            .ToListAsync(cancellationToken);
+        var after = afterRows
+            .Select(row => (row.Period, row.BagType))
+            .ToHashSet();
 
-        var saldo = byKey.Values.Where(row => row.IsCurrent).Sum(row => row.PendingBalance);
+        var created = after.Except(before).Count();
+        var retired = before.Except(after).Count();
+        var updated = before.Intersect(after).Count();
+        var saldo = afterRows.Sum(row => row.PendingBalance);
         logger.LogInformation(
             "Histórico superpuesto para el empleado {EmployeeId} por {Actor}: {Created} creadas, " +
             "{Updated} actualizadas, {Retired} retiradas. Saldo {Saldo}.",

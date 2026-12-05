@@ -1,4 +1,4 @@
-using Ibr.Application.Auth;
+﻿using Ibr.Application.Auth;
 using Ibr.Application.Remuneraciones;
 using Ibr.Domain.Entities;
 using Ibr.Infrastructure.Persistence;
@@ -56,9 +56,11 @@ public sealed class RemuneracionesServiceTests : IAsyncLifetime
                 Period = "2024-2025",
                 PeriodStartDate = new DateOnly(2024, 1, 1),
                 PeriodEndDate = new DateOnly(2024, 12, 31),
-                MaxUseDate = new DateOnly(2025, 1, 1),
+                MaxUseDate = new DateOnly(2027, 1, 1),
                 BagType = VacationLedgerCategory.Legales,
                 EarnedDays = 30m,
+                PendingBalance = 30m,
+                IsCurrent = true,
                 CalculatedAt = Now.UtcDateTime
             },
             new VacationLedgerFinal
@@ -69,6 +71,8 @@ public sealed class RemuneracionesServiceTests : IAsyncLifetime
                 PeriodEndDate = new DateOnly(2025, 12, 31),
                 BagType = VacationLedgerCategory.LegalesVencidas,
                 EarnedDays = 30m,
+                PendingBalance = 30m,
+                IsCurrent = true,
                 CalculatedAt = Now.UtcDateTime
             });
         await _db.SaveChangesAsync();
@@ -207,7 +211,7 @@ public sealed class RemuneracionesServiceTests : IAsyncLifetime
             row.EmployeeId == 10 && row.Period == "2024-2025" && row.BagType == VacationLedgerCategory.LegalesVencidas);
 
         Assert.Equal(14m, vencidas.AccumulatedDays);
-        Assert.Equal(new DateOnly(2026, 1, 1), vencidas.MaxUseDate);
+        Assert.Equal(new DateOnly(2028, 1, 1), vencidas.MaxUseDate);
     }
 
     [Fact]
@@ -224,7 +228,7 @@ public sealed class RemuneracionesServiceTests : IAsyncLifetime
         var previous = await _db.LedgerFinales.AsNoTracking().SingleAsync(row =>
             row.EmployeeId == 10 && row.Period == "2024-2025" && row.BagType == VacationLedgerCategory.LegalesVencidas);
         Assert.Equal(0m, previous.AccumulatedDays);
-        Assert.Equal(new DateOnly(2025, 1, 1), previous.MaxUseDate);
+        Assert.Equal(new DateOnly(2027, 1, 1), previous.MaxUseDate);
     }
 
     [Fact]
@@ -240,7 +244,7 @@ public sealed class RemuneracionesServiceTests : IAsyncLifetime
         var vencidas = await _db.LedgerFinales.AsNoTracking().SingleAsync(row =>
             row.EmployeeId == 10 && row.Period == "2024-2025" && row.BagType == VacationLedgerCategory.LegalesVencidas);
         Assert.Equal(0m, vencidas.AccumulatedDays);
-        Assert.Equal(new DateOnly(2025, 1, 1), vencidas.MaxUseDate);
+        Assert.Equal(new DateOnly(2027, 1, 1), vencidas.MaxUseDate);
     }
 
     [Fact]

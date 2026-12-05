@@ -1,4 +1,4 @@
-using Ibr.Application.Auth;
+﻿using Ibr.Application.Auth;
 using Ibr.Application.Buk;
 using Ibr.Application.External;
 using Ibr.Application.Integrations;
@@ -272,7 +272,6 @@ public static class DependencyInjection
         // cuando Buk no permita regularizar y esos días deban pagarse.
         // Temp conserva evidencia de apertura y no se registra como fuente operativa.
         services.Configure<VacationOpeningPlanningOptions>(configuration.GetSection("Vacations:OpeningPlanning"));
-        services.Configure<VacationLedgerV2Options>(configuration.GetSection("Vacations:LedgerV2"));
         services.AddScoped<IPlanningLedgerReader, OfficialV2PlanningLedgerReader>();
 
         services.AddScoped<IVacationTeamService>(provider =>

@@ -1,4 +1,4 @@
-using Ibr.Domain.Entities;
+﻿using Ibr.Domain.Entities;
 using Ibr.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
 
@@ -26,29 +26,4 @@ public interface IPlanningLedgerReader
         IReadOnlyCollection<int> employeeIds,
         DateOnly asOf,
         CancellationToken cancellationToken = default);
-}
-
-/// <summary>Fuente oficial C4. No modifica ninguna regla del planificador.</summary>
-public sealed class OfficialPlanningLedgerReader : IPlanningLedgerReader
-{
-    public async Task<PlanningLedgerSnapshot> LoadAsync(
-        IbrDbContext db,
-        IReadOnlyCollection<int> employeeIds,
-        DateOnly asOf,
-        CancellationToken cancellationToken = default)
-    {
-        if (employeeIds.Count == 0) return PlanningLedgerSnapshot.Empty;
-
-        var rows = await db.LedgerFinales
-            .AsNoTracking()
-            .Where(row => employeeIds.Contains(row.EmployeeId))
-            .ToListAsync(cancellationToken);
-        var blocked = await VacationOpeningReviewPolicy.GetBlockedEmployeeIdsAsync(
-            db, employeeIds, cancellationToken);
-
-        return new PlanningLedgerSnapshot(rows, new Dictionary<int, decimal>())
-        {
-            BlockedEmployees = blocked,
-        };
-    }
 }

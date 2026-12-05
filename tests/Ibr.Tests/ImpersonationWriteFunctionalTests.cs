@@ -1,4 +1,4 @@
-using Ibr.Application.Auth;
+﻿using Ibr.Application.Auth;
 using Ibr.Application.Maestros;
 using Ibr.Application.Remuneraciones;
 using Ibr.Application.Vacations;
@@ -61,7 +61,6 @@ public sealed class ImpersonationWriteFunctionalTests : IAsyncLifetime
             NullLogger<RemuneracionesWorkbenchService>.Instance);
         var import = new ReporteExcelImportService(
             factory, _clock, new ConfigurationBuilder().Build(), guard, AppContext.BaseDirectory);
-        var consolidator = new VacationLedgerConsolidatorService(factory, guard, _clock);
         var remuneraciones = new RemuneracionesService(factory, guard, _clock);
 
         await AssertDeniedAsync(() => maestros.SaveAsync("portales", new Dictionary<string, object?>()));
@@ -73,7 +72,6 @@ public sealed class ImpersonationWriteFunctionalTests : IAsyncLifetime
             unrestricted: false));
         await AssertDeniedAsync(() => workbench.UpdateLedgerCellAsync(1, null!));
         await AssertDeniedAsync(() => import.ImportarCrudoAsync(new DateOnly(2026, 11, 18)));
-        await AssertDeniedAsync(() => consolidator.ConsolidarCaminoFelizAsync());
         await AssertDeniedAsync(() => remuneraciones.SaveConvenioAsync(new ConvenioAcumulacionInput(
             null, 10, "2024-2025", 1m, new DateOnly(2025, 1, 15), false, false, "Activo")));
 

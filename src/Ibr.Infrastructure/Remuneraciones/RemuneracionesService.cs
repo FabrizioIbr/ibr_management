@@ -4,6 +4,7 @@ using Ibr.Application.Remuneraciones;
 using Ibr.Application.Time;
 using Ibr.Domain.Entities;
 using Ibr.Infrastructure.Persistence;
+using Ibr.Infrastructure.Vacations;
 using Microsoft.EntityFrameworkCore;
 
 namespace Ibr.Infrastructure.Remuneraciones;
@@ -175,12 +176,12 @@ public sealed class RemuneracionesService(
             db,
             async () =>
             {
-                await SyncConvenioEnLedgerAsync(db, convenio.EmployeeId, convenio.PeriodoAcumulado, cancellationToken);
+                await SyncConvenioV2Async(db, convenio.EmployeeId, convenio.PeriodoAcumulado, cancellationToken);
                 if (previousEmployeeId > 0 && !string.IsNullOrWhiteSpace(previousPeriod)
                     && (previousEmployeeId != convenio.EmployeeId
                         || !string.Equals(previousPeriod, convenio.PeriodoAcumulado, StringComparison.Ordinal)))
                 {
-                    await SyncConvenioEnLedgerAsync(db, previousEmployeeId, previousPeriod, cancellationToken);
+                    await SyncConvenioV2Async(db, previousEmployeeId, previousPeriod, cancellationToken);
                 }
             },
             "No se pudo guardar el convenio de acumulación.", cancellationToken);
@@ -267,12 +268,12 @@ public sealed class RemuneracionesService(
             db,
             async () =>
             {
-                await SyncCompraEnLedgerAsync(db, acuerdo.EmployeeId, acuerdo.PeriodoComprado, cancellationToken);
+                await SyncCompraV2Async(db, acuerdo.EmployeeId, acuerdo.PeriodoComprado, cancellationToken);
                 if (previousEmployeeId > 0 && !string.IsNullOrWhiteSpace(previousPeriod)
                     && (previousEmployeeId != acuerdo.EmployeeId
                         || !string.Equals(previousPeriod, acuerdo.PeriodoComprado, StringComparison.Ordinal)))
                 {
-                    await SyncCompraEnLedgerAsync(db, previousEmployeeId, previousPeriod, cancellationToken);
+                    await SyncCompraV2Async(db, previousEmployeeId, previousPeriod, cancellationToken);
                 }
             },
             "No se pudo guardar el acuerdo de compra.", cancellationToken);
@@ -291,7 +292,7 @@ public sealed class RemuneracionesService(
 
         return await SaveWithLedgerAsync(
             db,
-            () => SyncConvenioEnLedgerAsync(db, employeeId, period, cancellationToken),
+            () => SyncConvenioV2Async(db, employeeId, period, cancellationToken),
             "No se pudo eliminar el convenio.", cancellationToken);
     }
 
@@ -308,7 +309,7 @@ public sealed class RemuneracionesService(
 
         return await SaveWithLedgerAsync(
             db,
-            () => SyncCompraEnLedgerAsync(db, employeeId, period, cancellationToken),
+            () => SyncCompraV2Async(db, employeeId, period, cancellationToken),
             "No se pudo eliminar el acuerdo de compra.", cancellationToken);
     }
 
@@ -374,12 +375,7 @@ public sealed class RemuneracionesService(
         });
     }
 
-    /// <summary>
-    /// Recalcula la fila <c>Legales_Vencidas</c> del periodo: <c>Acumuladas</c> = total de convenios
-    /// vigentes y <c>MaximoGoce</c> = fecha base + 1 año. Sin convenios, vuelve a <c>Acumuladas = 0</c>
-    /// y a la fecha base original.
-    /// </summary>
-    private async Task SyncConvenioEnLedgerAsync(
+    private async Task SyncConvenioV2Async(
         IbrDbContext db,
         int employeeId,
         string? period,
@@ -387,41 +383,67 @@ public sealed class RemuneracionesService(
     {
         if (employeeId <= 0 || string.IsNullOrWhiteSpace(period)) return;
         var key = period.Trim();
+        await VacationC4EvidenceIncorporation.EnsureAsync(
+            db, [employeeId], clock.PeruToday(), clock.UtcStamp(), cancellationToken, writeGuard);
 
-        var total = await db.ConveniosAcumulacion
+        var desired = await db.ConveniosAcumulacion
             .Where(item => item.EmployeeId == employeeId
                            && item.PeriodoAcumulado == key
                            && item.Estado != "Anulado")
             .SumAsync(item => (decimal?)item.DiasAcumulados, cancellationToken) ?? 0m;
 
-        var vencidas = await db.LedgerFinales.FirstOrDefaultAsync(
-            row => row.EmployeeId == employeeId
-                   && row.Period == key
-                   && row.BagType == VacationLedgerCategory.LegalesVencidas,
-            cancellationToken);
-        if (vencidas is null) return;
+        var active = await db.VacationMovements
+            .Where(movement => movement.EmployeeId == employeeId
+                               && movement.Period == key
+                               && movement.State == VacationMovementState.Vigente
+                               && movement.Type == VacationMovementType.Vencimiento
+                               && movement.Bag == VacationMovementBag.LegalesVencidas
+                               && movement.ReferenceType == "Convenio")
+            .ToListAsync(cancellationToken);
 
-        var legales = await db.LedgerFinales.AsNoTracking().FirstOrDefaultAsync(
-            row => row.EmployeeId == employeeId
-                   && row.Period == key
-                   && row.BagType == VacationLedgerCategory.Legales,
-            cancellationToken);
+        var recognized = active.Sum(movement => movement.Days);
+        if (desired < recognized)
+        {
+            await ReverseAgreementMovementsAsync(db, active, cancellationToken);
+            recognized = 0m;
+        }
 
-        var baseDate = legales?.MaxUseDate ?? legales?.PeriodEndDate ?? VacationLedgerDates.PeriodEnd(vencidas);
-        vencidas.AccumulatedDays = total;
-        vencidas.MaxUseDate = total > 0m && baseDate is { } date
-            ? date.AddYears(1)
-            : baseDate;
-        // Acumuladas entra en la fórmula de la bolsa Vencidas: el Saldo se recalcula siempre.
-        VacationLedgerBalance.Recalculate(vencidas);
-        vencidas.CalculatedAt = clock.UtcStamp();
+        if (desired > recognized + 0.01m)
+        {
+            var convenioId = await db.ConveniosAcumulacion
+                .Where(item => item.EmployeeId == employeeId
+                               && item.PeriodoAcumulado == key
+                               && item.Estado != "Anulado")
+                .Select(item => (int?)item.Id)
+                .FirstOrDefaultAsync(cancellationToken);
+            var now = clock.UtcStamp();
+            db.VacationMovements.Add(new VacationMovement
+            {
+                EmployeeId = employeeId,
+                Type = VacationMovementType.Vencimiento,
+                Bag = VacationMovementBag.LegalesVencidas,
+                Period = key,
+                EarningPeriodId = key,
+                Date = clock.PeruToday(),
+                Days = desired - recognized,
+                ReferenceType = "Convenio",
+                ReferenceId = convenioId,
+                Reason = "Convenio de acumulación",
+                State = VacationMovementState.Vigente,
+                CreatedBy = "Remuneraciones",
+                CreatedAt = now,
+                EsAcumulada = true,
+                PostingKey = $"Remuneracion:Convenio:{employeeId}:{key}:{Guid.NewGuid():N}",
+                SourceSystem = VacationMovementSource.Ibr,
+            });
+        }
+
+        await db.SaveChangesAsync(cancellationToken);
+        await VacationOfficialLedgerProjection.SynchronizeAsync(
+            db, [employeeId], clock.PeruToday(), clock, cancellationToken);
     }
 
-    /// <summary>
-    /// Recalcula la fila <c>Legales</c> del periodo: <c>Compensadas</c> = total de compras vigentes.
-    /// Sin compras, vuelve a 0.
-    /// </summary>
-    private async Task SyncCompraEnLedgerAsync(
+    private async Task SyncCompraV2Async(
         IbrDbContext db,
         int employeeId,
         string? period,
@@ -429,22 +451,105 @@ public sealed class RemuneracionesService(
     {
         if (employeeId <= 0 || string.IsNullOrWhiteSpace(period)) return;
         var key = period.Trim();
+        await VacationC4EvidenceIncorporation.EnsureAsync(
+            db, [employeeId], clock.PeruToday(), clock.UtcStamp(), cancellationToken, writeGuard);
 
-        var total = await db.AcuerdosCompra
+        var desired = await db.AcuerdosCompra
             .Where(item => item.EmployeeId == employeeId
                            && item.PeriodoComprado == key
                            && item.Estado != "Anulado")
             .SumAsync(item => (decimal?)item.DiasComprados, cancellationToken) ?? 0m;
 
-        var legales = await db.LedgerFinales.FirstOrDefaultAsync(
-            row => row.EmployeeId == employeeId
-                   && row.Period == key
-                   && row.BagType == VacationLedgerCategory.Legales,
-            cancellationToken);
-        if (legales is null) return;
+        var active = await db.VacationMovements
+            .Where(movement => movement.EmployeeId == employeeId
+                               && movement.Period == key
+                               && movement.State == VacationMovementState.Vigente
+                               && movement.Type == VacationMovementType.Compensacion
+                               && movement.ReferenceType == "Compra")
+            .ToListAsync(cancellationToken);
 
-        legales.CompensatedDays = total;
-        VacationLedgerBalance.Recalculate(legales);
-        legales.CalculatedAt = clock.UtcStamp();
+        var recognized = -active.Sum(movement => movement.Days);
+        if (desired < recognized)
+        {
+            await ReverseAgreementMovementsAsync(db, active, cancellationToken);
+            recognized = 0m;
+        }
+
+        if (desired > recognized + 0.01m)
+        {
+            var acuerdoId = await db.AcuerdosCompra
+                .Where(item => item.EmployeeId == employeeId
+                               && item.PeriodoComprado == key
+                               && item.Estado != "Anulado")
+                .Select(item => (int?)item.Id)
+                .FirstOrDefaultAsync(cancellationToken);
+            var now = clock.UtcStamp();
+            db.VacationMovements.Add(new VacationMovement
+            {
+                EmployeeId = employeeId,
+                Type = VacationMovementType.Compensacion,
+                Bag = VacationMovementBag.Legales,
+                Period = key,
+                EarningPeriodId = key,
+                Date = clock.PeruToday(),
+                Days = -(desired - recognized),
+                ReferenceType = "Compra",
+                ReferenceId = acuerdoId,
+                Reason = "Acuerdo de compra",
+                State = VacationMovementState.Vigente,
+                CreatedBy = "Remuneraciones",
+                CreatedAt = now,
+                PostingKey = $"Remuneracion:Compra:{employeeId}:{key}:{Guid.NewGuid():N}",
+                SourceSystem = VacationMovementSource.Ibr,
+            });
+        }
+
+        await db.SaveChangesAsync(cancellationToken);
+        await VacationOfficialLedgerProjection.SynchronizeAsync(
+            db, [employeeId], clock.PeruToday(), clock, cancellationToken);
+    }
+
+    private async Task ReverseAgreementMovementsAsync(
+        IbrDbContext db,
+        IReadOnlyList<VacationMovement> active,
+        CancellationToken cancellationToken)
+    {
+        if (active.Count == 0) return;
+
+        var ids = active.Select(movement => movement.Id).ToList();
+        var alreadyReversed = await db.VacationMovements
+            .Where(movement => movement.ReversalOfMovementId != null
+                               && ids.Contains(movement.ReversalOfMovementId.Value)
+                               && movement.State == VacationMovementState.Vigente)
+            .Select(movement => movement.ReversalOfMovementId!.Value)
+            .ToListAsync(cancellationToken);
+        var reversed = alreadyReversed.ToHashSet();
+        var now = clock.UtcStamp();
+
+        foreach (var movement in active.Where(item => !reversed.Contains(item.Id)))
+        {
+            db.VacationMovements.Add(new VacationMovement
+            {
+                EmployeeId = movement.EmployeeId,
+                Type = movement.Type,
+                Bag = movement.Bag,
+                Period = movement.Period,
+                EarningPeriodId = movement.EarningPeriodId,
+                Date = clock.PeruToday(),
+                Days = -movement.Days,
+                ReferenceType = movement.ReferenceType,
+                ReferenceId = movement.ReferenceId,
+                Reason = "Reverso por actualización de gestión local",
+                State = VacationMovementState.Vigente,
+                CreatedBy = "Remuneraciones",
+                CreatedAt = now,
+                EsAcumulada = movement.EsAcumulada,
+                VinculoLaboralId = movement.VinculoLaboralId,
+                PostingKey = $"Remuneracion:Reverso:{movement.Id}:{Guid.NewGuid():N}",
+                ReversalOfMovementId = movement.Id,
+                SourceSystem = VacationMovementSource.Ibr,
+                Confidence = movement.Confidence,
+            });
+        }
     }
 }

@@ -64,6 +64,9 @@ public sealed class OfficialV2PlanningLedgerReader(TimeProvider clock) : IPlanni
                 .Select(row => row.EmployeeId))
             .ToHashSet();
         var ledgerByKey = ledger
+            .GroupBy(row => (row.EmployeeId, row.Period, row.BagType))
+            .ToDictionary(group => group.Key, group => group.OrderByDescending(row => row.CalculatedAt).First());
+        var ledgerByPeriod = ledger
             .GroupBy(row => (row.EmployeeId, row.Period))
             .ToDictionary(group => group.Key, group => group.OrderByDescending(row => row.CalculatedAt).First());
 
@@ -87,7 +90,8 @@ public sealed class OfficialV2PlanningLedgerReader(TimeProvider clock) : IPlanni
             foreach (var row in projection)
             {
                 summaryLookup.TryGetValue((employeeGroup.Key, row.Period, row.BagType), out var summaryRow);
-                ledgerByKey.TryGetValue((employeeGroup.Key, row.Period), out var ledgerRow);
+                if (!ledgerByKey.TryGetValue((employeeGroup.Key, row.Period, row.BagType), out var ledgerRow))
+                    ledgerByPeriod.TryGetValue((employeeGroup.Key, row.Period), out ledgerRow);
                 var laborPeriod = ResolvePeriod(employees.GetValueOrDefault(employeeGroup.Key), row.Period, asOf);
                 var truncas = row.Truncas != 0m ? row.Truncas : ledgerRow?.TruncatedDays ?? 0m;
                 var reservas = summaryRow?.ReservasAprobadas ?? 0m;
