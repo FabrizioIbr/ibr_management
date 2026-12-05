@@ -8,9 +8,9 @@ using Microsoft.EntityFrameworkCore;
 namespace Ibr.Infrastructure.Vacations;
 
 /// <summary>
-/// Incorpora a V2 las cuentas que solo existen como evidencia en C4. Publica un único asiento de
-/// apertura por empleado/período/bolsa con el saldo neto evidencial, sin descomponer derechos ni
-/// consumos históricos ni duplicar cuentas que ya tienen movimientos V2.
+/// Incorpora a V2 las cuentas que solo existen como evidencia en C4. Publica asientos de apertura
+/// por componente (derechos, goces, compensaciones, vencimientos, truncas, acumuladas y saldo
+/// residual) sin crear derechos artificiales ni duplicar cuentas que ya tienen movimientos V2.
 /// </summary>
 internal static class VacationC4EvidenceIncorporation
 {
@@ -43,7 +43,7 @@ internal static class VacationC4EvidenceIncorporation
                 .OrderByDescending(row => row.IsCurrent)
                 .ThenByDescending(row => row.CalculatedAt)
                 .First())
-            .Where(row => !VacationLedgerProjector.IsEmpty(row) && Math.Abs(row.PendingBalance) > 0.01m)
+            .Where(row => !VacationLedgerProjector.IsEmpty(row))
             .ToList();
         if (evidence.Count == 0) return 0;
 
@@ -108,46 +108,125 @@ internal static class VacationC4EvidenceIncorporation
             var key = (row.EmployeeId, row.Period ?? string.Empty, bag);
             if (represented.Contains(key)) continue;
 
-            var postingKey = $"{EvidencePrefix}{row.EmployeeId}:{row.Period}:{bag}:Neto";
-            if (existingKeys.Contains(postingKey)) continue;
+            var legacyNetKey = PostingKey(row, bag, "Neto");
+            if (existingKeys.Contains(legacyNetKey)) continue;
 
             var vinculo = !string.IsNullOrWhiteSpace(row.VinculoLaboralId)
                 ? row.VinculoLaboralId.Trim()
                 : employees.GetValueOrDefault(row.EmployeeId) is { } hireDate
                     ? CesesClaves.VinculoLaboralId(row.EmployeeId, hireDate)
                     : $"C4:{row.EmployeeId}:{row.Period}";
+            var date = row.MaxUseDate ?? row.PeriodEndDate ?? row.PeriodStartDate ?? new DateOnly(asOf.Year, 1, 1);
 
-            db.VacationMovements.Add(new VacationMovement
+            var components = Components(row, bag);
+            foreach (var component in components)
             {
-                EmployeeId = row.EmployeeId,
-                Type = VacationMovementType.Ajuste,
-                Bag = MovementBag(bag),
-                Period = row.Period,
-                EarningPeriodId = string.IsNullOrWhiteSpace(row.EarningPeriodId) ? row.Period : row.EarningPeriodId,
-                Date = row.MaxUseDate ?? new DateOnly(asOf.Year, 1, 1),
-                Days = row.PendingBalance,
-                ReferenceType = VacationMovementReference.Apertura,
-                ReferenceId = row.OpeningRunId,
-                Reason = Reason,
-                State = VacationMovementState.Vigente,
-                CreatedBy = Actor,
-                CreatedAt = now,
-                VinculoLaboralId = vinculo,
-                PostingKey = postingKey,
-                SourceSystem = VacationMovementSource.Historico,
-                SourceRecordKey = $"{EvidencePrefix}Neto",
-                OpeningRunId = row.OpeningRunId,
-                Confidence = row.Confidence,
-            });
+                var postingKey = PostingKey(row, bag, component.Name);
+                if (existingKeys.Contains(postingKey)) continue;
 
-            existingKeys.Add(postingKey);
+                db.VacationMovements.Add(new VacationMovement
+                {
+                    EmployeeId = row.EmployeeId,
+                    Type = component.Type,
+                    Bag = component.Bag,
+                    Period = row.Period,
+                    EarningPeriodId = string.IsNullOrWhiteSpace(row.EarningPeriodId) ? row.Period : row.EarningPeriodId,
+                    Date = date,
+                    Days = component.Days,
+                    ReferenceType = VacationMovementReference.Apertura,
+                    ReferenceId = row.OpeningRunId,
+                    Reason = Reason,
+                    State = VacationMovementState.Vigente,
+                    CreatedBy = Actor,
+                    CreatedAt = now,
+                    EsAcumulada = component.EsAcumulada,
+                    VinculoLaboralId = vinculo,
+                    PostingKey = postingKey,
+                    SourceSystem = VacationMovementSource.Historico,
+                    SourceRecordKey = $"{EvidencePrefix}{component.Name}",
+                    OpeningRunId = row.OpeningRunId,
+                    Confidence = row.Confidence,
+                });
+
+                existingKeys.Add(postingKey);
+                created++;
+            }
+
+            var residual = Round(row.PendingBalance - components.Sum(component => component.Days));
+            if (Math.Abs(residual) > 0.01m && !existingKeys.Contains(legacyNetKey))
+            {
+                db.VacationMovements.Add(new VacationMovement
+                {
+                    EmployeeId = row.EmployeeId,
+                    Type = VacationMovementType.Ajuste,
+                    Bag = MovementBag(bag),
+                    Period = row.Period,
+                    EarningPeriodId = string.IsNullOrWhiteSpace(row.EarningPeriodId) ? row.Period : row.EarningPeriodId,
+                    Date = date,
+                    Days = residual,
+                    ReferenceType = VacationMovementReference.Apertura,
+                    ReferenceId = row.OpeningRunId,
+                    Reason = Reason,
+                    State = VacationMovementState.Vigente,
+                    CreatedBy = Actor,
+                    CreatedAt = now,
+                    VinculoLaboralId = vinculo,
+                    PostingKey = legacyNetKey,
+                    SourceSystem = VacationMovementSource.Historico,
+                    SourceRecordKey = $"{EvidencePrefix}Neto",
+                    OpeningRunId = row.OpeningRunId,
+                    Confidence = row.Confidence,
+                });
+
+                existingKeys.Add(legacyNetKey);
+                created++;
+            }
+
             represented.Add(key);
-            created++;
         }
 
         if (created > 0) await db.SaveChangesAsync(cancellationToken);
         return created;
     }
+
+    private static IReadOnlyList<EvidenceComponent> Components(VacationLedgerFinal row, string bag)
+    {
+        var components = new List<EvidenceComponent>();
+        var baseBag = MovementBag(bag);
+
+        if (row.EarnedDays != 0m)
+            components.Add(new EvidenceComponent("Ganadas", VacationMovementType.Devengo, baseBag, row.EarnedDays, false));
+
+        if (row.TruncatedDays != 0m)
+            components.Add(new EvidenceComponent("Truncas", VacationMovementType.Truncas,
+                VacationMovementBag.Truncas, row.TruncatedDays, false));
+
+        var advanced = Math.Min(Math.Max(0m, row.AdvancedDays), Math.Max(0m, row.TakenDays));
+        var regularTaken = Math.Max(0m, row.TakenDays) - advanced;
+        if (regularTaken != 0m)
+            components.Add(new EvidenceComponent("Tomadas", VacationMovementType.Goce,
+                baseBag, -regularTaken, false));
+        if (advanced != 0m)
+            components.Add(new EvidenceComponent("Adelantadas", VacationMovementType.Goce,
+                VacationMovementBag.Adelantadas, -advanced, false));
+
+        if (row.CompensatedDays != 0m)
+            components.Add(new EvidenceComponent("Compensadas", VacationMovementType.Compensacion,
+                baseBag, -row.CompensatedDays, false));
+
+        if (bag == VacationLedgerCategory.Legales && row.ExpiredDays != 0m)
+            components.Add(new EvidenceComponent("Vencidas", VacationMovementType.Vencimiento,
+                VacationMovementBag.Legales, -row.ExpiredDays, false));
+
+        if (bag == VacationLedgerCategory.LegalesVencidas && row.AccumulatedDays != 0m)
+            components.Add(new EvidenceComponent("Acumuladas", VacationMovementType.Vencimiento,
+                VacationMovementBag.LegalesVencidas, row.AccumulatedDays, true));
+
+        return components;
+    }
+
+    private static string PostingKey(VacationLedgerFinal row, string bag, string component) =>
+        $"{EvidencePrefix}{row.EmployeeId}:{row.Period}:{bag}:{component}";
 
     private static string? Category(string? bag)
     {
@@ -175,4 +254,14 @@ internal static class VacationC4EvidenceIncorporation
         VacationLedgerCategory.LegalesAcumuladas => VacationMovementBag.Acumuladas,
         _ => VacationMovementBag.Legales,
     };
+
+    private static decimal Round(decimal value) =>
+        decimal.Round(value, 2, MidpointRounding.AwayFromZero);
+
+    private sealed record EvidenceComponent(
+        string Name,
+        string Type,
+        string Bag,
+        decimal Days,
+        bool EsAcumulada);
 }
