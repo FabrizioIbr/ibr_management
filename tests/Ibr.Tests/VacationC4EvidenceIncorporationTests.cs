@@ -225,4 +225,49 @@ public sealed class VacationC4EvidenceIncorporationTests
             && movement.PostingKey != null
             && movement.PostingKey.StartsWith("C4Evidence:")));
     }
+    [Fact]
+    public async Task Ignora_filas_C4_no_vigentes_al_incorporar_evidencia()
+    {
+        await using var connection = new SqliteConnection("DataSource=:memory:");
+        await connection.OpenAsync();
+        connection.CreateFunction("getdate", () => DateTime.UtcNow);
+        connection.CreateFunction("sysutcdatetime", () => DateTime.UtcNow);
+        connection.CreateFunction("getutcdate", () => DateTime.UtcNow);
+        var options = new DbContextOptionsBuilder<IbrDbContext>().UseSqlite(connection).Options;
+        await using var db = new IbrDbContext(options);
+        await db.Database.EnsureCreatedAsync();
+
+        var now = new DateTime(2026, 11, 30, 0, 0, 0, DateTimeKind.Utc);
+        db.Companies.Add(new Company
+            { CompanyId = 2, Name = "IBR", IsActive = true, CreatedAt = now, UpdatedAt = now });
+        db.Employees.Add(new Employee
+        {
+            EmployeeId = 9004,
+            CompanyId = 2,
+            FullName = "Fila C4 no vigente",
+            Email = "no.vigente@ibr.test",
+            HireDate = new DateOnly(2020, 1, 1),
+            Status = "Activo",
+        });
+        db.LedgerFinales.Add(new VacationLedgerFinal
+        {
+            EmployeeId = 9004,
+            Period = "2024-2025",
+            BagType = VacationLedgerCategory.Legales,
+            EarnedDays = 30m,
+            TakenDays = 30m,
+            PendingBalance = 0m,
+            IsCurrent = false,
+            CalculatedAt = now,
+        });
+        await db.SaveChangesAsync();
+
+        var clock = new FixedClock(new DateTimeOffset(2026, 12, 4, 15, 0, 0, TimeSpan.Zero));
+        await VacationOfficialLedgerProjection.SynchronizeAsync(db, [9004], AsOf, clock);
+
+        Assert.False(await db.VacationMovements.AnyAsync(movement =>
+            movement.EmployeeId == 9004
+            && movement.PostingKey != null
+            && movement.PostingKey.StartsWith("C4Evidence:")));
+    }
 }

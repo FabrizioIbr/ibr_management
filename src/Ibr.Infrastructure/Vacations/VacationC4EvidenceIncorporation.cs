@@ -33,7 +33,7 @@ internal static class VacationC4EvidenceIncorporation
 
         var ledger = await db.LedgerFinales
             .AsNoTracking()
-            .Where(row => ids.Contains(row.EmployeeId))
+            .Where(row => ids.Contains(row.EmployeeId) && row.IsCurrent)
             .ToListAsync(cancellationToken);
         if (ledger.Count == 0) return 0;
 
@@ -95,6 +95,7 @@ internal static class VacationC4EvidenceIncorporation
         var existingPostingKeys = await db.VacationMovements
             .AsNoTracking()
             .Where(movement => ids.Contains(movement.EmployeeId)
+                               && movement.State == VacationMovementState.Vigente
                                && movement.PostingKey != null
                                && movement.PostingKey.StartsWith(EvidencePrefix))
             .Select(movement => movement.PostingKey!)
