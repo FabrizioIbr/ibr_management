@@ -1382,40 +1382,10 @@ internal sealed class BukSyncService(
         {
             if (!handled.Add(candidate.Email)) continue;
 
-            // La actualización solo se hace por la relación existente Empleado -> AppUser.
-            // Nunca se reasigna una cuenta a otro EmployeeID por coincidencia de correo.
-            if (byEmployee.TryGetValue(candidate.Id, out var existing))
+            // El correo corporativo ya no se trae ni se actualiza desde Buk por defecto.
+            // La cuenta existente se conserva tal como está (incluido su EmailCorporativo).
+            if (byEmployee.ContainsKey(candidate.Id))
             {
-                if (string.Equals(existing.EmailCorporativo, candidate.Email, StringComparison.OrdinalIgnoreCase))
-                {
-                    continue;
-                }
-
-                if (byEmail.TryGetValue(candidate.Email, out var owner) && owner.UserId != existing.UserId)
-                {
-                    logger.LogWarning(
-                        "Correo corporativo {Email} en conflicto para EmployeeID {EmployeeId}: ya pertenece al UserID {OwnerUserId}. No se actualiza la cuenta {UserId}.",
-                        MaskEmail(candidate.Email), candidate.Id, owner.UserId, existing.UserId);
-                    continue;
-                }
-
-                // Se actualiza solo el correo corporativo. Se preservan ExternalSubject, roles,
-                // estado activo y cualquier otro permiso ya configurado.
-                existing.EmailCorporativo = candidate.Email;
-                existing.UpdatedAt = now;
-                try
-                {
-                    await db.SaveChangesAsync(cancellationToken);
-                    byEmail[candidate.Email] = existing;
-                }
-                catch (DbUpdateException exception)
-                {
-                    logger.LogWarning(
-                        exception,
-                        "No se actualizó el correo corporativo del UserID {UserId}: {Email} chocó con otra cuenta.",
-                        existing.UserId, MaskEmail(candidate.Email));
-                }
-
                 continue;
             }
 
@@ -1432,7 +1402,8 @@ internal sealed class BukSyncService(
             var user = new AppUser
             {
                 EmployeeId = candidate.Id,
-                EmailCorporativo = candidate.Email,
+                // El correo corporativo se asigna manualmente; Buk solo identifica al candidato.
+                EmailCorporativo = null,
                 AuthenticationSource = AppUserAuthentication.EntraId,
                 IsActive = true,
                 CreatedAt = now,
@@ -1440,22 +1411,20 @@ internal sealed class BukSyncService(
             };
             db.AppUsers.Add(user);
 
-            // Una fila inválida (p. ej. carrera con otra corrida que dejó el mismo correo) no debe
-            // tumbar el sync completo: se descarta esa fila, se deja constancia y se sigue.
+            // Una fila inválida no debe tumbar el sync completo: se descarta esa fila,
+            // se deja constancia y se sigue.
             try
             {
                 await db.SaveChangesAsync(cancellationToken);
                 created++;
-                byEmail[candidate.Email] = user;
             }
             catch (DbUpdateException exception)
             {
                 db.Entry(user).State = EntityState.Detached;
                 logger.LogWarning(
                     exception,
-                    "Usuario no creado para EmployeeID {EmployeeId}: el correo {Email} no pudo guardarse " +
-                    "(probable choque con UX_Usuarios_EmailCorporativo). Se continúa con el resto del sync.",
-                    candidate.Id, MaskEmail(candidate.Email));
+                    "Usuario no creado para EmployeeID {EmployeeId}. Se continúa con el resto del sync.",
+                    candidate.Id);
             }
         }
 
