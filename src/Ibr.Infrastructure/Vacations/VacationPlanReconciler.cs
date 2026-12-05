@@ -277,13 +277,8 @@ internal static class VacationPlanReconciler
 
         // 4) Desglose FIFO de las cuatro bolsas (Opción A). Si a un plan le falta el desglose o su
         //    suma no cuadra con DiasPropuestos, se recalcula toda la cadena cronológica del C4.
-        var planningLedger = planningLedgerReader is null
-            ? new PlanningLedgerSnapshot(
-                await db.LedgerFinales.AsNoTracking()
-                    .Where(row => ids.Contains(row.EmployeeId))
-                    .ToListAsync(cancellationToken),
-                new Dictionary<int, decimal>())
-            : await planningLedgerReader.LoadAsync(db, ids, clock.PeruToday(), cancellationToken);
+        var planningLedger = await (planningLedgerReader ?? new OfficialV2PlanningLedgerReader(clock))
+            .LoadAsync(db, ids, clock.PeruToday(), cancellationToken);
         var ledgerByEmployee = planningLedger.Rows
             .GroupBy(row => row.EmployeeId)
             .ToDictionary(

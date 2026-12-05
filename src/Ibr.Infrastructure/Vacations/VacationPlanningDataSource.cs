@@ -61,19 +61,8 @@ public sealed class VacationPlanningDataSource(
         }
 
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
-        PlanningLedgerSnapshot snapshot;
-        if (planningLedgerReader is null)
-        {
-            var rows = await db.LedgerFinales
-                .AsNoTracking()
-                .Where(row => row.EmployeeId == employeeId && row.IsCurrent)
-                .ToListAsync(cancellationToken);
-            snapshot = new PlanningLedgerSnapshot(rows, new Dictionary<int, decimal>());
-        }
-        else
-        {
-            snapshot = await planningLedgerReader.LoadAsync(db, [employeeId], asOf, cancellationToken);
-        }
+        var snapshot = await (planningLedgerReader ?? new OfficialV2PlanningLedgerReader(TimeProvider.System))
+            .LoadAsync(db, [employeeId], asOf, cancellationToken);
 
         if (snapshot.BlockedEmployees.Contains(employeeId))
         {
@@ -99,11 +88,8 @@ public sealed class VacationPlanningDataSource(
             ledgerRows,
             policyService?.GetForMonth(YearMonth.Of(asOf)) ?? GlobalPolicy.ExpiredDaysPolicy);
 
-        if (planningLedgerReader is not null)
-        {
-            var suspense = snapshot.SuspenseByEmployee.GetValueOrDefault(employeeId);
-            buckets = ApplyOpeningAdjustments(buckets, snapshot.Rows, suspense);
-        }
+        var suspense = snapshot.SuspenseByEmployee.GetValueOrDefault(employeeId);
+        buckets = ApplyOpeningAdjustments(buckets, snapshot.Rows, suspense);
 
         return buckets;
     }

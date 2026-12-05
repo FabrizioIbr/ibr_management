@@ -422,8 +422,8 @@ public sealed class PlanificacionEnvioService(
         DateOnly asOf,
         CancellationToken cancellationToken)
     {
-        if (planningLedgerReader is null) return false;
-        var snapshot = await planningLedgerReader.LoadAsync(db, [employeeId], asOf, cancellationToken);
+        var snapshot = await (planningLedgerReader ?? new OfficialV2PlanningLedgerReader(clock))
+            .LoadAsync(db, [employeeId], asOf, cancellationToken);
         return snapshot.BlockedEmployees.Contains(employeeId);
     }
 
@@ -448,13 +448,8 @@ public sealed class PlanificacionEnvioService(
         // La fuente vigente de periodos es Planificación Histórica.
         // Se usan solo filas Legales vigentes para identificar los ciclos principales; las
         // bolsas vencidas siguen participando en la contabilización de saldos.
-        var snapshot = planningLedgerReader is null
-            ? new PlanningLedgerSnapshot(
-                await db.LedgerFinales.AsNoTracking()
-                    .Where(row => row.EmployeeId == employeeId && row.IsCurrent)
-                    .ToListAsync(cancellationToken),
-                new Dictionary<int, decimal>())
-            : await planningLedgerReader.LoadAsync(db, [employeeId], clock.PeruToday(), cancellationToken);
+        var snapshot = await (planningLedgerReader ?? new OfficialV2PlanningLedgerReader(clock))
+            .LoadAsync(db, [employeeId], clock.PeruToday(), cancellationToken);
         var rows = snapshot.Rows
             .Where(row => row.EmployeeId == employeeId
                           && row.IsCurrent

@@ -40,10 +40,14 @@ public sealed class OfficialV2PlanningLedgerReader(TimeProvider clock) : IPlanni
                     assignment.Days))
                 .ToListAsync(cancellationToken);
 
-        var ledger = await db.LedgerFinales
+        // El Histórico completo es evidencia de apertura. Sus filas vigentes mandan en la
+        // clasificación; las versiones anteriores solo se usan cuando un empleado todavía no
+        // tiene movimientos V2 (compatibilidad de lectura sin inventar saldos Buk).
+        var allLedger = await db.LedgerFinales
             .AsNoTracking()
-            .Where(row => ids.Contains(row.EmployeeId) && row.IsCurrent)
+            .Where(row => ids.Contains(row.EmployeeId))
             .ToListAsync(cancellationToken);
+        var ledger = allLedger.Where(row => row.IsCurrent).ToList();
 
         var enrichedEntries = VacationOpeningClassificationEvidence.EnrichEntries(movements, ledger, asOf);
         var enrichedAssignments = VacationOpeningClassificationEvidence.EnrichAllocations(
@@ -134,11 +138,39 @@ public sealed class OfficialV2PlanningLedgerReader(TimeProvider clock) : IPlanni
                 CalculatedAt = calculatedAt,
             });
         }
-        // Un saldo C4 sin movimientos V2 no puede convertirse silenciosamente en saldo Buk.
-        // Se conserva para revisión y los consumidores operativos lo bloquean.
+        // C4 sigue siendo evidencia oficial de la apertura. Un empleado sin movimientos V2 conserva
+        // sus filas históricas (clasificación, fechas, acumuladas, truncas y confianza) en lugar de
+        // convertirlas en saldo Buk. Solo se bloquea cuando no existe ninguna evidencia oficial V2 ni C4.
         var employeesWithMovements = enrichedEntries.Select(entry => entry.EmployeeId).ToHashSet();
         foreach (var employeeId in ids.Where(id => !employeesWithMovements.Contains(id)))
-            blockedEmployees.Add(employeeId);
+        {
+            var evidence = allLedger
+                .Where(row => row.EmployeeId == employeeId)
+                .GroupBy(row => (row.Period, row.BagType))
+                .Select(group => group
+                    .OrderByDescending(row => row.IsCurrent)
+                    .ThenByDescending(row => row.CalculatedAt)
+                    .First())
+                .ToList();
+
+            if (evidence.Count == 0)
+            {
+                blockedEmployees.Add(employeeId);
+                continue;
+            }
+
+            if (evidence.Any(row =>
+                    string.Equals(row.Confidence, VacationOpeningReviewPolicy.LowConfidence, StringComparison.OrdinalIgnoreCase)))
+            {
+                blockedEmployees.Add(employeeId);
+            }
+
+            foreach (var row in evidence)
+            {
+                row.IsCurrent = true;
+                rows.Add(row);
+            }
+        }
 
         return new PlanningLedgerSnapshot(rows, suspenseByEmployee)
         {

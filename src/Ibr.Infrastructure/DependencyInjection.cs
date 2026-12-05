@@ -273,13 +273,7 @@ public static class DependencyInjection
         // Temp conserva evidencia de apertura y no se registra como fuente operativa.
         services.Configure<VacationOpeningPlanningOptions>(configuration.GetSection("Vacations:OpeningPlanning"));
         services.Configure<VacationLedgerV2Options>(configuration.GetSection("Vacations:LedgerV2"));
-        services.AddScoped<IPlanningLedgerReader>(provider =>
-        {
-            var v2 = provider.GetRequiredService<IOptions<VacationLedgerV2Options>>().Value;
-            return v2.OfficialEnabled
-                ? new OfficialV2PlanningLedgerReader(provider.GetRequiredService<TimeProvider>())
-                : new OfficialPlanningLedgerReader();
-        });
+        services.AddScoped<IPlanningLedgerReader, OfficialV2PlanningLedgerReader>();
 
         services.AddScoped<IVacationTeamService>(provider =>
         {

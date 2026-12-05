@@ -56,15 +56,8 @@ public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContex
 		DateOnly asOf,
 		CancellationToken cancellationToken)
 	{
-		if (planningLedgerReader is null)
-		{
-			var rows = await db.LedgerFinales.AsNoTracking()
-				.Where(row => employeeIds.Contains(row.EmployeeId))
-				.ToListAsync(cancellationToken);
-			return new PlanningLedgerSnapshot(rows, new Dictionary<int, decimal>());
-		}
-
-		return await planningLedgerReader.LoadAsync(db, employeeIds, asOf, cancellationToken);
+		return await (planningLedgerReader ?? new OfficialV2PlanningLedgerReader(clock))
+			.LoadAsync(db, employeeIds, asOf, cancellationToken);
 	}
 
 	/// <summary>
@@ -662,9 +655,10 @@ public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContex
 						? await GetLedgerAuditRowsAsync(db, targetEmployeeId, cancellationToken)
 						: Array.Empty<VacationLedgerRowDto>();
 					VacationBalanceDto ledgerBalance = (await GetBalancesAsync(bossEmployeeId, unrestricted, cancellationToken)).FirstOrDefault((VacationBalanceDto balance) => balance.EmployeeId == targetEmployeeId);
-					var officialComposition = planningLedgerReader is OfficialV2PlanningLedgerReader
-						? await GetPlanContextCoreAsync(bossEmployeeId, targetEmployeeId, unrestricted, reconcilePlanning: false, cancellationToken)
-						: null;
+					var officialSnapshot = await LoadPlanningLedgerAsync(db, [targetEmployeeId], today, cancellationToken);
+					var officialComposition = officialSnapshot.BlockedEmployees.Contains(targetEmployeeId)
+						? null
+						: await GetPlanContextCoreAsync(bossEmployeeId, targetEmployeeId, unrestricted, reconcilePlanning: false, cancellationToken);
 					disponibles = (esMaster ? (vacations.DiasNormales + vacations.DiasTruncas) : (vacations?.CurrentBalance ?? Math.Max(0m, disponibles)));
 					vencidos = (esMaster ? vacations.DiasPrioritarios : (vacations?.CajaBDisponible ?? vencidos));
 					if ((object)ledgerBalance != null)
@@ -1155,15 +1149,16 @@ public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContex
 			RitmoSnapshot snapshot = await VacationRitmoSnapshotLoader.LoadAsync(
 				db, row, today, excludePlanId, planningControlStart, cancellationToken);
 
-			var ledgerRows = await db.LedgerFinales
-				.AsNoTracking()
+			var ledgerSnapshot = await LoadPlanningLedgerAsync(db, [employeeId], today, cancellationToken);
+			if (ledgerSnapshot.BlockedEmployees.Contains(employeeId)) return new SimulacionPlanInterna(null, null, Falla: true);
+			var ledgerRows = ledgerSnapshot.Rows
 				.Where(candidate => candidate.EmployeeId == employeeId && candidate.IsCurrent)
 				.Select(candidate => new LedgerBalanceRow(
 					candidate.BagType,
 					candidate.PendingBalance,
 					candidate.TruncatedDays,
 					candidate.AccumulatedDays))
-				.ToListAsync(cancellationToken);
+				.ToList();
 			var buckets = VacationPlanningDataSource.Classify(ledgerRows, EffectiveExpiredDaysPolicy);
 			decimal saldoUsable = PlanningCents.ToDays(AvailabilityCalculator.Calculate(buckets).UsableCents);
 
@@ -1308,11 +1303,11 @@ public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContex
 		}
 	}
 
-	private static async Task<string> DesgloseBolsasAsync(IbrDbContext db, int employeeId, DateOnly start, decimal dias, int? excludePlanId, CancellationToken cancellationToken)
+	private async Task<string> DesgloseBolsasAsync(IbrDbContext db, int employeeId, DateOnly start, decimal dias, int? excludePlanId, CancellationToken cancellationToken)
 	{
-		List<VacationLedgerFinal> ledgerRows = await (from row in db.LedgerFinales.AsNoTracking()
-			where row.EmployeeId == employeeId
-			select row).ToListAsync(cancellationToken);
+		var snapshot = await LoadPlanningLedgerAsync(db, [employeeId], clock.PeruToday(), cancellationToken);
+		if (snapshot.BlockedEmployees.Contains(employeeId)) throw new InvalidOperationException("Saldo oficial pendiente de revisión.");
+		var ledgerRows = snapshot.Rows.Where(row => row.EmployeeId == employeeId && row.IsCurrent).ToList();
 		decimal diasPrevios = (await (from plan in db.VacationPlans.AsNoTracking()
 			where plan.EmployeeId == employeeId && (excludePlanId == (int?)null || (int?)plan.Id != excludePlanId) && plan.FechaInicioPropuesta < start
 			select plan.DiasPropuestos).ToListAsync(cancellationToken)).Sum();

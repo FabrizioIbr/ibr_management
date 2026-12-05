@@ -147,6 +147,57 @@ public sealed class OfficialV2PlanningLedgerReaderTests
         Assert.Equal(1m, row.PendingBalance);
     }
 
+    [Fact]
+    public async Task Proyecta_la_evidencia_C4_cuando_todavia_no_hay_movimientos_V2()
+    {
+        await using var connection = new SqliteConnection("DataSource=:memory:");
+        await connection.OpenAsync();
+        var options = new DbContextOptionsBuilder<IbrDbContext>().UseSqlite(connection).Options;
+        await using var db = new IbrDbContext(options);
+        await db.Database.EnsureCreatedAsync();
+
+        var now = new DateTime(2026, 11, 30, 0, 0, 0, DateTimeKind.Utc);
+        db.Companies.Add(new Company
+            { CompanyId = 2, Name = "IBR", IsActive = true, CreatedAt = now, UpdatedAt = now });
+        db.Employees.Add(Employee(6761, new DateOnly(2019, 2, 4)));
+        db.LedgerFinales.Add(new VacationLedgerFinal
+        {
+            EmployeeId = 6761,
+            Period = "2024-2025",
+            PeriodStartDate = new DateOnly(2024, 2, 4),
+            PeriodEndDate = new DateOnly(2025, 2, 3),
+            MaxUseDate = new DateOnly(2026, 2, 3),
+            BagType = VacationLedgerCategory.LegalesVencidas,
+            EarnedDays = 30m,
+            TakenDays = 25m,
+            TruncatedDays = 2m,
+            AccumulatedDays = 3m,
+            PendingBalance = 5m,
+            Confidence = "Media",
+            IsCurrent = false,
+            OpeningRunId = 847,
+            CalculatedAt = now,
+        });
+        await db.SaveChangesAsync();
+
+        var reader = new OfficialV2PlanningLedgerReader(TimeProvider.System);
+        var snapshot = await reader.LoadAsync(db, [6761], AsOf);
+
+        var row = Assert.Single(snapshot.Rows);
+        Assert.Equal(VacationLedgerCategory.LegalesVencidas, row.BagType);
+        Assert.Equal(new DateOnly(2024, 2, 4), row.PeriodStartDate);
+        Assert.Equal(new DateOnly(2025, 2, 3), row.PeriodEndDate);
+        Assert.Equal(new DateOnly(2026, 2, 3), row.MaxUseDate);
+        Assert.Equal(30m, row.EarnedDays);
+        Assert.Equal(25m, row.TakenDays);
+        Assert.Equal(2m, row.TruncatedDays);
+        Assert.Equal(3m, row.AccumulatedDays);
+        Assert.Equal(5m, row.PendingBalance);
+        Assert.Equal("Media", row.Confidence);
+        Assert.True(row.IsCurrent);
+        Assert.Empty(snapshot.BlockedEmployees);
+    }
+
     private static Employee Employee(int id, DateOnly hireDate) =>
         new()
         {
