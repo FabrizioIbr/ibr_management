@@ -1869,6 +1869,15 @@ public sealed class VacationSyncServiceTests : IAsyncLifetime
         public Task<BukEmployee?> GetEmployeeAsync(int connectionId, int employeeId, CancellationToken cancellationToken) =>
             Task.FromResult(Active.SingleOrDefault(employee => employee.Id == employeeId));
 
+        public Task<BukEmployeeLookup> LookupEmployeeAsync(
+            int connectionId, int employeeId, CancellationToken cancellationToken)
+        {
+            var active = Active.SingleOrDefault(employee => employee.Id == employeeId);
+            return Task.FromResult(active is null
+                ? new BukEmployeeLookup(BukEmployeeLookupStatus.NotFound)
+                : new BukEmployeeLookup(BukEmployeeLookupStatus.Found, active));
+        }
+
         public Task<IReadOnlyList<BukEarnedVacation>> GetEarnedVacationsAsync(
             int connectionId, int employeeId, CancellationToken cancellationToken)
         {

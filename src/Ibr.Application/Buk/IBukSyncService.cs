@@ -15,7 +15,8 @@ public interface IBukSyncService
 
     /// <summary>
     /// Sincronización desde <c>GET employees</c> (todos los vínculos, incluidos los cesados).
-    /// Los que Buk reporta inactivos/pendientes/con fecha de cese se inactivan y se les retira el acceso.
+    /// Los que Buk reporta inactivos/pendientes/con fecha de cese se clasifican como inactivos
+    /// detectados: es una detección automática, no confirma el cese ni revoca accesos.
     /// Útil como corrida única de backfill o como endpoint manual. <paramref name="path"/> permite
     /// usar la ruta configurada en el endpoint (por defecto <c>employees</c>).
     /// </summary>

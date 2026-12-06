@@ -14,6 +14,23 @@ namespace Ibr.Infrastructure.Buk;
 /// llamadas de la misma conexión: criar uno por request volvía a leer <c>IntegrationConnections</c>
 /// a cada rato. El throttle ya no son sleeps fijos: lo aplica el token bucket del pipeline.
 /// </summary>
+internal enum BukEmployeeLookupStatus
+{
+    Found,
+    NotFound,
+    Error
+}
+
+/// <summary>
+/// Resultado de una consulta individual a <c>employees/{id}</c>. Distingue el 404 (el vínculo no
+/// existe en Buk) de un error técnico: el primero es una señal de conciliación, el segundo nunca
+/// debe inactivar a un colaborador.
+/// </summary>
+internal sealed record BukEmployeeLookup(
+    BukEmployeeLookupStatus Status,
+    BukEmployee? Employee = null,
+    string? Error = null);
+
 internal interface IBukApiClient
 {
     Task<IReadOnlyList<BukArea>> GetAreasAsync(int connectionId, CancellationToken cancellationToken);
@@ -29,6 +46,13 @@ internal interface IBukApiClient
     Task<IReadOnlyList<BukEmployee>> GetEmployeesByDocumentAsync(int connectionId, string documentNumber, CancellationToken cancellationToken);
 
     Task<BukEmployee?> GetEmployeeAsync(int connectionId, int employeeId, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Consulta individual discriminando el 404 de un error técnico. Es la base de la detección de
+    /// bajas: solo un detalle encontrado con estado inactivo confirma la situación; un 404 se
+    /// concilia por documento y un error técnico no cambia el estado local.
+    /// </summary>
+    Task<BukEmployeeLookup> LookupEmployeeAsync(int connectionId, int employeeId, CancellationToken cancellationToken);
 
     Task<IReadOnlyList<BukEarnedVacation>> GetEarnedVacationsAsync(int connectionId, int employeeId, CancellationToken cancellationToken);
 
@@ -79,15 +103,44 @@ internal sealed class BukApiClient(IIntegrationClientFactory clients, IOptions<B
 
     public async Task<BukEmployee?> GetEmployeeAsync(int connectionId, int employeeId, CancellationToken cancellationToken)
     {
+        var lookup = await LookupEmployeeAsync(connectionId, employeeId, cancellationToken);
+        if (lookup.Status == BukEmployeeLookupStatus.Error)
+        {
+            throw new InvalidOperationException(lookup.Error);
+        }
+
+        return lookup.Employee;
+    }
+
+    public async Task<BukEmployeeLookup> LookupEmployeeAsync(
+        int connectionId,
+        int employeeId,
+        CancellationToken cancellationToken)
+    {
         var client = await GetClientAsync(connectionId, cancellationToken);
         using var request = new HttpRequestMessage(HttpMethod.Get, $"employees/{employeeId}");
         using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
 
-        if (response.StatusCode == HttpStatusCode.NotFound) return null;
-        await EnsureSuccessAsync(response, $"employees/{employeeId}", cancellationToken);
+        if (response.StatusCode == HttpStatusCode.NotFound) return new BukEmployeeLookup(BukEmployeeLookupStatus.NotFound);
+
+        // Un 401/403 es un problema de credenciales de toda la corrida: debe abortar, no contarse
+        // como error de un colaborador. El resto de respuestas no exitosas sí es error técnico.
+        if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
+        {
+            await EnsureSuccessAsync(response, $"employees/{employeeId}", cancellationToken);
+        }
+
+        if (!response.IsSuccessStatusCode)
+        {
+            return new BukEmployeeLookup(
+                BukEmployeeLookupStatus.Error,
+                Error: $"employees/{employeeId} respondió HTTP {(int)response.StatusCode}.");
+        }
 
         var payload = await response.Content.ReadFromJsonAsync<BukEmployeeResponse>(JsonOptions, cancellationToken);
-        return payload?.Data;
+        return payload?.Data is { } detail
+            ? new BukEmployeeLookup(BukEmployeeLookupStatus.Found, detail)
+            : new BukEmployeeLookup(BukEmployeeLookupStatus.NotFound);
     }
 
     public async Task<IReadOnlyList<BukEmployee>> GetEmployeesByDocumentAsync(

@@ -18,7 +18,9 @@ public class Employee
 
     /// <summary>
     /// Corridas consecutivas del sync en las que el vínculo estuvo activo en la BD pero ausente de
-    /// <c>employees/active</c>. Al llegar a <c>Buk:MissingSyncsBeforeInactive</c> se inactiva.
+    /// <c>employees/active</c>. Se conserva como señal histórica; la etapa de detección actual no
+    /// inactiva por este contador: clasifica con el detalle por <c>EmployeeID</c> y la conciliación
+    /// por documento, sin confirmar el cese ni revocar accesos.
     /// </summary>
     public int MissingSyncs { get; set; }
 

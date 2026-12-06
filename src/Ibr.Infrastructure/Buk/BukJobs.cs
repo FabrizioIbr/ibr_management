@@ -19,20 +19,40 @@ internal sealed class BukEmployeesJob(IBukSyncService sync) : IIntegrationJob
     {
         var result = await sync.SyncAsync(context.ConnectionId, cancellationToken);
 
-        // Una corrida con el circuit breaker activado terminó OK, pero no aplicó bajas: se publica
-        // en IntegrationRuns (Notes → ErrorMessage) para que quede visible sin cambiar el estado.
-        // Los ceses confirmados uno a uno sí se aplican aunque el breaker frene las ausencias dudosas.
+        // Una corrida con el circuit breaker activado terminó OK, pero no aplicó la conciliación
+        // completa: se publica en IntegrationRuns (Notes → ErrorMessage) sin cambiar el estado.
         var notes = new List<string>();
         if (result.MissingDeactivationSkipped)
         {
             notes.Add(
-                "Circuit breaker: no se aplicaron bajas no confirmadas porque más del 5 % de la nómina " +
+                "Circuit breaker: no se clasificaron los inexistentes en Buk porque más del 5 % de la nómina " +
                 "activa faltó en employees/active. Revisa SyncBukLog antes de reintentar.");
         }
 
-        if (result.ConfirmedCessations > 0)
+        if (result.DetectedInactive > 0)
         {
-            notes.Add($"Cesados confirmados por Buk: {result.ConfirmedCessations}.");
+            notes.Add(
+                $"Inactivos detectados por Buk: {result.DetectedInactive}. " +
+                "Sin cese confirmado ni revocación de accesos; pendiente de revisión en Cese y Liquidación.");
+        }
+
+        if (result.ReplacedLinks > 0)
+        {
+            notes.Add($"Vínculos reemplazados conciliados por documento: {result.ReplacedLinks}.");
+        }
+
+        if (result.InexistentInBuk > 0)
+        {
+            notes.Add(
+                $"Advertencia: {result.InexistentInBuk} colaborador(es) inexistente(s) en Buk. " +
+                $"IDs: {result.InexistentInBukIds}. Requieren revisión humana.");
+        }
+
+        if (result.TechnicalErrors > 0)
+        {
+            notes.Add(
+                $"Errores técnicos al verificar en Buk: {result.TechnicalErrors}. " +
+                $"IDs: {result.TechnicalErrorIds}. No se inactivó a esos colaboradores.");
         }
 
         var summary = notes.Count == 0 ? null : string.Join(" ", notes);
@@ -43,6 +63,7 @@ internal sealed class BukEmployeesJob(IBukSyncService sync) : IIntegrationJob
             Inserted: result.NewUsers,
             Updated: result.EmployeesSaved,
             Missing: result.EmployeesMissingPending + result.EmployeesDeactivated,
+            Failed: result.TechnicalErrors,
             Notes: summary);
     }
 }
@@ -80,9 +101,11 @@ internal sealed class BukEmployeesHistoryJob(IBukSyncService sync) : IIntegratio
         var result = await sync.SyncHistoryByDocumentsAsync(context.ConnectionId, documents, cancellationToken);
 
         var notes = new List<string>();
-        if (result.ConfirmedCessations > 0)
+        if (result.DetectedInactive > 0)
         {
-            notes.Add($"Cesados confirmados por Buk: {result.ConfirmedCessations}.");
+            notes.Add(
+                $"Inactivos detectados en el historial de Buk: {result.DetectedInactive}. " +
+                "Sin cese confirmado ni revocación de accesos.");
         }
 
         if (result.RequestedDocumentsNotFound is { Count: > 0 } notFound)

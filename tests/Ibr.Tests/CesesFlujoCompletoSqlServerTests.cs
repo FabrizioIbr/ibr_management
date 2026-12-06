@@ -360,6 +360,12 @@ public sealed class CesesFlujoCompletoSqlServerTests
         public Task<BukEmployee?> GetEmployeeAsync(int connectionId, int employeeId, CancellationToken cancellationToken) =>
             Task.FromResult(Details.TryGetValue(employeeId, out var detail) ? detail : null);
 
+        public Task<BukEmployeeLookup> LookupEmployeeAsync(
+            int connectionId, int employeeId, CancellationToken cancellationToken) =>
+            Task.FromResult(Details.TryGetValue(employeeId, out var detail)
+                ? new BukEmployeeLookup(BukEmployeeLookupStatus.Found, detail)
+                : new BukEmployeeLookup(BukEmployeeLookupStatus.NotFound));
+
         public Task<IReadOnlyList<BukEarnedVacation>> GetEarnedVacationsAsync(
             int connectionId, int employeeId, CancellationToken cancellationToken) =>
             Task.FromResult<IReadOnlyList<BukEarnedVacation>>([]);

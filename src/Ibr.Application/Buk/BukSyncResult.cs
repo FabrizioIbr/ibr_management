@@ -15,4 +15,11 @@ public sealed record BukSyncResult(
     bool MissingDeactivationSkipped = false,
     int BossUnresolved = 0,
     int ConfirmedCessations = 0,
-    IReadOnlyList<string>? RequestedDocumentsNotFound = null);
+    IReadOnlyList<string>? RequestedDocumentsNotFound = null,
+    int DetectedInactive = 0,
+    int InexistentInBuk = 0,
+    int ReplacedLinks = 0,
+    int ActiveUpdated = 0,
+    int TechnicalErrors = 0,
+    string? TechnicalErrorIds = null,
+    string? InexistentInBukIds = null);

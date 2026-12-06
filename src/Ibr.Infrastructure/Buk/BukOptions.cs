@@ -38,14 +38,15 @@ public sealed class BukOptions
     public int RequestsPerSecond { get; set; } = 10;
 
     /// <summary>
-    /// Bajas consecutivas (ausencias en <c>employees/active</c>) necesarias para inactivar un
-    /// vínculo. Evita cesar a alguien por una corrida parcial de Buk.
+    /// Umbral histórico de ausencias consecutivas en <c>employees/active</c>. Se conserva por
+    /// compatibilidad de configuración: la etapa de detección ya no inactiva por este umbral; la
+    /// clasificación se resuelve con el detalle por <c>EmployeeID</c> y la conciliación por documento.
     /// </summary>
     public int MissingSyncsBeforeInactive { get; set; } = 3;
 
     /// <summary>
-    /// Circuit breaker de bajas: si la proporción de vínculos activos ausentes del payload supera
-    /// este valor (0.05 = 5 %), no se marca ninguna baja en esa corrida.
+    /// Circuit breaker de la detección: si la proporción de vínculos activos ausentes del payload
+    /// supera este valor (0.05 = 5 %), no se clasifican los inexistentes inciertos en esa corrida.
     /// </summary>
     public double MaxMissingRatio { get; set; } = 0.05;
 

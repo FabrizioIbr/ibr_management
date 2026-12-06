@@ -111,9 +111,9 @@ public sealed class BukSyncServiceTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task SyncAsync_deactivates_after_three_consecutive_misses()
+    public async Task SyncAsync_marks_a_missing_employee_without_buk_link_as_warning_without_cessation()
     {
-        // Adriana: activa en la BD pero ya no aparece en employees/active de Buk (cesó).
+        // Adriana: activa en la BD pero ya no aparece en employees/active de Buk y su detalle es 404.
         await using (var seed = new IbrDbContext(_options))
         {
             seed.Employees.Add(new Employee
@@ -128,23 +128,22 @@ public sealed class BukSyncServiceTests : IAsyncLifetime
             await seed.SaveChangesAsync();
         }
 
-        // Nómina mínima: el breaker porcentual se desactiva para probar el umbral de 3 corridas.
-        var service = CreateService(maxMissingRatio: 1.0);
+        var result = await CreateService(maxMissingRatio: 1.0).SyncAsync(connectionId: 1);
 
-        var first = await service.SyncAsync(connectionId: 1);
-        var second = await service.SyncAsync(connectionId: 1);
-        var third = await service.SyncAsync(connectionId: 1);
-
-        Assert.Equal(0, first.EmployeesDeactivated);
-        Assert.Equal(1, first.EmployeesMissingPending);
-        Assert.Equal(0, second.EmployeesDeactivated);
-        Assert.Equal(1, third.EmployeesDeactivated);
+        Assert.Equal(1, result.InexistentInBuk);
+        Assert.Equal(1, result.EmployeesDeactivated);
+        Assert.Equal(0, result.DetectedInactive);
+        Assert.Equal(0, result.ConfirmedCessations);
 
         await using var db = new IbrDbContext(_options);
         var adriana = await db.Employees.SingleAsync(employee => employee.EmployeeId == 15336);
         Assert.Equal("inactivo", adriana.Status);
-        Assert.Equal(3, adriana.MissingSyncs);
-        Assert.Equal(new DateOnly(2026, 6, 15), adriana.FechaCese);
+        Assert.Equal("Inexistente en Buk - Advertencia", adriana.MotivoCese);
+        Assert.Null(adriana.FechaCese);
+
+        var log = await db.SyncBukLogs.OrderByDescending(item => item.SyncBukLogId).FirstAsync();
+        Assert.Contains("inexistente en Buk", log.Detail);
+        Assert.Contains("primera detección", log.Detail);
     }
 
     [Fact]
@@ -172,6 +171,260 @@ public sealed class BukSyncServiceTests : IAsyncLifetime
         var boris = await db.Employees.SingleAsync(employee => employee.EmployeeId == 100);
         Assert.Equal(0, boris.MissingSyncs);
         Assert.Equal("active", boris.Status);
+    }
+
+    [Fact]
+    public async Task SyncAsync_updates_an_employee_absent_from_the_active_list_when_buk_reports_it_active()
+    {
+        await using (var seed = new IbrDbContext(_options))
+        {
+            seed.Employees.Add(new Employee
+            {
+                EmployeeId = 15339,
+                CompanyId = 2,
+                FullName = "Nombre Antiguo",
+                Email = "reactivado@example.test",
+                Status = "activo",
+                LastSyncAt = DateTime.Now
+            });
+            await seed.SaveChangesAsync();
+        }
+
+        _client.Details[15339] = new BukEmployee
+        {
+            Id = 15339,
+            FullName = "Nombre Actualizado",
+            Email = "reactivado@example.test",
+            ActiveSince = "2020-01-01",
+            Status = "active",
+            CurrentJob = new BukEmployeeJob { CompanyId = 2 }
+        };
+
+        var result = await CreateService(maxMissingRatio: 1.0).SyncAsync(connectionId: 1);
+
+        Assert.Equal(1, result.ActiveUpdated);
+        Assert.Equal(0, result.DetectedInactive);
+        Assert.Equal(0, result.EmployeesDeactivated);
+
+        await using var db = new IbrDbContext(_options);
+        var employee = await db.Employees.SingleAsync(item => item.EmployeeId == 15339);
+        Assert.Equal("active", employee.Status);
+        Assert.Equal("Nombre Actualizado", employee.FullName);
+        Assert.Equal(0, employee.MissingSyncs);
+        Assert.Null(employee.MotivoCese);
+    }
+
+    [Fact]
+    public async Task SyncAsync_reconciles_a_404_by_document_with_the_current_active_link()
+    {
+        await using (var seed = new IbrDbContext(_options))
+        {
+            seed.Employees.Add(new Employee
+            {
+                EmployeeId = 904,
+                PersonId = 5001,
+                CompanyId = 2,
+                DocumentType = "dni",
+                DocumentNumber = "11112222",
+                FullName = "Vínculo Anterior",
+                Email = "anterior@example.test",
+                Status = "activo",
+                LastSyncAt = DateTime.Now
+            });
+            await seed.SaveChangesAsync();
+        }
+
+        // El vínculo actual (905) existe en Buk pero no en el feed de activos de esta corrida.
+        _client.History =
+        [
+            new BukEmployee
+            {
+                Id = 905,
+                PersonId = 5001,
+                DocumentType = "dni",
+                DocumentNumber = "11112222",
+                FullName = "Vínculo Actual",
+                Status = "active",
+                CurrentJob = new BukEmployeeJob { CompanyId = 2 }
+            }
+        ];
+
+        var result = await CreateService(maxMissingRatio: 1.0).SyncAsync(connectionId: 1);
+
+        Assert.Equal(1, result.ReplacedLinks);
+        Assert.Equal(0, result.InexistentInBuk);
+
+        await using var db = new IbrDbContext(_options);
+        var previous = await db.Employees.SingleAsync(item => item.EmployeeId == 904);
+        Assert.Equal("inactivo", previous.Status);
+        Assert.Equal("Inactivo detectado por Buk", previous.MotivoCese);
+        Assert.Null(previous.FechaCese);
+    }
+
+    [Fact]
+    public async Task SyncAsync_does_not_treat_a_historical_ceased_link_as_the_current_one()
+    {
+        await using (var seed = new IbrDbContext(_options))
+        {
+            seed.Employees.Add(new Employee
+            {
+                EmployeeId = 906,
+                PersonId = 5002,
+                CompanyId = 2,
+                DocumentType = "dni",
+                DocumentNumber = "33334444",
+                FullName = "Vínculo Sin Correspondencia",
+                Email = "sinlink@example.test",
+                Status = "activo",
+                LastSyncAt = DateTime.Now
+            });
+            await seed.SaveChangesAsync();
+        }
+
+        // Solo existe un vínculo histórico cesado del mismo documento: no confirma el cese del actual.
+        _client.History =
+        [
+            new BukEmployee
+            {
+                Id = 907,
+                PersonId = 5002,
+                DocumentType = "dni",
+                DocumentNumber = "33334444",
+                FullName = "Vínculo Histórico",
+                Status = "inactive",
+                ActiveUntil = "2024-01-01",
+                CurrentJob = new BukEmployeeJob { CompanyId = 2 }
+            }
+        ];
+
+        var result = await CreateService(maxMissingRatio: 1.0).SyncAsync(connectionId: 1);
+
+        Assert.Equal(0, result.DetectedInactive);
+        Assert.Equal(0, result.ReplacedLinks);
+        Assert.Equal(1, result.InexistentInBuk);
+
+        await using var db = new IbrDbContext(_options);
+        var employee = await db.Employees.SingleAsync(item => item.EmployeeId == 906);
+        Assert.Equal("inactivo", employee.Status);
+        Assert.Equal("Inexistente en Buk - Advertencia", employee.MotivoCese);
+        Assert.Null(employee.FechaCese);
+    }
+
+    [Fact]
+    public async Task SyncAsync_does_not_inactivate_on_a_technical_error()
+    {
+        await using (var seed = new IbrDbContext(_options))
+        {
+            seed.Employees.Add(new Employee
+            {
+                EmployeeId = 907,
+                CompanyId = 2,
+                FullName = "Error Técnico",
+                Email = "error@example.test",
+                Status = "activo",
+                LastSyncAt = DateTime.Now
+            });
+            await seed.SaveChangesAsync();
+        }
+
+        _client.Errors.Add(907);
+
+        var result = await CreateService(maxMissingRatio: 1.0).SyncAsync(connectionId: 1);
+
+        Assert.Equal(1, result.TechnicalErrors);
+        Assert.Equal("907", result.TechnicalErrorIds);
+        Assert.Equal(0, result.EmployeesDeactivated);
+
+        await using var db = new IbrDbContext(_options);
+        var employee = await db.Employees.SingleAsync(item => item.EmployeeId == 907);
+        Assert.Equal("activo", employee.Status);
+        Assert.Null(employee.MotivoCese);
+        Assert.Null(employee.FechaCese);
+    }
+
+    [Fact]
+    public async Task SyncAsync_recovers_a_detection_marker_when_the_employee_reappears_active()
+    {
+        await using (var seed = new IbrDbContext(_options))
+        {
+            seed.Employees.Add(new Employee
+            {
+                EmployeeId = 908,
+                CompanyId = 2,
+                FullName = "Recuperado",
+                Email = "recuperado@example.test",
+                HireDate = new DateOnly(2020, 1, 1),
+                Status = "inactivo",
+                MotivoCese = "Inexistente en Buk - Advertencia",
+                MissingSyncs = 3,
+                LastSyncAt = DateTime.Now
+            });
+            await seed.SaveChangesAsync();
+        }
+
+        _client.Employees.Add(new BukEmployee
+        {
+            Id = 908,
+            FullName = "Recuperado",
+            Email = "recuperado@example.test",
+            ActiveSince = "2020-01-01",
+            Status = "active",
+            CurrentJob = new BukEmployeeJob { CompanyId = 2 }
+        });
+
+        await CreateService(maxMissingRatio: 1.0).SyncAsync(connectionId: 1);
+
+        await using var db = new IbrDbContext(_options);
+        var employee = await db.Employees.SingleAsync(item => item.EmployeeId == 908);
+        Assert.Equal("active", employee.Status);
+        Assert.Null(employee.MotivoCese);
+        Assert.Null(employee.FechaCese);
+        Assert.Equal(0, employee.MissingSyncs);
+        Assert.Equal(0, await db.EmployeePeriods.CountAsync(period => period.EmployeeId == 908));
+    }
+
+    [Fact]
+    public async Task SyncAsync_does_not_overwrite_a_confirmed_cessation()
+    {
+        await using (var seed = new IbrDbContext(_options))
+        {
+            seed.Employees.Add(new Employee
+            {
+                EmployeeId = 909,
+                CompanyId = 2,
+                FullName = "Cese Confirmado",
+                Email = "confirmado@example.test",
+                HireDate = new DateOnly(2020, 1, 1),
+                Status = "inactivo",
+                FechaCese = new DateOnly(2026, 1, 1),
+                MotivoCese = "Renuncia",
+                LastSyncAt = DateTime.Now
+            });
+            await seed.SaveChangesAsync();
+        }
+
+        _client.History =
+        [
+            new BukEmployee
+            {
+                Id = 909,
+                FullName = "Cese Confirmado",
+                Email = "confirmado@example.test",
+                ActiveSince = "2020-01-01",
+                Status = "inactive",
+                ActiveUntil = "2026-01-01",
+                TerminationReason = "Renuncia",
+                CurrentJob = new BukEmployeeJob { CompanyId = 2 }
+            }
+        ];
+
+        await CreateService(maxMissingRatio: 1.0).SyncHistoryAsync(connectionId: 1);
+
+        await using var db = new IbrDbContext(_options);
+        var employee = await db.Employees.SingleAsync(item => item.EmployeeId == 909);
+        Assert.Equal(new DateOnly(2026, 1, 1), employee.FechaCese);
+        Assert.Equal("Renuncia", employee.MotivoCese);
+        Assert.Equal("inactive", employee.Status);
     }
 
     [Fact]
@@ -203,7 +456,7 @@ public sealed class BukSyncServiceTests : IAsyncLifetime
         await using var db = new IbrDbContext(_options);
         var previous = await db.Employees.SingleAsync(employee => employee.EmployeeId == 900);
         Assert.Equal("inactivo", previous.Status);
-        Assert.NotNull(previous.FechaCese);
+        Assert.Null(previous.FechaCese);
 
         var current = await db.Employees.SingleAsync(employee => employee.EmployeeId == 901);
         Assert.Equal("active", current.Status);
@@ -645,7 +898,7 @@ public sealed class BukSyncServiceTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task SyncAsync_confirms_a_cessation_in_the_first_run_and_cleans_access()
+    public async Task SyncAsync_detects_an_inactive_buk_employee_without_cessation_or_access_revocation()
     {
         await SeedCeasedCandidateAsync();
 
@@ -659,32 +912,33 @@ public sealed class BukSyncServiceTests : IAsyncLifetime
 
         var result = await CreateService(maxMissingRatio: 1.0).SyncAsync(connectionId: 1);
 
+        Assert.Equal(1, result.DetectedInactive);
         Assert.Equal(1, result.EmployeesDeactivated);
-        Assert.Equal(1, result.ConfirmedCessations);
+        Assert.Equal(0, result.ConfirmedCessations);
         Assert.False(result.MissingDeactivationSkipped);
 
         await using var db = new IbrDbContext(_options);
         var employee = await db.Employees.SingleAsync(item => item.EmployeeId == 15336);
         Assert.Equal("inactivo", employee.Status);
-        Assert.Equal(new DateOnly(2026, 6, 10), employee.FechaCese);
-        Assert.Equal("Renuncia", employee.MotivoCese);
+        Assert.Equal("Inactivo detectado por Buk", employee.MotivoCese);
+        Assert.Null(employee.FechaCese);
 
-        // Tenía roles: la cuenta no se borra, se inactiva.
+        // La detección no revoca accesos ni cancela notificaciones.
         var account = await db.AppUsers.SingleAsync(user => user.EmployeeId == 15336);
-        Assert.False(account.IsActive);
-        Assert.Equal(0, await db.Set<Dictionary<string, object>>("UserPortal").CountAsync());
+        Assert.True(account.IsActive);
+        Assert.Equal(1, await db.Set<Dictionary<string, object>>("UserPortal").CountAsync());
 
         var notification = await db.VacationAlertNotifications.SingleAsync();
-        Assert.Equal(VacationAlertNotificationState.Cancelada, notification.Estado);
+        Assert.Equal(VacationAlertNotificationState.Pendiente, notification.Estado);
 
         var log = await db.SyncBukLogs.OrderByDescending(item => item.SyncBukLogId).FirstAsync();
         Assert.Contains("EmployeeID 15336", log.Detail);
-        Assert.Contains("cese confirmado", log.Detail);
-        Assert.Contains("Portales eliminados: 1", log.Detail);
+        Assert.Contains("detección de inactivo", log.Detail);
+        Assert.Contains("Sin cese definitivo ni revocación de accesos", log.Detail);
     }
 
     [Fact]
-    public async Task SyncAsync_deletes_the_mirror_account_when_it_has_no_references()
+    public async Task SyncAsync_does_not_delete_the_mirror_account_during_detection()
     {
         await using (var seed = new IbrDbContext(_options))
         {
@@ -714,14 +968,15 @@ public sealed class BukSyncServiceTests : IAsyncLifetime
         await CreateService(maxMissingRatio: 1.0).SyncAsync(connectionId: 1);
 
         await using var db = new IbrDbContext(_options);
-        Assert.False(await db.AppUsers.AnyAsync(user => user.EmployeeId == 15337));
+        Assert.True(await db.AppUsers.AnyAsync(user => user.EmployeeId == 15337));
+        Assert.True((await db.AppUsers.SingleAsync(user => user.EmployeeId == 15337)).IsActive);
 
         var log = await db.SyncBukLogs.OrderByDescending(item => item.SyncBukLogId).FirstAsync();
-        Assert.Contains("UserID 2 eliminado", log.Detail);
+        Assert.Contains("detección de inactivo", log.Detail);
     }
 
     [Fact]
-    public async Task SyncAsync_keeps_the_threshold_when_buk_does_not_confirm_the_cessation()
+    public async Task SyncAsync_treats_a_404_without_document_match_as_inexistent_warning()
     {
         await using (var seed = new IbrDbContext(_options))
         {
@@ -737,17 +992,19 @@ public sealed class BukSyncServiceTests : IAsyncLifetime
             await seed.SaveChangesAsync();
         }
 
-        // Sin entrada en Details: GetEmployeeAsync devuelve null => no confirmado.
+        // Sin entrada en Details ni documento: GetEmployeeAsync devuelve 404, sin vínculo alternativo.
         var result = await CreateService(maxMissingRatio: 1.0).SyncAsync(connectionId: 1);
 
-        Assert.Equal(0, result.EmployeesDeactivated);
+        Assert.Equal(1, result.InexistentInBuk);
+        Assert.Equal(1, result.EmployeesDeactivated);
+        Assert.Equal(0, result.DetectedInactive);
         Assert.Equal(0, result.ConfirmedCessations);
-        Assert.Equal(1, result.EmployeesMissingPending);
+        Assert.Equal(0, result.EmployeesMissingPending);
 
         await using var db = new IbrDbContext(_options);
         var employee = await db.Employees.SingleAsync(item => item.EmployeeId == 15338);
-        Assert.Equal("activo", employee.Status);
-        Assert.Equal(1, employee.MissingSyncs);
+        Assert.Equal("inactivo", employee.Status);
+        Assert.Equal("Inexistente en Buk - Advertencia", employee.MotivoCese);
         Assert.Null(employee.FechaCese);
     }
 
@@ -812,21 +1069,25 @@ public sealed class BukSyncServiceTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task SyncAsync_confirmed_cessation_is_idempotent()
+    public async Task SyncAsync_detection_is_idempotent()
     {
         await SeedCeasedCandidateAsync();
         _client.Details[15336] = new BukEmployee { Id = 15336, Status = "inactive", ActiveUntil = "2026-06-10" };
 
         var service = CreateService(maxMissingRatio: 1.0);
-        await service.SyncAsync(connectionId: 1);
-        await service.SyncAsync(connectionId: 1);
+        var first = await service.SyncAsync(connectionId: 1);
+        var second = await service.SyncAsync(connectionId: 1);
+
+        Assert.Equal(1, first.DetectedInactive);
+        Assert.Equal(0, second.DetectedInactive);
 
         await using var db = new IbrDbContext(_options);
         var employee = await db.Employees.SingleAsync(item => item.EmployeeId == 15336);
         Assert.Equal("inactivo", employee.Status);
-        Assert.Equal(new DateOnly(2026, 6, 10), employee.FechaCese);
-        Assert.Single(await db.AppUsers.Where(user => user.EmployeeId == 15336).ToListAsync());
-        Assert.Equal(0, await db.Set<Dictionary<string, object>>("UserPortal").CountAsync());
+        Assert.Equal("Inactivo detectado por Buk", employee.MotivoCese);
+        Assert.Null(employee.FechaCese);
+        Assert.True((await db.AppUsers.SingleAsync(user => user.EmployeeId == 15336)).IsActive);
+        Assert.Equal(1, await db.Set<Dictionary<string, object>>("UserPortal").CountAsync());
     }
 
     [Fact]
@@ -944,7 +1205,7 @@ public sealed class BukSyncServiceTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task SyncHistoryAsync_inactivates_ceased_links_and_is_idempotent()
+    public async Task SyncHistoryAsync_detects_ceased_links_without_cessation_or_access_revocation()
     {
         await SeedCeasedCandidateAsync();
 
@@ -964,22 +1225,23 @@ public sealed class BukSyncServiceTests : IAsyncLifetime
         var first = await service.SyncHistoryAsync(connectionId: 1);
 
         Assert.Equal("employees", _client.ReceivedHistoryPath);
-        Assert.Equal(1, first.ConfirmedCessations);
+        Assert.Equal(1, first.DetectedInactive);
         Assert.Equal(1, first.EmployeesDeactivated);
+        Assert.Equal(0, first.ConfirmedCessations);
 
         await using (var db = new IbrDbContext(_options))
         {
             var employee = await db.Employees.SingleAsync(item => item.EmployeeId == 15336);
             Assert.Equal("inactivo", employee.Status);
-            Assert.Equal(new DateOnly(2026, 6, 10), employee.FechaCese);
-            Assert.Equal("Renuncia", employee.MotivoCese);
-            Assert.False((await db.AppUsers.SingleAsync(user => user.EmployeeId == 15336)).IsActive);
-            Assert.Equal(0, await db.Set<Dictionary<string, object>>("UserPortal").CountAsync());
+            Assert.Equal("Inactivo detectado por Buk", employee.MotivoCese);
+            Assert.Null(employee.FechaCese);
+            Assert.True((await db.AppUsers.SingleAsync(user => user.EmployeeId == 15336)).IsActive);
+            Assert.Equal(1, await db.Set<Dictionary<string, object>>("UserPortal").CountAsync());
             Assert.Equal("active", (await db.Employees.SingleAsync(item => item.EmployeeId == 100)).Status);
         }
 
         var second = await service.SyncHistoryAsync(connectionId: 1);
-        Assert.Equal(0, second.ConfirmedCessations);
+        Assert.Equal(0, second.DetectedInactive);
     }
 
     private async Task SeedCeasedCandidateAsync()
@@ -1338,6 +1600,30 @@ public sealed class BukSyncServiceTests : IAsyncLifetime
             }
 
             return Task.FromResult(Employees.SingleOrDefault(employee => employee.Id == employeeId));
+        }
+
+        /// <summary>EmployeeIDs que simulan un error técnico al consultar el detalle.</summary>
+        public HashSet<int> Errors { get; } = [];
+
+        public Task<BukEmployeeLookup> LookupEmployeeAsync(
+            int connectionId, int employeeId, CancellationToken cancellationToken)
+        {
+            ReceivedConnectionId = connectionId;
+            if (Errors.Contains(employeeId))
+            {
+                return Task.FromResult(new BukEmployeeLookup(
+                    BukEmployeeLookupStatus.Error, Error: "Error técnico simulado."));
+            }
+
+            if (Details.TryGetValue(employeeId, out var detail))
+            {
+                return Task.FromResult(new BukEmployeeLookup(BukEmployeeLookupStatus.Found, detail));
+            }
+
+            var active = Employees.SingleOrDefault(employee => employee.Id == employeeId);
+            return Task.FromResult(active is null
+                ? new BukEmployeeLookup(BukEmployeeLookupStatus.NotFound)
+                : new BukEmployeeLookup(BukEmployeeLookupStatus.Found, active));
         }
 
         public Task<IReadOnlyList<BukEarnedVacation>> GetEarnedVacationsAsync(int connectionId, int employeeId, CancellationToken cancellationToken) =>
