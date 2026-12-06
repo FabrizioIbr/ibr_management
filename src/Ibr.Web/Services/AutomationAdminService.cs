@@ -40,10 +40,35 @@ internal sealed class AutomationAdminService(
             .ToListAsync(cancellationToken);
 
         var processes = new List<AutomationProcessDto>(endpoints.Count);
+        var activeFlows = await db.IntegrationFlowSteps
+            .AsNoTracking()
+            .Where(step => step.IsEnabled
+                           && step.Flow.IsEnabled
+                           && step.Flow.AutoRunEnabled
+                           && step.Flow.CronExpression != null)
+            .Select(step => new
+            {
+                step.EndpointId,
+                step.Flow.FlowId,
+                step.Flow.Name,
+                step.Flow.CronExpression,
+                step.Flow.TimeZoneId
+            })
+            .ToListAsync(cancellationToken);
+        var ownerByEndpoint = activeFlows
+            .GroupBy(item => item.EndpointId)
+            .ToDictionary(
+                group => group.Key,
+                group =>
+                {
+                    var flow = group.First();
+                    return new FlowOwner(flow.FlowId, flow.Name, NextRun(flow.CronExpression, flow.TimeZoneId));
+                });
+
         foreach (var endpoint in endpoints)
         {
             var lastRun = await LoadLastRunAsync(db, endpoint.EndpointId, cancellationToken);
-            processes.Add(ToDto(endpoint, lastRun));
+            processes.Add(ToDto(endpoint, lastRun, ownerByEndpoint.GetValueOrDefault(endpoint.EndpointId)));
         }
 
         var live = runtime?.GetSnapshot();
@@ -198,20 +223,44 @@ internal sealed class AutomationAdminService(
         if (endpoint is null) return null;
 
         var lastRun = await LoadLastRunAsync(db, endpointId, cancellationToken);
-        return ToDto(endpoint, lastRun);
+        var activeFlow = await db.IntegrationFlowSteps
+            .AsNoTracking()
+            .Where(step => step.EndpointId == endpointId
+                           && step.IsEnabled
+                           && step.Flow.IsEnabled
+                           && step.Flow.AutoRunEnabled
+                           && step.Flow.CronExpression != null)
+            .Select(step => new
+            {
+                step.Flow.FlowId,
+                step.Flow.Name,
+                step.Flow.CronExpression,
+                step.Flow.TimeZoneId
+            })
+            .FirstOrDefaultAsync(cancellationToken);
+        var owner = activeFlow is null
+            ? null
+            : new FlowOwner(activeFlow.FlowId, activeFlow.Name, NextRun(activeFlow.CronExpression, activeFlow.TimeZoneId));
+        return ToDto(endpoint, lastRun, owner);
     }
 
     public async Task<IReadOnlyList<AutomationRunDto>> GetRunsAsync(
         int endpointId,
         int take = 100,
+        DateTime? fromUtc = null,
+        DateTime? toUtc = null,
         CancellationToken cancellationToken = default)
     {
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
-        return await db.IntegrationRuns
+        var query = db.IntegrationRuns
             .AsNoTracking()
-            .Where(run => run.EndpointId == endpointId)
+            .Where(run => run.EndpointId == endpointId);
+        if (fromUtc is not null) query = query.Where(run => run.StartedAt >= fromUtc);
+        if (toUtc is not null) query = query.Where(run => run.StartedAt < toUtc);
+
+        return await query
             .OrderByDescending(run => run.StartedAt)
-            .Take(Math.Clamp(take, 1, 500))
+            .Take(Math.Clamp(take, 1, 2000))
             .Select(run => new AutomationRunDto(
                 run.RunId,
                 run.EndpointId,
@@ -262,6 +311,12 @@ internal sealed class AutomationAdminService(
         var job = FindJob(endpoint.Connection.Provider, endpoint.Code);
         var communicationBlocked = job?.SendsEmail == true && !CommunicationsEnabled;
         var autoRun = update.AutoRunEnabled && cron is not null && !communicationBlocked;
+        if (autoRun && await EndpointInActiveFlowAsync(db, endpointId, cancellationToken) is { } flowName)
+        {
+            return SaveAutomationResult.Fail(
+                $"El proceso pertenece al flujo automático «{flowName}». " +
+                "Desactiva la automatización del flujo antes de programarlo individualmente.");
+        }
         var allowManual = update.AllowManualRun && !communicationBlocked;
 
         var wasActive = endpoint.IsEnabled && endpoint.AutoRunEnabled;
@@ -315,6 +370,13 @@ internal sealed class AutomationAdminService(
                     "Configura una programación antes de activar la ejecución automática.");
             }
 
+            if (await EndpointInActiveFlowAsync(db, endpointId, cancellationToken) is { } flowName)
+            {
+                return SaveAutomationResult.Fail(
+                    $"El proceso pertenece al flujo automático «{flowName}». " +
+                    "Desactiva la automatización del flujo antes de programarlo individualmente.");
+            }
+
             var job = FindJob(endpoint.Connection.Provider, endpoint.Code);
             if (job?.SendsEmail == true && !CommunicationsEnabled)
             {
@@ -340,6 +402,24 @@ internal sealed class AutomationAdminService(
 
     public void RequestSchedulerReload() => runtime?.NotifyConfigurationChanged();
 
+    /// <summary>
+    /// Un proceso no puede tener automatización individual si pertenece a un flujo automático activo:
+    /// evita la doble programación entre el endpoint y la orquestación.
+    /// </summary>
+    private static async Task<string?> EndpointInActiveFlowAsync(
+        IbrDbContext db,
+        int endpointId,
+        CancellationToken cancellationToken) =>
+        await db.IntegrationFlowSteps
+            .AsNoTracking()
+            .Where(step => step.EndpointId == endpointId
+                           && step.IsEnabled
+                           && step.Flow.IsEnabled
+                           && step.Flow.AutoRunEnabled
+                           && step.Flow.CronExpression != null)
+            .Select(step => step.Flow.Name)
+            .FirstOrDefaultAsync(cancellationToken);
+
     private bool IsGloballyEnabled() =>
         configuration.GetValue("BackgroundServices:IntegrationScheduler:Enabled", true);
 
@@ -351,11 +431,23 @@ internal sealed class AutomationAdminService(
             string.Equals(job.Provider, provider, StringComparison.OrdinalIgnoreCase)
             && string.Equals(job.Code, code, StringComparison.OrdinalIgnoreCase));
 
-    private AutomationProcessDto ToDto(IntegrationEndpoint endpoint, AutomationRunDto? lastRun)
+    private AutomationProcessDto ToDto(
+        IntegrationEndpoint endpoint,
+        AutomationRunDto? lastRun,
+        FlowOwner? owner = null)
     {
         var job = FindJob(endpoint.Connection?.Provider ?? string.Empty, endpoint.Code);
-        var nextRun = endpoint.AutoRunEnabled
+        var individualNextRun = endpoint.AutoRunEnabled
             ? NextRun(endpoint.CronExpression, endpoint.TimeZoneId)
+            : null;
+        var scheduleSource = owner is not null
+            ? AutomationScheduleSource.Flow
+            : endpoint.AutoRunEnabled && !string.IsNullOrWhiteSpace(endpoint.CronExpression)
+                ? AutomationScheduleSource.Individual
+                : AutomationScheduleSource.Manual;
+        var effectiveNextRun = owner?.NextRunAt ?? individualNextRun;
+        var duration = lastRun?.StartedAt is { } started && lastRun.FinishedAt is { } finished
+            ? (long?)(finished - started).TotalMilliseconds
             : null;
 
         return new AutomationProcessDto(
@@ -371,8 +463,8 @@ internal sealed class AutomationAdminService(
             endpoint.TimeZoneId,
             endpoint.RecoveryPolicy,
             endpoint.LastFiredAt,
-            nextRun,
-            EffectiveState(endpoint, lastRun),
+            individualNextRun,
+            EffectiveState(endpoint, lastRun, owner),
             lastRun,
             endpoint.SettingsJson,
             endpoint.PageSize,
@@ -381,17 +473,30 @@ internal sealed class AutomationAdminService(
             endpoint.DisplayName,
             endpoint.Description,
             job?.SendsEmail ?? false,
-            job?.GeneratesAlerts ?? false);
+            job?.GeneratesAlerts ?? false,
+            duration,
+            InActiveFlow: owner is not null,
+            ActiveFlowName: owner?.Name,
+            EffectiveScheduleSource: scheduleSource,
+            FlowOwnerId: owner?.FlowId,
+            EffectiveNextRunAt: effectiveNextRun);
     }
 
-    private static string EffectiveState(IntegrationEndpoint endpoint, AutomationRunDto? lastRun)
+    private static string EffectiveState(
+        IntegrationEndpoint endpoint,
+        AutomationRunDto? lastRun,
+        FlowOwner? owner)
     {
         if (!endpoint.IsEnabled) return AutomationEffectiveState.ProcessDisabled;
         if (endpoint.Connection is { IsEnabled: false }) return AutomationEffectiveState.ConnectionDisabled;
         if (lastRun?.Status == IntegrationRunStatus.Running) return AutomationEffectiveState.Running;
+        if (owner is not null) return AutomationEffectiveState.Orchestrated;
         if (string.IsNullOrWhiteSpace(endpoint.CronExpression)) return AutomationEffectiveState.ManualOnly;
         return endpoint.AutoRunEnabled ? AutomationEffectiveState.Automatic : AutomationEffectiveState.Paused;
     }
+
+    /// <summary>Flujo automático activo que controla la programación de un endpoint.</summary>
+    private sealed record FlowOwner(int FlowId, string Name, DateTime? NextRunAt);
 
     private DateTime? NextRun(string? cron, string timeZoneId)
     {

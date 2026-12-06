@@ -1,0 +1,54 @@
+@using Ibr.Application.Integrations
+@inject IAutomationAdminService Admin
+
+<div class="auto-dialog auto-run-detail-dialog">
+    @if (loading)
+    {
+        <div class="auto-history__empty">Cargando detalle de la corrida…</div>
+    }
+    else if (run is null)
+    {
+        <div class="auto-alert auto-alert--warning">
+            <RadzenIcon Icon="info" />
+            <div>
+                <strong>No se encontró la corrida</strong>
+                <span>La corrida individual puede haber salido del historial disponible para este proceso.</span>
+            </div>
+        </div>
+    }
+    else
+    {
+        var status = AutomationUi.RunStatus(run.Status);
+        <div class="auto-run-head">
+            <span class="auto-run-head__icon"><RadzenIcon Icon="sync_alt" /></span>
+            <div>
+                <h3>Corrida #@run.RunId</h3>
+                <span class="auto-badge auto-badge--@status.Tone">@status.Label</span>
+            </div>
+        </div>
+        <dl class="auto-run-facts">
+            <div><dt>Inicio</dt><dd>@AutomationUi.LimaTime(run.StartedAt)</dd></div>
+            <div><dt>Origen</dt><dd>@AutomationFlowUi.Trigger(run.TriggerType)</dd></div>
+            <div><dt>Resultado</dt><dd>@run.Fetched leídos · @run.Inserted nuevos · @run.Updated actualizados · @run.Failed fallidos</dd></div>
+        </dl>
+        @if (!string.IsNullOrWhiteSpace(run.ErrorMessage))
+        {
+            <p class="flow-run-step__error">@run.ErrorMessage</p>
+        }
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired] public int EndpointId { get; set; }
+    [Parameter, EditorRequired] public int RunId { get; set; }
+
+    private AutomationRunDto? run;
+    private bool loading = true;
+
+    protected override async Task OnInitializedAsync()
+    {
+        var runs = await Admin.GetRunsAsync(EndpointId, 2000);
+        run = runs.FirstOrDefault(item => item.RunId == RunId);
+        loading = false;
+    }
+}

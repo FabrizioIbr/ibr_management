@@ -1,0 +1,86 @@
+@using Ibr.Application.Auth
+@using Ibr.Application.Integrations
+@using Ibr.Domain.Entities
+@inject IFlowAutomationAdminService FlowAdmin
+@inject DialogService DialogService
+@inject NotificationService NotificationService
+
+<div class="auto-dialog">
+    <div class="auto-run-head">
+        <span class="auto-run-head__icon"><RadzenIcon Icon="account_tree" /></span>
+        <div>
+            <h3>@Flow.Name</h3>
+            <code>@AutomationFlowUi.Frequency(Flow.CronExpression)</code>
+        </div>
+    </div>
+
+    <dl class="auto-run-facts">
+        <div><dt>Secuencia</dt><dd>@string.Join(" → ", Flow.Steps.OrderBy(step => step.StepOrder).Select(step => step.EndpointDisplayName ?? step.EndpointCode))</dd></div>
+        <div><dt>Si un paso falla</dt><dd>@AutomationFlowUi.FailurePolicy(Flow.FailurePolicy)</dd></div>
+        <div><dt>Continuación por defecto</dt><dd>@AutomationFlowUi.Condition(Flow.DefaultContinuationCondition)</dd></div>
+    </dl>
+
+    @if (!Flow.IsEnabled)
+    {
+        <p class="auto-run-warning">El flujo está deshabilitado. Habilítalo antes de ejecutarlo.</p>
+    }
+    else if (!Flow.AllowManualRun)
+    {
+        <p class="auto-run-warning">La ejecución manual está deshabilitada para este flujo.</p>
+    }
+    else if (Flow.EffectiveState == AutomationEffectiveState.Running)
+    {
+        <p class="auto-run-warning">El flujo ya tiene una ejecución en curso.</p>
+    }
+    else
+    {
+        <p class="auto-dialog__hint">
+            La ejecución respeta las dependencias y condiciones configuradas. Las corridas individuales
+            quedarán vinculadas al historial del flujo.
+        </p>
+    }
+
+    <div class="auto-dialog__actions">
+        <RadzenButton Text="Cancelar" ButtonStyle="ButtonStyle.Base" Variant="Variant.Text" Click="@(() => DialogService.Close(false))" />
+        <RadzenButton Text="Ejecutar flujo" Icon="play_arrow" ButtonStyle="ButtonStyle.Primary"
+                      Click="@RunAsync" IsBusy="@running" BusyText="Ejecutando..."
+                      Disabled="@(!CanExecute)" />
+    </div>
+</div>
+
+@code {
+    [CascadingParameter] private Task<AuthenticationState>? AuthState { get; set; }
+
+    [Parameter, EditorRequired] public AutomationFlowDto Flow { get; set; } = null!;
+
+    private bool running;
+
+    private bool CanExecute =>
+        Flow.IsEnabled
+        && Flow.AllowManualRun
+        && Flow.EffectiveState != AutomationEffectiveState.Running
+        && !running;
+
+    private async Task RunAsync()
+    {
+        running = true;
+        try
+        {
+            var userId = AuthState is null ? (int?)null : (await AuthState).User.GetUserId();
+            var result = await FlowAdmin.RunManualAsync(Flow.FlowId, userId > 0 ? userId : null);
+            if (!result.Succeeded)
+            {
+                NotificationService.Notify(NotificationSeverity.Error, "No se pudo ejecutar el flujo", result.Error ?? string.Empty);
+                return;
+            }
+
+            NotificationService.Notify(NotificationSeverity.Success, "Flujo ejecutado",
+                $"Se inició la corrida #{result.FlowId}. Consulta el historial para ver el detalle de los pasos.");
+            DialogService.Close(true);
+        }
+        finally
+        {
+            running = false;
+        }
+    }
+}

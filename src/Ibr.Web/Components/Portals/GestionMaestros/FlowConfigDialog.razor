@@ -1,0 +1,545 @@
+@using Ibr.Application.Integrations
+@using Ibr.Domain.Entities
+@inject IFlowAutomationAdminService FlowAdmin
+@inject DialogService DialogService
+@inject NotificationService NotificationService
+
+<div class="auto-dialog flow-configurator">
+    <div class="auto-tabs flow-configurator__tabs" role="tablist" aria-label="Vista del configurador">
+        <button type="button" class="auto-tab @(viewTab == 0 ? "is-active" : null)" @onclick="@(() => viewTab = 0)">
+            <RadzenIcon Icon="view_list" /> Creación guiada
+        </button>
+        <button type="button" class="auto-tab @(viewTab == 1 ? "is-active" : null)" @onclick="@(() => viewTab = 1)">
+            <RadzenIcon Icon="account_tree" /> Flujo visual
+        </button>
+    </div>
+
+    <div class="flow-configurator__body">
+        @if (viewTab == 0)
+        {
+            <div class="flow-stepper" role="tablist" aria-label="Pasos de configuración">
+                    @for (var index = 0; index < StepTitles.Count; index++)
+                    {
+                        var stepIndex = index;
+                        <button type="button" class="flow-stepper__item @(guidedStep == stepIndex ? "is-active" : null) @(guidedStep > stepIndex ? "is-done" : null)"
+                                role="tab" aria-selected="@(guidedStep == stepIndex)" @onclick="@(() => guidedStep = stepIndex)">
+                            <span class="flow-stepper__number">@(stepIndex + 1)</span>
+                            <span>@StepTitles[stepIndex]</span>
+                        </button>
+                    }
+                </div>
+
+                @switch (guidedStep)
+                {
+                    case 0:
+                        <h4 class="auto-dialog__section">Información general</h4>
+                        <div class="auto-form">
+                            <label class="auto-form__field">
+                                <span>Nombre del flujo</span>
+                                <RadzenTextBox Value="@name" ValueChanged="@(value => name = value ?? string.Empty)" Style="width:100%" MaxLength="150" />
+                            </label>
+                            <label class="auto-form__field auto-form__field--stack">
+                                <span>Descripción</span>
+                                <RadzenTextArea Value="@description" ValueChanged="@(value => description = value)" Rows="2" Style="width:100%" MaxLength="500" />
+                            </label>
+                            <div class="auto-form__row">
+                                <label class="auto-form__field auto-form__field--switch">
+                                    <span><strong>Flujo habilitado</strong><small>Si se apaga, no corre ni automática ni manualmente.</small></span>
+                                    <RadzenSwitch Value="@isEnabled" ValueChanged="@(value => isEnabled = value)" />
+                                </label>
+                                <label class="auto-form__field auto-form__field--switch">
+                                    <span><strong>Ejecución manual permitida</strong><small>Habilita el botón Ejecutar del flujo.</small></span>
+                                    <RadzenSwitch Value="@allowManual" ValueChanged="@(value => allowManual = value)" />
+                                </label>
+                                <label class="auto-form__field auto-form__field--switch">
+                                    <span><strong>Ejecución automática</strong><small>Requiere una programación configurada.</small></span>
+                                    <RadzenSwitch Value="@autoRun" ValueChanged="@(value => autoRun = value)" />
+                                </label>
+                            </div>
+                        </div>
+                        break;
+
+                    case 1:
+                        <h4 class="auto-dialog__section">Secuencia de procesos y dependencias</h4>
+                        <FlowStepEditor Steps="@steps" Endpoints="@endpoints" DefaultContinuationCondition="@defaultCondition"
+                                        OnChanged="@(() => selectedStep = steps.OrderBy(item => item.StepOrder).FirstOrDefault())" />
+                        break;
+
+                    case 2:
+                        <h4 class="auto-dialog__section">Programación</h4>
+                        <div class="auto-form">
+                            <ScheduleEditor Value="@cron" ValueChanged="@(value => cron = value)" />
+                            <div class="auto-form__row">
+                                <label class="auto-form__field">
+                                    <span>Zona horaria</span>
+                                    <RadzenDropDown TValue="string" Data="@TimeZones" TextProperty="@nameof(TimeZoneOption.Label)"
+                                                    ValueProperty="@nameof(TimeZoneOption.Value)" Value="@timeZone"
+                                                    ValueChanged="@(value => timeZone = value ?? "America/Lima")" Style="width:240px" />
+                                </label>
+                                <label class="auto-form__field">
+                                    <span>Recuperación de atrasos</span>
+                                    <RadzenDropDown TValue="string" Data="@RecoveryOptions" TextProperty="@nameof(Option.Label)"
+                                                    ValueProperty="@nameof(Option.Value)" Value="@recoveryPolicy"
+                                                    ValueChanged="@(value => recoveryPolicy = value ?? IntegrationRecoveryPolicy.Latest)" Style="width:280px" />
+                                </label>
+                            </div>
+                        </div>
+
+                        <h4 class="auto-dialog__section">Configuración avanzada</h4>
+                        <div class="auto-form">
+                            <div class="auto-form__row">
+                                <label class="auto-form__field">
+                                    <span>Si un paso falla</span>
+                                    <RadzenDropDown TValue="string" Data="@FailureOptions" TextProperty="@nameof(Option.Label)"
+                                                    ValueProperty="@nameof(Option.Value)" Value="@failurePolicy"
+                                                    ValueChanged="@(value => failurePolicy = value ?? IntegrationFlowFailurePolicy.Stop)" Style="width:290px" />
+                                </label>
+                                <label class="auto-form__field">
+                                    <span>Continuación por defecto</span>
+                                    <RadzenDropDown TValue="string" Data="@ConditionOptions" TextProperty="@nameof(Option.Label)"
+                                                    ValueProperty="@nameof(Option.Value)" Value="@defaultCondition"
+                                                    ValueChanged="@(value => defaultCondition = value ?? IntegrationFlowContinuationCondition.SuccessOnly)" Style="width:260px" />
+                                </label>
+                            </div>
+                            <div class="auto-form__row">
+                                <label class="auto-form__field">
+                                    <span>Reintentos por paso</span>
+                                    <RadzenNumeric TValue="int" Min="0" Value="@maxRetries"
+                                                   ValueChanged="@(value => maxRetries = Math.Max(0, value))" Style="width:120px" />
+                                </label>
+                                <label class="auto-form__field">
+                                    <span>Espera entre reintentos (s)</span>
+                                    <RadzenNumeric TValue="int" Min="0" Value="@retryDelaySeconds"
+                                                   ValueChanged="@(value => retryDelaySeconds = Math.Max(0, value))" Style="width:140px" />
+                                </label>
+                                <label class="auto-form__field">
+                                    <span>Timeout por paso (min)</span>
+                                    <RadzenNumeric TValue="int?" Min="1" Value="@timeoutMinutes"
+                                                   ValueChanged="@(value => timeoutMinutes = value)" Placeholder="Sin timeout" Style="width:150px" />
+                                </label>
+                            </div>
+                            <small class="auto-form__field small">Los pasos heredan estos valores cuando su override está vacío. El timeout se guarda internamente en segundos.</small>
+                        </div>
+                        break;
+
+                    default:
+                        <h4 class="auto-dialog__section">Revisión y confirmación</h4>
+                        @if (ReviewIssues.Count > 0)
+                        {
+                            <div class="flow-review__issues">
+                                @foreach (var issue in ReviewIssues)
+                                {
+                                    <span><RadzenIcon Icon="error" /> @issue</span>
+                                }
+                            </div>
+                        }
+                        else
+                        {
+                            <div class="flow-review__ok"><RadzenIcon Icon="check_circle" /> El flujo está listo para guardarse.</div>
+                        }
+
+                        <div class="flow-review">
+                            <div><span>Nombre</span><strong>@(string.IsNullOrWhiteSpace(name) ? "—" : name)</strong></div>
+                            <div><span>Estado</span><strong>@(isEnabled ? "Habilitado" : "Deshabilitado") · @(autoRun ? "Automático" : "Manual")</strong></div>
+                            <div><span>Secuencia</span><strong>@SequenceSummary</strong></div>
+                            <div><span>Programación</span><strong>@AutomationFlowUi.Frequency(cron) · @timeZone</strong></div>
+                            <div><span>Si un paso falla</span><strong>@AutomationFlowUi.FailurePolicy(failurePolicy)</strong></div>
+                            <div><span>Continuación por defecto</span><strong>@AutomationFlowUi.Condition(defaultCondition)</strong></div>
+                            <div><span>Reintentos / timeout</span><strong>@maxRetries · @(timeoutMinutes is null ? "sin timeout" : $"{timeoutMinutes} min")</strong></div>
+                        </div>
+                        break;
+                }
+        }
+        else
+        {
+                <div class="flow-canvas-toolbar">
+                    <p class="auto-dialog__hint">Selecciona un nodo para editarlo. La secuencia y el modelo son los mismos de la creación guiada.</p>
+                    <RadzenButton Text="Agregar paso" Icon="add" ButtonStyle="ButtonStyle.Base" Variant="Variant.Outlined"
+                                  Click="@AddStep" Disabled="@(steps.Count >= endpoints.Count)" />
+                </div>
+
+                @if (steps.Count == 0)
+                {
+                    <div class="auto-empty auto-empty--compact">
+                        <RadzenIcon Icon="account_tree" />
+                        <strong>Sin pasos todavía</strong>
+                        <span>Agrega un proceso para comenzar la secuencia.</span>
+                    </div>
+                }
+                else
+                {
+                    <div class="flow-canvas">
+                        <div class="flow-canvas__terminal">Inicio</div>
+                        @foreach (var step in steps.OrderBy(item => item.StepOrder))
+                        {
+                            <span class="flow-canvas__connector">
+                                <RadzenIcon Icon="arrow_forward" />
+                                @if (PreviousStep(step) is { } previous)
+                                {
+                                    <small>@ConditionShort(step.ContinuationCondition ?? defaultCondition)</small>
+                                }
+                            </span>
+                            <button type="button" class="flow-canvas__node @(selectedStep == step ? "is-selected" : null) @(step.IsEnabled ? null : "is-disabled")"
+                                    @onclick="@(() => selectedStep = step)">
+                                <span class="flow-canvas__order">@step.StepOrder</span>
+                                <strong>@EndpointName(step.EndpointId)</strong>
+                                <small>@(step.DependsOnStepOrder is int dependency ? $"Depende del paso {dependency}" : "Paso inicial")</small>
+                            </button>
+                        }
+                        <span class="flow-canvas__connector"><RadzenIcon Icon="arrow_forward" /></span>
+                        <div class="flow-canvas__terminal">Fin</div>
+                    </div>
+
+                    @if (selectedStep is not null)
+                    {
+                        <div class="flow-canvas-editor">
+                            <div class="flow-canvas-editor__head">
+                                <strong>Configurar paso @selectedStep.StepOrder</strong>
+                                <RadzenButton Icon="delete" ButtonStyle="ButtonStyle.Base" Variant="Variant.Text"
+                                              Click="@(() => RemoveSelectedStep())" title="Retirar paso" />
+                            </div>
+                            <div class="flow-step-editor__grid">
+                                <label class="auto-form__field">
+                                    <span>Proceso</span>
+                                    <RadzenDropDown TValue="int" Data="@VisualEndpointOptions(selectedStep)" TextProperty="@nameof(EndpointOption.Label)"
+                                                    ValueProperty="@nameof(EndpointOption.EndpointId)" Value="@selectedStep.EndpointId"
+                                                    ValueChanged="@(value => selectedStep.EndpointId = value)" Style="width:280px"
+                                                    AllowFiltering="true" FilterCaseSensitivity="FilterCaseSensitivity.CaseInsensitive"
+                                                    FilterOperator="StringFilterOperator.Contains" FilterPlaceholder="Buscar por nombre o código...">
+                                        <Template Context="option">
+                                            <span class="auto-flow-process-option">@(((EndpointOption)option).Label)</span>
+                                        </Template>
+                                        <ValueTemplate Context="option">
+                                            <span class="auto-flow-process-option">@(((EndpointOption)option).Label)</span>
+                                        </ValueTemplate>
+                                    </RadzenDropDown>
+                                </label>
+                                <label class="auto-form__field">
+                                    <span>Orden</span>
+                                    <RadzenNumeric TValue="int" Min="1" Value="@selectedStep.StepOrder"
+                                                   ValueChanged="@(value => selectedStep.StepOrder = Math.Max(1, value))" Style="width:100px" />
+                                </label>
+                                <label class="auto-form__field">
+                                    <span>Depende de</span>
+                                    <RadzenDropDown TValue="int" Data="@VisualDependencyOptions(selectedStep)" TextProperty="@nameof(DependencyOption.Label)"
+                                                    ValueProperty="@nameof(DependencyOption.Value)" Value="@(selectedStep.DependsOnStepOrder ?? 0)"
+                                                    ValueChanged="@(value => selectedStep.DependsOnStepOrder = value <= 0 ? null : value)" Style="width:250px" />
+                                </label>
+                                <label class="auto-form__field">
+                                    <span>Continuar si</span>
+                                    <RadzenDropDown TValue="string" Data="@ConditionOptions" TextProperty="@nameof(Option.Label)"
+                                                    ValueProperty="@nameof(Option.Value)"
+                                                    Value="@(selectedStep.ContinuationCondition ?? string.Empty)"
+                                                    ValueChanged="@(value => selectedStep.ContinuationCondition = string.IsNullOrEmpty(value) ? null : value)"
+                                                    Style="width:260px" />
+                                </label>
+                                <label class="auto-form__field auto-form__field--switch">
+                                    <span><strong>Paso habilitado</strong><small>Si se apaga, se omite en la ejecución.</small></span>
+                                    <RadzenSwitch Value="@selectedStep.IsEnabled" ValueChanged="@(value => selectedStep.IsEnabled = value)" />
+                                </label>
+                            </div>
+                            <div class="flow-step-editor__grid">
+                                <label class="auto-form__field">
+                                    <span>Reintentos</span>
+                                    <RadzenNumeric TValue="int?" Min="0" Value="@selectedStep.MaxRetries"
+                                                   ValueChanged="@(value => selectedStep.MaxRetries = value)" Placeholder="Hereda del flujo" Style="width:150px" />
+                                </label>
+                                <label class="auto-form__field">
+                                    <span>Espera (s)</span>
+                                    <RadzenNumeric TValue="int?" Min="0" Value="@selectedStep.RetryDelaySeconds"
+                                                   ValueChanged="@(value => selectedStep.RetryDelaySeconds = value)" Placeholder="Hereda" Style="width:130px" />
+                                </label>
+                                <label class="auto-form__field">
+                                    <span>Timeout (min)</span>
+                                    <RadzenNumeric TValue="int?" Min="1" Value="@selectedStep.TimeoutMinutes"
+                                                   ValueChanged="@(value => selectedStep.TimeoutMinutes = value)" Placeholder="Hereda" Style="width:130px" />
+                                </label>
+                            </div>
+                        </div>
+                    }
+                }
+        }
+    </div>
+
+    <div class="flow-configurator__footer">
+        <RadzenButton Text="Cancelar" ButtonStyle="ButtonStyle.Base" Variant="Variant.Text" Click="@(() => DialogService.Close(false))" />
+        <div class="flow-configurator__footer-actions">
+            @if (viewTab == 0)
+            {
+                <span class="auto-muted">Paso @(guidedStep + 1) de @StepTitles.Count</span>
+                <RadzenButton Text="Atrás" Icon="arrow_back" ButtonStyle="ButtonStyle.Base" Variant="Variant.Outlined"
+                              Disabled="@(guidedStep == 0)" Click="@(() => guidedStep--)" />
+                @if (guidedStep < StepTitles.Count - 1)
+                {
+                    <RadzenButton Text="Siguiente" Icon="arrow_forward" ButtonStyle="ButtonStyle.Primary"
+                                  Click="@(() => guidedStep++)" />
+                }
+                else
+                {
+                    <RadzenButton Text="@(Flow is null ? "Crear flujo" : "Guardar flujo")" Icon="save"
+                                  ButtonStyle="ButtonStyle.Primary" Click="@SaveAsync" IsBusy="@saving" BusyText="Guardando..."
+                                  Disabled="@(ReviewIssues.Count > 0)" />
+                }
+            }
+            else
+            {
+                <RadzenButton Text="@(Flow is null ? "Crear flujo" : "Guardar flujo")" Icon="save"
+                              ButtonStyle="ButtonStyle.Primary" Click="@SaveAsync" IsBusy="@saving" BusyText="Guardando..."
+                              Disabled="@(ReviewIssues.Count > 0)" />
+            }
+        </div>
+    </div>
+</div>
+
+@code {
+    private sealed record Option(string Value, string Label);
+    private sealed record TimeZoneOption(string Value, string Label);
+    private sealed record EndpointOption(int EndpointId, string Label);
+    private sealed record DependencyOption(int Value, string Label);
+
+    private static readonly IReadOnlyList<string> StepTitles =
+        ["General", "Procesos", "Programación", "Revisión"];
+
+    private static readonly IReadOnlyList<TimeZoneOption> TimeZones =
+    [
+        new("America/Lima", "Perú (America/Lima)"),
+        new("America/Bogota", "Colombia (America/Bogota)"),
+        new("America/Mexico_City", "México (America/Mexico_City)"),
+        new("UTC", "UTC")
+    ];
+
+    private static readonly IReadOnlyList<Option> RecoveryOptions =
+    [
+        new(IntegrationRecoveryPolicy.Latest, "Recuperar la última ocurrencia atrasada"),
+        new(IntegrationRecoveryPolicy.None, "No recuperar ocurrencias atrasadas")
+    ];
+
+    private static readonly IReadOnlyList<Option> FailureOptions =
+    [
+        new(IntegrationFlowFailurePolicy.Stop, "Detener el flujo"),
+        new(IntegrationFlowFailurePolicy.Continue, "Continuar con los pasos independientes")
+    ];
+
+    private static readonly IReadOnlyList<Option> ConditionOptions =
+    [
+        new(string.Empty, "Hereda del flujo"),
+        new(IntegrationFlowContinuationCondition.SuccessOnly, "Solo si es correcto"),
+        new(IntegrationFlowContinuationCondition.SuccessOrPartialSuccess, "Correcto o parcial"),
+        new(IntegrationFlowContinuationCondition.Always, "Siempre")
+    ];
+
+    [Parameter] public AutomationFlowDto? Flow { get; set; }
+
+    private IReadOnlyList<AutomationFlowEndpointDto> endpoints = [];
+    private List<FlowStepModel> steps = [];
+    private FlowStepModel? selectedStep;
+    private int viewTab;
+    private int guidedStep;
+    private string name = string.Empty;
+    private string? description;
+    private bool isEnabled = true;
+    private bool allowManual = true;
+    private bool autoRun;
+    private string? cron;
+    private string timeZone = "America/Lima";
+    private string recoveryPolicy = IntegrationRecoveryPolicy.Latest;
+    private string failurePolicy = IntegrationFlowFailurePolicy.Stop;
+    private string defaultCondition = IntegrationFlowContinuationCondition.SuccessOnly;
+    private int maxRetries;
+    private int retryDelaySeconds;
+    private int? timeoutMinutes;
+    private bool saving;
+
+    private string SequenceSummary => steps.Count == 0
+        ? "Sin pasos"
+        : string.Join(" → ", steps.OrderBy(step => step.StepOrder)
+            .Select(step => $"{step.StepOrder}. {EndpointName(step.EndpointId)}"));
+
+    private IReadOnlyList<string> ReviewIssues
+    {
+        get
+        {
+            var issues = new List<string>();
+            if (string.IsNullOrWhiteSpace(name)) issues.Add("El nombre del flujo es obligatorio.");
+            if (steps.Count == 0) issues.Add("Agrega al menos un paso.");
+            if (autoRun && string.IsNullOrWhiteSpace(cron)) issues.Add("Configura un horario para la ejecución automática.");
+
+            var orders = new HashSet<int>();
+            var endpointIds = new HashSet<int>();
+            foreach (var step in steps)
+            {
+                if (step.StepOrder <= 0) issues.Add("Todos los pasos deben tener un orden mayor que cero.");
+                else if (!orders.Add(step.StepOrder)) issues.Add($"El orden {step.StepOrder} está repetido.");
+                if (!endpointIds.Add(step.EndpointId)) issues.Add("Un proceso no puede repetirse en el mismo flujo.");
+            }
+
+            foreach (var step in steps)
+            {
+                if (step.DependsOnStepOrder is not int dependency) continue;
+                if (dependency == step.StepOrder) issues.Add($"El paso {step.StepOrder} no puede depender de sí mismo.");
+                else if (steps.All(item => item.StepOrder != dependency)) issues.Add($"La dependencia del paso {step.StepOrder} no existe.");
+                else if (dependency > step.StepOrder) issues.Add($"El paso {step.StepOrder} no puede depender de uno posterior.");
+            }
+
+            return issues;
+        }
+    }
+
+    protected override async Task OnInitializedAsync()
+    {
+        try
+        {
+            var catalog = await FlowAdmin.GetCatalogAsync();
+            endpoints = catalog.Endpoints;
+        }
+        catch (Exception exception)
+        {
+            NotificationService.Notify(NotificationSeverity.Error, "No se pudieron cargar los procesos", exception.Message);
+        }
+
+        if (Flow is not null)
+        {
+            name = Flow.Name;
+            description = Flow.Description;
+            isEnabled = Flow.IsEnabled;
+            allowManual = Flow.AllowManualRun;
+            autoRun = Flow.AutoRunEnabled;
+            cron = Flow.CronExpression;
+            timeZone = Flow.TimeZoneId;
+            recoveryPolicy = Flow.RecoveryPolicy;
+            failurePolicy = Flow.FailurePolicy;
+            defaultCondition = Flow.DefaultContinuationCondition;
+            maxRetries = Flow.MaxRetries;
+            retryDelaySeconds = Flow.RetryDelaySeconds;
+            timeoutMinutes = Flow.TimeoutSeconds is int seconds ? (int)Math.Ceiling(seconds / 60d) : null;
+            steps = Flow.Steps
+                .OrderBy(step => step.StepOrder)
+                .Select(step => new FlowStepModel
+                {
+                    FlowStepId = step.FlowStepId,
+                    EndpointId = step.EndpointId,
+                    StepOrder = step.StepOrder,
+                    DependsOnStepOrder = step.DependsOnStepOrder,
+                    IsEnabled = step.IsEnabled,
+                    ContinuationCondition = step.ContinuationCondition,
+                    MaxRetries = step.MaxRetries,
+                    RetryDelaySeconds = step.RetryDelaySeconds,
+                    TimeoutSeconds = step.TimeoutSeconds
+                })
+                .ToList();
+            selectedStep = steps.FirstOrDefault();
+        }
+    }
+
+    private string EndpointName(int endpointId) =>
+        endpoints.FirstOrDefault(endpoint => endpoint.EndpointId == endpointId)?.DisplayName
+        ?? $"Proceso {endpointId}";
+
+    private FlowStepModel? PreviousStep(FlowStepModel step) =>
+        steps.Where(item => item.StepOrder < step.StepOrder)
+            .OrderByDescending(item => item.StepOrder)
+            .FirstOrDefault();
+
+    private static string ConditionShort(string? condition) => condition switch
+    {
+        IntegrationFlowContinuationCondition.SuccessOrPartialSuccess => "correcto o parcial",
+        IntegrationFlowContinuationCondition.Always => "siempre",
+        _ => "solo correcto"
+    };
+
+    private IReadOnlyList<EndpointOption> VisualEndpointOptions(FlowStepModel step) =>
+        endpoints
+            .Where(endpoint => endpoint.EndpointId == step.EndpointId
+                               || steps.All(other => other == step || other.EndpointId != endpoint.EndpointId))
+            .OrderBy(endpoint => endpoint.DisplayName)
+            .Select(endpoint => new EndpointOption(
+                endpoint.EndpointId,
+                $"{endpoint.DisplayName} · {endpoint.Code} · {endpoint.Provider}" + (endpoint.IsEnabled ? "" : " (deshabilitado)")))
+            .ToList();
+
+    private IReadOnlyList<DependencyOption> VisualDependencyOptions(FlowStepModel step) =>
+    [
+        new(0, "Sin dependencia"),
+        .. steps
+            .Where(item => item != step && item.StepOrder < step.StepOrder)
+            .OrderBy(item => item.StepOrder)
+            .Select(item => new DependencyOption(item.StepOrder, $"Paso {item.StepOrder}: {EndpointName(item.EndpointId)}"))
+    ];
+
+    private void AddStep()
+    {
+        var used = steps.Select(step => step.EndpointId).ToHashSet();
+        var next = endpoints.FirstOrDefault(endpoint => !used.Contains(endpoint.EndpointId));
+        if (next is null)
+        {
+            NotificationService.Notify(NotificationSeverity.Info, "No hay más procesos disponibles",
+                "Todos los procesos registrados ya están incluidos en el flujo.");
+            return;
+        }
+
+        var step = new FlowStepModel
+        {
+            EndpointId = next.EndpointId,
+            StepOrder = steps.Count == 0 ? 1 : steps.Max(item => item.StepOrder) + 1
+        };
+        steps.Add(step);
+        selectedStep = step;
+    }
+
+    private void RemoveSelectedStep()
+    {
+        if (selectedStep is null) return;
+        var removedOrder = selectedStep.StepOrder;
+        steps.Remove(selectedStep);
+        foreach (var step in steps.Where(item => item.DependsOnStepOrder == removedOrder))
+        {
+            step.DependsOnStepOrder = null;
+        }
+
+        selectedStep = steps.OrderBy(item => item.StepOrder).FirstOrDefault();
+    }
+
+    private async Task SaveAsync()
+    {
+        if (ReviewIssues.Count > 0)
+        {
+            NotificationService.Notify(NotificationSeverity.Warning, "Revisa la configuración",
+                ReviewIssues[0]);
+            return;
+        }
+
+        saving = true;
+        try
+        {
+            var inputs = steps
+                .OrderBy(step => step.StepOrder)
+                .Select(step => step.ToInput())
+                .ToList();
+            var timeoutSeconds = timeoutMinutes is int minutes ? minutes * 60 : (int?)null;
+
+            var result = Flow is null
+                ? await FlowAdmin.CreateAsync(new CreateAutomationFlowRequest(
+                    name.Trim(), description, isEnabled, autoRun, allowManual, cron, timeZone,
+                    recoveryPolicy, failurePolicy, defaultCondition, maxRetries, retryDelaySeconds,
+                    timeoutSeconds, inputs))
+                : await FlowAdmin.UpdateAsync(Flow.FlowId, new UpdateAutomationFlowRequest(
+                    name.Trim(), description, isEnabled, autoRun, allowManual, cron, timeZone,
+                    recoveryPolicy, failurePolicy, defaultCondition, maxRetries, retryDelaySeconds,
+                    timeoutSeconds, inputs));
+
+            if (!result.Succeeded)
+            {
+                NotificationService.Notify(NotificationSeverity.Error, "No se pudo guardar el flujo", result.Error ?? string.Empty);
+                return;
+            }
+
+            NotificationService.Notify(NotificationSeverity.Success,
+                Flow is null ? "Flujo creado" : "Flujo actualizado");
+            DialogService.Close(true);
+        }
+        finally
+        {
+            saving = false;
+        }
+    }
+}

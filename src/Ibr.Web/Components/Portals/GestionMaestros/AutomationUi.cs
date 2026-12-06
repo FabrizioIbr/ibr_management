@@ -19,6 +19,7 @@ internal static class AutomationUi
     public static (string Label, string Tone, string Icon) State(string state) => state switch
     {
         AutomationEffectiveState.Automatic => ("Automático", "success", "autorenew"),
+        AutomationEffectiveState.Orchestrated => ("Orquestado", "info", "account_tree"),
         AutomationEffectiveState.Paused => ("Pausado", "warning", "pause_circle"),
         AutomationEffectiveState.ManualOnly => ("Solo manual", "muted", "pan_tool"),
         AutomationEffectiveState.Running => ("En ejecución", "info", "sync"),

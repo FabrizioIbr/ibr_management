@@ -212,6 +212,7 @@ public static class DependencyInjection
         services.AddScoped<IIntegrationClientFactory, IntegrationClientFactory>();
         services.AddScoped<IIntegrationConnectionTester, IntegrationConnectionTester>();
         services.AddScoped<IIntegrationRunner, IntegrationRunner>();
+        services.AddScoped<IIntegrationFlowRunner, IntegrationFlowRunner>();
         services.AddScoped<IIntegrationAuthenticator, ApiKeyHeaderAuthenticator>();
         services.AddScoped<IIntegrationAuthenticator, OAuth2RefreshTokenAuthenticator>();
         services.AddScoped<IIntegrationAuthenticator, NoAuthenticator>();

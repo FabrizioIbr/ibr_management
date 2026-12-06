@@ -1,0 +1,87 @@
+@using Ibr.Application.Integrations
+
+<div class="auto-tab-toolbar">
+    <p class="auto-tab-toolbar__hint">
+        Próximas ejecuciones según la programación configurada. Las horas se muestran en horario de Perú.
+    </p>
+</div>
+
+@if (items.Count == 0)
+{
+    <div class="auto-empty">
+        <RadzenIcon Icon="calendar_month" />
+        <strong>No hay ejecuciones programadas</strong>
+        <span>Configura una programación en un proceso o flujo para verla aquí.</span>
+    </div>
+}
+else
+{
+    <div class="auto-calendar">
+        @foreach (var day in items.GroupBy(item => LimaDate(item.NextRunAt)).OrderBy(group => group.Key))
+        {
+            <section class="auto-calendar__day">
+                <h3>@day.Key.ToString("dddd d 'de' MMMM", new System.Globalization.CultureInfo("es-PE"))</h3>
+                <div class="auto-calendar__list">
+                    @foreach (var item in day.OrderBy(entry => entry.NextRunAt))
+                    {
+                        <div class="auto-calendar__item">
+                            <span class="auto-calendar__time">@LimaTime(item.NextRunAt)</span>
+                            <div class="auto-calendar__info">
+                                <strong>@item.Name</strong>
+                                <span>@item.TypeLabel · @item.Frequency</span>
+                            </div>
+                        </div>
+                    }
+                </div>
+            </section>
+        }
+    </div>
+}
+
+@code {
+    private sealed record CalendarItem(
+        DateTime? NextRunAt,
+        string Name,
+        string TypeLabel,
+        string TypeTone,
+        string Frequency);
+
+    [Parameter, EditorRequired] public IReadOnlyList<AutomationProcessDto> Processes { get; set; } = [];
+    [Parameter, EditorRequired] public IReadOnlyList<AutomationFlowDto> Flows { get; set; } = [];
+
+    private IReadOnlyList<CalendarItem> items = [];
+
+    protected override void OnParametersSet()
+    {
+        items = Processes
+            .Where(process => process.EffectiveScheduleSource == AutomationScheduleSource.Individual
+                              && process.EffectiveNextRunAt is not null)
+            .Select(process => new CalendarItem(
+                process.EffectiveNextRunAt,
+                process.DisplayName ?? process.Code,
+                "Proceso",
+                "muted",
+                AutomationFlowUi.Frequency(process.CronExpression)))
+            .Concat(Flows
+                .Where(flow => flow.NextRunAt is not null && flow.AutoRunEnabled && flow.IsEnabled)
+                .Select(flow => new CalendarItem(
+                    flow.NextRunAt,
+                    flow.Name,
+                    "Flujo",
+                    "info",
+                    AutomationFlowUi.Frequency(flow.CronExpression))))
+            .OrderBy(item => item.NextRunAt)
+            .ToList();
+    }
+
+    private static string LimaTime(DateTime? utc) =>
+        utc is null
+            ? "—"
+            : TimeZoneInfo.ConvertTimeFromUtc(DateTime.SpecifyKind(utc.Value, DateTimeKind.Utc), Ibr.Application.Time.PeruTime.Zone)
+                .ToString("HH:mm");
+
+    private static DateTime LimaDate(DateTime? utc) =>
+        utc is null
+            ? DateTime.MinValue
+            : TimeZoneInfo.ConvertTimeFromUtc(DateTime.SpecifyKind(utc.Value, DateTimeKind.Utc), Ibr.Application.Time.PeruTime.Zone).Date;
+}

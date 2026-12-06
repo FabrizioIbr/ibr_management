@@ -9,6 +9,22 @@ public static class AutomationEffectiveState
     public const string Paused = "Paused";
     public const string Running = "Running";
     public const string Automatic = "Automatic";
+
+    /// <summary>La programación efectiva la controla un flujo automático activo.</summary>
+    public const string Orchestrated = "Orchestrated";
+}
+
+/// <summary>Origen de la próxima ejecución efectiva de un proceso.</summary>
+public static class AutomationScheduleSource
+{
+    /// <summary>Lo programa un flujo automático activo (no su cron individual).</summary>
+    public const string Flow = "Flow";
+
+    /// <summary>Lo programa su propio cron individual.</summary>
+    public const string Individual = "Individual";
+
+    /// <summary>Sin programación automática; solo ejecución manual.</summary>
+    public const string Manual = "Manual";
 }
 
 public sealed record AutomationRunDto(
@@ -50,7 +66,13 @@ public sealed record AutomationProcessDto(
     string? DisplayName,
     string? Description,
     bool SendsEmail,
-    bool GeneratesAlerts);
+    bool GeneratesAlerts,
+    long? LastRunDurationMs = null,
+    bool InActiveFlow = false,
+    string? ActiveFlowName = null,
+    string EffectiveScheduleSource = AutomationScheduleSource.Manual,
+    int? FlowOwnerId = null,
+    DateTime? EffectiveNextRunAt = null);
 
 public sealed record AutomationJobDto(
     string Provider,
@@ -143,6 +165,8 @@ public interface IAutomationAdminService
     Task<IReadOnlyList<AutomationRunDto>> GetRunsAsync(
         int endpointId,
         int take = 100,
+        DateTime? fromUtc = null,
+        DateTime? toUtc = null,
         CancellationToken cancellationToken = default);
 
     Task<SaveAutomationResult> UpdateAsync(

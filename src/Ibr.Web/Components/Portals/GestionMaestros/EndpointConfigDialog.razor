@@ -40,18 +40,18 @@
     <h4 class="auto-dialog__section">Control</h4>
     <div class="auto-form">
         <label class="auto-form__field auto-form__field--switch">
-            <RadzenSwitch Value="@isEnabled" ValueChanged="@(value => isEnabled = value)" />
             <span><strong>Proceso habilitado</strong><small>Si se apaga, no corre ni automática ni manualmente.</small></span>
+            <RadzenSwitch Value="@isEnabled" ValueChanged="@(value => isEnabled = value)" />
         </label>
 
         <label class="auto-form__field auto-form__field--switch">
-            <RadzenSwitch Value="@autoRun" ValueChanged="@(value => autoRun = value)" />
             <span><strong>Ejecución automática</strong><small>Pausar conserva el cron y permite ejecutar a mano.</small></span>
+            <RadzenSwitch Value="@autoRun" ValueChanged="@(value => autoRun = value)" />
         </label>
 
         <label class="auto-form__field auto-form__field--switch">
-            <RadzenSwitch Value="@allowManual" ValueChanged="@(value => allowManual = value)" />
             <span><strong>Ejecución manual permitida</strong><small>Controla el botón «Ejecutar» de la tarjeta.</small></span>
+            <RadzenSwitch Value="@allowManual" ValueChanged="@(value => allowManual = value)" />
         </label>
     </div>
 

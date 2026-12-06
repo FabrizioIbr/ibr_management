@@ -37,6 +37,7 @@ internal sealed class IntegrationSchedulerService(
 
     private readonly IntegrationSchedulerRuntime _runtime = runtime ?? new IntegrationSchedulerRuntime();
     private readonly Dictionary<int, ScheduleEntry> _schedule = [];
+    private readonly Dictionary<int, FlowScheduleEntry> _flowSchedule = [];
     private readonly string _instanceId = $"{Environment.MachineName}:{Environment.ProcessId}";
     private readonly int _revalidationMinutes = configuration?.GetValue("BackgroundServices:IntegrationScheduler:RevalidationMinutes", 0) ?? 0;
     private bool _loaded;
@@ -142,6 +143,19 @@ internal sealed class IntegrationSchedulerService(
                 endpoint.LastFiredAt))
             .ToListAsync(cancellationToken);
 
+        // Un endpoint con paso habilitado en un flujo automático activo no se programa de forma
+        // individual: el flujo controla su ejecución. La suspensión administrativa de AutoRunEnabled
+        // es la primera barrera; esta exclusión cubre recargas y condiciones de carrera.
+        if (rows.Count > 0)
+        {
+            var orchestrated = await LoadOrchestratedEndpointIdsAsync(
+                db, rows.Select(row => row.EndpointId).ToArray(), cancellationToken);
+            if (orchestrated.Count > 0)
+            {
+                rows = rows.Where(row => !orchestrated.Contains(row.EndpointId)).ToList();
+            }
+        }
+
         var now = clock.GetUtcNow();
         var nullIds = rows.Where(row => row.LastFiredAt is null).Select(row => row.EndpointId).ToArray();
         if (nullIds.Length > 0)
@@ -185,10 +199,67 @@ internal sealed class IntegrationSchedulerService(
             _schedule[item.Key] = item.Value;
         }
 
+        // Flujos de orquestación programados. Reutilizan el mismo claim, recuperación y heartbeat.
+        var flowRows = await db.IntegrationFlows
+            .AsNoTracking()
+            .Where(flow => flow.IsEnabled
+                           && flow.AutoRunEnabled
+                           && flow.CronExpression != null)
+            .Select(flow => new FlowSnapshotRow(
+                flow.FlowId,
+                flow.Name,
+                flow.CronExpression!,
+                flow.TimeZoneId,
+                flow.RecoveryPolicy,
+                flow.LastFiredAt))
+            .ToListAsync(cancellationToken);
+
+        var nullFlowIds = flowRows.Where(row => row.LastFiredAt is null).Select(row => row.FlowId).ToArray();
+        if (nullFlowIds.Length > 0)
+        {
+            await db.IntegrationFlows
+                .Where(flow => nullFlowIds.Contains(flow.FlowId) && flow.LastFiredAt == null)
+                .ExecuteUpdateAsync(
+                    setters => setters.SetProperty(flow => flow.LastFiredAt, now.UtcDateTime),
+                    cancellationToken);
+        }
+
+        var nextFlows = new Dictionary<int, FlowScheduleEntry>(flowRows.Count);
+        foreach (var row in flowRows)
+        {
+            var lastFired = row.LastFiredAt ?? now.UtcDateTime;
+            if (!TryBuild(row.Cron, row.TimeZoneId, lastFired, now, out var expression, out var zone, out var nextDue, out var missed))
+            {
+                logger.LogWarning(
+                    "El flujo {Name} ({FlowId}) tiene cron «{Cron}» o zona «{Zone}» inválidos: se omite del planificador.",
+                    row.Name, row.FlowId, row.Cron, row.TimeZoneId);
+                continue;
+            }
+
+            nextFlows[row.FlowId] = new FlowScheduleEntry(
+                row.FlowId,
+                row.Name,
+                row.Cron,
+                row.TimeZoneId,
+                row.RecoveryPolicy,
+                lastFired,
+                expression,
+                zone,
+                nextDue,
+                missed);
+        }
+
+        _flowSchedule.Clear();
+        foreach (var item in nextFlows)
+        {
+            _flowSchedule[item.Key] = item.Value;
+        }
+
         _loaded = true;
         _lastConfigLoadAt = now.UtcDateTime;
         var nextDueAt = MinNextDue();
-        _runtime.MarkLoaded(_schedule.Count, nextDueAt, now.UtcDateTime);
+        var scheduledTotal = _schedule.Count + _flowSchedule.Count;
+        _runtime.MarkLoaded(scheduledTotal, nextDueAt, now.UtcDateTime);
 
         if (persistHeartbeat)
         {
@@ -196,8 +267,8 @@ internal sealed class IntegrationSchedulerService(
         }
 
         logger.LogInformation(
-            "Planificador: {Count} proceso(s) programado(s). Próxima ocurrencia: {Next:O}.",
-            _schedule.Count, nextDueAt);
+            "Planificador: {Processes} proceso(s) y {Flows} flujo(s) programado(s). Próxima ocurrencia: {Next:O}.",
+            _schedule.Count, _flowSchedule.Count, nextDueAt);
     }
 
     /// <summary>
@@ -219,9 +290,12 @@ internal sealed class IntegrationSchedulerService(
         var due = _schedule.Values
             .Where(entry => entry.NextDueUtc is { } next && next <= now.UtcDateTime)
             .ToList();
-        if (due.Count == 0)
+        var dueFlows = _flowSchedule.Values
+            .Where(entry => entry.NextDueUtc is { } next && next <= now.UtcDateTime)
+            .ToList();
+        if (due.Count == 0 && dueFlows.Count == 0)
         {
-            _runtime.MarkCheck(_schedule.Count, MinNextDue(), now.UtcDateTime);
+            _runtime.MarkCheck(_schedule.Count + _flowSchedule.Count, MinNextDue(), now.UtcDateTime);
             return;
         }
 
@@ -229,6 +303,7 @@ internal sealed class IntegrationSchedulerService(
         var db = scope.ServiceProvider.GetRequiredService<IbrDbContext>();
 
         var dueIds = due.Select(entry => entry.EndpointId).ToArray();
+        var orchestrated = await LoadOrchestratedEndpointIdsAsync(db, dueIds, cancellationToken);
         var rows = await db.IntegrationEndpoints
             .AsNoTracking()
             .Include(endpoint => endpoint.Connection)
@@ -239,6 +314,12 @@ internal sealed class IntegrationSchedulerService(
         var ran = false;
         foreach (var entry in due)
         {
+            if (orchestrated.Contains(entry.EndpointId))
+            {
+                _schedule.Remove(entry.EndpointId);
+                continue;
+            }
+
             if (!rowsById.TryGetValue(entry.EndpointId, out var row))
             {
                 _schedule.Remove(entry.EndpointId);
@@ -315,12 +396,115 @@ internal sealed class IntegrationSchedulerService(
             RescheduleAfter(entry, expression, zone, clock.GetUtcNow());
         }
 
+        foreach (var entry in dueFlows)
+        {
+            var row = await db.IntegrationFlows
+                .AsNoTracking()
+                .FirstOrDefaultAsync(flow => flow.FlowId == entry.FlowId, cancellationToken);
+            if (row is null)
+            {
+                _flowSchedule.Remove(entry.FlowId);
+                continue;
+            }
+
+            if (!row.IsEnabled || !row.AutoRunEnabled || row.CronExpression is null)
+            {
+                _flowSchedule.Remove(entry.FlowId);
+                continue;
+            }
+
+            var lastFired = row.LastFiredAt ?? now.UtcDateTime;
+            if (!TryBuild(row.CronExpression, row.TimeZoneId, lastFired, now, out var expression, out var zone, out var nextDue, out var missed))
+            {
+                _flowSchedule.Remove(entry.FlowId);
+                continue;
+            }
+
+            if (nextDue is null || nextDue > now.UtcDateTime)
+            {
+                ApplyFlow(entry, row, expression, zone, lastFired, nextDue, missed);
+                continue;
+            }
+
+            if (missed && string.Equals(row.RecoveryPolicy, IntegrationRecoveryPolicy.None, StringComparison.OrdinalIgnoreCase))
+            {
+                var advanced = await ClaimFlowAsync(db, entry.FlowId, row.LastFiredAt, now, cancellationToken);
+                if (advanced > 0)
+                {
+                    logger.LogWarning(
+                        "El flujo {Name} ({FlowId}) perdió una ocurrencia y su política es None; se omite la recuperación.",
+                        entry.Name, entry.FlowId);
+                    entry.LastFiredAt = now.UtcDateTime;
+                    RescheduleFlowAfter(entry, expression, zone, now);
+                }
+                continue;
+            }
+
+            var claimedFlow = await ClaimFlowAsync(db, entry.FlowId, row.LastFiredAt, now, cancellationToken);
+            if (claimedFlow == 0)
+            {
+                ApplyFlow(entry, row, expression, zone, lastFired, nextDue, missed);
+                continue;
+            }
+
+            entry.LastFiredAt = now.UtcDateTime;
+
+            // Ocurrencia omitida por solapamiento: el flujo ya tiene una ejecución Running.
+            var alreadyRunning = await db.IntegrationFlowRuns
+                .AsNoTracking()
+                .AnyAsync(run => run.FlowId == entry.FlowId && run.Status == IntegrationFlowRunStatus.Running,
+                    cancellationToken);
+            if (alreadyRunning)
+            {
+                logger.LogWarning(
+                    "El flujo {Name} ({FlowId}) omitió su ocurrencia programada porque ya tiene una ejecución en curso.",
+                    entry.Name, entry.FlowId);
+                RescheduleFlowAfter(entry, expression, zone, now);
+                continue;
+            }
+
+            try
+            {
+                using var runScope = scopeFactory.CreateScope();
+                var flowRunner = runScope.ServiceProvider.GetRequiredService<IIntegrationFlowRunner>();
+                var summary = await flowRunner.RunAsync(
+                    entry.FlowId, IntegrationTrigger.Cron, cancellationToken: cancellationToken);
+                logger.LogInformation(
+                    "Flujo {Name} ({FlowId}) terminó en {Status}: {Succeeded} correctos, {Partial} parciales, {Failed} fallidos, {Skipped} omitidos.",
+                    entry.Name, entry.FlowId, summary.Status, summary.SucceededSteps,
+                    summary.PartialSuccessSteps, summary.FailedSteps, summary.SkippedSteps);
+                ran = true;
+                _runtime.MarkJob(clock.UtcStamp());
+            }
+            catch (Exception exception) when (IsShutdownCancellation(exception, cancellationToken))
+            {
+                throw;
+            }
+            catch (InvalidOperationException exception)
+                when (exception.Message.Contains("ejecución en curso", StringComparison.OrdinalIgnoreCase))
+            {
+                logger.LogWarning(
+                    "El flujo {Name} ({FlowId}) omitió su ocurrencia programada por solapamiento: {Message}",
+                    entry.Name, entry.FlowId, exception.Message);
+                RescheduleFlowAfter(entry, expression, zone, now);
+                continue;
+            }
+            catch (Exception exception)
+            {
+                logger.LogError(exception, "El flujo {Name} ({FlowId}) falló.", entry.Name, entry.FlowId);
+                ran = true;
+                _runtime.MarkJob(clock.UtcStamp());
+            }
+
+            RescheduleFlowAfter(entry, expression, zone, clock.GetUtcNow());
+        }
+
         if (ran)
         {
             await PersistHeartbeatAsync(db, clock.GetUtcNow(), cancellationToken);
         }
 
-        _runtime.MarkCheck(_schedule.Count, MinNextDue(), clock.UtcStamp());
+        _runtime.MarkCheck(_schedule.Count + _flowSchedule.Count, MinNextDue(), clock.UtcStamp());
     }
 
     private static void Apply(
@@ -343,6 +527,34 @@ internal sealed class IntegrationSchedulerService(
     }
 
     private static void RescheduleAfter(ScheduleEntry entry, CronExpression expression, TimeZoneInfo zone, DateTimeOffset now)
+    {
+        var next = expression.GetNextOccurrence(now, zone, inclusive: false);
+        entry.Expression = expression;
+        entry.Zone = zone;
+        entry.NextDueUtc = next?.UtcDateTime;
+        entry.Missed = false;
+    }
+
+    private static void ApplyFlow(
+        FlowScheduleEntry entry,
+        IntegrationFlow row,
+        CronExpression expression,
+        TimeZoneInfo zone,
+        DateTime lastFired,
+        DateTime? nextDue,
+        bool missed)
+    {
+        entry.Cron = row.CronExpression ?? entry.Cron;
+        entry.TimeZoneId = row.TimeZoneId;
+        entry.RecoveryPolicy = row.RecoveryPolicy;
+        entry.LastFiredAt = lastFired;
+        entry.Expression = expression;
+        entry.Zone = zone;
+        entry.NextDueUtc = nextDue;
+        entry.Missed = missed;
+    }
+
+    private static void RescheduleFlowAfter(FlowScheduleEntry entry, CronExpression expression, TimeZoneInfo zone, DateTimeOffset now)
     {
         var next = expression.GetNextOccurrence(now, zone, inclusive: false);
         entry.Expression = expression;
@@ -417,12 +629,21 @@ internal sealed class IntegrationSchedulerService(
     }
 
     private bool HasDue(DateTimeOffset now) =>
-        _schedule.Values.Any(entry => entry.NextDueUtc is { } next && next <= now.UtcDateTime);
+        _schedule.Values.Any(entry => entry.NextDueUtc is { } next && next <= now.UtcDateTime)
+        || _flowSchedule.Values.Any(entry => entry.NextDueUtc is { } next && next <= now.UtcDateTime);
 
-    private DateTime? MinNextDue() =>
-        _schedule.Values
+    private DateTime? MinNextDue()
+    {
+        var processNext = _schedule.Values
             .Where(entry => entry.NextDueUtc is not null)
-            .Min(entry => entry.NextDueUtc);
+            .Select(entry => entry.NextDueUtc);
+        var flowNext = _flowSchedule.Values
+            .Where(entry => entry.NextDueUtc is not null)
+            .Select(entry => entry.NextDueUtc);
+
+        var all = processNext.Concat(flowNext).ToList();
+        return all.Count == 0 ? null : all.Min();
+    }
 
     private static Task<int> ClaimAsync(
         IbrDbContext db,
@@ -435,7 +656,15 @@ internal sealed class IntegrationSchedulerService(
             endpoint.EndpointId == endpointId
             && endpoint.IsEnabled
             && endpoint.AutoRunEnabled
-            && endpoint.CronExpression != null);
+            && endpoint.CronExpression != null
+            // Revalidación atómica del claim: si el endpoint ya pasó a un flujo automático activo,
+            // no se reclama ni se dispara la ocurrencia individual.
+            && !db.IntegrationFlowSteps.Any(step =>
+                step.EndpointId == endpoint.EndpointId
+                && step.IsEnabled
+                && step.Flow.IsEnabled
+                && step.Flow.AutoRunEnabled
+                && step.Flow.CronExpression != null));
 
         query = expected is null
             ? query.Where(endpoint => endpoint.LastFiredAt == null)
@@ -443,6 +672,54 @@ internal sealed class IntegrationSchedulerService(
 
         return query.ExecuteUpdateAsync(
             setters => setters.SetProperty(endpoint => endpoint.LastFiredAt, now.UtcDateTime),
+            cancellationToken);
+    }
+
+    /// <summary>
+    /// Endpoints con algún paso habilitado en un flujo automático activo. Su programación efectiva
+    /// pertenece al flujo, no a su cron individual.
+    /// </summary>
+    private static async Task<HashSet<int>> LoadOrchestratedEndpointIdsAsync(
+        IbrDbContext db,
+        IReadOnlyCollection<int> endpointIds,
+        CancellationToken cancellationToken)
+    {
+        if (endpointIds.Count == 0) return [];
+
+        var idsArray = endpointIds.ToArray();
+        var ids = await db.IntegrationFlowSteps
+            .AsNoTracking()
+            .Where(step => idsArray.Contains(step.EndpointId)
+                           && step.IsEnabled
+                           && step.Flow.IsEnabled
+                           && step.Flow.AutoRunEnabled
+                           && step.Flow.CronExpression != null)
+            .Select(step => step.EndpointId)
+            .Distinct()
+            .ToListAsync(cancellationToken);
+
+        return ids.ToHashSet();
+    }
+
+    private static Task<int> ClaimFlowAsync(
+        IbrDbContext db,
+        int flowId,
+        DateTime? expected,
+        DateTimeOffset now,
+        CancellationToken cancellationToken)
+    {
+        var query = db.IntegrationFlows.Where(flow =>
+            flow.FlowId == flowId
+            && flow.IsEnabled
+            && flow.AutoRunEnabled
+            && flow.CronExpression != null);
+
+        query = expected is null
+            ? query.Where(flow => flow.LastFiredAt == null)
+            : query.Where(flow => flow.LastFiredAt != null && flow.LastFiredAt <= expected);
+
+        return query.ExecuteUpdateAsync(
+            setters => setters.SetProperty(flow => flow.LastFiredAt, now.UtcDateTime),
             cancellationToken);
     }
 
@@ -526,6 +803,14 @@ internal sealed class IntegrationSchedulerService(
         string RecoveryPolicy,
         DateTime? LastFiredAt);
 
+    private sealed record FlowSnapshotRow(
+        int FlowId,
+        string Name,
+        string Cron,
+        string TimeZoneId,
+        string RecoveryPolicy,
+        DateTime? LastFiredAt);
+
     private sealed class ScheduleEntry(
         int endpointId,
         string code,
@@ -540,6 +825,30 @@ internal sealed class IntegrationSchedulerService(
     {
         public int EndpointId { get; } = endpointId;
         public string Code { get; } = code;
+        public string Cron { get; set; } = cron;
+        public string TimeZoneId { get; set; } = timeZoneId;
+        public string RecoveryPolicy { get; set; } = recoveryPolicy;
+        public DateTime LastFiredAt { get; set; } = lastFiredAt;
+        public CronExpression Expression { get; set; } = expression;
+        public TimeZoneInfo Zone { get; set; } = zone;
+        public DateTime? NextDueUtc { get; set; } = nextDueUtc;
+        public bool Missed { get; set; } = missed;
+    }
+
+    private sealed class FlowScheduleEntry(
+        int flowId,
+        string name,
+        string cron,
+        string timeZoneId,
+        string recoveryPolicy,
+        DateTime lastFiredAt,
+        CronExpression expression,
+        TimeZoneInfo zone,
+        DateTime? nextDueUtc,
+        bool missed)
+    {
+        public int FlowId { get; } = flowId;
+        public string Name { get; } = name;
         public string Cron { get; set; } = cron;
         public string TimeZoneId { get; set; } = timeZoneId;
         public string RecoveryPolicy { get; set; } = recoveryPolicy;

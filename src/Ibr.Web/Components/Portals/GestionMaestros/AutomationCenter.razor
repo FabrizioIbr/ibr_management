@@ -1,5 +1,5 @@
-@* Centro de automatizaciones: reemplaza el DataGrid de /admin/endpoints por tarjetas agrupadas.
-   La ruta literal tiene prioridad sobre /admin/{Slug}. El historial conserva el DataGrid. *@
+@* Centro de procesos y automatizaciones: procesos individuales, orquestación de flujos,
+   calendario de próximas ejecuciones e historial unificado. *@
 @page "/admin/endpoints"
 @layout PortalLayout
 @attribute [Authorize]
@@ -7,23 +7,25 @@
 @using Ibr.Application.Portals
 @using Ibr.Domain.Entities
 @inject IAutomationAdminService Admin
-@inject DialogService DialogService
+@inject IFlowAutomationAdminService FlowAdmin
 @inject NotificationService NotificationService
 @inject IWebHostEnvironment Environment
 
 <PageTitle>Procesos y automatizaciones</PageTitle>
 
 <nav class="ibr-breadcrumb" aria-label="Ruta">
-    <a href="@(Portal?.Href ?? "/dashboard")">@(Portal?.Name ?? "Portales")</a><RadzenIcon Icon="chevron_right" /><span>Integraciones</span><RadzenIcon Icon="chevron_right" /><span>Procesos y automatizaciones</span>
+    <a href="@(Portal?.Href ?? "/dashboard")">@(Portal?.Name ?? "Portales")</a>
+    <RadzenIcon Icon="chevron_right" />
+    <span>Integraciones</span>
+    <RadzenIcon Icon="chevron_right" />
+    <span>Procesos y automatizaciones</span>
 </nav>
 
-<PageHeader Eyebrow="Motor de conexiones" Title="Procesos y automatizaciones"
-            Subtitle="Administra la sincronización, los procesos internos y las comunicaciones automáticas sin depender de Azure para cada cambio.">
+<PageHeader Eyebrow="Centro de control" Title="Procesos y automatizaciones"
+            Subtitle="Administra procesos individuales, flujos de orquestación, próximas ejecuciones e historial desde un solo lugar.">
     <Actions>
-        <RadzenButton Text="Registrar proceso" Icon="add" ButtonStyle="ButtonStyle.Primary"
-                      Click="@OpenCreateAsync" />
         <RadzenButton Text="Actualizar" Icon="refresh" ButtonStyle="ButtonStyle.Base" Variant="Variant.Outlined"
-                      Click="@RefreshAsync" IsBusy="@loading" BusyText="Actualizando…" />
+                      Click="@ReloadAsync" IsBusy="@loading" BusyText="Actualizando..." />
     </Actions>
 </PageHeader>
 
@@ -37,8 +39,7 @@
                 <strong>Entorno de desarrollo: planificador local deshabilitado</strong>
                 <span>
                     En desarrollo el planificador no se ejecuta en este equipo. El estado que se muestra aquí
-                    es local y no representa el planificador de producción. No es necesario activar Azure desde
-                    el entorno local; las ejecuciones manuales siguen disponibles para pruebas.
+                    es local y no representa el planificador de producción. Las ejecuciones manuales siguen disponibles.
                 </span>
             </div>
         </div>
@@ -49,7 +50,7 @@
             <RadzenIcon Icon="pause_circle" />
             <div>
                 <strong>El planificador está deshabilitado globalmente en @Environment.EnvironmentName</strong>
-                <span>La automatización está detenida por configuración técnica. Las ejecuciones manuales siguen disponibles. Actívala en Azure con <code>BackgroundServices__IntegrationScheduler__Enabled=true</code>.</span>
+                <span>La automatización está detenida por configuración técnica. Las ejecuciones manuales siguen disponibles.</span>
             </div>
         </div>
     }
@@ -63,7 +64,7 @@
                     La instancia no reporta actividad en memoria. Revisa Always On y el estado del App Service.
                     @if (scheduler.LastPersistedAt is not null)
                     {
-                        <text>Última actividad persistida: @AutomationUi.LimaTime(scheduler.LastPersistedAt) (@scheduler.PersistedInstanceId).</text>
+                        <text>Última actividad persistida: @AutomationUi.LimaTime(scheduler.LastPersistedAt).</text>
                     }
                 </span>
             </div>
@@ -81,15 +82,30 @@
                     {
                         <text> · próxima ocurrencia: @AutomationUi.LimaTime(scheduler.NextDueAt)</text>
                     }
-                    @if (scheduler.LastPersistedAt is not null)
-                    {
-                        <text> · última actividad persistida: @AutomationUi.LimaTime(scheduler.LastPersistedAt)</text>
-                    }
                 </span>
             </div>
         </div>
     }
 }
+
+<div class="auto-tabs" role="tablist" aria-label="Secciones del centro de automatizaciones">
+    <button type="button" class="auto-tab @(Tab == AutomationTab.Processes ? "is-active" : null)"
+            role="tab" aria-selected="@(Tab == AutomationTab.Processes)" @onclick="@(() => Tab = AutomationTab.Processes)">
+        <RadzenIcon Icon="widgets" /> Procesos <span>@Processes.Count</span>
+    </button>
+    <button type="button" class="auto-tab @(Tab == AutomationTab.Orchestration ? "is-active" : null)"
+            role="tab" aria-selected="@(Tab == AutomationTab.Orchestration)" @onclick="@(() => Tab = AutomationTab.Orchestration)">
+        <RadzenIcon Icon="account_tree" /> Orquestación <span>@Flows.Count</span>
+    </button>
+    <button type="button" class="auto-tab @(Tab == AutomationTab.Calendar ? "is-active" : null)"
+            role="tab" aria-selected="@(Tab == AutomationTab.Calendar)" @onclick="@(() => Tab = AutomationTab.Calendar)">
+        <RadzenIcon Icon="calendar_month" /> Calendario
+    </button>
+    <button type="button" class="auto-tab @(Tab == AutomationTab.History ? "is-active" : null)"
+            role="tab" aria-selected="@(Tab == AutomationTab.History)" @onclick="@(() => Tab = AutomationTab.History)">
+        <RadzenIcon Icon="history" /> Historial
+    </button>
+</div>
 
 @if (loading && overview is null)
 {
@@ -100,238 +116,76 @@
         }
     </div>
 }
-else if (overview is not null)
+else if (overview is null)
 {
-    <div class="ibr-stats">
-        <StatCard Label="Procesos" Value="@overview.Processes.Count.ToString()" Icon="widgets" />
-        <StatCard Label="Automáticos" Value="@AutomaticCount.ToString()" Icon="autorenew" Tone="success" />
-        <StatCard Label="Pausados o sin programación" Value="@PausedCount.ToString()" Icon="pause_circle" Tone="@(PausedCount > 0 ? "warning" : null)" />
+    <div class="auto-alert auto-alert--danger">
+        <RadzenIcon Icon="error" />
+        <div>
+            <strong>No se pudo cargar el centro de automatizaciones</strong>
+            <span>@loadError</span>
+        </div>
     </div>
-
-    <div class="auto-filters" role="tablist" aria-label="Categoría de procesos">
-        <button type="button" class="auto-filter @(filter is null ? "is-active" : null)" @onclick="@(() => filter = null)">
-            Todos <span>@overview.Processes.Count</span>
-        </button>
-        @foreach (var category in IntegrationEndpointCategory.All)
-        {
-            <button type="button" class="auto-filter @(filter == category ? "is-active" : null)" @onclick="@(() => filter = category)">
-                @AutomationUi.CategoryLabel(category) <span>@CountIn(category)</span>
-            </button>
-        }
-    </div>
-
-    @foreach (var group in Groups)
+}
+else
+{
+    @switch (Tab)
     {
-        <section class="auto-group">
-            <h2 class="auto-group__title">
-                <RadzenIcon Icon="@AutomationUi.CategoryIcon(group.Key)" />
-                @AutomationUi.CategoryLabel(group.Key)
-                <span>@group.Count()</span>
-            </h2>
-
-            <div class="ibr-card-grid auto-grid">
-                @foreach (var process in group)
-                {
-                    var info = AutomationProcessCatalog.For(process.Code, process.Provider);
-                    var state = AutomationUi.State(process.EffectiveState);
-                    var runStatus = AutomationUi.RunStatus(process.LastRun?.Status);
-                    var hasSchedule = !string.IsNullOrWhiteSpace(process.CronExpression);
-                    <article class="ibr-card auto-card" @key="process.EndpointId">
-                        <div class="auto-card__head">
-                            <span class="auto-card__icon"><RadzenIcon Icon="@info.Icon" /></span>
-                            <div class="auto-card__title">
-                                <strong>@(process.DisplayName ?? info.Name)</strong>
-                                <code>@process.Code</code>
-                            </div>
-                            <RadzenSwitch Value="@process.AutoRunEnabled"
-                                          ValueChanged="@(async value => await ToggleAutoRunAsync(process, value))"
-                                          Disabled="@(!process.IsEnabled || !hasSchedule || busyEndpoint == process.EndpointId)"
-                                          title="@(hasSchedule ? "Ejecución automática" : "Configura una programación para activar la automatización")" />
-                        </div>
-
-                        <p class="auto-card__desc">@(process.Description ?? info.Description)</p>
-
-                        <div class="auto-card__state">
-                            <span class="auto-badge auto-badge--@state.Tone">
-                                <RadzenIcon Icon="@state.Icon" /> @state.Label
-                            </span>
-                            <span class="auto-card__freq">@AutomationUi.Frequency(process.CronExpression)</span>
-                        </div>
-
-                        <dl class="auto-card__meta">
-                            <div>
-                                <dt>Próxima ejecución</dt>
-                                <dd>@NextLabel(process)</dd>
-                            </div>
-                            <div>
-                                <dt>Última ejecución</dt>
-                                <dd>
-                                    @if (process.LastRun is null)
-                                    {
-                                        <span class="auto-muted">Sin ejecuciones</span>
-                                    }
-                                    else
-                                    {
-                                        <span class="auto-run-status auto-run-status--@runStatus.Tone">@runStatus.Label</span>
-                                        <span class="auto-muted">@AutomationUi.LimaTime(process.LastRun.StartedAt)</span>
-                                        @if (process.LastRun.Failed > 0)
-                                        {
-                                            <span class="auto-card__failed">@process.LastRun.Failed fallidos</span>
-                                        }
-                                    }
-                                </dd>
-                            </div>
-                        </dl>
-
-                        @if (process.RecoveryPolicy == IntegrationRecoveryPolicy.None &&
-                             string.Equals(process.Code, "vacation-alerts-send", StringComparison.OrdinalIgnoreCase))
-                        {
-                            <p class="auto-card__note"><RadzenIcon Icon="info" /> No recupera envíos atrasados.</p>
-                        }
-
-                        <div class="auto-card__actions">
-                            <RadzenButton Text="Configurar" Icon="tune" ButtonStyle="ButtonStyle.Base" Variant="Variant.Text"
-                                          Click="@(() => OpenConfigAsync(process))" />
-                            <RadzenButton Text="Ejecutar" Icon="play_arrow" ButtonStyle="ButtonStyle.Base" Variant="Variant.Text"
-                                          Disabled="@(!process.IsEnabled || !process.AllowManualRun)"
-                                          Click="@(() => OpenRunAsync(process))" />
-                            <RadzenButton Text="Historial" Icon="history" ButtonStyle="ButtonStyle.Base" Variant="Variant.Text"
-                                          Click="@(() => OpenHistoryAsync(process))" />
-                        </div>
-                    </article>
-                }
-            </div>
-        </section>
+        case AutomationTab.Processes:
+            <AutomationProcessesTab Processes="@Processes" Scheduler="@scheduler" OnRefresh="@ReloadAsync" />
+            break;
+        case AutomationTab.Orchestration:
+            <AutomationOrchestrationTab Flows="@Flows" OnRefresh="@ReloadAsync" />
+            break;
+        case AutomationTab.Calendar:
+            <AutomationCalendarTab Processes="@Processes" Flows="@Flows" />
+            break;
+        case AutomationTab.History:
+            <AutomationHistoryTab Processes="@Processes" Flows="@Flows" />
+            break;
     }
 }
 
 @code {
-    [CascadingParameter] private PortalDto? Portal { get; set; }
-
-    private AutomationOverviewDto? overview;
-    private SchedulerStatusDto? scheduler;
-    private bool loading = true;
-    private string? filter;
-    private int? busyEndpoint;
-
-    private int AutomaticCount => overview?.Processes.Count(process =>
-        process.IsEnabled && process.AutoRunEnabled && !string.IsNullOrWhiteSpace(process.CronExpression)) ?? 0;
-
-    private int PausedCount => (overview?.Processes.Count ?? 0) - AutomaticCount;
-
-    private IEnumerable<IGrouping<string, AutomationProcessDto>> Groups =>
-        (overview?.Processes ?? [])
-        .Where(process => filter is null
-                          || string.Equals(process.Category, filter, StringComparison.Ordinal))
-        .GroupBy(process => IntegrationEndpointCategory.Normalize(process.Category))
-        .OrderBy(group => Array.IndexOf(IntegrationEndpointCategory.All, group.Key));
-
-    protected override Task OnInitializedAsync() => LoadAsync();
-
-    private async Task RefreshAsync()
+    private enum AutomationTab
     {
-        // Actualización deliberada: también pide al planificador releer SQL, útil si la
-        // configuración se editó fuera del proceso web. No es un sondeo periódico.
-        Admin.RequestSchedulerReload();
-        await LoadAsync();
+        Processes,
+        Orchestration,
+        Calendar,
+        History
     }
 
-    private async Task LoadAsync()
+    [CascadingParameter] private PortalDto? Portal { get; set; }
+
+    private AutomationTab Tab { get; set; } = AutomationTab.Processes;
+    private AutomationOverviewDto? overview;
+    private AutomationFlowOverviewDto? flowOverview;
+    private SchedulerStatusDto? scheduler;
+    private bool loading = true;
+    private string? loadError;
+
+    private IReadOnlyList<AutomationProcessDto> Processes => overview?.Processes ?? [];
+    private IReadOnlyList<AutomationFlowDto> Flows => flowOverview?.Flows ?? [];
+
+    protected override Task OnInitializedAsync() => ReloadAsync();
+
+    private async Task ReloadAsync()
     {
         loading = true;
+        loadError = null;
         try
         {
             overview = await Admin.GetOverviewAsync();
             scheduler = overview.Scheduler;
+            flowOverview = await FlowAdmin.GetOverviewAsync();
         }
         catch (Exception exception)
         {
-            NotificationService.Notify(NotificationSeverity.Error, "No se pudo cargar el centro de automatizaciones", exception.Message);
+            overview = null;
+            loadError = exception.Message;
         }
         finally
         {
             loading = false;
         }
-    }
-
-    private int CountIn(string category) =>
-        overview?.Processes.Count(process =>
-            string.Equals(process.Category, category, StringComparison.Ordinal)) ?? 0;
-
-    private string NextLabel(AutomationProcessDto process)
-    {
-        if (string.IsNullOrWhiteSpace(process.CronExpression)) return "Sin programación";
-        if (!process.AutoRunEnabled) return "Pausado";
-
-        var schedule = process.NextRunAt is null ? "—" : AutomationUi.LimaTime(process.NextRunAt);
-        if (scheduler is { GloballyEnabled: false } || scheduler is { Alive: false })
-        {
-            return $"Programado: {schedule}";
-        }
-
-        return $"Próxima: {schedule}";
-    }
-
-    private async Task OpenCreateAsync()
-    {
-        var created = await DialogService.OpenAsync<EndpointCreateDialog>(
-            "Registrar proceso",
-            new Dictionary<string, object?>(),
-            new DialogOptions { Width = "min(780px, 95vw)", Resizable = true, Draggable = true, CssClass = "ibr-dialog" });
-
-        if (created is true) await LoadAsync();
-    }
-
-    private async Task ToggleAutoRunAsync(AutomationProcessDto process, bool enabled)
-    {
-        busyEndpoint = process.EndpointId;
-        try
-        {
-            var result = await Admin.SetAutoRunAsync(process.EndpointId, enabled);
-            if (!result.Succeeded)
-            {
-                NotificationService.Notify(NotificationSeverity.Error, "No se pudo cambiar la automatización", result.Error ?? string.Empty);
-                return;
-            }
-
-            NotificationService.Notify(NotificationSeverity.Success,
-                enabled ? "Ejecución automática reactivada" : "Ejecución automática pausada",
-                enabled
-                    ? "Se conserva la programación y no se recuperarán las ocurrencias del periodo en pausa."
-                    : "La programación se conserva. Las ejecuciones manuales siguen disponibles.");
-            await LoadAsync();
-        }
-        finally
-        {
-            busyEndpoint = null;
-        }
-    }
-
-    private async Task OpenConfigAsync(AutomationProcessDto process)
-    {
-        var saved = await DialogService.OpenAsync<EndpointConfigDialog>(
-            "Configurar proceso",
-            new Dictionary<string, object?> { [nameof(EndpointConfigDialog.Process)] = process },
-            new DialogOptions { Width = "min(760px, 94vw)", Resizable = true, Draggable = true, CssClass = "ibr-dialog" });
-
-        if (saved is true) await LoadAsync();
-    }
-
-    private async Task OpenRunAsync(AutomationProcessDto process)
-    {
-        var executed = await DialogService.OpenAsync<EndpointRunDialog>(
-            "Ejecutar proceso",
-            new Dictionary<string, object?> { [nameof(EndpointRunDialog.Process)] = process },
-            new DialogOptions { Width = "min(720px, 94vw)", Resizable = true, Draggable = true, CssClass = "ibr-dialog" });
-
-        if (executed is true) await LoadAsync();
-    }
-
-    private async Task OpenHistoryAsync(AutomationProcessDto process)
-    {
-        await DialogService.OpenAsync<EndpointHistoryDialog>(
-            "Historial de ejecuciones",
-            new Dictionary<string, object?> { [nameof(EndpointHistoryDialog.Process)] = process },
-            new DialogOptions { Width = "min(980px, 96vw)", Resizable = true, Draggable = true, CssClass = "ibr-dialog" });
     }
 }

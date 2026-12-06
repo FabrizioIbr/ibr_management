@@ -21,23 +21,24 @@
     }
     else
     {
-        <RadzenDataGrid Data="@runs" TItem="AutomationRunDto" AllowPaging="true" PageSize="15" Density="Density.Compact">
+        <RadzenDataGrid Data="@runs" TItem="AutomationRunDto" AllowPaging="true" PageSize="15" Density="Density.Compact" Responsive="true">
             <Columns>
-                <RadzenDataGridColumn TItem="AutomationRunDto" Title="#" Property="RunId" Width="70px" />
-                <RadzenDataGridColumn TItem="AutomationRunDto" Title="Inicio" Width="150px">
+                <RadzenDataGridColumn TItem="AutomationRunDto" Title="#" Property="RunId" Width="60px" />
+                <RadzenDataGridColumn TItem="AutomationRunDto" Title="Inicio" Width="130px">
                     <Template Context="run">@AutomationUi.LimaTime(run.StartedAt)</Template>
                 </RadzenDataGridColumn>
-                <RadzenDataGridColumn TItem="AutomationRunDto" Title="Origen" Width="100px">
+                <RadzenDataGridColumn TItem="AutomationRunDto" Title="Origen" Width="90px">
                     <Template Context="run">@(run.TriggerType == "Manual" ? "Manual" : "Automático")</Template>
                 </RadzenDataGridColumn>
-                <RadzenDataGridColumn TItem="AutomationRunDto" Title="Estado" Width="150px">
+                <RadzenDataGridColumn TItem="AutomationRunDto" Title="Estado" Width="115px">
                     <Template Context="run">
-                        <span class="auto-run-status auto-run-status--@AutomationUi.RunStatus(run.Status).Tone">
+                        <span class="auto-badge auto-badge--@AutomationUi.RunStatus(run.Status).Tone">
                             @AutomationUi.RunStatus(run.Status).Label
                         </span>
                     </Template>
                 </RadzenDataGridColumn>
-                <RadzenDataGridColumn TItem="AutomationRunDto" Title="Leídos / nuevos / actualizados / fallidos" Width="260px">
+                <RadzenDataGridColumn TItem="AutomationRunDto" Title="Leídos / nuevos / actualizados / fallidos" Width="260px"
+                                      CssClass="auto-hide-sm" HeaderCssClass="auto-hide-sm">
                     <Template Context="run">@run.Fetched / @run.Inserted / @run.Updated / @run.Failed</Template>
                 </RadzenDataGridColumn>
                 <RadzenDataGridColumn TItem="AutomationRunDto" Title="Detalle" Property="ErrorMessage" />

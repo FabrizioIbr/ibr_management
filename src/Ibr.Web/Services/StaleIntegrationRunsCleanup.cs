@@ -20,17 +20,58 @@ internal sealed class StaleIntegrationRunsCleanup(
                 .Where(run => run.Status == IntegrationRunStatus.Running)
                 .ToListAsync(cancellationToken);
 
-            if (stale.Count == 0) return;
-
-            foreach (var run in stale)
+            var now = clock.UtcStamp();
+            if (stale.Count > 0)
             {
-                run.Status = IntegrationRunStatus.Failed;
-                run.FinishedAt = clock.UtcStamp();
-                run.ErrorMessage = "Interrumpida: la aplicación se reinició antes de terminar.";
+                foreach (var run in stale)
+                {
+                    run.Status = IntegrationRunStatus.Failed;
+                    run.FinishedAt = now;
+                    run.ErrorMessage = "Interrumpida: la aplicación se reinició antes de terminar.";
+                }
+
+                await db.SaveChangesAsync(cancellationToken);
+                logger.LogWarning("Se cerraron {Count} ejecuciones de integración que quedaron en Running tras el reinicio.", stale.Count);
             }
 
-            await db.SaveChangesAsync(cancellationToken);
-            logger.LogWarning("Se cerraron {Count} ejecuciones de integración que quedaron en Running tras el reinicio.", stale.Count);
+            // Flujos de orquestación que quedaron Running por un reinicio o caída. Se cierran en
+            // estado Aborted y sus pasos no terminales se marcan para que no bloqueen futuras corridas.
+            var staleFlows = await db.IntegrationFlowRuns
+                .Include(run => run.Steps)
+                .Where(run => run.Status == IntegrationFlowRunStatus.Running)
+                .ToListAsync(cancellationToken);
+
+            if (staleFlows.Count > 0)
+            {
+                foreach (var flowRun in staleFlows)
+                {
+                    flowRun.Status = IntegrationFlowRunStatus.Aborted;
+                    flowRun.FinishedAt = now;
+                    flowRun.ErrorMessage = "Interrumpida: la aplicación se reinició antes de terminar.";
+
+                    foreach (var step in flowRun.Steps)
+                    {
+                        if (step.Status is IntegrationFlowStepRunStatus.Running
+                            or IntegrationFlowStepRunStatus.Retrying)
+                        {
+                            step.Status = IntegrationFlowStepRunStatus.Failed;
+                            step.FinishedAt ??= now;
+                            step.ErrorMessage = "Interrumpido: la aplicación se reinició antes de terminar.";
+                        }
+                        else if (step.Status == IntegrationFlowStepRunStatus.Pending)
+                        {
+                            step.Status = IntegrationFlowStepRunStatus.Skipped;
+                            step.FinishedAt ??= now;
+                            step.ErrorMessage = "Omitido: la aplicación se reinició antes de ejecutar el paso.";
+                        }
+                    }
+                }
+
+                await db.SaveChangesAsync(cancellationToken);
+                logger.LogWarning(
+                    "Se cerraron {Count} ejecuciones de flujo que quedaron en Running tras el reinicio.",
+                    staleFlows.Count);
+            }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {

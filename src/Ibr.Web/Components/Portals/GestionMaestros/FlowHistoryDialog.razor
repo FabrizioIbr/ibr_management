@@ -1,0 +1,153 @@
+@using Ibr.Application.Integrations
+@inject IFlowAutomationAdminService FlowAdmin
+@inject DialogService DialogService
+@inject NotificationService NotificationService
+
+<div class="auto-history">
+    <div class="auto-history__head">
+        <div>
+            <strong>@Flow.Name</strong>
+            <span class="auto-history__code">@AutomationFlowUi.Frequency(Flow.CronExpression)</span>
+        </div>
+        <RadzenButton Icon="refresh" ButtonStyle="ButtonStyle.Base" Variant="Variant.Text" Click="@LoadAsync" />
+    </div>
+
+    @if (loading)
+    {
+        <div class="auto-history__empty">Cargando historial...</div>
+    }
+    else if (runs.Count == 0)
+    {
+        <div class="auto-history__empty">Este flujo todavía no tiene ejecuciones registradas.</div>
+    }
+    else
+    {
+        <RadzenDataGrid Data="@runs" TItem="AutomationFlowRunDto" AllowPaging="true" PageSize="12" Density="Density.Compact" Responsive="true">
+            <Columns>
+                <RadzenDataGridColumn TItem="AutomationFlowRunDto" Title="#" Property="FlowRunId" Width="60px" />
+                <RadzenDataGridColumn TItem="AutomationFlowRunDto" Title="Inicio" Width="145px">
+                    <Template Context="run">@AutomationUi.LimaTime(run.StartedAt)</Template>
+                </RadzenDataGridColumn>
+                <RadzenDataGridColumn TItem="AutomationFlowRunDto" Title="Origen" Width="90px">
+                    <Template Context="run">@AutomationFlowUi.Trigger(run.TriggerType)</Template>
+                </RadzenDataGridColumn>
+                <RadzenDataGridColumn TItem="AutomationFlowRunDto" Title="Estado" Width="120px">
+                    <Template Context="run">
+                        <span class="auto-badge auto-badge--@AutomationFlowUi.RunStatus(run.Status).Tone">
+                            @AutomationFlowUi.RunStatus(run.Status).Label
+                        </span>
+                    </Template>
+                </RadzenDataGridColumn>
+                <RadzenDataGridColumn TItem="AutomationFlowRunDto" Title="Duración" Width="100px">
+                    <Template Context="run">@AutomationFlowUi.Duration(run.DurationMs)</Template>
+                </RadzenDataGridColumn>
+                <RadzenDataGridColumn TItem="AutomationFlowRunDto" Title="Pasos" Width="150px">
+                    <Template Context="run">@run.SucceededSteps correctos · @run.FailedSteps fallidos · @run.SkippedSteps omitidos</Template>
+                </RadzenDataGridColumn>
+                <RadzenDataGridColumn TItem="AutomationFlowRunDto" Title="Detalle" Property="ErrorMessage" />
+                <RadzenDataGridColumn TItem="AutomationFlowRunDto" Title="" Width="70px" Sortable="false">
+                    <Template Context="run">
+                        <RadzenButton Icon="visibility" ButtonStyle="ButtonStyle.Base" Variant="Variant.Text"
+                                      Click="@(() => OpenDetailAsync(run))" title="Ver pasos" />
+                    </Template>
+                </RadzenDataGridColumn>
+            </Columns>
+        </RadzenDataGrid>
+
+        @if (selected is not null)
+        {
+            <div class="flow-run-detail">
+                <div class="flow-run-detail__head">
+                    <strong>Corrida #@selected.FlowRunId</strong>
+                    <span class="auto-run-status auto-run-status--@AutomationFlowUi.RunStatus(selected.Status).Tone">
+                        @AutomationFlowUi.RunStatus(selected.Status).Label
+                    </span>
+                    <span class="auto-muted">@AutomationFlowUi.Duration(selected.DurationMs)</span>
+                    <RadzenButton Icon="close" ButtonStyle="ButtonStyle.Base" Variant="Variant.Text"
+                                  Click="@(() => selected = null)" />
+                </div>
+
+                @if (selected.Steps is null or { Count: 0 })
+                {
+                    <p class="auto-muted">Sin pasos registrados.</p>
+                }
+                else
+                {
+                    <div class="flow-run-detail__steps">
+                        @foreach (var step in selected.Steps.OrderBy(item => item.StepOrder).ThenBy(item => item.Attempt))
+                        {
+                            var status = AutomationFlowUi.StepStatus(step.Status);
+                            <div class="flow-run-step" @key="step.FlowRunStepId">
+                                <span class="flow-run-step__order">@step.StepOrder</span>
+                                <div class="flow-run-step__info">
+                                    <strong>@(!string.IsNullOrWhiteSpace(step.EndpointDisplayName) ? step.EndpointDisplayName : step.EndpointCode)</strong>
+                                    <span class="auto-muted">
+                                        Intento @step.Attempt · @AutomationFlowUi.Duration(step.DurationMs)
+                                        @if (step.IntegrationRunId is not null)
+                                        {
+                                            <RadzenButton Text="@($"Ver corrida #{step.IntegrationRunId}")" Icon="open_in_new"
+                                                          ButtonStyle="ButtonStyle.Base" Variant="Variant.Text"
+                                                          Click="@(() => OpenIntegrationRunAsync(step.EndpointId, step.IntegrationRunId.Value))" />
+                                        }
+                                    </span>
+                                    @if (!string.IsNullOrWhiteSpace(step.ErrorMessage))
+                                    {
+                                        <span class="flow-run-step__error">@step.ErrorMessage</span>
+                                    }
+                                </div>
+                                <span class="auto-badge auto-badge--@status.Tone">
+                                    <RadzenIcon Icon="@status.Icon" /> @status.Label
+                                </span>
+                            </div>
+                        }
+                    </div>
+                }
+            </div>
+        }
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired] public AutomationFlowDto Flow { get; set; } = null!;
+
+    private IReadOnlyList<AutomationFlowRunDto> runs = [];
+    private AutomationFlowRunDto? selected;
+    private bool loading = true;
+
+    protected override Task OnInitializedAsync() => LoadAsync();
+
+    private async Task LoadAsync()
+    {
+        loading = true;
+        try
+        {
+            runs = await FlowAdmin.GetRunsAsync(Flow.FlowId, 100);
+        }
+        catch (Exception exception)
+        {
+            NotificationService.Notify(NotificationSeverity.Error, "No se pudo cargar el historial", exception.Message);
+            runs = [];
+        }
+        finally
+        {
+            loading = false;
+        }
+    }
+
+    private async Task OpenDetailAsync(AutomationFlowRunDto run)
+    {
+        selected = await FlowAdmin.GetRunAsync(run.FlowRunId) ?? run;
+    }
+
+    private async Task OpenIntegrationRunAsync(int endpointId, int runId)
+    {
+        await DialogService.OpenAsync<IntegrationRunDetailDialog>(
+            $"Corrida #{runId}",
+            new Dictionary<string, object?>
+            {
+                [nameof(IntegrationRunDetailDialog.EndpointId)] = endpointId,
+                [nameof(IntegrationRunDetailDialog.RunId)] = runId
+            },
+            new DialogOptions { Width = "min(620px, 94vw)", Resizable = true, Draggable = true, CssClass = "ibr-dialog" });
+    }
+}

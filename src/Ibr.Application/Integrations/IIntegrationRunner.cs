@@ -17,10 +17,15 @@ public sealed record IntegrationRunSummary(
 public interface IIntegrationRunner
 {
     /// <param name="triggeredByUserId">Usuario que la dispara a mano; <c>null</c> si viene de la programación.</param>
+    /// <param name="onRunCreated">
+    /// Notifica el Id de la fila creada en <c>IntegrationRuns</c> apenas queda registrada. Permite
+    /// vincular corridas individuales aunque la ejecución termine con error.
+    /// </param>
     Task<IntegrationRunSummary> RunAsync(
         int endpointId,
         string triggerType,
         int? triggeredByUserId = null,
         IReadOnlyCollection<string>? documentNumbers = null,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        Action<int>? onRunCreated = null);
 }

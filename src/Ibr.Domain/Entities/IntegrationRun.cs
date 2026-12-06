@@ -6,7 +6,10 @@ public static class IntegrationTrigger
     public const string Cron = "Cron";
     public const string Manual = "Manual";
 
-    public static readonly string[] All = [Cron, Manual];
+    /// <summary>Ejecución interna disparada por un flujo de orquestación.</summary>
+    public const string Flow = "Flow";
+
+    public static readonly string[] All = [Cron, Manual, Flow];
 }
 
 /// <summary>Estado de una ejecución. Los valores están replicados en el CHECK de la tabla.</summary>

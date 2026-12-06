@@ -1,0 +1,262 @@
+@using Ibr.Application.Integrations
+@using Ibr.Domain.Entities
+@inject NotificationService NotificationService
+
+<div class="flow-steps">
+    <div class="flow-steps__toolbar">
+        <div>
+            <strong>Secuencia de procesos</strong>
+            <span>Cada paso usa un proceso existente. La dependencia debe ser un paso anterior.</span>
+        </div>
+        <div class="flow-steps__toolbar-actions">
+            <RadzenButton Text="Ordenar 1..n" Icon="low_priority" ButtonStyle="ButtonStyle.Base" Variant="Variant.Text"
+                          Click="@NormalizeOrder" />
+            <RadzenButton Text="Agregar paso" Icon="add" ButtonStyle="ButtonStyle.Primary" Variant="Variant.Outlined"
+                          Click="@AddStep" Disabled="@(Steps.Count >= Endpoints.Count)" />
+        </div>
+    </div>
+
+    @if (Steps.Count == 0)
+    {
+        <div class="auto-empty auto-empty--compact">
+            <RadzenIcon Icon="playlist_add" />
+            <strong>Agrega el primer paso</strong>
+            <span>Selecciona un proceso para iniciar la secuencia.</span>
+        </div>
+    }
+    else
+    {
+        @foreach (var step in Steps.OrderBy(item => item.StepOrder))
+        {
+            var available = AvailableEndpoints(step);
+            <div class="flow-step-editor" @key="step">
+                <div class="flow-step-editor__head">
+                    <span class="flow-step-editor__order">@step.StepOrder</span>
+                    <RadzenDropDown TValue="int" Data="@available" TextProperty="@nameof(EndpointOption.Label)"
+                                    ValueProperty="@nameof(EndpointOption.EndpointId)" Value="@step.EndpointId"
+                                    ValueChanged="@(value => step.EndpointId = value)" Style="flex:1; min-width:180px"
+                                    Placeholder="Elegir proceso..." AllowFiltering="true"
+                                    FilterCaseSensitivity="FilterCaseSensitivity.CaseInsensitive"
+                                    FilterOperator="StringFilterOperator.Contains"
+                                    FilterPlaceholder="Buscar por nombre o código...">
+                        <Template Context="option">
+                            <span class="auto-flow-process-option">@(((EndpointOption)option).Label)</span>
+                        </Template>
+                        <ValueTemplate Context="option">
+                            <span class="auto-flow-process-option">@(((EndpointOption)option).Label)</span>
+                        </ValueTemplate>
+                    </RadzenDropDown>
+                    <div class="flow-step-editor__move">
+                        <RadzenButton Icon="arrow_upward" ButtonStyle="ButtonStyle.Base" Variant="Variant.Text"
+                                      Disabled="@(IsFirst(step))" Click="@(() => MoveAsync(step, -1))" title="Subir" />
+                        <RadzenButton Icon="arrow_downward" ButtonStyle="ButtonStyle.Base" Variant="Variant.Text"
+                                      Disabled="@(IsLast(step))" Click="@(() => MoveAsync(step, 1))" title="Bajar" />
+                        <RadzenButton Icon="delete" ButtonStyle="ButtonStyle.Base" Variant="Variant.Text"
+                                      Click="@(() => Remove(step))" title="Retirar paso" />
+                    </div>
+                </div>
+
+                <div class="flow-step-editor__grid">
+                    <label class="auto-form__field">
+                        <span>Orden</span>
+                        <RadzenNumeric TValue="int" Min="1" Value="@step.StepOrder"
+                                       ValueChanged="@(value => step.StepOrder = Math.Max(1, value))" Style="width:100px" />
+                    </label>
+
+                    <label class="auto-form__field">
+                        <span>Depende de</span>
+                        <RadzenDropDown TValue="int" Data="@DependencyOptions(step)" TextProperty="@nameof(DependencyOption.Label)"
+                                        ValueProperty="@nameof(DependencyOption.Value)" Value="@(step.DependsOnStepOrder ?? 0)"
+                                        ValueChanged="@(value => step.DependsOnStepOrder = value <= 0 ? null : value)" Style="width:250px" />
+                    </label>
+
+                    <label class="auto-form__field">
+                        <span>Continuar si</span>
+                        <RadzenDropDown TValue="string" Data="@ConditionOptions" TextProperty="@nameof(ConditionOption.Label)"
+                                        ValueProperty="@nameof(ConditionOption.Value)"
+                                        Value="@(step.ContinuationCondition ?? string.Empty)"
+                                        ValueChanged="@(value => step.ContinuationCondition = string.IsNullOrEmpty(value) ? null : value)"
+                                        Style="width:260px" />
+                    </label>
+
+                    <label class="auto-form__field auto-form__field--switch">
+                        <span><strong>Paso habilitado</strong><small>Si se apaga, se omite en la ejecución.</small></span>
+                        <RadzenSwitch Value="@step.IsEnabled" ValueChanged="@(value => step.IsEnabled = value)" />
+                    </label>
+                </div>
+
+                <details class="flow-step-editor__advanced">
+                    <summary>Configuración heredada o específica</summary>
+                    <div class="flow-step-editor__grid">
+                        <label class="auto-form__field">
+                            <span>Reintentos</span>
+                            <RadzenNumeric TValue="int?" Min="0" Value="@step.MaxRetries"
+                                           ValueChanged="@(value => step.MaxRetries = value)" Placeholder="Hereda del flujo" Style="width:160px" />
+                        </label>
+                        <label class="auto-form__field">
+                            <span>Espera entre reintentos (s)</span>
+                            <RadzenNumeric TValue="int?" Min="0" Value="@step.RetryDelaySeconds"
+                                           ValueChanged="@(value => step.RetryDelaySeconds = value)" Placeholder="Hereda del flujo" Style="width:160px" />
+                        </label>
+                        <label class="auto-form__field">
+                            <span>Timeout (min)</span>
+                            <RadzenNumeric TValue="int?" Min="1" Value="@step.TimeoutMinutes"
+                                           ValueChanged="@(value => step.TimeoutMinutes = value)" Placeholder="Hereda del flujo" Style="width:160px" />
+                        </label>
+                    </div>
+                    <small class="auto-form__field small">Deja un campo vacío para heredar el valor general del flujo.</small>
+                </details>
+            </div>
+        }
+    }
+</div>
+
+@code {
+    private sealed record EndpointOption(int EndpointId, string Label);
+    private sealed record DependencyOption(int Value, string Label);
+    private sealed record ConditionOption(string Value, string Label);
+
+    [Parameter, EditorRequired] public List<FlowStepModel> Steps { get; set; } = [];
+    [Parameter, EditorRequired] public IReadOnlyList<AutomationFlowEndpointDto> Endpoints { get; set; } = [];
+    [Parameter] public string DefaultContinuationCondition { get; set; } = IntegrationFlowContinuationCondition.SuccessOnly;
+    [Parameter] public EventCallback OnChanged { get; set; }
+
+    private IReadOnlyList<ConditionOption> ConditionOptions =>
+    [
+        new(string.Empty, $"Hereda del flujo ({ConditionLabel(DefaultContinuationCondition)})"),
+        new(IntegrationFlowContinuationCondition.SuccessOnly, "Correcto"),
+        new(IntegrationFlowContinuationCondition.SuccessOrPartialSuccess, "Correcto o parcial"),
+        new(IntegrationFlowContinuationCondition.Always, "Siempre")
+    ];
+
+    private IReadOnlyList<DependencyOption> DependencyOptions(FlowStepModel step) =>
+    [
+        new(0, "Sin dependencia"),
+        .. Steps
+            .Where(item => item != step && item.StepOrder < step.StepOrder)
+            .OrderBy(item => item.StepOrder)
+            .Select(item => new DependencyOption(
+                item.StepOrder,
+                $"Paso {item.StepOrder}: {EndpointName(item.EndpointId)}"))
+    ];
+
+    private IReadOnlyList<EndpointOption> AvailableEndpoints(FlowStepModel step) =>
+        Endpoints
+            .Where(endpoint => endpoint.EndpointId == step.EndpointId
+                               || Steps.All(other => other == step || other.EndpointId != endpoint.EndpointId))
+            .OrderBy(endpoint => endpoint.DisplayName)
+            .Select(endpoint => new EndpointOption(
+                endpoint.EndpointId,
+                $"{endpoint.DisplayName} · {endpoint.Code} · {endpoint.Provider}" + (endpoint.IsEnabled ? "" : " (deshabilitado)")))
+            .ToList();
+
+    private string EndpointName(int endpointId) =>
+        Endpoints.FirstOrDefault(endpoint => endpoint.EndpointId == endpointId)?.DisplayName
+        ?? $"Proceso {endpointId}";
+
+    private static string ConditionLabel(string condition) => condition switch
+    {
+        IntegrationFlowContinuationCondition.SuccessOrPartialSuccess => "correcto o parcial",
+        IntegrationFlowContinuationCondition.Always => "siempre",
+        _ => "solo correcto"
+    };
+
+    private bool IsFirst(FlowStepModel step) =>
+        Steps.OrderBy(item => item.StepOrder).FirstOrDefault() == step;
+
+    private bool IsLast(FlowStepModel step) =>
+        Steps.OrderBy(item => item.StepOrder).LastOrDefault() == step;
+
+    private async Task AddStep()
+    {
+        var used = Steps.Select(step => step.EndpointId).ToHashSet();
+        var next = Endpoints.FirstOrDefault(endpoint => !used.Contains(endpoint.EndpointId));
+        if (next is null)
+        {
+            NotificationService.Notify(NotificationSeverity.Info, "No hay más procesos disponibles",
+                "Todos los procesos registrados ya están incluidos en el flujo.");
+            return;
+        }
+
+        Steps.Add(new FlowStepModel
+        {
+            EndpointId = next.EndpointId,
+            StepOrder = Steps.Count == 0 ? 1 : Steps.Max(step => step.StepOrder) + 1
+        });
+        await OnChanged.InvokeAsync();
+    }
+
+    private async Task Remove(FlowStepModel step)
+    {
+        Steps.Remove(step);
+        foreach (var item in Steps.Where(item => item.DependsOnStepOrder == step.StepOrder))
+        {
+            item.DependsOnStepOrder = null;
+        }
+
+        await OnChanged.InvokeAsync();
+    }
+
+    private async Task MoveAsync(FlowStepModel step, int direction)
+    {
+        var ordered = Steps.OrderBy(item => item.StepOrder).ToList();
+        var index = ordered.IndexOf(step);
+        var target = index + direction;
+        if (index < 0 || target < 0 || target >= ordered.Count) return;
+
+        var other = ordered[target];
+        var stepOrder = step.StepOrder;
+        var otherOrder = other.StepOrder;
+        var map = new Dictionary<int, int> { [stepOrder] = otherOrder, [otherOrder] = stepOrder };
+
+        // Si el movimiento deja una dependencia apuntando a un paso posterior, se rechaza.
+        foreach (var item in Steps)
+        {
+            var newOrder = map.GetValueOrDefault(item.StepOrder, item.StepOrder);
+            if (item.DependsOnStepOrder is int dependency)
+            {
+                var newDependency = map.GetValueOrDefault(dependency, dependency);
+                if (newDependency >= newOrder)
+                {
+                    NotificationService.Notify(NotificationSeverity.Warning, "Movimiento no permitido",
+                        "El cambio dejaría una dependencia hacia el mismo paso o hacia uno posterior.");
+                    return;
+                }
+            }
+        }
+
+        step.StepOrder = otherOrder;
+        other.StepOrder = stepOrder;
+        foreach (var item in Steps)
+        {
+            if (item.DependsOnStepOrder is int dependency && map.TryGetValue(dependency, out var replacement))
+            {
+                item.DependsOnStepOrder = replacement;
+            }
+        }
+
+        await OnChanged.InvokeAsync();
+    }
+
+    private async Task NormalizeOrder()
+    {
+        var ordered = Steps.OrderBy(item => item.StepOrder).ToList();
+        var map = ordered
+            .Select((step, index) => new { step, Old = step.StepOrder, New = index + 1 })
+            .ToList();
+
+        foreach (var item in map)
+        {
+            item.step.StepOrder = item.New;
+        }
+
+        foreach (var step in Steps)
+        {
+            if (step.DependsOnStepOrder is not int dependency) continue;
+            var replacement = map.FirstOrDefault(item => item.Old == dependency)?.New;
+            step.DependsOnStepOrder = replacement;
+        }
+
+        await OnChanged.InvokeAsync();
+    }
+}

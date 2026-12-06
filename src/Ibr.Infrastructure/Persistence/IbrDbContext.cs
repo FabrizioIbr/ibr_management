@@ -21,7 +21,12 @@ public class IbrDbContext(DbContextOptions<IbrDbContext> options) : DbContext(op
     public DbSet<IntegrationConnection> IntegrationConnections => Set<IntegrationConnection>();
     public DbSet<IntegrationEndpoint> IntegrationEndpoints => Set<IntegrationEndpoint>();
     public DbSet<IntegrationRun> IntegrationRuns => Set<IntegrationRun>();
-    public DbSet<IntegrationSchedulerHeartbeat> IntegrationSchedulerHeartbeats => Set<IntegrationSchedulerHeartbeat>();
+    public DbSet<IntegrationSchedulerHeartbeat> IntegrationSchedulerHeartbeats =>
+        Set<IntegrationSchedulerHeartbeat>();
+    public DbSet<IntegrationFlow> IntegrationFlows => Set<IntegrationFlow>();
+    public DbSet<IntegrationFlowStep> IntegrationFlowSteps => Set<IntegrationFlowStep>();
+    public DbSet<IntegrationFlowRun> IntegrationFlowRuns => Set<IntegrationFlowRun>();
+    public DbSet<IntegrationFlowRunStep> IntegrationFlowRunSteps => Set<IntegrationFlowRunStep>();
     public DbSet<VacationMasterSnapshot> VacationMasterSnapshots => Set<VacationMasterSnapshot>();
     public DbSet<VacationMasterState> VacationMasterStates => Set<VacationMasterState>();
     public DbSet<VacationPeriod> VacationPeriods => Set<VacationPeriod>();

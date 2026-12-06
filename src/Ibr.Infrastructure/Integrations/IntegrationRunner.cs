@@ -26,7 +26,8 @@ internal sealed class IntegrationRunner(
         string triggerType,
         int? triggeredByUserId = null,
         IReadOnlyCollection<string>? documentNumbers = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        Action<int>? onRunCreated = null)
     {
         // Un contexto por corrida, awaited de principio a fin: la bitácora (run) se crea, se
         // completa y se cierra en la misma instancia sin solaparse con el circuito de la UI.
@@ -74,6 +75,9 @@ internal sealed class IntegrationRunner(
         try
         {
             await db.SaveChangesAsync(cancellationToken);
+            // La fila ya tiene Id: se notifica antes de ejecutar para que el orquestador pueda
+            // vincular la corrida incluso si el job termina con excepción.
+            onRunCreated?.Invoke(run.RunId);
         }
         catch (DbUpdateException exception) when (IsUniqueViolation(exception))
         {

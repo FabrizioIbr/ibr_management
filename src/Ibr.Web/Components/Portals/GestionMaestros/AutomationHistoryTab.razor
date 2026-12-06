@@ -1,0 +1,509 @@
+@using Ibr.Application.Integrations
+@using Ibr.Application.Time
+@using Ibr.Domain.Entities
+@inject IAutomationAdminService ProcessAdmin
+@inject IFlowAutomationAdminService FlowAdmin
+@inject NotificationService NotificationService
+@inject TimeProvider Clock
+@inject DialogService DialogService
+
+<div class="auto-tab-toolbar">
+    <p class="auto-tab-toolbar__hint">
+        Ejecuciones recientes de procesos individuales y flujos, ordenadas de la más reciente a la más antigua.
+        Las horas se muestran en horario de Perú.
+    </p>
+    <RadzenButton Icon="refresh" ButtonStyle="ButtonStyle.Base" Variant="Variant.Outlined"
+                  Click="@LoadAsync" IsBusy="@loading" BusyText="Cargando..." />
+</div>
+
+<div class="history-filters">
+    <div class="history-filter">
+        <span>Proceso / flujo</span>
+        <RadzenDropDown TValue="string" Data="@ScopeOptions" TextProperty="@nameof(FilterOption.Label)"
+                        ValueProperty="@nameof(FilterOption.Value)" Value="@scope" AllowClear="true"
+                        Placeholder="Todos" Style="min-width:230px; width:100%"
+                        ValueChanged="@((string? value) => OnScopeChanged(value))" />
+    </div>
+    <div class="history-filter">
+        <span>Estado</span>
+        <RadzenDropDown TValue="string" Data="@StatusOptions" TextProperty="@nameof(FilterOption.Label)"
+                        ValueProperty="@nameof(FilterOption.Value)" Value="@status" AllowClear="true"
+                        Placeholder="Todos" Style="min-width:170px; width:100%"
+                        ValueChanged="@((string? value) => OnStatusChanged(value))" />
+    </div>
+    <div class="history-filter history-filter--period">
+        <span>Período</span>
+        <div class="history-period">
+            @foreach (var option in PeriodOptions)
+            {
+                <button type="button" class="auto-filter @(period == option.Value ? "is-active" : null)"
+                        @onclick="@(async () => await OnPeriodChangedAsync(option.Value))">
+                    @option.Label
+                </button>
+            }
+        </div>
+    </div>
+    @if (period == "custom")
+    {
+        <div class="history-filter history-filter--dates">
+            <span>Desde</span>
+            <RadzenDatePicker TValue="DateTime?" DateFormat="dd/MM/yyyy" Placeholder="Desde"
+                              Value="@customFrom" Style="width:150px"
+                              ValueChanged="@((DateTime? value) => OnCustomDateChanged(value, isFrom: true))" />
+        </div>
+        <div class="history-filter history-filter--dates">
+            <span>Hasta</span>
+            <RadzenDatePicker TValue="DateTime?" DateFormat="dd/MM/yyyy" Placeholder="Hasta"
+                              Value="@customTo" Style="width:150px"
+                              ValueChanged="@((DateTime? value) => OnCustomDateChanged(value, isFrom: false))" />
+        </div>
+    }
+    <div class="history-filter history-filter--clear">
+        <RadzenButton Text="Limpiar filtros" Icon="filter_alt_off" ButtonStyle="ButtonStyle.Base"
+                      Variant="Variant.Text" Click="@ClearFiltersAsync" />
+    </div>
+</div>
+
+@if (loading)
+{
+    <div class="auto-skeleton">
+        @for (var i = 0; i < 3; i++)
+        {
+            <div class="auto-skeleton__card"></div>
+        }
+    </div>
+}
+else if (Filtered.Count == 0)
+{
+    <div class="auto-empty">
+        <RadzenIcon Icon="history" />
+        <strong>No hay ejecuciones para mostrar</strong>
+        <span>Ajusta los filtros o amplía el período para ver más registros.</span>
+    </div>
+}
+else
+{
+    <div class="history-list">
+        @foreach (var day in Groups)
+        {
+            <section class="history-day">
+                <h3>@day.Date.ToString("dddd d 'de' MMMM", new System.Globalization.CultureInfo("es-PE"))</h3>
+                <div class="history-day__rows">
+                    @foreach (var item in day.Items)
+                    {
+                        var runStatus = AutomationFlowUi.RunStatus(item.Status);
+                        <button type="button" class="history-row" @onclick="@(() => OpenDetailAsync(item))">
+                            <span class="history-row__time">@LimaTime(item.StartedAt)</span>
+                            <span class="history-row__name">
+                                <span class="auto-badge auto-badge--@item.TypeTone">@item.TypeLabel</span>
+                                <strong>@item.Name</strong>
+                                @if (!string.IsNullOrWhiteSpace(item.Error))
+                                {
+                                    @if (IsWarning(item))
+                                    {
+                                        <RadzenIcon Icon="warning" class="history-row__flag history-row__flag--warning"
+                                                    title="@item.Error" aria-label="Advertencia" />
+                                    }
+                                    else
+                                    {
+                                        <RadzenIcon Icon="info" class="history-row__flag history-row__flag--info"
+                                                    title="@("Nota: " + item.Error)" aria-label="Nota informativa" />
+                                    }
+                                }
+                            </span>
+                            <span class="history-row__trigger">@AutomationFlowUi.Trigger(item.TriggerType)</span>
+                            <span class="history-row__duration">@AutomationFlowUi.Duration(item.DurationMs)</span>
+                            <span class="auto-badge auto-badge--@runStatus.Tone">
+                                @runStatus.Label
+                            </span>
+                        </button>
+                    }
+                </div>
+            </section>
+        }
+    </div>
+
+    @if (TotalPages > 1)
+    {
+        <div class="auto-history__pager">
+            <RadzenButton Icon="chevron_left" ButtonStyle="ButtonStyle.Base" Variant="Variant.Text"
+                          Disabled="@(page <= 1)" Click="@(() => page--)" />
+            <span class="auto-muted">Página @(page) de @TotalPages · @Filtered.Count registros</span>
+            <RadzenButton Icon="chevron_right" ButtonStyle="ButtonStyle.Base" Variant="Variant.Text"
+                          Disabled="@(page >= TotalPages)" Click="@(() => page++)" />
+        </div>
+    }
+}
+
+@if (selected is not null)
+{
+    <div class="flow-run-detail">
+        <div class="flow-run-detail__head">
+            <strong>@selected.Name · @selected.TypeLabel</strong>
+            <span class="auto-badge auto-badge--@AutomationFlowUi.RunStatus(selected.Status).Tone">
+                @AutomationFlowUi.RunStatus(selected.Status).Label
+            </span>
+            <span class="auto-muted">@AutomationUi.LimaTime(selected.StartedAt) · @AutomationFlowUi.Duration(selected.DurationMs)</span>
+            <RadzenButton Icon="close" ButtonStyle="ButtonStyle.Base" Variant="Variant.Text" Click="@(() => selected = null)" />
+        </div>
+
+        @if (selected.ProcessRun is { } run)
+        {
+            <dl class="flow-run-summary">
+                <div><dt>Leídos</dt><dd>@run.Fetched</dd></div>
+                <div><dt>Nuevos</dt><dd>@run.Inserted</dd></div>
+                <div><dt>Actualizados</dt><dd>@run.Updated</dd></div>
+                <div><dt>Sin cambios</dt><dd>@run.Unchanged</dd></div>
+                <div><dt>Ausentes</dt><dd>@run.Missing</dd></div>
+                <div><dt>Fallidos</dt><dd>@run.Failed</dd></div>
+            </dl>
+            @if (!string.IsNullOrWhiteSpace(run.ErrorMessage))
+            {
+                @if (IsWarning(selected))
+                {
+                    <p class="flow-run-step__error"><RadzenIcon Icon="warning" /> @run.ErrorMessage</p>
+                }
+                else
+                {
+                    <p class="flow-run-note"><RadzenIcon Icon="info" /> @run.ErrorMessage</p>
+                }
+            }
+        }
+        else if (selectedFlowRun is not null)
+        {
+            @if (selectedFlowRun.Steps is null or { Count: 0 })
+            {
+                <p class="auto-muted">Sin pasos registrados.</p>
+            }
+            else
+            {
+                <div class="flow-run-detail__steps">
+                    @foreach (var step in selectedFlowRun.Steps.OrderBy(item => item.StepOrder).ThenBy(item => item.Attempt))
+                    {
+                        var status = AutomationFlowUi.StepStatus(step.Status);
+                        <div class="flow-run-step" @key="step.FlowRunStepId">
+                            <span class="flow-run-step__order">@step.StepOrder</span>
+                            <div class="flow-run-step__info">
+                                <strong>@(!string.IsNullOrWhiteSpace(step.EndpointDisplayName) ? step.EndpointDisplayName : step.EndpointCode)</strong>
+                                <span class="auto-muted">
+                                    Intento @step.Attempt · @AutomationFlowUi.Duration(step.DurationMs)
+                                    @if (step.IntegrationRunId is not null)
+                                    {
+                                        <RadzenButton Text="@($"Ver corrida #{step.IntegrationRunId}")" Icon="open_in_new"
+                                                      ButtonStyle="ButtonStyle.Base" Variant="Variant.Text"
+                                                      Click="@(() => OpenIntegrationRunAsync(step.EndpointId, step.IntegrationRunId.Value))" />
+                                    }
+                                </span>
+                                @if (!string.IsNullOrWhiteSpace(step.ErrorMessage))
+                                {
+                                    @if (status.Tone is "danger" or "warning")
+                                    {
+                                        <span class="flow-run-step__error"><RadzenIcon Icon="warning" /> @step.ErrorMessage</span>
+                                    }
+                                    else
+                                    {
+                                        <span class="flow-run-note"><RadzenIcon Icon="info" /> @step.ErrorMessage</span>
+                                    }
+                                }
+                            </div>
+                            <span class="auto-badge auto-badge--@status.Tone">
+                                <RadzenIcon Icon="@status.Icon" /> @status.Label
+                            </span>
+                        </div>
+                    }
+                </div>
+            }
+        }
+        else
+        {
+            <p class="auto-muted">Cargando detalle...</p>
+        }
+    </div>
+}
+
+@code {
+    private sealed record HistoryItem(
+        int Id,
+        string Name,
+        string TypeLabel,
+        string TypeTone,
+        string TriggerType,
+        string Status,
+        DateTime StartedAt,
+        DateTime? FinishedAt,
+        long? DurationMs,
+        string ResultSummary,
+        string? Error,
+        int? EndpointId,
+        int? FlowId,
+        AutomationRunDto? ProcessRun);
+
+    private sealed record HistoryDay(DateTime Date, IReadOnlyList<HistoryItem> Items);
+
+    private sealed record FilterOption(string Value, string Label);
+
+    private sealed record PeriodOption(string Value, string Label);
+
+    private const int PageSize = 20;
+    private const int HistoryTake = 2000;
+
+    private static readonly IReadOnlyList<FilterOption> StatusOptions =
+    [
+        new(IntegrationRunStatus.Success, "Correcta"),
+        new(IntegrationRunStatus.PartialSuccess, "Parcial"),
+        new(IntegrationRunStatus.Failed, "Fallida"),
+        new(IntegrationFlowRunStatus.Aborted, "Detenida"),
+        new(IntegrationRunStatus.Running, "En ejecución")
+    ];
+
+    private static readonly IReadOnlyList<PeriodOption> PeriodOptions =
+    [
+        new("hoy", "Hoy"),
+        new("7d", "Últimos 7 días"),
+        new("30d", "Últimos 30 días"),
+        new("custom", "Personalizado")
+    ];
+
+    [Parameter, EditorRequired] public IReadOnlyList<AutomationProcessDto> Processes { get; set; } = [];
+    [Parameter, EditorRequired] public IReadOnlyList<AutomationFlowDto> Flows { get; set; } = [];
+
+    private IReadOnlyList<HistoryItem> items = [];
+    private HistoryItem? selected;
+    private AutomationFlowRunDto? selectedFlowRun;
+    private bool loading = true;
+    private int page = 1;
+    private string? scope;
+    private string? status;
+    private string period = "7d";
+    private DateTime? customFrom;
+    private DateTime? customTo;
+
+    private IReadOnlyList<FilterOption> ScopeOptions =>
+    [
+        .. Processes
+            .OrderBy(process => process.DisplayName ?? process.Code)
+            .Select(process => new FilterOption(
+                $"p:{process.EndpointId}",
+                $"Proceso · {process.DisplayName ?? process.Code}")),
+        .. Flows
+            .OrderBy(flow => flow.Name)
+            .Select(flow => new FilterOption($"f:{flow.FlowId}", $"Flujo · {flow.Name}"))
+    ];
+
+    private IReadOnlyList<HistoryItem> Filtered =>
+        items.Where(MatchesScope).Where(MatchesStatus).ToList();
+
+    private int TotalPages => Math.Max(1, (int)Math.Ceiling(Filtered.Count / (double)PageSize));
+
+    private IReadOnlyList<HistoryItem> Paged
+    {
+        get
+        {
+            var maxPage = TotalPages;
+            if (page > maxPage) page = maxPage;
+            if (page < 1) page = 1;
+            return Filtered.Skip((page - 1) * PageSize).Take(PageSize).ToList();
+        }
+    }
+
+    private IReadOnlyList<HistoryDay> Groups =>
+        Paged
+            .GroupBy(item => LimaDate(item.StartedAt))
+            .OrderByDescending(group => group.Key)
+            .Select(group => new HistoryDay(group.Key, group.OrderByDescending(item => item.StartedAt).ToList()))
+            .ToList();
+
+    protected override Task OnInitializedAsync() => LoadAsync();
+
+    private async Task LoadAsync()
+    {
+        loading = true;
+        try
+        {
+            var (fromUtc, toUtc) = ComputeRange();
+            var list = new List<HistoryItem>();
+            foreach (var process in Processes)
+            {
+                var runs = await ProcessAdmin.GetRunsAsync(process.EndpointId, HistoryTake, fromUtc, toUtc);
+                list.AddRange(runs.Select(run => new HistoryItem(
+                    run.RunId,
+                    process.DisplayName ?? process.Code,
+                    "Proceso",
+                    "muted",
+                    run.TriggerType,
+                    run.Status,
+                    run.StartedAt,
+                    run.FinishedAt,
+                    Duration(run.StartedAt, run.FinishedAt),
+                    $"{run.Updated} actualizados · {run.Failed} fallidos",
+                    run.ErrorMessage,
+                    process.EndpointId,
+                    FlowId: null,
+                    run)));
+            }
+
+            foreach (var flow in Flows)
+            {
+                var runs = await FlowAdmin.GetRunsAsync(flow.FlowId, HistoryTake, fromUtc, toUtc);
+                list.AddRange(runs.Select(run => new HistoryItem(
+                    run.FlowRunId,
+                    flow.Name,
+                    "Flujo",
+                    "info",
+                    run.TriggerType,
+                    run.Status,
+                    run.StartedAt,
+                    run.FinishedAt,
+                    run.DurationMs,
+                    $"{run.SucceededSteps} correctos · {run.FailedSteps} fallidos · {run.SkippedSteps} omitidos",
+                    run.ErrorMessage,
+                    EndpointId: null,
+                    flow.FlowId,
+                    ProcessRun: null)));
+            }
+
+            items = list.OrderByDescending(item => item.StartedAt).ToList();
+            page = 1;
+            selected = null;
+            selectedFlowRun = null;
+        }
+        catch (Exception exception)
+        {
+            NotificationService.Notify(NotificationSeverity.Error, "No se pudo cargar el historial", exception.Message);
+            items = [];
+        }
+        finally
+        {
+            loading = false;
+        }
+    }
+
+    private void OnScopeChanged(string? value)
+    {
+        scope = value;
+        page = 1;
+        selected = null;
+        selectedFlowRun = null;
+    }
+
+    private void OnStatusChanged(string? value)
+    {
+        status = value;
+        page = 1;
+        selected = null;
+        selectedFlowRun = null;
+    }
+
+    private async Task OnPeriodChangedAsync(string value)
+    {
+        period = value;
+        if (value == "custom" && customFrom is null && customTo is null)
+        {
+            var today = Clock.PeruToday();
+            customFrom = today.AddDays(-6).ToDateTime(TimeOnly.MinValue);
+            customTo = today.ToDateTime(TimeOnly.MinValue);
+        }
+
+        await LoadAsync();
+    }
+
+    private async Task OnCustomDateChanged(DateTime? value, bool isFrom)
+    {
+        if (isFrom) customFrom = value;
+        else customTo = value;
+        await LoadAsync();
+    }
+
+    private async Task ClearFiltersAsync()
+    {
+        scope = null;
+        status = null;
+        period = "7d";
+        customFrom = null;
+        customTo = null;
+        await LoadAsync();
+    }
+
+    private bool MatchesScope(HistoryItem item)
+    {
+        if (string.IsNullOrWhiteSpace(scope)) return true;
+        var parts = scope.Split(':', 2);
+        if (parts.Length != 2 || !int.TryParse(parts[1], out var id)) return true;
+        return parts[0] switch
+        {
+            "p" => item.ProcessRun is not null && item.EndpointId == id,
+            "f" => item.FlowId == id,
+            _ => true
+        };
+    }
+
+    private bool MatchesStatus(HistoryItem item) =>
+        string.IsNullOrWhiteSpace(status)
+        || string.Equals(item.Status, status, StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsWarning(HistoryItem item) =>
+        item.Status is IntegrationFlowRunStatus.Failed
+            or IntegrationFlowRunStatus.PartialSuccess
+            or IntegrationFlowRunStatus.Aborted;
+
+    private (DateTime? FromUtc, DateTime? ToUtc) ComputeRange()
+    {
+        var today = Clock.PeruToday();
+        switch (period)
+        {
+            case "hoy":
+                return (LimaStartToUtc(today), null);
+            case "30d":
+                return (LimaStartToUtc(today.AddDays(-29)), null);
+            case "custom":
+                var startDate = customFrom is { } from ? DateOnly.FromDateTime(from) : today.AddDays(-6);
+                var endDate = customTo is { } to ? DateOnly.FromDateTime(to) : today;
+                if (endDate < startDate) (startDate, endDate) = (endDate, startDate);
+                return (LimaStartToUtc(startDate), LimaStartToUtc(endDate.AddDays(1)));
+            default:
+                return (LimaStartToUtc(today.AddDays(-6)), null);
+        }
+    }
+
+    private static DateTime LimaStartToUtc(DateOnly date) =>
+        TimeZoneInfo.ConvertTimeToUtc(
+            DateTime.SpecifyKind(date.ToDateTime(TimeOnly.MinValue), DateTimeKind.Unspecified),
+            PeruTime.Zone);
+
+    private async Task OpenDetailAsync(HistoryItem item)
+    {
+        selected = item;
+        selectedFlowRun = null;
+        if (item.ProcessRun is null && item.FlowId is int flowId)
+        {
+            selectedFlowRun = await FlowAdmin.GetRunAsync(item.Id);
+            if (selectedFlowRun is null)
+            {
+                NotificationService.Notify(NotificationSeverity.Warning, "Detalle no disponible",
+                    "La corrida del flujo ya no está disponible.");
+            }
+        }
+    }
+
+    private async Task OpenIntegrationRunAsync(int endpointId, int runId)
+    {
+        await DialogService.OpenAsync<IntegrationRunDetailDialog>(
+            $"Corrida #{runId}",
+            new Dictionary<string, object?>
+            {
+                [nameof(IntegrationRunDetailDialog.EndpointId)] = endpointId,
+                [nameof(IntegrationRunDetailDialog.RunId)] = runId
+            },
+            new DialogOptions { Width = "min(620px, 94vw)", Resizable = true, Draggable = true, CssClass = "ibr-dialog" });
+    }
+
+    private static long? Duration(DateTime start, DateTime? end) =>
+        end is null ? null : (long?)(end.Value - start).TotalMilliseconds;
+
+    private static DateTime LimaDate(DateTime utc) =>
+        TimeZoneInfo.ConvertTimeFromUtc(DateTime.SpecifyKind(utc, DateTimeKind.Utc), PeruTime.Zone).Date;
+
+    private static string LimaTime(DateTime utc) =>
+        TimeZoneInfo.ConvertTimeFromUtc(DateTime.SpecifyKind(utc, DateTimeKind.Utc), PeruTime.Zone)
+            .ToString("HH:mm");
+}

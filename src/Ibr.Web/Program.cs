@@ -217,6 +217,7 @@ builder.Services.AddRateLimiter(options =>
 });
 builder.Services.AddScoped<Ibr.Application.Auth.IImpersonationWriteGuard, Ibr.Web.Auth.ImpersonationWriteGuard>();
 builder.Services.AddScoped<Ibr.Application.Integrations.IAutomationAdminService, AutomationAdminService>();
+builder.Services.AddScoped<Ibr.Application.Integrations.IFlowAutomationAdminService, Ibr.Web.Services.FlowAutomationAdminService>();
 builder.Services.AddScoped<IExternalCesesSessionService, ExternalCesesSessionService>();
 builder.Services.AddScoped<Microsoft.AspNetCore.Authorization.IAuthorizationHandler, Ibr.Web.Auth.PortalAccessHandler>();
 builder.Services.AddScoped<Microsoft.AspNetCore.Authorization.IAuthorizationHandler, Ibr.Web.Auth.EffectiveRoleHandler>();

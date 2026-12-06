@@ -1,0 +1,318 @@
+@using Ibr.Application.Integrations
+@using Ibr.Domain.Entities
+@inject IFlowAutomationAdminService FlowAdmin
+@inject DialogService DialogService
+@inject NotificationService NotificationService
+@inject IAutomationAdminService ProcessAdmin
+@inject TimeProvider Clock
+@implements IAsyncDisposable
+
+<div class="auto-tab-toolbar">
+    <p class="auto-tab-toolbar__hint">
+        Un flujo ejecuta procesos en secuencia, respetando dependencias, condiciones de continuación y políticas de fallo.
+    </p>
+    <RadzenButton Text="Crear flujo" Icon="add" ButtonStyle="ButtonStyle.Primary" Click="@OpenCreateAsync" />
+</div>
+
+@if (Flows.Count == 0)
+{
+    <div class="auto-empty">
+        <RadzenIcon Icon="account_tree" />
+        <strong>Todavía no hay flujos configurados</strong>
+        <span>Crea un flujo para orquestar procesos existentes, por ejemplo Employees → Vacations.</span>
+    </div>
+}
+else
+{
+    <div class="flow-list">
+        @foreach (var flow in Flows)
+        {
+            var state = AutomationUi.State(flow.EffectiveState);
+            var runStatus = AutomationFlowUi.RunStatus(flow.LastRun?.Status);
+            <article class="ibr-card flow-card" @key="flow.FlowId">
+                <div class="flow-card__head">
+                    <span class="flow-card__icon"><RadzenIcon Icon="account_tree" /></span>
+                    <div class="flow-card__title">
+                        <strong>@flow.Name</strong>
+                        <span>@(string.IsNullOrWhiteSpace(flow.Description) ? "Flujo de procesos" : flow.Description)</span>
+                    </div>
+                    <RadzenSwitch Value="@flow.AutoRunEnabled"
+                                  ValueChanged="@(async value => await ToggleAutoRunAsync(flow, value))"
+                                  Disabled="@(!flow.IsEnabled || string.IsNullOrWhiteSpace(flow.CronExpression) || busyFlow == flow.FlowId)"
+                                  title="Ejecución automática del flujo" />
+                </div>
+
+                <div class="flow-card__state">
+                    <span class="auto-badge auto-badge--@state.Tone">
+                        <RadzenIcon Icon="@state.Icon" /> @state.Label
+                    </span>
+                    @if (!string.IsNullOrWhiteSpace(flow.CronExpression))
+                    {
+                        <span class="auto-badge auto-badge--muted">
+                            <RadzenIcon Icon="alarm" /> @AutomationFlowUi.Frequency(flow.CronExpression)
+                        </span>
+                    }
+                    <span class="auto-badge auto-badge--muted">
+                        <RadzenIcon Icon="shield" /> @AutomationFlowUi.FailurePolicy(flow.FailurePolicy)
+                    </span>
+                </div>
+
+                <div class="flow-sequence" role="list" aria-label="Secuencia de procesos">
+                    @for (var index = 0; index < flow.Steps.Count; index++)
+                    {
+                        var step = flow.Steps[index];
+                        var stepRun = FindLastStepRun(flow, step);
+                        var effectiveStepStatus = stepRun?.Status ?? (!step.IsEnabled
+                            ? "Disabled"
+                            : flow.LastRun?.Status == IntegrationFlowRunStatus.Running
+                                ? IntegrationFlowStepRunStatus.Pending
+                                : null);
+                        var stepStatus = AutomationFlowUi.StepStatus(effectiveStepStatus);
+                        <div class="flow-step" role="listitem" @key="step.FlowStepId">
+                            <div class="flow-step__head">
+                                <span class="flow-step__order">@step.StepOrder</span>
+                                <span class="flow-step__name">@(!string.IsNullOrWhiteSpace(step.EndpointDisplayName) ? step.EndpointDisplayName : step.EndpointCode)</span>
+                            </div>
+                            <div class="flow-step__meta">
+                                <span class="auto-badge auto-badge--@stepStatus.Tone">
+                                    <RadzenIcon Icon="@stepStatus.Icon" /> @stepStatus.Label
+                                </span>
+                                <span class="auto-muted">@StepDuration(stepRun)</span>
+                            </div>
+                            <span class="flow-step__dependency">
+                                @AutomationFlowUi.StepOrigin(step.DependsOnStepId is not null, step.DependsOnStepOrder)
+                                · @AutomationFlowUi.Condition(step.ContinuationCondition ?? flow.DefaultContinuationCondition)
+                            </span>
+                            @if (stepRun?.Status == IntegrationFlowStepRunStatus.Skipped && !string.IsNullOrWhiteSpace(stepRun.ErrorMessage))
+                            {
+                                <span class="flow-step__skip-reason">@stepRun.ErrorMessage</span>
+                            }
+                            @if (stepRun?.IntegrationRunId is int integrationRunId)
+                            {
+                                <RadzenButton Text="@($"Ver corrida #{integrationRunId}")" Icon="open_in_new"
+                                              ButtonStyle="ButtonStyle.Base" Variant="Variant.Text"
+                                              Click="@(() => OpenIntegrationRunAsync(stepRun.EndpointId, integrationRunId))" />
+                            }
+                        </div>
+                        @if (index < flow.Steps.Count - 1)
+                        {
+                            <span class="flow-connector" aria-hidden="true"><RadzenIcon Icon="arrow_forward" /></span>
+                        }
+                    }
+                </div>
+
+                @if (flow.LastRun is { Status: IntegrationFlowRunStatus.Running } activeRun)
+                {
+                    var completedSteps = CompletedStepCount(flow);
+                    var totalSteps = Math.Max(1, activeRun.TotalSteps);
+                    var progress = Math.Clamp(completedSteps * 100 / totalSteps, 0, 100);
+                    <div class="flow-progress" aria-label="Progreso de la ejecución">
+                        <div class="flow-progress__label"><strong>@completedSteps de @activeRun.TotalSteps pasos finalizados</strong><span>Actualización automática</span></div>
+                        <div class="flow-progress__track" role="progressbar" aria-valuemin="0" aria-valuemax="@activeRun.TotalSteps" aria-valuenow="@completedSteps">
+                            <span style="width:@(progress)%"></span>
+                        </div>
+                    </div>
+                }
+
+                <dl class="flow-card__meta">
+                    <div>
+                        <dt>Próxima ejecución</dt>
+                        <dd>@AutomationFlowUi.NextRunLabel(flow.NextRunAt)</dd>
+                    </div>
+                    <div>
+                        <dt>Última ejecución</dt>
+                        <dd>
+                            @if (flow.LastRun is null)
+                            {
+                                <span class="auto-muted">Sin ejecuciones</span>
+                            }
+                            else
+                            {
+                                <span class="auto-run-status auto-run-status--@runStatus.Tone">@runStatus.Label</span>
+                                <span class="auto-muted">@AutomationUi.LimaTime(flow.LastRun.StartedAt)</span>
+                                <span class="auto-muted">· @AutomationFlowUi.Duration(flow.LastRun.DurationMs)</span>
+                                @if (flow.LastRun.FailedSteps > 0)
+                                {
+                                    <span class="auto-card__failed">@flow.LastRun.FailedSteps fallidos</span>
+                                }
+                            }
+                        </dd>
+                    </div>
+                </dl>
+
+                <div class="flow-card__actions">
+                    <div class="auto-actions">
+                        <button type="button" class="auto-actions__trigger"
+                                aria-haspopup="menu"
+                                aria-expanded="@(openActions == flow.FlowId ? "true" : "false")"
+                                @onclick="@(() => ToggleActions(flow.FlowId))">
+                            <RadzenIcon Icon="bolt" aria-hidden="true" />
+                            <span>Acciones rápidas</span>
+                            <RadzenIcon Icon="@(openActions == flow.FlowId ? "expand_less" : "expand_more")" aria-hidden="true" />
+                        </button>
+                        @if (openActions == flow.FlowId)
+                        {
+                            <div class="auto-actions__backdrop" @onclick="CloseActions" aria-hidden="true"></div>
+                            <div class="auto-actions__menu" role="menu" aria-label="Acciones rápidas">
+                                <button type="button" class="auto-actions__item" role="menuitem"
+                                        @onclick="@(async () => { CloseActions(); await OpenConfigAsync(flow); })">
+                                    <RadzenIcon Icon="tune" aria-hidden="true" />
+                                    <span>Configurar</span>
+                                </button>
+                                <button type="button" class="auto-actions__item" role="menuitem"
+                                        disabled="@(!flow.IsEnabled || !flow.AllowManualRun || flow.EffectiveState == AutomationEffectiveState.Running)"
+                                        @onclick="@(async () => { CloseActions(); await OpenRunAsync(flow); })">
+                                    <RadzenIcon Icon="play_arrow" aria-hidden="true" />
+                                    <span>Ejecutar</span>
+                                </button>
+                                <button type="button" class="auto-actions__item" role="menuitem"
+                                        @onclick="@(async () => { CloseActions(); await OpenHistoryAsync(flow); })">
+                                    <RadzenIcon Icon="history" aria-hidden="true" />
+                                    <span>Historial</span>
+                                </button>
+                            </div>
+                        }
+                    </div>
+                </div>
+            </article>
+        }
+    </div>
+}
+
+@code {
+    [Parameter, EditorRequired] public IReadOnlyList<AutomationFlowDto> Flows { get; set; } = [];
+    [Parameter] public EventCallback OnRefresh { get; set; }
+
+    private int? busyFlow;
+    private int? openActions;
+    private CancellationTokenSource? pollingCts;
+    private Task? pollingTask;
+
+    protected override void OnParametersSet()
+    {
+        if (Flows.Any(flow => flow.LastRun?.Status == IntegrationFlowRunStatus.Running) && pollingCts is null)
+        {
+            pollingCts = new CancellationTokenSource();
+            pollingTask = PollActiveRunsAsync(pollingCts.Token);
+        }
+    }
+
+    private void ToggleActions(int flowId) =>
+        openActions = openActions == flowId ? null : flowId;
+
+    private void CloseActions() => openActions = null;
+
+    private static AutomationFlowStepRunDto? FindLastStepRun(AutomationFlowDto flow, AutomationFlowStepDto step) =>
+        flow.LastRun?.Steps?
+            .Where(run => run.FlowStepId == step.FlowStepId
+                          || (run.FlowStepId is null && run.StepOrder == step.StepOrder))
+            .OrderByDescending(run => run.Attempt)
+            .FirstOrDefault();
+
+    private static int CompletedStepCount(AutomationFlowDto flow) =>
+        flow.Steps.Count(step => FindLastStepRun(flow, step)?.Status is
+            IntegrationFlowStepRunStatus.Success or IntegrationFlowStepRunStatus.PartialSuccess or
+            IntegrationFlowStepRunStatus.Failed or IntegrationFlowStepRunStatus.TimedOut or IntegrationFlowStepRunStatus.Skipped);
+
+    private string StepDuration(AutomationFlowStepRunDto? stepRun)
+    {
+        if (stepRun?.DurationMs is not null) return AutomationFlowUi.Duration(stepRun.DurationMs);
+        if (stepRun?.StartedAt is not DateTime startedAt) return "—";
+        var elapsedMs = (long)(Clock.GetUtcNow().UtcDateTime - DateTime.SpecifyKind(startedAt, DateTimeKind.Utc)).TotalMilliseconds;
+        return AutomationFlowUi.Duration(Math.Max(0, elapsedMs));
+    }
+
+    private async Task PollActiveRunsAsync(CancellationToken cancellationToken)
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(3));
+        try
+        {
+            while (await timer.WaitForNextTickAsync(cancellationToken))
+            {
+                if (Flows.Any(flow => flow.LastRun?.Status == IntegrationFlowRunStatus.Running))
+                    await InvokeAsync(() => OnRefresh.InvokeAsync());
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
+    }
+
+    private async Task OpenIntegrationRunAsync(int endpointId, int runId)
+    {
+        await DialogService.OpenAsync<IntegrationRunDetailDialog>(
+            $"Corrida #{runId}",
+            new Dictionary<string, object?>
+            {
+                [nameof(IntegrationRunDetailDialog.EndpointId)] = endpointId,
+                [nameof(IntegrationRunDetailDialog.RunId)] = runId
+            },
+            new DialogOptions { Width = "min(620px, 94vw)", Resizable = true, Draggable = true, CssClass = "ibr-dialog" });
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (pollingCts is null) return;
+        await pollingCts.CancelAsync();
+        if (pollingTask is not null) await pollingTask;
+        pollingCts.Dispose();
+    }
+
+    private async Task OpenCreateAsync()
+    {
+        var created = await DialogService.OpenAsync<FlowConfigDialog>(
+            "Crear flujo",
+            new Dictionary<string, object?>(),
+            new DialogOptions { Width = "min(900px, 96vw)", Resizable = true, Draggable = true, CssClass = "ibr-dialog" });
+        if (created is true) await OnRefresh.InvokeAsync();
+    }
+
+    private async Task OpenConfigAsync(AutomationFlowDto flow)
+    {
+        var saved = await DialogService.OpenAsync<FlowConfigDialog>(
+            "Configurar flujo",
+            new Dictionary<string, object?> { [nameof(FlowConfigDialog.Flow)] = flow },
+            new DialogOptions { Width = "min(900px, 96vw)", Resizable = true, Draggable = true, CssClass = "ibr-dialog" });
+        if (saved is true) await OnRefresh.InvokeAsync();
+    }
+
+    private async Task OpenRunAsync(AutomationFlowDto flow)
+    {
+        var executed = await DialogService.OpenAsync<FlowRunDialog>(
+            "Ejecutar flujo",
+            new Dictionary<string, object?> { [nameof(FlowRunDialog.Flow)] = flow },
+            new DialogOptions { Width = "min(720px, 94vw)", Resizable = true, Draggable = true, CssClass = "ibr-dialog" });
+        if (executed is true) await OnRefresh.InvokeAsync();
+    }
+
+    private async Task OpenHistoryAsync(AutomationFlowDto flow)
+    {
+        await DialogService.OpenAsync<FlowHistoryDialog>(
+            "Historial del flujo",
+            new Dictionary<string, object?> { [nameof(FlowHistoryDialog.Flow)] = flow },
+            new DialogOptions { Width = "min(980px, 96vw)", Resizable = true, Draggable = true, CssClass = "ibr-dialog" });
+    }
+
+    private async Task ToggleAutoRunAsync(AutomationFlowDto flow, bool enabled)
+    {
+        busyFlow = flow.FlowId;
+        try
+        {
+            var result = await FlowAdmin.SetAutoRunAsync(flow.FlowId, enabled);
+            if (!result.Succeeded)
+            {
+                NotificationService.Notify(NotificationSeverity.Error, "No se pudo cambiar la automatización del flujo", result.Error ?? string.Empty);
+                return;
+            }
+
+            NotificationService.Notify(NotificationSeverity.Success,
+                enabled ? "Flujo programado" : "Flujo pausado",
+                enabled
+                    ? "Se conserva la programación y no se recuperarán las ocurrencias del periodo en pausa."
+                    : "Las ejecuciones manuales siguen disponibles.");
+            await OnRefresh.InvokeAsync();
+        }
+        finally
+        {
+            busyFlow = null;
+        }
+    }
+}

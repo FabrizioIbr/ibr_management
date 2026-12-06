@@ -29,7 +29,7 @@ internal static class AutomationProcessCatalog
 
         ["employees"] = new(
             "employees", "Colaboradores y organización", "groups",
-            "Sincroniza áreas, cargos, empleados y usuarios nuevos desde Buk, y aplica los ceses confirmados.",
+            "Sincroniza áreas, cargos, empleados y usuarios nuevos desde Buk. Detecta inactivos e inexistentes sin confirmar el cese ni revocar accesos; esa confirmación queda en Remuneraciones.",
             "Buk", "Actualiza la nómina, la jerarquía y los accesos. Es la base de vacaciones y remuneraciones.",
             false, false, "Entre 5 y 20 minutos según la nómina"),
 
