@@ -216,18 +216,22 @@ internal sealed class VacationSyncService(
             : string.Join(", ", omittedFutureHires.Take(100).Select(item => item.EmployeeId))
                 + (omittedFutureHires.Count > 100 ? $" … (+{omittedFutureHires.Count - 100} más)" : string.Empty);
 
+        var balancesFailedIds = balances.FailedIds is { Count: > 0 }
+            ? string.Join(", ", balances.FailedIds)
+            : null;
+
         syncWatch.Stop();
         logger.LogInformation(
-            "Sincronización de vacaciones completada en {ElapsedMs} ms. Pasada: {Pass}. Objetivo: {Targets} activos. Omitidos por ingreso futuro: {Omitted}. Procesados: {Processed}. Fallidos: {Failed} [{FailedIds}]. Truncas ApiBuk: {Periods}. Solicitudes nuevas: {Requests}. C4 actualizados: {Ledger}. Planes: {Created} creados, {Adjusted} ajustados, {Confirmed} confirmados, {Deleted} eliminados, {Reopened} reabiertos. Saldos Buk: {BalancesProcessed} procesados, {BalancesUpdated} actualizados, {BalancesSkipped} omitidos, {BalancesFailed} fallidos, {BalancesOmitted} omitidos por ingreso futuro.",
+            "Sincronización de vacaciones completada en {ElapsedMs} ms. Pasada: {Pass}. Objetivo: {Targets} activos. Omitidos por ingreso futuro: {Omitted}. Procesados: {Processed}. Fallidos: {Failed} [{FailedIds}]. Truncas ApiBuk: {Periods}. Solicitudes nuevas: {Requests}. C4 actualizados: {Ledger}. Planes: {Created} creados, {Adjusted} ajustados, {Confirmed} confirmados, {Deleted} eliminados, {Reopened} reabiertos. Saldos Buk: {BalancesProcessed} procesados, {BalancesUpdated} actualizados, {BalancesSkipped} omitidos, {BalancesFailed} fallidos [{BalancesFailedIds}], {BalancesOmitted} omitidos por ingreso futuro.",
             syncWatch.ElapsedMilliseconds, isFullPass ? "completa" : "incremental",
             targetIds.Count, omittedFutureHires.Count, processed, failed.Count, failedIds, periods, requests, ledgerUpdated,
             reconciliation.Created, reconciliation.Adjusted, reconciliation.Confirmed, reconciliation.Deleted, reconciliation.Reopened,
-            balances.Processed, balances.Updated, balances.Skipped, balances.Failed, balances.OmittedFutureHire);
+            balances.Processed, balances.Updated, balances.Skipped, balances.Failed, balancesFailedIds, balances.OmittedFutureHire);
         return new VacationSyncResult(
             periods, requests, 0, ledgerUpdated, failed.Count, failedIds,
             balances.Processed, balances.Updated, balances.Skipped, balances.Failed,
             balances.OmittedFutureHire, balances.OmittedFutureHireIds,
-            omittedFutureHires.Count, omittedIds);
+            omittedFutureHires.Count, omittedIds, balancesFailedIds);
     }
 
     private async Task<EmployeeSyncOutcome> SyncEmployeesAsync(
@@ -502,8 +506,8 @@ internal sealed class VacationSyncService(
 
         var ledgerUpdated = ledgerChanged ? 1 : 0;
 
-        var available = availableTask.Result;
-        var balanceApplied = TryMapBalances(available, out var saldoActual, out var saldoLegales, out var saldoVencidas);
+        var available = await availableTask;
+        var balanceApplied = TryMapBalances(employeeId, available, out var saldoActual, out var saldoLegales, out var saldoVencidas);
         if (balanceApplied)
         {
             employee.SaldoActualBuk = saldoActual;
@@ -511,10 +515,10 @@ internal sealed class VacationSyncService(
             employee.SaldoLegalesVencidasBuk = saldoVencidas;
             employee.SaldosBukSyncAt = clock.UtcStamp();
         }
-        else if (available is not null)
+        else
         {
             logger.LogWarning(
-                "EmployeeID {EmployeeId}: vacations_available sin bolsas; se conserva el saldo previo.",
+                "EmployeeID {EmployeeId}: vacations_available inválido; se conserva el saldo previo.",
                 employeeId);
         }
         await db.SaveChangesAsync(cancellationToken);
@@ -547,7 +551,9 @@ internal sealed class VacationSyncService(
             ledgerUpdated,
             BalancesProcessed: 1,
             BalancesUpdated: balanceApplied ? 1 : 0,
-            BalancesSkipped: balanceApplied ? 0 : 1);
+            BalancesSkipped: 0,
+            BalancesFailed: balanceApplied ? 0 : 1,
+            BalancesFailedIds: balanceApplied ? null : employeeId.ToString());
     }
 
     /// <summary>
@@ -586,6 +592,7 @@ internal sealed class VacationSyncService(
         var processed = 0;
         var updated = 0;
         var failed = 0;
+        var failedIds = new ConcurrentBag<int>();
 
         if (balanceTargets.Count > 0)
         {
@@ -604,16 +611,18 @@ internal sealed class VacationSyncService(
                         if (employee is null)
                         {
                             Interlocked.Increment(ref failed);
+                            failedIds.Add(employeeId);
                             return;
                         }
 
                         var available = await bukApiClient.GetAvailableVacationsAsync(connectionId, employeeId, token);
-                        if (!TryMapBalances(available, out var saldoActual, out var saldoLegales, out var saldoVencidas))
+                        if (!TryMapBalances(employeeId, available, out var saldoActual, out var saldoLegales, out var saldoVencidas))
                         {
                             logger.LogWarning(
-                                "EmployeeID {EmployeeId}: vacations_available vacío o inválido; se conserva el saldo previo.",
+                                "EmployeeID {EmployeeId}: vacations_available inválido; se conserva el saldo previo.",
                                 employeeId);
                             Interlocked.Increment(ref failed);
+                            failedIds.Add(employeeId);
                             return;
                         }
 
@@ -635,6 +644,7 @@ internal sealed class VacationSyncService(
                             "EmployeeID {EmployeeId}: error sincronizando saldos Buk (vacations_available).",
                             employeeId);
                         Interlocked.Increment(ref failed);
+                        failedIds.Add(employeeId);
                     }
                 });
         }
@@ -648,7 +658,9 @@ internal sealed class VacationSyncService(
             "Saldos Buk: nómina elegible {Eligible}, procesados {Processed}, actualizados {Updated}, omitidos por ingreso futuro {OmittedFuture}, fallidos {Failed}.",
             balanceTargets.Count, processed, updated, futureHireIds.Count, failed);
 
-        return new BalanceSyncResult(processed, updated, 0, failed, futureHireIds.Count, omittedIds);
+        return new BalanceSyncResult(
+            processed, updated, 0, failed, futureHireIds.Count, omittedIds,
+            failedIds.OrderBy(id => id).ToArray());
     }
 
     /// <summary>
@@ -1204,10 +1216,12 @@ internal sealed class VacationSyncService(
 
     /// <summary>
     /// Traduce <c>vacations_available</c> a los tres campos de <c>Empleados</c> conservando los
-    /// valores originales de Buk (incluidos negativos). Una respuesta sin bolsas no se considera
-    /// un cero válido: devuelve false y quien llama mantiene el saldo previo.
+    /// valores originales de Buk (incluidos negativos). Un array vacío es un saldo cero legítimo;
+    /// una respuesta ausente, nula, de otro colaborador o con una bolsa mal formada devuelve false
+    /// y quien llama mantiene el saldo previo.
     /// </summary>
     private static bool TryMapBalances(
+        int employeeId,
         BukVacationsAvailable? available,
         out decimal saldoActual,
         out decimal saldoLegales,
@@ -1217,8 +1231,15 @@ internal sealed class VacationSyncService(
         saldoLegales = 0m;
         saldoVencidas = 0m;
 
-        var stocks = available?.Vacations;
-        if (stocks is null || stocks.Count == 0) return false;
+        if (available is null) return false;
+        if (available.EmployeeId is null || available.EmployeeId.Value != employeeId) return false;
+
+        var stocks = available.Vacations;
+        if (stocks is null) return false;
+        if (stocks.Any(stock => string.IsNullOrWhiteSpace(stock.Name))) return false;
+
+        // Sin bolsas: Buk representa un saldo cero con un array vacío, no con un error.
+        if (stocks.Count == 0) return true;
 
         saldoActual = stocks.Sum(stock => stock.Stock);
         saldoLegales = Stock(stocks, VacationDefinition.TipoLegales);
@@ -1243,6 +1264,7 @@ internal sealed class VacationSyncService(
         int Skipped,
         int Failed,
         int OmittedFutureHire = 0,
-        string? OmittedFutureHireIds = null);
+        string? OmittedFutureHireIds = null,
+        IReadOnlyCollection<int>? FailedIds = null);
 }
 

@@ -1,0 +1,89 @@
+using Ibr.Application.Buk;
+using Ibr.Application.Integrations;
+using Ibr.Domain.Entities;
+using Ibr.Infrastructure.Buk;
+using Xunit;
+
+namespace Ibr.Tests;
+
+public sealed class BukVacationsJobMetricsTests
+{
+    [Fact]
+    public async Task RunAsync_reports_balance_failures_even_without_earned_failures()
+    {
+        var sync = new FakeVacationSyncService(new VacationSyncResult(
+            Periods: 10,
+            Requests: 5,
+            Failed: 0,
+            BalancesProcessed: 2,
+            BalancesUpdated: 0,
+            BalancesFailed: 2,
+            BalancesFailedIds: "10, 20"));
+
+        var result = await new BukVacationsJob(sync).RunAsync(Context(), default);
+
+        Assert.Equal(2, result.Failed);
+        Assert.Contains("Fallidos saldos Buk: 2", result.Notes);
+        Assert.DoesNotContain("Fallidos earned_vacations", result.Notes);
+        Assert.Contains("Colaboradores únicos con fallo: 2", result.Notes);
+    }
+
+    [Fact]
+    public async Task RunAsync_counts_a_collaborator_once_when_both_stages_fail()
+    {
+        var sync = new FakeVacationSyncService(new VacationSyncResult(
+            Periods: 10,
+            Requests: 5,
+            Failed: 1,
+            FailedIds: "26213",
+            BalancesProcessed: 1,
+            BalancesUpdated: 0,
+            BalancesFailed: 1,
+            BalancesFailedIds: "26213"));
+
+        var result = await new BukVacationsJob(sync).RunAsync(Context(), default);
+
+        Assert.Equal(1, result.Failed);
+        Assert.Contains("Fallidos earned_vacations: 1", result.Notes);
+        Assert.Contains("Fallidos saldos Buk: 1", result.Notes);
+        Assert.Contains("Colaboradores únicos con fallo: 1", result.Notes);
+    }
+
+    [Fact]
+    public async Task RunAsync_keeps_success_when_no_stage_fails()
+    {
+        var sync = new FakeVacationSyncService(new VacationSyncResult(
+            Periods: 10,
+            Requests: 5,
+            Failed: 0,
+            BalancesProcessed: 2,
+            BalancesUpdated: 2,
+            BalancesFailed: 0));
+
+        var result = await new BukVacationsJob(sync).RunAsync(Context(), default);
+
+        Assert.Equal(0, result.Failed);
+        Assert.DoesNotContain("Colaboradores únicos con fallo", result.Notes);
+    }
+
+    private static IntegrationJobContext Context() => new(
+        ConnectionId: 1,
+        EndpointId: 1,
+        Provider: IntegrationProvider.Buk,
+        Code: "vacations",
+        Path: "vacations",
+        PageSize: 100,
+        SettingsJson: null);
+
+    private sealed class FakeVacationSyncService(VacationSyncResult result) : IVacationSyncService
+    {
+        public Task<VacationSyncResult> SyncAsync(int connectionId, CancellationToken cancellationToken = default) =>
+            Task.FromResult(result);
+
+        public Task<VacationSyncResult> SyncEmployeeAsync(int connectionId, int employeeId, CancellationToken cancellationToken = default) =>
+            Task.FromResult(result);
+
+        public Task<int> SyncDefinitionsAsync(int connectionId, CancellationToken cancellationToken = default) =>
+            Task.FromResult(0);
+    }
+}

@@ -1053,7 +1053,7 @@ public sealed class VacationSyncServiceTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task SyncAsync_does_not_zero_balances_on_empty_available_response()
+    public async Task SyncAsync_zeroes_balances_when_available_array_is_empty()
     {
         const int employeeId = 7147;
         await SeedEmployeeAsync(employeeId, "Angel Alfredo Peñalver Elias");
@@ -1069,6 +1069,40 @@ public sealed class VacationSyncServiceTests : IAsyncLifetime
 
         _client.Available[employeeId] = new BukVacationsAvailable { EmployeeId = employeeId, Vacations = [] };
 
+        var clock = new FixedClock(new DateTimeOffset(2026, 12, 3, 8, 0, 0, TimeSpan.Zero));
+        var result = await CreateService(clock).SyncAsync(connectionId: 1);
+
+        await using var db = new IbrDbContext(_options);
+        var employee = await db.Employees.SingleAsync(candidate => candidate.EmployeeId == employeeId);
+        Assert.Equal(0m, employee.SaldoActualBuk);
+        Assert.Equal(0m, employee.SaldoLegalesBuk);
+        Assert.Equal(0m, employee.SaldoLegalesVencidasBuk);
+        Assert.Equal(clock.GetUtcNow().UtcDateTime, employee.SaldosBukSyncAt);
+        Assert.Equal(1, result.BalancesProcessed);
+        Assert.Equal(1, result.BalancesUpdated);
+        Assert.Equal(0, result.BalancesFailed);
+        Assert.Null(result.BalancesFailedIds);
+    }
+
+    [Fact]
+    public async Task SyncAsync_preserves_previous_balance_when_vacations_property_is_null()
+    {
+        const int employeeId = 7147;
+        await SeedEmployeeAsync(employeeId, "Empleado Prueba");
+        var previousSync = new DateTime(2026, 1, 15, 0, 0, 0, DateTimeKind.Utc);
+
+        await using (var seed = new IbrDbContext(_options))
+        {
+            var seededEmployee = await seed.Employees.SingleAsync(candidate => candidate.EmployeeId == employeeId);
+            seededEmployee.SaldoActualBuk = 10.00m;
+            seededEmployee.SaldoLegalesBuk = 10.00m;
+            seededEmployee.SaldoLegalesVencidasBuk = 1.00m;
+            seededEmployee.SaldosBukSyncAt = previousSync;
+            await seed.SaveChangesAsync();
+        }
+
+        _client.Available[employeeId] = new BukVacationsAvailable { EmployeeId = employeeId, Vacations = null };
+
         var result = await CreateService(new FixedClock(new DateTimeOffset(2026, 12, 3, 8, 0, 0, TimeSpan.Zero)))
             .SyncAsync(connectionId: 1);
 
@@ -1076,9 +1110,128 @@ public sealed class VacationSyncServiceTests : IAsyncLifetime
         var employee = await db.Employees.SingleAsync(candidate => candidate.EmployeeId == employeeId);
         Assert.Equal(10.00m, employee.SaldoActualBuk);
         Assert.Equal(10.00m, employee.SaldoLegalesBuk);
-        Assert.Null(employee.SaldosBukSyncAt);
-        Assert.Equal(1, result.BalancesFailed);
+        Assert.Equal(1.00m, employee.SaldoLegalesVencidasBuk);
+        Assert.Equal(previousSync, employee.SaldosBukSyncAt);
+        Assert.Equal(1, result.BalancesProcessed);
         Assert.Equal(0, result.BalancesUpdated);
+        Assert.Equal(1, result.BalancesFailed);
+        Assert.Equal(employeeId.ToString(), result.BalancesFailedIds);
+    }
+
+    [Fact]
+    public async Task SyncAsync_rejects_balance_when_employee_id_does_not_match()
+    {
+        const int employeeId = 7147;
+        await SeedEmployeeAsync(employeeId, "Empleado Prueba");
+
+        _client.Available[employeeId] = new BukVacationsAvailable
+        {
+            EmployeeId = employeeId + 1,
+            Vacations = [new BukVacationStock { Name = "legales", Stock = 5.00m }],
+        };
+
+        var result = await CreateService(new FixedClock(new DateTimeOffset(2026, 12, 3, 8, 0, 0, TimeSpan.Zero)))
+            .SyncAsync(connectionId: 1);
+
+        Assert.Equal(0, result.BalancesUpdated);
+        Assert.Equal(1, result.BalancesFailed);
+        Assert.Equal(employeeId.ToString(), result.BalancesFailedIds);
+    }
+
+    [Fact]
+    public async Task SyncAsync_rejects_balance_when_employee_id_is_missing()
+    {
+        const int employeeId = 7147;
+        await SeedEmployeeAsync(employeeId, "Empleado Prueba");
+
+        _client.Available[employeeId] = new BukVacationsAvailable
+        {
+            EmployeeId = null,
+            Vacations = [new BukVacationStock { Name = "legales", Stock = 5.00m }],
+        };
+
+        var result = await CreateService(new FixedClock(new DateTimeOffset(2026, 12, 3, 8, 0, 0, TimeSpan.Zero)))
+            .SyncAsync(connectionId: 1);
+
+        Assert.Equal(0, result.BalancesUpdated);
+        Assert.Equal(1, result.BalancesFailed);
+        Assert.Equal(employeeId.ToString(), result.BalancesFailedIds);
+    }
+
+    [Fact]
+    public async Task SyncAsync_rejects_balance_with_malformed_bag()
+    {
+        const int employeeId = 7147;
+        await SeedEmployeeAsync(employeeId, "Empleado Prueba");
+
+        _client.Available[employeeId] = new BukVacationsAvailable
+        {
+            EmployeeId = employeeId,
+            Vacations = [new BukVacationStock { Name = null, Stock = 1.00m }],
+        };
+
+        var result = await CreateService(new FixedClock(new DateTimeOffset(2026, 12, 3, 8, 0, 0, TimeSpan.Zero)))
+            .SyncAsync(connectionId: 1);
+
+        Assert.Equal(0, result.BalancesUpdated);
+        Assert.Equal(1, result.BalancesFailed);
+        Assert.Equal(employeeId.ToString(), result.BalancesFailedIds);
+    }
+
+    [Fact]
+    public async Task SyncAsync_maps_unknown_bag_into_total_without_zeroing()
+    {
+        const int employeeId = 7147;
+        await SeedEmployeeAsync(employeeId, "Empleado Prueba");
+
+        _client.Available[employeeId] = new BukVacationsAvailable
+        {
+            EmployeeId = employeeId,
+            Vacations = [new BukVacationStock { Name = "bolsa_nueva", Stock = 4.50m }],
+        };
+
+        var result = await CreateService(new FixedClock(new DateTimeOffset(2026, 12, 3, 8, 0, 0, TimeSpan.Zero)))
+            .SyncAsync(connectionId: 1);
+
+        await using var db = new IbrDbContext(_options);
+        var employee = await db.Employees.SingleAsync(candidate => candidate.EmployeeId == employeeId);
+        Assert.Equal(4.50m, employee.SaldoActualBuk);
+        Assert.Equal(0m, employee.SaldoLegalesBuk);
+        Assert.Equal(0m, employee.SaldoLegalesVencidasBuk);
+        Assert.Equal(1, result.BalancesUpdated);
+        Assert.Equal(0, result.BalancesFailed);
+    }
+
+    [Fact]
+    public async Task SyncAsync_preserves_previous_balance_on_technical_error()
+    {
+        const int employeeId = 7147;
+        await SeedEmployeeAsync(employeeId, "Empleado Prueba");
+        var previousSync = new DateTime(2026, 1, 15, 0, 0, 0, DateTimeKind.Utc);
+
+        await using (var seed = new IbrDbContext(_options))
+        {
+            var seededEmployee = await seed.Employees.SingleAsync(candidate => candidate.EmployeeId == employeeId);
+            seededEmployee.SaldoActualBuk = 10.00m;
+            seededEmployee.SaldoLegalesBuk = 10.00m;
+            seededEmployee.SaldoLegalesVencidasBuk = 1.00m;
+            seededEmployee.SaldosBukSyncAt = previousSync;
+            await seed.SaveChangesAsync();
+        }
+
+        _client.AvailableFailures.Add(employeeId);
+
+        var result = await CreateService(new FixedClock(new DateTimeOffset(2026, 12, 3, 8, 0, 0, TimeSpan.Zero)))
+            .SyncAsync(connectionId: 1);
+
+        await using var db = new IbrDbContext(_options);
+        var employee = await db.Employees.SingleAsync(candidate => candidate.EmployeeId == employeeId);
+        Assert.Equal(10.00m, employee.SaldoActualBuk);
+        Assert.Equal(10.00m, employee.SaldoLegalesBuk);
+        Assert.Equal(1.00m, employee.SaldoLegalesVencidasBuk);
+        Assert.Equal(previousSync, employee.SaldosBukSyncAt);
+        Assert.Equal(1, result.BalancesFailed);
+        Assert.Equal(employeeId.ToString(), result.BalancesFailedIds);
     }
 
     [Fact]

@@ -132,7 +132,12 @@ internal sealed class BukVacationsJob(IVacationSyncService sync) : IIntegrationJ
 
         if (result.Failed > 0)
         {
-            notes.Add($"Fallidos: {result.Failed} de la nómina objetivo. IDs: {result.FailedIds}");
+            notes.Add($"Fallidos earned_vacations: {result.Failed}. IDs: {result.FailedIds}");
+        }
+
+        if (result.BalancesFailed > 0)
+        {
+            notes.Add($"Fallidos saldos Buk: {result.BalancesFailed}. IDs: {result.BalancesFailedIds}");
         }
 
         if (result.BalancesOmittedByEligibility > 0)
@@ -146,12 +151,34 @@ internal sealed class BukVacationsJob(IVacationSyncService sync) : IIntegrationJ
             $"Saldos Buk: {result.BalancesProcessed} procesados, {result.BalancesUpdated} actualizados, " +
             $"{result.BalancesSkipped} omitidos, {result.BalancesFailed} fallidos.");
 
+        var uniqueFailedIds = ParseIds(result.FailedIds)
+            .Concat(ParseIds(result.BalancesFailedIds))
+            .Distinct()
+            .OrderBy(id => id)
+            .ToList();
+        if (uniqueFailedIds.Count > 0)
+        {
+            notes.Add(
+                $"Colaboradores únicos con fallo: {uniqueFailedIds.Count}. " +
+                $"IDs: {string.Join(", ", uniqueFailedIds)}");
+        }
+
         return new IntegrationJobResult(
             Fetched: result.Periods + result.Requests,
             Updated: result.Periods + result.Requests,
             Missing: result.Missing,
-            Failed: result.Failed,
+            Failed: uniqueFailedIds.Count,
             Notes: string.Join(" ", notes));
+    }
+
+    private static IEnumerable<int> ParseIds(string? ids)
+    {
+        if (string.IsNullOrWhiteSpace(ids)) return [];
+
+        return ids.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Select(value => int.TryParse(value, out var id) ? id : (int?)null)
+            .Where(id => id is not null)
+            .Select(id => id!.Value);
     }
 }
 

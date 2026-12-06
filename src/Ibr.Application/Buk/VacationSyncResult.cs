@@ -24,4 +24,5 @@ public sealed record VacationSyncResult(
     int BalancesOmittedByEligibility = 0,
     string? BalancesOmittedIds = null,
     int OmittedByEligibility = 0,
-    string? OmittedIds = null);
+    string? OmittedIds = null,
+    string? BalancesFailedIds = null);

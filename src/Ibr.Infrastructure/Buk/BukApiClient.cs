@@ -156,8 +156,37 @@ internal sealed class BukApiClient(IIntegrationClientFactory clients, IOptions<B
         await EnsureSuccessAsync(response, path, cancellationToken);
 
         // vacations_available responde PLANO (no envuelto en "data" como earned_vacations).
-        var payload = await response.Content.ReadFromJsonAsync<BukVacationsAvailable>(JsonOptions, cancellationToken);
-        return payload;
+        // Se valida la forma antes de deserializar: un array vacío es un saldo cero legítimo,
+        // pero una propiedad ausente/nula, una raíz inesperada o una bolsa mal formada no deben
+        // convertirse en ceros silenciosos. Esas respuestas se rechazan y el llamador conserva
+        // el saldo previo.
+        var raw = await response.Content.ReadAsStringAsync(cancellationToken);
+        using var document = JsonDocument.Parse(raw);
+        var root = document.RootElement;
+        if (root.ValueKind != JsonValueKind.Object
+            || !root.TryGetProperty("vacations", out var vacations)
+            || vacations.ValueKind != JsonValueKind.Array)
+        {
+            throw new InvalidOperationException(
+                $"vacations_available devolvió un contrato inesperado para EmployeeID {employeeId}.");
+        }
+
+        foreach (var item in vacations.EnumerateArray())
+        {
+            if (item.ValueKind != JsonValueKind.Object
+                || !item.TryGetProperty("name", out var name)
+                || name.ValueKind != JsonValueKind.String
+                || string.IsNullOrWhiteSpace(name.GetString())
+                || !item.TryGetProperty("stock", out var stock)
+                || stock.ValueKind != JsonValueKind.Number
+                || !stock.TryGetDecimal(out _))
+            {
+                throw new InvalidOperationException(
+                    $"vacations_available devolvió una bolsa inválida para EmployeeID {employeeId}.");
+            }
+        }
+
+        return JsonSerializer.Deserialize<BukVacationsAvailable>(raw, JsonOptions);
     }
 
     private async Task<IReadOnlyList<T>> GetAllAsync<T>(int connectionId, string path, CancellationToken cancellationToken)
