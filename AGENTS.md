@@ -47,3 +47,20 @@ dotnet test
 ```
 
 La suite usa SQLite en memoria y un reloj fijo. Sin errores ni advertencias nuevas.
+
+## Política de desarrollo y validación eficiente
+
+Por defecto, utilizar validación focalizada según el alcance de la modificación.
+
+- Analizar únicamente los archivos y dependencias relacionados con la tarea.
+- Compilar el proyecto afectado y sus dependencias necesarias.
+- Ejecutar únicamente las pruebas relacionadas con las funcionalidades modificadas.
+- Evitar compilaciones redundantes, restauraciones innecesarias y ejecuciones repetidas de pruebas.
+- Utilizar `--no-build` cuando los binarios estén actualizados y `--no-restore` cuando las dependencias no hayan cambiado.
+- No ejecutar la suite completa automáticamente, salvo que el cambio sea transversal, exista riesgo de regresión significativo o el usuario lo solicite.
+- No ejecutar pruebas contra Azure, Buk, Zoho ni bases de datos reales sin autorización.
+- Reiniciar la aplicación únicamente cuando sea necesario y después de finalizar las modificaciones.
+- Si una prueba o comando tarda más de lo esperado, identificar la causa antes de repetirlo.
+- Finalizar con un resumen breve de cambios, pruebas ejecutadas y riesgos pendientes.
+
+Reservar la validación integral para consolidaciones de ramas, cambios arquitectónicos, releases y despliegues a producción.
