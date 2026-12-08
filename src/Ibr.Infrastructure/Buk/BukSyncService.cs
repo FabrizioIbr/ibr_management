@@ -1,5 +1,6 @@
 using System.Net.Mail;
 using System.Text.Json;
+using System.Diagnostics;
 using Ibr.Application.Buk;
 using Ibr.Application.Ceses;
 using Ibr.Application.Time;
@@ -27,6 +28,14 @@ internal sealed class BukSyncService(
 
     public Task<BukSyncResult> SyncAsync(int connectionId, CancellationToken cancellationToken = default) =>
         SyncCoreAsync(connectionId, includeHistory: false, cancellationToken);
+
+    public Task<BukSyncResult> SyncAsync(
+        int connectionId,
+        int? integrationRunId,
+        int? flowRunId,
+        CancellationToken cancellationToken = default) =>
+        SyncCoreAsync(connectionId, includeHistory: false, cancellationToken,
+            integrationRunId: integrationRunId, flowRunId: flowRunId);
 
     public Task<BukSyncResult> SyncHistoryAsync(
         int connectionId,
@@ -204,14 +213,26 @@ internal sealed class BukSyncService(
         bool includeHistory,
         CancellationToken cancellationToken,
         string? historyPath = null,
-        IReadOnlyCollection<string>? documentNumbers = null)
+        IReadOnlyCollection<string>? documentNumbers = null,
+        int? integrationRunId = null,
+        int? flowRunId = null)
     {
         var logId = await StartLogAsync(connectionId, cancellationToken);
+        var stage = "areas";
 
         try
         {
+            LogStageStarted(logId, stage, integrationRunId, flowRunId);
             var areas = await bukApiClient.GetAreasAsync(connectionId, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            LogStageCompleted(logId, stage, integrationRunId, flowRunId);
+
+            stage = "roles";
+            LogStageStarted(logId, stage, integrationRunId, flowRunId);
             var cargos = await bukApiClient.GetCargosAsync(connectionId, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            LogStageCompleted(logId, stage, integrationRunId, flowRunId);
+
             IReadOnlyList<BukEmployee> employees;
             IReadOnlyList<string> documentsNotFound = [];
             if (includeHistory && documentNumbers is { Count: > 0 })
@@ -229,9 +250,16 @@ internal sealed class BukSyncService(
             }
             else
             {
+                stage = "employees/active";
+                LogStageStarted(logId, stage, integrationRunId, flowRunId);
                 employees = await bukApiClient.GetEmployeesAsync(connectionId, cancellationToken);
+                cancellationToken.ThrowIfCancellationRequested();
+                LogStageCompleted(logId, stage, integrationRunId, flowRunId);
             }
 
+            cancellationToken.ThrowIfCancellationRequested();
+            stage = "upsert-areas-cargos";
+            LogStageStarted(logId, stage, integrationRunId, flowRunId);
             await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
 
             // Antes esta pasada corría dentro de una única transacción. Mientras duraba, las filas de
@@ -241,8 +269,14 @@ internal sealed class BukSyncService(
             var now = clock.UtcStamp();
             await UpsertAreasAsync(db, areas, now, options.Value.ExcludedAreaMarker, cancellationToken);
             var cargoAreas = await UpsertCargosAsync(db, cargos, now, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            LogStageCompleted(logId, stage, integrationRunId, flowRunId);
 
+            stage = "upsert-employees";
+            LogStageStarted(logId, stage, integrationRunId, flowRunId);
             var upsert = await UpsertEmployeesAsync(db, employees, options.Value.CompanyId, now, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            LogStageCompleted(logId, stage, integrationRunId, flowRunId);
 
             var incomingIds = employees
                 .Where(employee => employee.CurrentJob?.CompanyId == options.Value.CompanyId)
@@ -334,10 +368,37 @@ internal sealed class BukSyncService(
         }
         catch (Exception exception)
         {
-            await FailLogAsync(logId, exception, cancellationToken);
+            if (exception is OperationCanceledException || cancellationToken.IsCancellationRequested)
+            {
+                logger.LogWarning(
+                    exception,
+                    "Sync Buk recibió cancelación en etapa {Stage}; SyncBukLogID={SyncBukLogId}, IntegrationRunID={IntegrationRunId}, FlowRunID={FlowRunId}.",
+                    stage, logId, integrationRunId, flowRunId);
+            }
+
+            try
+            {
+                await FailLogAsync(logId, exception, cancellationToken, stage, integrationRunId, flowRunId);
+            }
+            catch (Exception closeException)
+            {
+                logger.LogError(
+                    closeException,
+                    "No se pudo cerrar SyncBukLogID={SyncBukLogId} tras fallar en etapa {Stage}; IntegrationRunID={IntegrationRunId}, FlowRunID={FlowRunId}, error original: {OriginalError}.",
+                    logId, stage, integrationRunId, flowRunId, exception.GetType().Name);
+            }
+
             throw;
         }
     }
+
+    private void LogStageStarted(int logId, string stage, int? integrationRunId, int? flowRunId) =>
+        logger.LogInformation("Sync Buk inicia etapa {Stage}; SyncBukLogID={SyncBukLogId}, IntegrationRunID={IntegrationRunId}, FlowRunID={FlowRunId}.",
+            stage, logId, integrationRunId, flowRunId);
+
+    private void LogStageCompleted(int logId, string stage, int? integrationRunId, int? flowRunId) =>
+        logger.LogInformation("Sync Buk completa etapa {Stage}; SyncBukLogID={SyncBukLogId}, IntegrationRunID={IntegrationRunId}, FlowRunID={FlowRunId}.",
+            stage, logId, integrationRunId, flowRunId);
 
     private async Task<int> StartLogAsync(int connectionId, CancellationToken cancellationToken)
     {
@@ -386,21 +447,51 @@ internal sealed class BukSyncService(
         await db.SaveChangesAsync(cancellationToken);
     }
 
-    private async Task FailLogAsync(int logId, Exception exception, CancellationToken cancellationToken)
+    private async Task FailLogAsync(
+        int logId,
+        Exception exception,
+        CancellationToken cancellationToken,
+        string stage,
+        int? integrationRunId,
+        int? flowRunId)
     {
         // El token puede venir cancelado: el cierre de la bitácora no debe perderse por eso.
+        var watch = Stopwatch.StartNew();
+        logger.LogInformation("Cierre de SyncBukLogID={SyncBukLogId} iniciado en etapa {Stage}; IntegrationRunID={IntegrationRunId}, FlowRunID={FlowRunId}.",
+            logId, stage, integrationRunId, flowRunId);
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         _ = cancellationToken;
+        try
+        {
+            await using var db = await dbContextFactory.CreateDbContextAsync(timeout.Token);
+            var log = await db.SyncBukLogs.SingleOrDefaultAsync(item => item.SyncBukLogId == logId, timeout.Token);
+            if (log is null)
+            {
+                watch.Stop();
+                logger.LogWarning("SyncBukLogID={SyncBukLogId} no existe al cerrar; consulta completada en {ElapsedMs} ms.",
+                    logId, watch.ElapsedMilliseconds);
+                return;
+            }
 
-        await using var db = await dbContextFactory.CreateDbContextAsync(timeout.Token);
-        var log = await db.SyncBukLogs.SingleOrDefaultAsync(item => item.SyncBukLogId == logId, timeout.Token);
-        if (log is null) return;
-
-        log.Status = SyncBukStatus.Failed;
-        log.FinishedAt = clock.UtcStamp();
-        log.Alerts = 1;
-        log.Detail = $"La corrida falló: {exception.Message}";
-        await db.SaveChangesAsync(timeout.Token);
+            log.Status = SyncBukStatus.Failed;
+            log.FinishedAt = clock.UtcStamp();
+            log.Alerts = 1;
+            log.Detail = $"La corrida falló: {exception.Message}";
+            await db.SaveChangesAsync(timeout.Token);
+            watch.Stop();
+            logger.LogInformation(
+                "Cierre de SyncBukLogID={SyncBukLogId} completado en {ElapsedMs} ms; IntegrationRunID={IntegrationRunId}, FlowRunID={FlowRunId}.",
+                logId, watch.ElapsedMilliseconds, integrationRunId, flowRunId);
+        }
+        catch (Exception closeException)
+        {
+            watch.Stop();
+            logger.LogError(
+                closeException,
+                "Falló el cierre de SyncBukLogID={SyncBukLogId} tras {ElapsedMs} ms; IntegrationRunID={IntegrationRunId}, FlowRunID={FlowRunId}.",
+                logId, watch.ElapsedMilliseconds, integrationRunId, flowRunId);
+            throw;
+        }
     }
 
     private async Task<(IReadOnlyList<BukEmployee> Employees, IReadOnlyList<string> NotFound)> GetHistoryByDocumentsAsync(
@@ -633,6 +724,7 @@ internal sealed class BukSyncService(
 
         foreach (var source in filtered)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             if (!existing.TryGetValue(source.Id, out var employee))
             {
                 employee = new Employee { EmployeeId = source.Id };

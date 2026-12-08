@@ -1,4 +1,4 @@
-﻿using Ibr.Application.Ceses;
+using Ibr.Application.Ceses;
 using Ibr.Application.Vacations;
 using Ibr.Domain.Entities;
 using Ibr.Infrastructure.Buk;
@@ -6,6 +6,7 @@ using Ibr.Infrastructure.Persistence;
 using Ibr.Infrastructure.Vacations;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
@@ -155,6 +156,228 @@ public sealed class VacationSyncServiceTests : IAsyncLifetime
                                && movement.Bag == VacationMovementBag.Truncas)
             .SumAsync(movement => movement.Days));
     }
+
+    [Fact]
+    public async Task SyncAsync_preserva_grupo_historico_3_mas_27_y_actualiza_truncas_independientes()
+    {
+        await using (var db = new IbrDbContext(_options))
+        {
+            db.PeriodosApiBuk.AddRange(
+                new VacationApiBuk
+                {
+                    EmployeeId = 6887, VacationDefinitionId = 8, PeriodStartDate = new DateOnly(2020, 8, 1),
+                    PeriodEndDate = new DateOnly(2021, 7, 31), EarnedDays = 3m, SyncedAt = Clock.GetUtcNow().UtcDateTime,
+                },
+                new VacationApiBuk
+                {
+                    EmployeeId = 6887, VacationDefinitionId = 8, PeriodStartDate = new DateOnly(2020, 8, 1),
+                    PeriodEndDate = new DateOnly(2021, 7, 31), EarnedDays = 27m, SyncedAt = Clock.GetUtcNow().UtcDateTime,
+                });
+            await db.SaveChangesAsync();
+        }
+
+        var ambiguousIds = await ReadAsync(db => db.PeriodosApiBuk
+            .Where(row => row.EmployeeId == 6887 && row.PeriodStartDate == new DateOnly(2020, 8, 1))
+            .OrderBy(row => row.Id).Select(row => new { row.Id, row.EarnedDays }).ToListAsync());
+        _client.Earned =
+        [
+            Earned(8, "2020-08-01", 3m), Earned(8, "2020-08-01", 27m),
+            Earned(8, "2024-08-01", 29m),
+            Earned(8, "2026-08-01", 25m, proportional: true),
+        ];
+
+        var first = await CreateService().SyncAsync(connectionId: 1);
+
+        Assert.Equal(1, first.AmbiguousEmployees);
+        Assert.Equal(1, first.AmbiguousGroupsPreserved);
+        Assert.Equal("6887", first.AmbiguousEmployeeIds);
+        Assert.Equal(0, first.NewAmbiguousGroups);
+        Assert.Equal(0, first.ChangedAmbiguousGroups);
+        Assert.Equal(2, first.IndependentGroupsUpdated);
+        Assert.Equal(0, first.Failed);
+        var afterFirst = await ReadAsync(db => db.PeriodosApiBuk
+            .Where(row => row.EmployeeId == 6887 && row.PeriodStartDate == new DateOnly(2020, 8, 1))
+            .OrderBy(row => row.Id).Select(row => new { row.Id, row.EarnedDays }).ToListAsync());
+        Assert.Equal(ambiguousIds.Select(row => (row.Id, row.EarnedDays)),
+            afterFirst.Select(row => (row.Id, row.EarnedDays)));
+        Assert.Equal(29m, await ReadAsync(db => db.PeriodosApiBuk
+            .Where(row => row.EmployeeId == 6887 && row.PeriodStartDate == new DateOnly(2024, 8, 1))
+            .Select(row => row.EarnedDays).SingleAsync()));
+        Assert.Equal(25m, await ReadAsync(db => db.PeriodosApiBuk
+            .Where(row => row.EmployeeId == 6887 && row.IsProportional)
+            .Select(row => row.EarnedDays).SingleAsync()));
+        Assert.Equal(1, await ReadAsync(db => db.PeriodosApiBuk.CountAsync(row =>
+            row.EmployeeId == 6887 && row.PeriodStartDate == new DateOnly(2025, 8, 1)))); // Ausencia no borra historial en una actualización parcial.
+        Assert.Equal(25m, await ReadAsync(db => db.VacationMovements
+            .Where(row => row.EmployeeId == 6887 && row.Bag == VacationMovementBag.Truncas
+                          && row.Type == VacationMovementType.Truncas && row.State == VacationMovementState.Vigente)
+            .SumAsync(row => row.Days)));
+        Assert.Equal(1, first.LedgerUpdated); // La ambigüedad histórica no bloquea la trunca actual inequívoca.
+        Assert.Equal(0, await ReadAsync(db => db.VacationClosures.CountAsync(row => row.EmployeeId == 6887)));
+        Assert.Equal(25m, await ReadAsync(db => db.LedgerFinales
+            .Where(row => row.EmployeeId == 6887 && row.Period == "2026-2027" && row.BagType == VacationLedgerCategory.Legales)
+            .Select(row => row.TruncatedDays).SingleAsync())); // C4 refleja el movimiento proveniente de V2.
+
+        var movementCount = await ReadAsync(db => db.VacationMovements.CountAsync(row => row.EmployeeId == 6887));
+        var second = await CreateService().SyncAsync(connectionId: 1);
+        Assert.Equal(0, second.ChangedAmbiguousGroups);
+        Assert.Equal(0, second.IndependentGroupsUpdated);
+        Assert.Equal(movementCount, await ReadAsync(db => db.VacationMovements.CountAsync(row => row.EmployeeId == 6887)));
+    }
+
+    [Fact]
+    public async Task SyncAsync_preserva_grupo_historico_30_mas_30_sin_reconocer_derecho_adicional()
+    {
+        await using (var db = new IbrDbContext(_options))
+        {
+            db.PeriodosApiBuk.AddRange(
+                new VacationApiBuk
+                {
+                    EmployeeId = 6887, VacationDefinitionId = 8, PeriodStartDate = new DateOnly(2018, 10, 10),
+                    PeriodEndDate = new DateOnly(2019, 10, 9), EarnedDays = 30m, SyncedAt = Clock.GetUtcNow().UtcDateTime,
+                },
+                new VacationApiBuk
+                {
+                    EmployeeId = 6887, VacationDefinitionId = 8, PeriodStartDate = new DateOnly(2018, 10, 10),
+                    PeriodEndDate = new DateOnly(2019, 10, 9), EarnedDays = 30m, SyncedAt = Clock.GetUtcNow().UtcDateTime,
+                });
+            await db.SaveChangesAsync();
+        }
+        var before = await ReadAsync(db => db.PeriodosApiBuk
+            .Where(row => row.EmployeeId == 6887 && row.PeriodStartDate == new DateOnly(2018, 10, 10))
+            .OrderBy(row => row.Id).Select(row => new { row.Id, row.EarnedDays }).ToListAsync());
+        _client.Earned = [Earned(8, "2018-10-10", 30m), Earned(8, "2018-10-10", 30m)];
+
+        var result = await CreateService().SyncAsync(connectionId: 1);
+
+        Assert.Equal(1, result.AmbiguousEmployees);
+        Assert.Equal(0, result.NewAmbiguousGroups);
+        Assert.Equal(0, result.ChangedAmbiguousGroups);
+        Assert.Equal(0, result.Failed);
+        var after = await ReadAsync(db => db.PeriodosApiBuk
+            .Where(row => row.EmployeeId == 6887 && row.PeriodStartDate == new DateOnly(2018, 10, 10))
+            .OrderBy(row => row.Id).Select(row => new { row.Id, row.EarnedDays }).ToListAsync());
+        Assert.Equal(before.Select(row => (row.Id, row.EarnedDays)), after.Select(row => (row.Id, row.EarnedDays)));
+        Assert.Equal(0m, await ReadAsync(db => db.VacationMovements
+            .Where(row => row.EmployeeId == 6887 && row.EarningPeriodId == "2018-2019")
+            .SumAsync(row => row.Days)));
+    }
+
+    [Fact]
+    public async Task SyncAsync_grupo_ambiguo_nuevo_se_registra_sin_crear_identidad_arbitraria()
+    {
+        _client.Earned = [Earned(8, "2019-08-01", 3m), Earned(8, "2019-08-01", 27m)];
+
+        var result = await CreateService().SyncAsync(connectionId: 1);
+
+        Assert.Equal(1, result.AmbiguousEmployees);
+        Assert.Equal(1, result.NewAmbiguousGroups);
+        Assert.Equal(0, result.ChangedAmbiguousGroups);
+        Assert.Equal(0, await ReadAsync(db => db.PeriodosApiBuk.CountAsync(row =>
+            row.EmployeeId == 6887 && row.PeriodStartDate == new DateOnly(2019, 8, 1))));
+        Assert.Equal(0m, await ReadAsync(db => db.VacationMovements
+            .Where(row => row.EmployeeId == 6887 && row.EarningPeriodId == "2019-2020")
+            .SumAsync(row => row.Days)));
+    }
+
+    [Fact]
+    public async Task SyncAsync_registra_cambio_en_grupo_ambiguo_sin_modificar_sus_filas_locales()
+    {
+        await using (var db = new IbrDbContext(_options))
+        {
+            db.PeriodosApiBuk.AddRange(
+                new VacationApiBuk
+                {
+                    EmployeeId = 6887, VacationDefinitionId = 8, PeriodStartDate = new DateOnly(2020, 8, 1),
+                    PeriodEndDate = new DateOnly(2021, 7, 31), EarnedDays = 3m, SyncedAt = Clock.GetUtcNow().UtcDateTime,
+                },
+                new VacationApiBuk
+                {
+                    EmployeeId = 6887, VacationDefinitionId = 8, PeriodStartDate = new DateOnly(2020, 8, 1),
+                    PeriodEndDate = new DateOnly(2021, 7, 31), EarnedDays = 27m, SyncedAt = Clock.GetUtcNow().UtcDateTime,
+                });
+            await db.SaveChangesAsync();
+        }
+        var before = await ReadAsync(db => db.PeriodosApiBuk
+            .Where(row => row.EmployeeId == 6887 && row.PeriodStartDate == new DateOnly(2020, 8, 1))
+            .OrderBy(row => row.Id).Select(row => new { row.Id, row.EarnedDays }).ToListAsync());
+        _client.Earned = [Earned(8, "2020-08-01", 4m), Earned(8, "2020-08-01", 27m)];
+
+        var result = await CreateService().SyncAsync(connectionId: 1);
+
+        Assert.Equal(1, result.ChangedAmbiguousGroups);
+        var after = await ReadAsync(db => db.PeriodosApiBuk
+            .Where(row => row.EmployeeId == 6887 && row.PeriodStartDate == new DateOnly(2020, 8, 1))
+            .OrderBy(row => row.Id).Select(row => new { row.Id, row.EarnedDays }).ToListAsync());
+        Assert.Equal(before.Select(row => (row.Id, row.EarnedDays)), after.Select(row => (row.Id, row.EarnedDays)));
+    }
+
+    [Fact]
+    public async Task SyncAsync_feed_vacio_con_historial_preserva_evidencia_y_omite_motores_contables()
+    {
+        var before = await ReadAsync(db => db.PeriodosApiBuk
+            .Where(row => row.EmployeeId == 6887).OrderBy(row => row.Id)
+            .Select(row => new { row.Id, row.EarnedDays }).ToListAsync());
+        _client.Earned = [];
+
+        var result = await CreateService().SyncAsync(connectionId: 1);
+
+        Assert.Equal(1, result.EmptyFeedsWithHistory);
+        Assert.Equal("6887", result.EmptyFeedsWithHistoryIds);
+        Assert.Equal(0, result.Failed);
+        var after = await ReadAsync(db => db.PeriodosApiBuk
+            .Where(row => row.EmployeeId == 6887).OrderBy(row => row.Id)
+            .Select(row => new { row.Id, row.EarnedDays }).ToListAsync());
+        Assert.Equal(before.Select(row => (row.Id, row.EarnedDays)), after.Select(row => (row.Id, row.EarnedDays)));
+        Assert.Equal(0, await ReadAsync(db => db.VacationClosures.CountAsync(row => row.EmployeeId == 6887)));
+    }
+
+    [Fact]
+    public async Task SyncAsync_feed_vacio_de_ingreso_reciente_sin_historial_es_exitoso_sin_cambios()
+    {
+        await using (var db = new IbrDbContext(_options))
+        {
+            var previous = await db.Employees.SingleAsync(row => row.EmployeeId == 6887);
+            previous.Status = "inactivo";
+            await db.SaveChangesAsync();
+        }
+        const int newHireId = 19991;
+        await AddActiveEmployeeAsync(newHireId, "Ingreso reciente", new DateOnly(2026, 11, 18));
+        _client.Earned = [];
+
+        var result = await CreateService().SyncAsync(connectionId: 1);
+
+        Assert.Equal(1, result.EmptyValidFeeds);
+        Assert.Equal(0, result.EmptyFeedsWithHistory);
+        Assert.Equal(0, result.Failed);
+        Assert.Equal(0, await ReadAsync(db => db.PeriodosApiBuk.CountAsync(row => row.EmployeeId == newHireId)));
+        Assert.Equal(0, await ReadAsync(db => db.VacationMovements.CountAsync(row => row.EmployeeId == newHireId)));
+        Assert.Equal(0, await ReadAsync(db => db.LedgerFinales.CountAsync(row => row.EmployeeId == newHireId)));
+    }
+
+    [Fact]
+    public async Task SyncAsync_cancelacion_durante_persistencia_no_confirma_lote_parcial()
+    {
+        var interceptor = new BlockingEarnedSaveInterceptor();
+        _options = new DbContextOptionsBuilder<IbrDbContext>()
+            .UseSqlite(_connection)
+            .AddInterceptors(interceptor)
+            .Options;
+        var before = await ReadAsync(db => db.PeriodosApiBuk
+            .Where(row => row.EmployeeId == 6887).OrderBy(row => row.Id)
+            .Select(row => new { row.Id, row.EarnedDays }).ToListAsync());
+        using var cts = new CancellationTokenSource();
+        var execution = CreateService().SyncAsync(1, cts.Token);
+
+        await interceptor.Entered.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        cts.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => execution);
+
+        var after = await ReadAsync(db => db.PeriodosApiBuk
+            .Where(row => row.EmployeeId == 6887).OrderBy(row => row.Id)
+            .Select(row => new { row.Id, row.EarnedDays }).ToListAsync());
+        Assert.Equal(before.Select(row => (row.Id, row.EarnedDays)), after.Select(row => (row.Id, row.EarnedDays)));
+    }
     [Fact]
     public async Task SyncAsync_incorpora_un_ingreso_nuevo_al_Ledger_V2_desde_evidencia_Buk()
     {
@@ -293,7 +516,7 @@ public sealed class VacationSyncServiceTests : IAsyncLifetime
 
         await using var db = new IbrDbContext(_options);
         Assert.False(await db.VacationMovements.AnyAsync(row => row.EmployeeId == employeeId));
-        Assert.Equal(2, await db.LedgerFinales.CountAsync(row =>
+        Assert.Equal(0, await db.LedgerFinales.CountAsync(row =>
             row.EmployeeId == employeeId && row.Period == "2026-2027"));
     }
 
@@ -654,12 +877,7 @@ public sealed class VacationSyncServiceTests : IAsyncLifetime
             .ToListAsync();
 
         // Un ingreso nuevo estrena las DOS filas del periodo para que Buk escriba sus truncas.
-        Assert.Equal(2, rows.Count);
-        var legales = Assert.Single(rows, row => row.BagType == VacationLedgerCategory.Legales);
-        Assert.Equal(hireDate, legales.PeriodStartDate);
-        Assert.Equal(0m, legales.TruncatedDays);
-        var vencidas = Assert.Single(rows, row => row.BagType == VacationLedgerCategory.LegalesVencidas);
-        Assert.Equal(hireDate, vencidas.PeriodStartDate);
+        Assert.Empty(rows);
     }
 
     [Fact]
@@ -1715,7 +1933,9 @@ public sealed class VacationSyncServiceTests : IAsyncLifetime
 
         var result = await CreateService(noon).SyncAsync(connectionId: 1);
 
-        Assert.Equal(1, result.Failed);
+        Assert.Equal(0, result.Failed);
+        Assert.Equal(1, result.AmbiguousEmployees);
+        Assert.Equal(1, result.ChangedAmbiguousGroups);
         await using var db = new IbrDbContext(_options);
         var preserved = await db.PeriodosApiBuk.SingleAsync(row => row.EmployeeId == employeeId);
         Assert.Equal(29.75m, preserved.EarnedDays);
@@ -2241,6 +2461,12 @@ public sealed class VacationSyncServiceTests : IAsyncLifetime
         _client.Active.Add(new BukEmployee { Id = employeeId, FullName = fullName });
     }
 
+    private async Task<T> ReadAsync<T>(Func<IbrDbContext, Task<T>> query)
+    {
+        await using var db = new IbrDbContext(_options);
+        return await query(db);
+    }
+
     private static BukVacationsAvailable Available(
         int employeeId,
         params (string Name, decimal Stock)[] stocks) => new()
@@ -2464,6 +2690,26 @@ public sealed class VacationSyncServiceTests : IAsyncLifetime
 
         public Task<IbrDbContext> CreateDbContextAsync(CancellationToken cancellationToken = default) =>
             Task.FromResult(CreateDbContext());
+    }
+
+    private sealed class BlockingEarnedSaveInterceptor : SaveChangesInterceptor
+    {
+        public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public override async ValueTask<InterceptionResult<int>> SavingChangesAsync(
+            DbContextEventData eventData,
+            InterceptionResult<int> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (eventData.Context?.ChangeTracker.Entries<VacationApiBuk>()
+                    .Any(entry => entry.State is EntityState.Added or EntityState.Modified or EntityState.Deleted) == true)
+            {
+                Entered.TrySetResult();
+                await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+            }
+
+            return result;
+        }
     }
 
     private sealed class FakeBukApiClient : IBukApiClient

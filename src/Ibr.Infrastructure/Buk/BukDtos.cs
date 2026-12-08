@@ -24,7 +24,7 @@ internal sealed class BukPagination
     public int Count { get; set; }
 
     [JsonPropertyName("total_pages")]
-    public int TotalPages { get; set; }
+    public int? TotalPages { get; set; }
 }
 
 internal sealed class BukArea

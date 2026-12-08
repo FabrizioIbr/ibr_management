@@ -21,15 +21,18 @@ internal sealed class IntegrationRunner(
     ILogger<IntegrationRunner> logger,
     IVacationPlanningGate? vacationPlanningGate = null) : IIntegrationRunner
 {
+    private static readonly TimeSpan AuditCloseBudget = TimeSpan.FromSeconds(10);
+
     public async Task<IntegrationRunSummary> RunAsync(
         int endpointId,
         string triggerType,
         int? triggeredByUserId = null,
         IReadOnlyCollection<string>? documentNumbers = null,
         CancellationToken cancellationToken = default,
-        Action<int>? onRunCreated = null,
+        Func<int, CancellationToken, Task>? onRunCreated = null,
         int? employeeId = null,
-        IReadOnlyCollection<int>? employeeIds = null)
+        IReadOnlyCollection<int>? employeeIds = null,
+        int? flowRunId = null)
     {
         // Un contexto por corrida, awaited de principio a fin: la bitácora (run) se crea, se
         // completa y se cierra en la misma instancia sin solaparse con el circuito de la UI.
@@ -77,9 +80,6 @@ internal sealed class IntegrationRunner(
         try
         {
             await db.SaveChangesAsync(cancellationToken);
-            // La fila ya tiene Id: se notifica antes de ejecutar para que el orquestador pueda
-            // vincular la corrida incluso si el job termina con excepción.
-            onRunCreated?.Invoke(run.RunId);
         }
         catch (DbUpdateException exception) when (IsUniqueViolation(exception))
         {
@@ -91,12 +91,24 @@ internal sealed class IntegrationRunner(
         }
 
         var runWatch = Stopwatch.StartNew();
+        using var runLogScope = logger.BeginScope(new Dictionary<string, object?>
+        {
+            ["IntegrationRunId"] = run.RunId,
+            ["EndpointId"] = endpointId
+        });
         logger.LogInformation(
             "Ejecución #{RunId} del endpoint {EndpointId} iniciada ({Trigger}).",
             run.RunId, endpointId, triggerType);
 
         try
         {
+            // La fila ya tiene Id: se persiste el vínculo con el mismo token del job y dentro del
+            // bloque que garantiza el cierre de IntegrationRun si el vínculo se cancela o falla.
+            if (onRunCreated is not null)
+            {
+                await onRunCreated(run.RunId, cancellationToken);
+            }
+
             var job = jobs.FirstOrDefault(candidate =>
                           string.Equals(candidate.Provider, endpoint.Connection.Provider, StringComparison.OrdinalIgnoreCase) &&
                           string.Equals(candidate.Code, endpoint.Code, StringComparison.OrdinalIgnoreCase))
@@ -106,11 +118,13 @@ internal sealed class IntegrationRunner(
             var context = new IntegrationJobContext(
                 endpoint.ConnectionId, endpoint.EndpointId, endpoint.Connection.Provider,
                 endpoint.Code, endpoint.Path, endpoint.PageSize, endpoint.SettingsJson, documentNumbers,
-                run.RunId, employeeId, employeeIds, triggerType);
+                run.RunId, employeeId, employeeIds, triggerType, flowRunId);
 
             var counts = await job.RunAsync(context, cancellationToken);
-            // El trabajo ya terminó: la bitácora se cierra aunque el token de apagado se haya disparado.
-            var summary = await CloseAsync(db, run, ResolveStatus(counts), counts, error: null, CancellationToken.None);
+            cancellationToken.ThrowIfCancellationRequested();
+            // El trabajo terminó dentro del presupuesto: el cierre usa un presupuesto de auditoría independiente.
+            var summary = await CloseAsync(db, run, ResolveStatus(counts), counts, error: null);
+            cancellationToken.ThrowIfCancellationRequested();
             runWatch.Stop();
             logger.LogInformation(
                 "Ejecución #{RunId} del endpoint {EndpointId} finalizó en {Status} tras {ElapsedMs} ms.",
@@ -131,7 +145,7 @@ internal sealed class IntegrationRunner(
             }
 
             // Cierre con token independiente: la corrida nunca debe quedar permanentemente en Running.
-            await CloseAsync(db, run, IntegrationRunStatus.Failed, new IntegrationJobResult(), Describe(exception), CancellationToken.None);
+            await CloseAsync(db, run, IntegrationRunStatus.Failed, new IntegrationJobResult(), Describe(exception));
             throw;
         }
     }
@@ -161,9 +175,10 @@ internal sealed class IntegrationRunner(
         IntegrationRun run,
         string status,
         IntegrationJobResult counts,
-        string? error,
-        CancellationToken cancellationToken)
+        string? error)
     {
+        var closeWatch = Stopwatch.StartNew();
+        logger.LogInformation("Cierre de IntegrationRun iniciado para estado {Status}.", status);
         run.Status = status;
         run.FinishedAt = clock.UtcStamp();
         run.Fetched = counts.Fetched;
@@ -173,7 +188,19 @@ internal sealed class IntegrationRunner(
         run.Missing = counts.Missing;
         run.Failed = counts.Failed;
         run.ErrorMessage = error ?? Truncate(counts.Notes);
-        await db.SaveChangesAsync(cancellationToken);
+        using var closeTimeout = new CancellationTokenSource(AuditCloseBudget);
+        try
+        {
+            await db.SaveChangesAsync(closeTimeout.Token);
+            closeWatch.Stop();
+            logger.LogInformation("Cierre de IntegrationRun completado en {ElapsedMs} ms.", closeWatch.ElapsedMilliseconds);
+        }
+        catch (Exception exception)
+        {
+            closeWatch.Stop();
+            logger.LogError(exception, "Falló el cierre de IntegrationRun tras {ElapsedMs} ms.", closeWatch.ElapsedMilliseconds);
+            throw;
+        }
 
         return new IntegrationRunSummary(run.RunId, run.EndpointId, run.Status, run.StartedAt, run.FinishedAt, counts, run.ErrorMessage);
     }

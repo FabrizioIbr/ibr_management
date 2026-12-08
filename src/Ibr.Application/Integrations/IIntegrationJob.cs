@@ -13,7 +13,8 @@ public sealed record IntegrationJobContext(
     int? IntegrationRunId = null,
     int? EmployeeId = null,
     IReadOnlyCollection<int>? EmployeeIds = null,
-    string? TriggerType = null);
+    string? TriggerType = null,
+    int? FlowRunId = null);
 
 /// <summary>
 /// Conteos de una ejecución, tal como se guardan en <c>IntegrationRuns</c>. <paramref name="Notes"/>

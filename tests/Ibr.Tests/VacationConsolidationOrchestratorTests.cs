@@ -107,6 +107,31 @@ public sealed class VacationConsolidationOrchestratorTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Feed_ambiguo_se_registra_como_conflicto_y_bloquea_consolidacion()
+    {
+        await SeedEmployeeAsync(17245, new DateOnly(2025, 12, 7), movements: true);
+        var link = "BUK:17245:2025-12-07";
+        var state = new VacationConsolidationStateService(_factory, _clock);
+        await state.EnsurePendingAsync(17245, link, "2025-2026", new DateOnly(2025, 12, 7));
+        _api.Feeds[17245] =
+        [
+            Evidence(17245, "2025-12-07", 3m),
+            Evidence(17245, "2025-12-07", 27m),
+        ];
+        var movementsBefore = await CountAsync(db => db.VacationMovements.CountAsync(row => row.EmployeeId == 17245));
+
+        var result = await CreateOrchestrator().RunAsync(41);
+
+        Assert.Equal(0, result.PeriodsClosed);
+        Assert.Equal(0, await CountAsync(db => db.VacationClosures.CountAsync(row => row.EmployeeId == 17245)));
+        Assert.Equal(movementsBefore, await CountAsync(db => db.VacationMovements.CountAsync(row => row.EmployeeId == 17245)));
+        Assert.Equal(VacationConsolidationEvidenceResult.Ambiguous,
+            await ReadLastEvidenceResultAsync(17245));
+        Assert.Equal(VacationConsolidationEvidenceEvaluation.Conflict,
+            await ReadLastEvidenceEvaluationAsync(17245));
+    }
+
+    [Fact]
     public async Task Recupera_cierre_existente_solo_con_identidad_y_evidencia_fresca_sin_movimientos_duplicados()
     {
         await SeedEmployeeAsync(17245, new DateOnly(2025, 12, 7), movements: true);
@@ -205,6 +230,13 @@ public sealed class VacationConsolidationOrchestratorTests : IAsyncLifetime
         await using var db = await _factory.CreateDbContextAsync();
         return await db.VacationConsolidationEvidences.Where(row => row.EmployeeId == employeeId)
             .OrderByDescending(row => row.Id).Select(row => row.QueryResult).FirstAsync();
+    }
+
+    private async Task<string> ReadLastEvidenceEvaluationAsync(int employeeId)
+    {
+        await using var db = await _factory.CreateDbContextAsync();
+        return await db.VacationConsolidationEvidences.Where(row => row.EmployeeId == employeeId)
+            .OrderByDescending(row => row.Id).Select(row => row.Evaluation).FirstAsync();
     }
 
     private sealed class TestFactory(DbContextOptions<IbrDbContext> options) : IDbContextFactory<IbrDbContext>

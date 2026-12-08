@@ -252,9 +252,18 @@ internal sealed class BukApiClient(IIntegrationClientFactory clients, IOptions<B
             throw new InvalidOperationException($"Buk devolvió una página sin data para {path}; no se puede considerar un feed completo.");
         var items = new List<T>(first.Data);
 
-        var declaredPages = first.Pagination?.TotalPages ?? 1;
-        if (declaredPages < 1 || declaredPages > MaxPages)
+        var declaredPages = first.Pagination?.TotalPages
+            ?? throw new InvalidOperationException($"Buk devolvió paginación incompleta para {path}; el feed no se persistió.");
+        if (declaredPages < 0 || declaredPages > MaxPages)
             throw new InvalidOperationException($"Buk reportó {declaredPages} páginas para {path}; el feed no se persistió porque excede el rango validado.");
+        if (declaredPages == 0)
+        {
+            if (items.Count != 0)
+                throw new InvalidOperationException($"Buk reportó cero páginas con datos no vacíos para {path}; el feed es inconsistente.");
+            return items;
+        }
+        if (items.Count == 0 && declaredPages > 1)
+            throw new InvalidOperationException($"Buk reportó {declaredPages} páginas sin filas en la primera página para {path}; el feed es incompleto.");
         var totalPages = declaredPages;
         if (totalPages <= 1) return items;
 
@@ -274,6 +283,10 @@ internal sealed class BukApiClient(IIntegrationClientFactory clients, IOptions<B
         {
             if (page.Data is null)
                 throw new InvalidOperationException($"Buk devolvió una página sin data para {path}; no se puede considerar un feed completo.");
+            if (page.Pagination?.TotalPages is not { } pageTotal || pageTotal != totalPages)
+                throw new InvalidOperationException($"Buk devolvió paginación incompleta o cambió el total de páginas durante la lectura de {path}; el feed no se considera completo.");
+            if (page.Data.Count == 0)
+                throw new InvalidOperationException($"Buk devolvió una página vacía dentro de {path}; el feed no se considera completo.");
             items.AddRange(page.Data);
         }
 
@@ -311,7 +324,7 @@ internal sealed class BukApiClient(IIntegrationClientFactory clients, IOptions<B
     {
         var creation = clientsPerConnection.GetOrAdd(
             connectionId,
-            static (id, factory) => factory.CreateAsync(id, CancellationToken.None),
+            (id, factory) => factory.CreateAsync(id, cancellationToken),
             clients);
 
         try

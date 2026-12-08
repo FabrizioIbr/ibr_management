@@ -66,6 +66,27 @@ public sealed class BukVacationsJobMetricsTests
         Assert.DoesNotContain("Colaboradores únicos con fallo", result.Notes);
     }
 
+    [Fact]
+    public async Task RunAsync_surfaces_ambiguity_as_review_while_counting_safe_updates()
+    {
+        var sync = new FakeVacationSyncService(new VacationSyncResult(
+            Periods: 2,
+            Requests: 0,
+            AmbiguousEmployees: 1,
+            AmbiguousEmployeeIds: "6706",
+            AmbiguousGroupsPreserved: 1,
+            NewAmbiguousGroups: 1,
+            IndependentGroupsUpdated: 2));
+
+        var result = await new BukVacationsJob(sync).RunAsync(Context(), default);
+
+        Assert.Equal(1, result.Failed); // El runner evita marcar Success genérico; la nota aclara que requiere revisión.
+        Assert.Equal(2, result.Updated);
+        Assert.Contains("Revisión requerida", result.Notes);
+        Assert.Contains("se actualizaron 2 grupos independientes", result.Notes);
+        Assert.DoesNotContain("Fallidos earned_vacations", result.Notes);
+    }
+
     private static IntegrationJobContext Context() => new(
         ConnectionId: 1,
         EndpointId: 1,

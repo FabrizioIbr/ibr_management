@@ -25,4 +25,13 @@ public sealed record VacationSyncResult(
     string? BalancesOmittedIds = null,
     int OmittedByEligibility = 0,
     string? OmittedIds = null,
-    string? BalancesFailedIds = null);
+    string? BalancesFailedIds = null,
+    int AmbiguousEmployees = 0,
+    string? AmbiguousEmployeeIds = null,
+    int NewAmbiguousGroups = 0,
+    int ChangedAmbiguousGroups = 0,
+    int IndependentGroupsUpdated = 0,
+    int EmptyValidFeeds = 0,
+    int EmptyFeedsWithHistory = 0,
+    string? EmptyFeedsWithHistoryIds = null,
+    int AmbiguousGroupsPreserved = 0);

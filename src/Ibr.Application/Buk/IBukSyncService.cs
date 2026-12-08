@@ -13,6 +13,13 @@ public interface IBukSyncService
     /// <param name="connectionId">Conexión de Buk que se usa para esta sincronización.</param>
     Task<BukSyncResult> SyncAsync(int connectionId, CancellationToken cancellationToken = default);
 
+    /// <summary>Ejecuta el sync asociado a las bitácoras del runner y del flujo.</summary>
+    Task<BukSyncResult> SyncAsync(
+        int connectionId,
+        int? integrationRunId,
+        int? flowRunId,
+        CancellationToken cancellationToken = default) => SyncAsync(connectionId, cancellationToken);
+
     /// <summary>
     /// Sincronización desde <c>GET employees</c> (todos los vínculos, incluidos los cesados).
     /// Los que Buk reporta inactivos/pendientes/con fecha de cese se clasifican como inactivos

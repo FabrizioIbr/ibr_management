@@ -44,9 +44,69 @@ public sealed class BukApiClientPaginationTests
             new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("""{"pagination":{"total_pages":1}}""") }));
         await Assert.ThrowsAsync<InvalidOperationException>(() => missingData.GetEarnedVacationsAsync(1, 13552, default));
 
+        var nullData = CreateClient((_, _) => Task.FromResult(
+            new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("""{"data":null,"pagination":{"total_pages":0}}""") }));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => nullData.GetEarnedVacationsAsync(1, 13552, default));
+
         var tooManyPages = CreateClient((_, _) => Task.FromResult(
             new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("""{"data":[],"pagination":{"total_pages":1001}}""") }));
         await Assert.ThrowsAsync<InvalidOperationException>(() => tooManyPages.GetEarnedVacationsAsync(1, 13552, default));
+
+        var missingPagination = CreateClient((_, _) => Task.FromResult(
+            new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("""{"data":[]}""") }));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => missingPagination.GetEarnedVacationsAsync(1, 13552, default));
+
+        var negativePages = CreateClient((_, _) => Task.FromResult(
+            new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("""{"data":[],"pagination":{"total_pages":-1}}""") }));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => negativePages.GetEarnedVacationsAsync(1, 13552, default));
+
+        var nonEmptyZeroPages = CreateClient((_, _) => Task.FromResult(
+            new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("""{"data":[{"earned_days":1}],"pagination":{"total_pages":0}}""") }));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => nonEmptyZeroPages.GetEarnedVacationsAsync(1, 13552, default));
+    }
+
+    [Fact]
+    public async Task GetEarnedVacationsAsync_accepts_explicit_empty_zero_page_feed()
+    {
+        var client = CreateClient((_, _) => Task.FromResult(
+            new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("""{"data":[],"pagination":{"total_pages":0}}""")
+            }));
+
+        var rows = await client.GetEarnedVacationsAsync(1, 13552, default);
+        var definitions = await client.GetVacationDefinitionsAsync(1, default);
+
+        Assert.Empty(rows);
+        Assert.Empty(definitions); // GetAllAsync es compartido; un consumidor de catálogo conserva su contrato de lista.
+    }
+
+    [Fact]
+    public async Task GetEarnedVacationsAsync_rejects_inconsistent_total_between_pages()
+    {
+        var client = CreateClient((request, _) => Task.FromResult(
+            new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(ParsePage(request) == 1
+                    ? """{"data":[{"earned_days":1}],"pagination":{"total_pages":2}}"""
+                    : """{"data":[{"earned_days":2}],"pagination":{"total_pages":3}}""")
+            }));
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => client.GetEarnedVacationsAsync(1, 13552, default));
+    }
+
+    [Fact]
+    public async Task GetEarnedVacationsAsync_rejects_page_without_pagination_metadata()
+    {
+        var client = CreateClient((request, _) => Task.FromResult(
+            new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(ParsePage(request) == 1
+                    ? """{"data":[{"earned_days":1}],"pagination":{"total_pages":2}}"""
+                    : """{"data":[{"earned_days":2}]}""")
+            }));
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => client.GetEarnedVacationsAsync(1, 13552, default));
     }
 
     private static int ParsePage(HttpRequestMessage request)

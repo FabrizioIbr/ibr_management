@@ -20,6 +20,8 @@ internal sealed class IntegrationFlowRunner(
     TimeProvider clock,
     ILogger<IntegrationFlowRunner> logger) : IIntegrationFlowRunner
 {
+    private static readonly TimeSpan AuditCloseBudget = TimeSpan.FromSeconds(10);
+
     public async Task<IntegrationFlowRunSummary> RunAsync(
         int flowId,
         string triggerType,
@@ -80,6 +82,11 @@ internal sealed class IntegrationFlowRunner(
                 $"El flujo «{flow.Name}» ya tiene una ejecución en curso; espera a que termine.", exception);
         }
 
+        using var flowLogScope = logger.BeginScope(new Dictionary<string, object?>
+        {
+            ["FlowRunId"] = run.FlowRunId,
+            ["FlowId"] = flowId
+        });
         var watch = Stopwatch.StartNew();
         logger.LogInformation(
             "Ejecución de flujo #{FlowRunId} «{FlowName}» iniciada ({Trigger}).",
@@ -277,20 +284,21 @@ internal sealed class IntegrationFlowRunner(
             int? integrationRunId = null;
             // El vínculo se persiste apenas la corrida individual queda creada; así sobrevive a
             // timeouts, fallos del job o cierres posteriores del paso.
-            void LinkRun(int runId)
+            async Task LinkRun(int runId, CancellationToken token)
             {
                 integrationRunId = runId;
                 row.IntegrationRunId = runId;
                 try
                 {
-                    db.SaveChanges();
+                    await db.SaveChangesAsync(token);
                 }
-                catch (Exception exception)
+                catch (Exception exception) when (!token.IsCancellationRequested)
                 {
                     logger.LogWarning(
                         exception,
                         "No se pudo persistir de inmediato el vínculo del paso {StepOrder} con la corrida #{RunId}; se reintentará al cerrar el intento.",
                         step.StepOrder, runId);
+                    // La relación queda rastreada para que el cierre del intento la persista.
                 }
             }
 
@@ -299,17 +307,25 @@ internal sealed class IntegrationFlowRunner(
                 IntegrationRunSummary summary;
                 if (timeoutSeconds is > 0)
                 {
-                    using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                    using var timeoutCts = new CancellationTokenSource();
                     timeoutCts.CancelAfter(TimeSpan.FromSeconds(timeoutSeconds.Value));
+                    using var executionCts = CancellationTokenSource.CreateLinkedTokenSource(
+                        cancellationToken, timeoutCts.Token);
+                    logger.LogInformation(
+                        "Timeout de paso aplicado: FlowRunID={FlowRunId}, IntegrationRunID={IntegrationRunId}, StepOrder={StepOrder}, Attempt={Attempt}, TimeoutSeconds={TimeoutSeconds}.",
+                        row.FlowRunId, integrationRunId, step.StepOrder, attempt, timeoutSeconds.Value);
+                    using var timeoutRegistration = timeoutCts.Token.Register(() => logger.LogWarning(
+                        "Cancelación solicitada por timeout: FlowRunID={FlowRunId}, IntegrationRunID={IntegrationRunId}, StepOrder={StepOrder}, Attempt={Attempt}, TimeoutSeconds={TimeoutSeconds}.",
+                        row.FlowRunId, integrationRunId, step.StepOrder, attempt, timeoutSeconds.Value));
                     summary = await runner.RunAsync(
                         step.EndpointId, IntegrationTrigger.Flow, triggeredByUserId, null,
-                        timeoutCts.Token, LinkRun);
+                        executionCts.Token, LinkRun, flowRunId: row.FlowRunId);
                 }
                 else
                 {
                     summary = await runner.RunAsync(
                         step.EndpointId, IntegrationTrigger.Flow, triggeredByUserId, null,
-                        cancellationToken, LinkRun);
+                        cancellationToken, LinkRun, flowRunId: row.FlowRunId);
                 }
 
                 // El summary es la fuente autoritativa del id: el callback puede no haberse
@@ -330,7 +346,7 @@ internal sealed class IntegrationFlowRunner(
                 row.Status = IntegrationFlowStepRunStatus.Failed;
                 row.FinishedAt = clock.UtcStamp();
                 row.ErrorMessage = "Cancelada por el apagado de la aplicación.";
-                await db.SaveChangesAsync(CancellationToken.None);
+                await SaveAuditClosureAsync(db, "IntegrationFlowRunStep", row.FlowRunStepId);
                 throw;
             }
             catch (OperationCanceledException)
@@ -341,7 +357,7 @@ internal sealed class IntegrationFlowRunner(
                 row.ErrorMessage = timeoutSeconds is > 0
                     ? $"Timeout de {timeoutSeconds} s."
                     : "Operación cancelada.";
-                await db.SaveChangesAsync(CancellationToken.None);
+                await SaveAuditClosureAsync(db, "IntegrationFlowRunStep", row.FlowRunStepId);
             }
             catch (Exception exception)
             {
@@ -349,7 +365,7 @@ internal sealed class IntegrationFlowRunner(
                 row.Status = IntegrationFlowStepRunStatus.Failed;
                 row.FinishedAt = clock.UtcStamp();
                 row.ErrorMessage = Truncate(exception.Message);
-                await db.SaveChangesAsync(CancellationToken.None);
+                await SaveAuditClosureAsync(db, "IntegrationFlowRunStep", row.FlowRunStepId);
             }
 
             if (attempt < maxAttempts && delaySeconds > 0)
@@ -366,6 +382,30 @@ internal sealed class IntegrationFlowRunner(
             .AsNoTracking()
             .AnyAsync(run => run.EndpointId == endpointId && run.Status == IntegrationRunStatus.Running,
                 cancellationToken);
+
+    private async Task SaveAuditClosureAsync(IbrDbContext db, string recordType, int recordId)
+    {
+        var watch = Stopwatch.StartNew();
+        logger.LogInformation("Cierre de {RecordType} #{RecordId} iniciado.", recordType, recordId);
+        using var timeout = new CancellationTokenSource(AuditCloseBudget);
+        try
+        {
+            await db.SaveChangesAsync(timeout.Token);
+            watch.Stop();
+            logger.LogInformation(
+                "Cierre de {RecordType} #{RecordId} completado en {ElapsedMs} ms.",
+                recordType, recordId, watch.ElapsedMilliseconds);
+        }
+        catch (Exception exception)
+        {
+            watch.Stop();
+            logger.LogError(
+                exception,
+                "Falló el cierre de {RecordType} #{RecordId} tras {ElapsedMs} ms.",
+                recordType, recordId, watch.ElapsedMilliseconds);
+            throw;
+        }
+    }
 
     private async Task SkipAsync(
         IbrDbContext db,
@@ -481,7 +521,7 @@ internal sealed class IntegrationFlowRunner(
             run.ErrorMessage = error;
         }
 
-        await db.SaveChangesAsync(cancellationToken);
+        await SaveAuditClosureAsync(db, "IntegrationFlowRun", run.FlowRunId);
     }
 
     private async Task CloseInterruptedAsync(
@@ -514,7 +554,7 @@ internal sealed class IntegrationFlowRunner(
         run.SkippedSteps = current.Values.Count(row => row.Status == IntegrationFlowStepRunStatus.Skipped);
 
         // Token independiente: el cierre de la bitácora no debe perderse por la cancelación.
-        await db.SaveChangesAsync(CancellationToken.None);
+        await SaveAuditClosureAsync(db, "IntegrationFlowRun", run.FlowRunId);
     }
 
     private static string? FirstError(IReadOnlyDictionary<int, IntegrationFlowRunStep> current) =>

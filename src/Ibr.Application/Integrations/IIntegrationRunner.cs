@@ -18,8 +18,8 @@ public interface IIntegrationRunner
 {
     /// <param name="triggeredByUserId">Usuario que la dispara a mano; <c>null</c> si viene de la programación.</param>
     /// <param name="onRunCreated">
-    /// Notifica el Id de la fila creada en <c>IntegrationRuns</c> apenas queda registrada. Permite
-    /// vincular corridas individuales aunque la ejecución termine con error.
+    /// Persiste el vínculo con la fila recién creada en <c>IntegrationRuns</c>. Recibe el token
+    /// de la ejecución para que la asociación también respete el timeout del paso.
     /// </param>
     Task<IntegrationRunSummary> RunAsync(
         int endpointId,
@@ -27,7 +27,8 @@ public interface IIntegrationRunner
         int? triggeredByUserId = null,
         IReadOnlyCollection<string>? documentNumbers = null,
         CancellationToken cancellationToken = default,
-        Action<int>? onRunCreated = null,
+        Func<int, CancellationToken, Task>? onRunCreated = null,
         int? employeeId = null,
-        IReadOnlyCollection<int>? employeeIds = null);
+        IReadOnlyCollection<int>? employeeIds = null,
+        int? flowRunId = null);
 }

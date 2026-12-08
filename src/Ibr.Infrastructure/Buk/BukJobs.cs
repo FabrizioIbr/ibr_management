@@ -17,7 +17,8 @@ internal sealed class BukEmployeesJob(IBukSyncService sync) : IIntegrationJob
 
     public async Task<IntegrationJobResult> RunAsync(IntegrationJobContext context, CancellationToken cancellationToken)
     {
-        var result = await sync.SyncAsync(context.ConnectionId, cancellationToken);
+        var result = await sync.SyncAsync(
+            context.ConnectionId, context.IntegrationRunId, context.FlowRunId, cancellationToken);
 
         // Una corrida con el circuit breaker activado terminó OK, pero no aplicó la conciliación
         // completa: se publica en IntegrationRuns (Notes → ErrorMessage) sin cambiar el estado.
@@ -158,6 +159,25 @@ internal sealed class BukVacationsJob(IVacationSyncService sync) : IIntegrationJ
             notes.Add($"Fallidos earned_vacations: {result.Failed}. IDs: {result.FailedIds}");
         }
 
+        if (result.AmbiguousEmployees > 0)
+        {
+            notes.Add(
+                $"Revisión requerida: {result.AmbiguousEmployees} colaboradores con {result.AmbiguousGroupsPreserved} grupos earned_vacations ambiguos " +
+                $"({result.NewAmbiguousGroups} nuevos, {result.ChangedAmbiguousGroups} modificados); " +
+                $"se preservó la evidencia y se actualizaron {result.IndependentGroupsUpdated} grupos independientes. " +
+                $"IDs: {result.AmbiguousEmployeeIds}.");
+        }
+
+        if (result.EmptyFeedsWithHistory > 0)
+        {
+            notes.Add(
+                $"Revisión requerida: {result.EmptyFeedsWithHistory} feeds earned_vacations vacíos con historial local; " +
+                $"se conservó la evidencia previa. IDs: {result.EmptyFeedsWithHistoryIds}.");
+        }
+
+        if (result.EmptyValidFeeds > 0)
+            notes.Add($"Feeds earned_vacations vacíos válidos sin historial: {result.EmptyValidFeeds}; sin cambios.");
+
         if (result.BalancesFailed > 0)
         {
             notes.Add($"Fallidos saldos Buk: {result.BalancesFailed}. IDs: {result.BalancesFailedIds}");
@@ -186,11 +206,18 @@ internal sealed class BukVacationsJob(IVacationSyncService sync) : IIntegrationJ
                 $"IDs: {string.Join(", ", uniqueFailedIds)}");
         }
 
+        var reviewIds = ParseIds(result.AmbiguousEmployeeIds)
+            .Concat(ParseIds(result.EmptyFeedsWithHistoryIds))
+            .Distinct()
+            .OrderBy(id => id)
+            .ToList();
+        var issueCount = uniqueFailedIds.Concat(reviewIds).Distinct().Count();
+
         return new IntegrationJobResult(
             Fetched: result.Periods + result.Requests,
-            Updated: result.Periods + result.Requests,
+            Updated: result.Periods + result.Requests + result.LedgerUpdated,
             Missing: result.Missing,
-            Failed: uniqueFailedIds.Count,
+            Failed: issueCount,
             Notes: string.Join(" ", notes));
     }
 
@@ -262,10 +289,29 @@ internal sealed class BukVacationEmployeeJob(IVacationSyncService sync) : IInteg
         var employeeId = ReadEmployeeId(context.SettingsJson);
         var result = await sync.SyncEmployeeWithRunAsync(context.ConnectionId, employeeId, context.IntegrationRunId, cancellationToken);
 
+        var notes = new List<string>();
+        if (result.AmbiguousEmployees > 0)
+        {
+            notes.Add(
+                $"Revisión requerida: earned_vacations tiene {result.AmbiguousGroupsPreserved} grupos ambiguos " +
+                $"({result.NewAmbiguousGroups} nuevos y " +
+                $"{result.ChangedAmbiguousGroups} modificados); evidencia preservada y grupos independientes actualizados: " +
+                $"{result.IndependentGroupsUpdated}.");
+        }
+        if (result.EmptyFeedsWithHistory > 0)
+            notes.Add("Revisión requerida: feed earned_vacations vacío con historial local preservado.");
+        if (result.EmptyValidFeeds > 0)
+            notes.Add("Feed earned_vacations vacío válido sin historial; sin cambios.");
+
+        if (result.BalancesFailed > 0)
+            notes.Add($"Falló la lectura de saldo Buk para {result.BalancesFailed} colaborador(es).");
+
         return new IntegrationJobResult(
             Fetched: result.Periods + result.Requests,
-            Updated: result.Periods + result.Requests,
-            Missing: result.Missing);
+            Updated: result.Periods + result.Requests + result.LedgerUpdated,
+            Missing: result.Missing,
+            Failed: result.BalancesFailed > 0 || result.AmbiguousEmployees > 0 || result.EmptyFeedsWithHistory > 0 ? 1 : 0,
+            Notes: notes.Count == 0 ? null : string.Join(" ", notes));
     }
 
     private static int ReadEmployeeId(string? settingsJson)
