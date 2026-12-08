@@ -363,7 +363,7 @@ internal sealed class VacationSyncService(
                             // El incremental reduce los empleados consultados, no el feed del empleado.
                             // Persistimos toda respuesta earned_vacations para conservar evidencia C3.
                             stagedPeriods = await UpsertApiPeriodsAsync(
-                                worker, employeeId, earned!, saveChanges: false, token);
+                                worker, employeeId, earned!, saveChanges: false, token, classifyOnly: true);
                             logger.LogInformation(
                                 "EmployeeID {EmployeeId}: evidencia earned_vacations insertada {Inserted}, modificada {Updated}, sin cambios {Unchanged}, retirada por reconciliación {Deleted}.",
                                 employeeId, stagedPeriods.Inserted, stagedPeriods.Updated,
@@ -372,17 +372,15 @@ internal sealed class VacationSyncService(
                             if (stagedPeriods.EmptyWithoutHistory)
                             {
                                 Interlocked.Increment(ref emptyValid);
-                                if (consolidationState is not null)
-                                    await consolidationState.RecordQueryAsync(worker, employeeId, earned!,
-                                        VacationConsolidationEvidenceResult.Empty, true, integrationRunId, null, token);
+                                await PersistFeedAndEvidenceAsync(worker, employeeId, earned!,
+                                    VacationConsolidationEvidenceResult.Empty, true, integrationRunId, null, null, token);
                             }
                             else if (stagedPeriods.EmptyWithHistory)
                             {
                                 emptyWithHistory.TryAdd(employeeId, 0);
-                                if (consolidationState is not null)
-                                    await consolidationState.RecordQueryAsync(worker, employeeId, earned!,
-                                        VacationConsolidationEvidenceResult.Empty, false, integrationRunId,
-                                        "Feed vacío inesperado; se conserva la evidencia local y se omiten los motores contables.", token);
+                                await PersistFeedAndEvidenceAsync(worker, employeeId, earned!,
+                                    VacationConsolidationEvidenceResult.Empty, false, integrationRunId,
+                                    "Feed vacío inesperado; se conserva la evidencia local y se omiten los motores contables.", null, token);
                             }
                             else if (stagedPeriods.AmbiguousGroups > 0)
                             {
@@ -390,10 +388,9 @@ internal sealed class VacationSyncService(
                                 Interlocked.Add(ref ambiguousGroupsPreserved, stagedPeriods.AmbiguousGroups);
                                 Interlocked.Add(ref newAmbiguousGroups, stagedPeriods.NewAmbiguousGroups);
                                 Interlocked.Add(ref changedAmbiguousGroups, stagedPeriods.ChangedAmbiguousGroups);
-                                if (consolidationState is not null)
-                                    await consolidationState.RecordQueryAsync(worker, employeeId, earned!,
-                                        VacationConsolidationEvidenceResult.Ambiguous, true, integrationRunId,
-                                        $"Se preservaron {stagedPeriods.AmbiguousGroups} grupos ambiguos; requiere revisión.", token);
+                                await PersistFeedAndEvidenceAsync(worker, employeeId, earned!,
+                                    VacationConsolidationEvidenceResult.Ambiguous, true, integrationRunId,
+                                    $"Se preservaron {stagedPeriods.AmbiguousGroups} grupos ambiguos; requiere revisión.", null, token);
                                 if (!await HasAmbiguousCurrentTruncasAsync(worker, employeeId, earned!, today, token))
                                 {
                                     var truncas = await VacationBukTruncasPosting.ApplyAsync(
@@ -411,9 +408,8 @@ internal sealed class VacationSyncService(
                             }
                             else
                             {
-                                if (consolidationState is not null)
-                                    await consolidationState.RecordQueryAsync(worker, employeeId, earned!,
-                                        VacationConsolidationEvidenceResult.CompleteValid, true, integrationRunId, null, token);
+                                await PersistFeedAndEvidenceAsync(worker, employeeId, earned!,
+                                    VacationConsolidationEvidenceResult.CompleteValid, true, integrationRunId, null, null, token);
 
                                 await ApplyAnnualDaysPolicyAsync(
                                     worker, employeeId, earned!, definitions, today, token);
@@ -459,9 +455,9 @@ internal sealed class VacationSyncService(
                             {
                                 try
                                 {
-                                    await consolidationState.RecordQueryAsync(worker, employeeId, earned,
+                                    await PersistFeedAndEvidenceAsync(worker, employeeId, earned,
                                         VacationConsolidationEvidenceResult.Incomplete, false, integrationRunId,
-                                        exception.Message, token);
+                                        exception.Message, null, token);
                                 }
                                 catch (Exception auditException)
                                 {
@@ -737,7 +733,7 @@ internal sealed class VacationSyncService(
         ApiPeriodSyncResult apiPeriods;
         try
         {
-            apiPeriods = await UpsertApiPeriodsAsync(db, employeeId, earned, saveChanges: false, cancellationToken);
+            apiPeriods = await UpsertApiPeriodsAsync(db, employeeId, earned, saveChanges: false, cancellationToken, classifyOnly: true);
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
@@ -752,12 +748,10 @@ internal sealed class VacationSyncService(
         }
         if (apiPeriods.AmbiguousGroups > 0 || apiPeriods.EmptyWithHistory || apiPeriods.EmptyWithoutHistory)
         {
-            if (consolidationState is not null)
-            {
-                var queryResult = apiPeriods.AmbiguousGroups > 0
+            var queryResult = apiPeriods.AmbiguousGroups > 0
                     ? VacationConsolidationEvidenceResult.Ambiguous
                     : VacationConsolidationEvidenceResult.Empty;
-                await consolidationState.RecordQueryAsync(
+                await PersistFeedAndEvidenceAsync(
                     db, employeeId, earned, queryResult,
                     isComplete: !apiPeriods.EmptyWithHistory,
                     integrationRunId,
@@ -766,8 +760,8 @@ internal sealed class VacationSyncService(
                         : apiPeriods.AmbiguousGroups > 0
                             ? $"Se preservaron {apiPeriods.AmbiguousGroups} grupos ambiguos; requiere revisión."
                             : null,
+                    trackingIds: null,
                     cancellationToken);
-            }
 
             // La lectura de saldo se lanzó en paralelo; se espera para no dejar trabajo activo,
             // pero no se proyecta ni se publica evidencia contable a partir del feed parcial.
@@ -828,10 +822,9 @@ internal sealed class VacationSyncService(
                 BalancesFailed: partialBalanceApplied ? 0 : 1,
                 BalancesFailedIds: partialBalanceApplied ? null : employeeId.ToString());
         }
-        if (consolidationState is not null)
-            await consolidationState.RecordQueryAsync(db, employeeId, earned,
-                earned.Count == 0 ? VacationConsolidationEvidenceResult.Empty : VacationConsolidationEvidenceResult.CompleteValid,
-                true, integrationRunId, null, cancellationToken);
+        await PersistFeedAndEvidenceAsync(db, employeeId, earned,
+            earned.Count == 0 ? VacationConsolidationEvidenceResult.Empty : VacationConsolidationEvidenceResult.CompleteValid,
+            true, integrationRunId, null, trackingIds: null, cancellationToken);
         var periods = apiPeriods.Inserted + apiPeriods.Updated;
         logger.LogInformation(
             "EmployeeID {EmployeeId}: evidencia earned_vacations insertada {Inserted}, modificada {Updated}, sin cambios {Unchanged}, retirada por reconciliación {Deleted}.",
@@ -1137,6 +1130,125 @@ internal sealed class VacationSyncService(
             .AnyAsync(group => group.Count() > 1, cancellationToken);
     }
 
+    /// <summary>
+    /// Unidad transaccional completa y reintentable sobre un contexto limpio: reaplica el upsert
+    /// C3 desde el feed en memoria y registra evidencia/seguimiento en la misma transacción.
+    /// No repite llamadas HTTP, no arrastra estado Unchanged entre intentos y no persiste
+    /// entidades ajenas a la unidad.
+    /// </summary>
+    private async Task PersistFeedAndEvidenceAsync(
+        IbrDbContext db,
+        int employeeId,
+        IReadOnlyList<BukEarnedVacation> feed,
+        string queryResult,
+        bool isComplete,
+        int? integrationRunId,
+        string? errorDetail,
+        IReadOnlySet<long>? trackingIds,
+        CancellationToken cancellationToken)
+    {
+        EnsureOnlyConsolidationChanges(db);
+        if (consolidationState is not null)
+        {
+            // RecordQueryAsync aporta estrategia reintentable, transacción, idempotencia y el
+            // reset de evidencia/seguimiento; el delegado reaplica C3 en cada intento.
+            await consolidationState.RecordQueryAsync(
+                db, employeeId, feed, queryResult, isComplete, integrationRunId, errorDetail,
+                cancellationToken, trackingIds,
+                preparePersistentFeed: PrepareC3Upsert(employeeId, feed));
+            return;
+        }
+
+        // Sin seguimiento de consolidación: unidad C3-only con la misma estrategia reintentable.
+        var strategy = db.Database.CreateExecutionStrategy();
+        await strategy.ExecuteAsync(async () =>
+        {
+            foreach (var entry in db.ChangeTracker.Entries<VacationApiBuk>()
+                         .Where(candidate => candidate.Entity.EmployeeId == employeeId).ToList())
+            {
+                entry.State = EntityState.Detached;
+            }
+
+            await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+            try
+            {
+                await UpsertApiPeriodsAsync(db, employeeId, feed, saveChanges: false, cancellationToken);
+                await db.SaveChangesAsync(cancellationToken);
+                await transaction.CommitAsync(cancellationToken);
+            }
+            catch
+            {
+                try
+                {
+                    await transaction.RollbackAsync(CancellationToken.None);
+                }
+                catch
+                {
+                    // Commit incierto: el reintento reconstruye C3 desde la base.
+                }
+
+                throw;
+            }
+        });
+    }
+
+    /// <summary>
+    /// La unidad solo persiste C3, evidencia y seguimiento. Si el contexto trae cambios de otros
+    /// tipos, se aborta en lugar de arrastrarlos a la transacción (no se pierden: siguen trackeados).
+    /// </summary>
+    private static void EnsureOnlyConsolidationChanges(IbrDbContext db)
+    {
+        var foreign = db.ChangeTracker.Entries()
+            .Where(entry => entry.State is EntityState.Added or EntityState.Modified or EntityState.Deleted)
+            .Where(entry => entry.Entity is not VacationApiBuk
+                            and not VacationConsolidationEvidence
+                            and not VacationConsolidationTracking)
+            .Select(entry => entry.Entity.GetType().Name)
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+        if (foreign.Count > 0)
+        {
+            throw new InvalidOperationException(
+                "La unidad transaccional de consolidación detectó cambios ajenos (" +
+                string.Join(", ", foreign) + "); no se persisten para evitar efectos laterales.");
+        }
+    }
+
+    /// <summary>
+    /// Reaplica el espejo C3 del feed en memoria como parte de cada intento reintentable:
+    /// descarta el estado del intento anterior (posible rollback) y reconstruye desde la base.
+    /// No vuelve a llamar a Buk.
+    /// </summary>
+    private Func<IbrDbContext, CancellationToken, Task> PrepareC3Upsert(
+        int employeeId,
+        IReadOnlyList<BukEarnedVacation> feed) =>
+        async (context, token) =>
+        {
+            foreach (var entry in context.ChangeTracker.Entries<VacationApiBuk>()
+                         .Where(candidate => candidate.Entity.EmployeeId == employeeId)
+                         .ToList())
+            {
+                entry.State = EntityState.Detached;
+            }
+
+            await UpsertApiPeriodsAsync(context, employeeId, feed, saveChanges: false, token);
+        };
+
+    /// <summary>Re-sincroniza los seguimientos que el llamador ya tenía materializados.</summary>
+    private static async Task ReloadTrackingsAsync(
+        IbrDbContext db,
+        IReadOnlySet<long> trackingIds,
+        CancellationToken cancellationToken)
+    {
+        if (trackingIds.Count == 0) return;
+        foreach (var entry in db.ChangeTracker.Entries<VacationConsolidationTracking>()
+                     .Where(candidate => trackingIds.Contains(candidate.Entity.Id))
+                     .ToList())
+        {
+            await entry.ReloadAsync(cancellationToken);
+        }
+    }
+
     internal async Task<bool> FetchAndPersistConsolidationFeedAsync(
         IbrDbContext db,
         int connectionId,
@@ -1152,7 +1264,7 @@ internal sealed class VacationSyncService(
         ApiPeriodSyncResult sync;
         try
         {
-            sync = await UpsertApiPeriodsAsync(db, employeeId, feed, saveChanges: false, cancellationToken);
+            sync = await UpsertApiPeriodsAsync(db, employeeId, feed, saveChanges: false, cancellationToken, classifyOnly: true);
         }
         catch (InvalidOperationException exception)
         {
@@ -1164,10 +1276,11 @@ internal sealed class VacationSyncService(
 
         if (sync.EmptyWithoutHistory || sync.EmptyWithHistory)
         {
-            await consolidationState.RecordQueryAsync(db, employeeId, feed,
+            await PersistFeedAndEvidenceAsync(db, employeeId, feed,
                 VacationConsolidationEvidenceResult.Empty, isComplete: sync.EmptyWithoutHistory, integrationRunId,
                 sync.EmptyWithHistory ? "Feed vacío inesperado; existe evidencia local preservada." : null,
-                cancellationToken, trackingIds);
+                trackingIds, cancellationToken);
+            await ReloadTrackingsAsync(db, trackingIds, cancellationToken);
             return false;
         }
         if (sync.AmbiguousGroups > 0)
@@ -1183,20 +1296,23 @@ internal sealed class VacationSyncService(
             {
                 var affected = ambiguousStarts.Any(start => start >= tracking.AnniversaryDate
                     && start < tracking.AnniversaryDate.AddYears(1));
-                await consolidationState.RecordQueryAsync(db, employeeId, feed,
+                var trackingSet = new HashSet<long> { tracking.Id };
+                await PersistFeedAndEvidenceAsync(db, employeeId, feed,
                     affected ? VacationConsolidationEvidenceResult.Ambiguous : VacationConsolidationEvidenceResult.CompleteValid,
                     isComplete: true, integrationRunId,
                     affected ? $"El período {tracking.EarningPeriodId} contiene identidades earned_vacations ambiguas." : null,
-                    cancellationToken, new HashSet<long> { tracking.Id });
+                    trackingSet, cancellationToken);
+                await ReloadTrackingsAsync(db, trackingSet, cancellationToken);
             }
             // Los trackings ambiguos cambian de estado y no llegan al motor de cierre. Los demás
             // pueden seguir y el motor vuelve a validar evidencia por período.
             return true;
         }
 
-        await consolidationState.RecordQueryAsync(db, employeeId, feed,
+        await PersistFeedAndEvidenceAsync(db, employeeId, feed,
             VacationConsolidationEvidenceResult.CompleteValid, isComplete: true, integrationRunId,
-            errorDetail: null, cancellationToken, trackingIds);
+            errorDetail: null, trackingIds, cancellationToken);
+        await ReloadTrackingsAsync(db, trackingIds, cancellationToken);
         return true;
     }
 
@@ -1205,9 +1321,15 @@ internal sealed class VacationSyncService(
         int employeeId,
         IReadOnlyList<BukEarnedVacation> source,
         bool saveChanges,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool classifyOnly = false)
     {
-        var existing = await db.PeriodosApiBuk
+        // En modo clasificación solo se lee y se calcula el resultado (sin tocar el ChangeTracker),
+        // para decidir la rama antes de ejecutar la unidad transaccional en un contexto limpio.
+        IQueryable<VacationApiBuk> existingQuery = classifyOnly
+            ? db.PeriodosApiBuk.AsNoTracking()
+            : db.PeriodosApiBuk;
+        var existing = await existingQuery
             .Where(period => period.EmployeeId == employeeId)
             .ToListAsync(cancellationToken);
         if (source.Count == 0)
@@ -1306,19 +1428,23 @@ internal sealed class VacationSyncService(
             seen.Add(key);
             if (!existingByKey.TryGetValue(key, out var entity))
             {
-                db.PeriodosApiBuk.Add(new VacationApiBuk
+                if (!classifyOnly)
                 {
-                    EmployeeId = employeeId,
-                    VacationDefinitionId = item.VacationDefinitionId,
-                    PeriodStartDate = row.Start,
-                    PeriodEndDate = row.Start.AddYears(1).AddDays(-1),
-                    EarnedDays = item.EarnedDays,
-                    IsProportional = item.Proportional ?? false,
-                    EarnedAt = row.EarnedAt,
-                    Compensated = item.Compensated ?? false,
-                    ExpirationDate = row.Expiration,
-                    SyncedAt = syncedAt,
-                });
+                    db.PeriodosApiBuk.Add(new VacationApiBuk
+                    {
+                        EmployeeId = employeeId,
+                        VacationDefinitionId = item.VacationDefinitionId,
+                        PeriodStartDate = row.Start,
+                        PeriodEndDate = row.Start.AddYears(1).AddDays(-1),
+                        EarnedDays = item.EarnedDays,
+                        IsProportional = item.Proportional ?? false,
+                        EarnedAt = row.EarnedAt,
+                        Compensated = item.Compensated ?? false,
+                        ExpirationDate = row.Expiration,
+                        SyncedAt = syncedAt,
+                    });
+                }
+
                 inserted++;
                 continue;
             }
@@ -1329,11 +1455,15 @@ internal sealed class VacationSyncService(
                 || entity.EarnedAt != row.EarnedAt
                 || entity.ExpirationDate != row.Expiration;
             if (!changed) { unchanged++; continue; }
-            entity.EarnedDays = item.EarnedDays;
-            entity.PeriodEndDate = row.Start.AddYears(1).AddDays(-1);
-            entity.EarnedAt = row.EarnedAt;
-            entity.ExpirationDate = row.Expiration;
-            entity.SyncedAt = syncedAt;
+            if (!classifyOnly)
+            {
+                entity.EarnedDays = item.EarnedDays;
+                entity.PeriodEndDate = row.Start.AddYears(1).AddDays(-1);
+                entity.EarnedAt = row.EarnedAt;
+                entity.ExpirationDate = row.Expiration;
+                entity.SyncedAt = syncedAt;
+            }
+
             updated++;
         }
 
@@ -1342,9 +1472,10 @@ internal sealed class VacationSyncService(
             ? []
             : existing.Where(row => !seen.Contains(Identity(row.PeriodStartDate,
                 row.VacationDefinitionId, row.IsProportional, row.Compensated))).ToList();
-        db.PeriodosApiBuk.RemoveRange(stale);
+        if (!classifyOnly)
+            db.PeriodosApiBuk.RemoveRange(stale);
 
-        if (saveChanges)
+        if (saveChanges && !classifyOnly)
         {
             await db.SaveChangesAsync(cancellationToken);
         }

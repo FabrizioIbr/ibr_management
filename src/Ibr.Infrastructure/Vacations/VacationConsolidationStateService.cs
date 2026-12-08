@@ -59,7 +59,9 @@ public sealed class VacationConsolidationStateService(
         int? integrationRunId,
         string? errorDetail,
         CancellationToken cancellationToken = default,
-        IReadOnlySet<long>? trackingIds = null)
+        IReadOnlySet<long>? trackingIds = null,
+        DateTime? queriedAt = null,
+        Func<IbrDbContext, CancellationToken, Task>? preparePersistentFeed = null)
     {
         await VacationSystemWriteGuard.Instance.EnsureCanWriteAsync(cancellationToken);
         if (!VacationConsolidationEvidenceResult.All.Contains(queryResult, StringComparer.Ordinal))
@@ -74,8 +76,10 @@ public sealed class VacationConsolidationStateService(
 
         var definitions = await db.VacationDefinitions.AsNoTracking()
             .ToDictionaryAsync(row => row.DefinitionId, cancellationToken);
-        var observedAt = clock.UtcStamp();
+        var observedAt = queriedAt ?? clock.UtcStamp();
         var items = feed ?? [];
+        var drafts = new List<EvidenceDraft>(trackings.Count);
+        var mutations = new Dictionary<long, TrackingMutation>(trackings.Count);
         foreach (var tracking in trackings)
         {
             var period = new VacationLaborPeriod(
@@ -146,31 +150,29 @@ public sealed class VacationConsolidationStateService(
 
             var normalizedJson = rows.Count == 0 ? null : JsonSerializer.Serialize(rows);
             var fingerprint = normalizedJson is null ? null : Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(normalizedJson)));
-            var evidence = new VacationConsolidationEvidence
-            {
-                EmployeeId = employeeId,
-                VinculoLaboralId = tracking.VinculoLaboralId,
-                EarningPeriodId = tracking.EarningPeriodId,
-                IntegrationRunId = integrationRunId,
-                QueriedAt = observedAt,
-                QueryResult = evidenceResult,
-                IsComplete = complete,
-                NormalizedEvidenceJson = normalizedJson,
-                EffectiveDaysObserved = effectiveDays,
-                Fingerprint = fingerprint,
-                Evaluation = evaluation,
-                Detail = detail,
-                TrackingId = tracking.Id,
-            };
-            db.VacationConsolidationEvidences.Add(evidence);
-            tracking.LastAttemptAt = observedAt;
-            tracking.AttemptCount++;
-            tracking.UpdatedAt = observedAt;
+            drafts.Add(new EvidenceDraft(
+                employeeId,
+                tracking.VinculoLaboralId,
+                tracking.EarningPeriodId,
+                tracking.Id,
+                integrationRunId,
+                evidenceResult,
+                complete,
+                normalizedJson,
+                effectiveDays,
+                fingerprint,
+                evaluation,
+                detail));
 
+            // La transición se calcula una sola vez sobre el estado persistido; se vuelve a
+            // aplicar tras recargar el seguimiento en cada reintento (ver PersistEvidenceAsync).
+            var targetStatus = tracking.Status;
+            DateTime? nextCheckAt = tracking.NextCheckAt;
+            DateOnly? validatedAt = tracking.ValidatedAt;
             if (evaluation == VacationConsolidationEvidenceEvaluation.Conflict)
             {
-                VacationConsolidationLifecycle.Transition(tracking, VacationConsolidationTrackingStatus.EvidenceConflict);
-                tracking.NextCheckAt = null;
+                targetStatus = VacationConsolidationTrackingStatus.EvidenceConflict;
+                nextCheckAt = null;
             }
             else if (evaluation == VacationConsolidationEvidenceEvaluation.Changed
                      && tracking.ClosureId is not null
@@ -178,12 +180,12 @@ public sealed class VacationConsolidationStateService(
                          or VacationConsolidationTrackingStatus.PendingConvalidation
                          or VacationConsolidationTrackingStatus.Validated)
             {
-                VacationConsolidationLifecycle.Transition(tracking, VacationConsolidationTrackingStatus.ReviewRequired);
-                tracking.NextCheckAt = null;
+                targetStatus = VacationConsolidationTrackingStatus.ReviewRequired;
+                nextCheckAt = null;
             }
             else if (tracking.Status == VacationConsolidationTrackingStatus.PendingEvidence)
             {
-                tracking.NextCheckAt = observedAt.AddDays(1);
+                nextCheckAt = observedAt.AddDays(1);
             }
             else if (tracking.Status == VacationConsolidationTrackingStatus.PendingConvalidation
                      && tracking.ConvalidationDueDate is { } dueDate)
@@ -194,21 +196,21 @@ public sealed class VacationConsolidationStateService(
                     : null;
                 if (evaluation == VacationConsolidationEvidenceEvaluation.Changed)
                 {
-                    VacationConsolidationLifecycle.Transition(tracking, VacationConsolidationTrackingStatus.ReviewRequired);
-                    tracking.NextCheckAt = null;
+                    targetStatus = VacationConsolidationTrackingStatus.ReviewRequired;
+                    nextCheckAt = null;
                 }
                 else if (evaluation == VacationConsolidationEvidenceEvaluation.Accepted
                          && originEvidence is not null
                          && observedAt > originEvidence.QueriedAt
                          && clock.PeruToday() >= dueDate)
                 {
-                    VacationConsolidationLifecycle.Transition(tracking, VacationConsolidationTrackingStatus.Validated);
-                    tracking.ValidatedAt = clock.PeruToday();
-                    tracking.NextCheckAt = null;
+                    targetStatus = VacationConsolidationTrackingStatus.Validated;
+                    validatedAt = clock.PeruToday();
+                    nextCheckAt = null;
                 }
                 else
                 {
-                    tracking.NextCheckAt = clock.PeruToday() >= dueDate
+                    nextCheckAt = clock.PeruToday() >= dueDate
                         ? LocalMidnightUtc(clock.PeruToday().AddDays(1))
                         : LocalMidnightUtc(dueDate);
                 }
@@ -216,39 +218,175 @@ public sealed class VacationConsolidationStateService(
             else if (tracking.Status is VacationConsolidationTrackingStatus.Validated
                      && evaluation == VacationConsolidationEvidenceEvaluation.Changed)
             {
-                VacationConsolidationLifecycle.Transition(tracking, VacationConsolidationTrackingStatus.ReviewRequired);
-                tracking.NextCheckAt = null;
+                targetStatus = VacationConsolidationTrackingStatus.ReviewRequired;
+                nextCheckAt = null;
             }
-            tracking.LastEvaluatedEvidenceId = evidence.Id == 0 ? null : evidence.Id;
+
+            mutations[tracking.Id] = new TrackingMutation(
+                observedAt, tracking.AttemptCount + 1, observedAt, targetStatus, nextCheckAt, validatedAt);
         }
 
-        IDbContextTransaction? ownedTransaction = null;
-        if (db.Database.CurrentTransaction is null)
-            ownedTransaction = await db.Database.BeginTransactionAsync(cancellationToken);
-        try
+        // Con EnableRetryOnFailure activo, SaveChanges/consultas dentro de una transacción iniciada
+        // por el usuario lanzan "does not support user-initiated transactions". La transacción
+        // explícita debe ejecutarse completa dentro de la estrategia de ejecución del proveedor.
+        if (db.Database.CurrentTransaction is not null)
         {
-            await db.SaveChangesAsync(cancellationToken);
-            // EF asigna la identidad al guardar; segunda pasada para la FK al último snapshot.
+            // El llamador ya es dueño de la unidad transaccional y de sus reintentos: se participa
+            // de ella sin abrir una transacción anidada. Si aporta el feed persistente, se reaplica
+            // aquí para mantener C3 y evidencia en la misma unidad.
+            if (preparePersistentFeed is not null)
+                await preparePersistentFeed(db, cancellationToken);
+            await PersistEvidenceAsync(db, trackings, drafts, mutations, observedAt, added: null, cancellationToken);
+            return;
+        }
+
+        var readded = new List<VacationConsolidationEvidence>();
+        var strategy = db.Database.CreateExecutionStrategy();
+        await strategy.ExecuteAsync(async () =>
+        {
+            // Un reintento debe partir del estado persistido. Se descartan las entidades de
+            // evidencia del intento anterior, se recargan los seguimientos (incluida su rowversion)
+            // y se reaplica el upsert C3 completo desde el feed en memoria (sin nuevas llamadas HTTP).
+            foreach (var previous in readded) db.Entry(previous).State = EntityState.Detached;
+            readded.Clear();
             foreach (var tracking in trackings)
+                await db.Entry(tracking).ReloadAsync(cancellationToken);
+            if (preparePersistentFeed is not null)
+                await preparePersistentFeed(db, cancellationToken);
+
+            await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+            try
             {
-                var last = db.VacationConsolidationEvidences.Local
-                    .Where(row => row.TrackingId == tracking.Id)
-                    .OrderByDescending(row => row.Id).FirstOrDefault();
-                if (last is not null) tracking.LastEvaluatedEvidenceId = last.Id;
+                // C3 + evidencia + seguimiento se confirman juntos en esta transacción.
+                await PersistEvidenceAsync(db, trackings, drafts, mutations, observedAt, readded, cancellationToken);
+                await transaction.CommitAsync(cancellationToken);
             }
-            await db.SaveChangesAsync(cancellationToken);
-            if (ownedTransaction is not null) await ownedTransaction.CommitAsync(cancellationToken);
-        }
-        catch
-        {
-            if (ownedTransaction is not null) await ownedTransaction.RollbackAsync(CancellationToken.None);
-            throw;
-        }
-        finally
-        {
-            if (ownedTransaction is not null) await ownedTransaction.DisposeAsync();
-        }
+            catch
+            {
+                try
+                {
+                    await transaction.RollbackAsync(CancellationToken.None);
+                }
+                catch
+                {
+                    // El commit pudo haberse completado pese al error de confirmación; el reintento
+                    // verifica por clave lógica para no duplicar la evidencia.
+                }
+
+                throw;
+            }
+        });
     }
+
+    /// <summary>
+    /// Reaplica las transiciones del seguimiento y persiste las evidencias de forma idempotente.
+    /// Primera pasada inserta (o reutiliza lo ya confirmado por un intento incierto); la segunda
+    /// enlaza el cursor <c>LastEvaluatedEvidenceId</c> con la evidencia de esta operación lógica.
+    /// </summary>
+    private static async Task PersistEvidenceAsync(
+        IbrDbContext db,
+        IReadOnlyList<VacationConsolidationTracking> trackings,
+        IReadOnlyList<EvidenceDraft> drafts,
+        IReadOnlyDictionary<long, TrackingMutation> mutations,
+        DateTime observedAt,
+        List<VacationConsolidationEvidence>? added,
+        CancellationToken cancellationToken)
+    {
+        foreach (var tracking in trackings)
+        {
+            if (!mutations.TryGetValue(tracking.Id, out var mutation)) continue;
+            if (!string.Equals(tracking.Status, mutation.Status, StringComparison.Ordinal))
+                VacationConsolidationLifecycle.Transition(tracking, mutation.Status);
+            tracking.LastAttemptAt = mutation.LastAttemptAt;
+            tracking.AttemptCount = mutation.AttemptCount;
+            tracking.UpdatedAt = mutation.UpdatedAt;
+            tracking.NextCheckAt = mutation.NextCheckAt;
+            if (mutation.ValidatedAt is { } validatedAt) tracking.ValidatedAt = validatedAt;
+        }
+
+        // Idempotencia por operación lógica (empleado/período/instante/resultado/huella):
+        // si un intento previo alcanzó a confirmar el commit, la evidencia ya existe y no se
+        // duplica; si no existe, se inserta de nuevo. Consultas posteriores (otro QueriedAt o
+        // huella) siguen registrándose con normalidad.
+        var reused = new Dictionary<long, long>();
+        foreach (var draft in drafts)
+        {
+            var existingId = await db.VacationConsolidationEvidences.AsNoTracking()
+                .Where(row => row.TrackingId == draft.TrackingId
+                              && row.QueriedAt == observedAt
+                              && row.QueryResult == draft.QueryResult
+                              && row.IsComplete == draft.IsComplete
+                              && row.Evaluation == draft.Evaluation
+                              && row.Fingerprint == draft.Fingerprint)
+                .Select(row => (long?)row.Id)
+                .FirstOrDefaultAsync(cancellationToken);
+            if (existingId is { } id)
+            {
+                reused[draft.TrackingId] = id;
+                continue;
+            }
+
+            var evidence = draft.ToEntity(observedAt);
+            db.VacationConsolidationEvidences.Add(evidence);
+            added?.Add(evidence);
+        }
+
+        await db.SaveChangesAsync(cancellationToken);
+
+        var insertedIds = db.VacationConsolidationEvidences.Local
+            .Where(row => row.TrackingId is not null)
+            .GroupBy(row => row.TrackingId!.Value)
+            .ToDictionary(group => group.Key, group => group.OrderByDescending(row => row.Id).First().Id);
+        foreach (var tracking in trackings)
+        {
+            if (reused.TryGetValue(tracking.Id, out var existing))
+                tracking.LastEvaluatedEvidenceId = existing;
+            else if (insertedIds.TryGetValue(tracking.Id, out var inserted))
+                tracking.LastEvaluatedEvidenceId = inserted;
+        }
+
+        await db.SaveChangesAsync(cancellationToken);
+    }
+
+    private sealed record EvidenceDraft(
+        int EmployeeId,
+        string VinculoLaboralId,
+        string EarningPeriodId,
+        long TrackingId,
+        int? IntegrationRunId,
+        string QueryResult,
+        bool IsComplete,
+        string? NormalizedEvidenceJson,
+        decimal? EffectiveDaysObserved,
+        string? Fingerprint,
+        string Evaluation,
+        string? Detail)
+    {
+        public VacationConsolidationEvidence ToEntity(DateTime observedAt) => new()
+        {
+            EmployeeId = EmployeeId,
+            VinculoLaboralId = VinculoLaboralId,
+            EarningPeriodId = EarningPeriodId,
+            IntegrationRunId = IntegrationRunId,
+            QueriedAt = observedAt,
+            QueryResult = QueryResult,
+            IsComplete = IsComplete,
+            NormalizedEvidenceJson = NormalizedEvidenceJson,
+            EffectiveDaysObserved = EffectiveDaysObserved,
+            Fingerprint = Fingerprint,
+            Evaluation = Evaluation,
+            Detail = Detail,
+            TrackingId = TrackingId,
+        };
+    }
+
+    private sealed record TrackingMutation(
+        DateTime LastAttemptAt,
+        int AttemptCount,
+        DateTime UpdatedAt,
+        string Status,
+        DateTime? NextCheckAt,
+        DateOnly? ValidatedAt);
 
     internal async Task MarkConsolidatedAsync(
         IbrDbContext db, int employeeId, string vinculoLaboralId, string earningPeriodId,
