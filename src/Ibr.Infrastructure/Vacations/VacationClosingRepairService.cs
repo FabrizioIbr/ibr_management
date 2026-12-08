@@ -137,11 +137,11 @@ public sealed class VacationClosingRepairService(
             closure.EarnedDays = diagnostic.CorrectTarget;
             closure.ClosingBalance = decimal.Round(
                 diagnostic.CorrectTarget - closure.TakenDays - closure.CompensatedDays,
-                2, MidpointRounding.AwayFromZero);
+                4, MidpointRounding.AwayFromZero);
 
             await db.SaveChangesAsync(cancellationToken);
             await VacationOfficialLedgerProjection.SynchronizeAsync(
-                db, [closure.EmployeeId], clock.PeruToday(), clock, cancellationToken);
+                db, [closure.EmployeeId], clock.PeruToday(), clock, cancellationToken, throwOnBlocked: true);
             await transaction.CommitAsync(cancellationToken);
             return new VacationClosingRepairApplyResult(
                 closureId, VacationClosingRepairStatus.Applied, diagnostic.Detail);
@@ -163,9 +163,16 @@ public sealed class VacationClosingRepairService(
         var period = new VacationLaborPeriod(
             start, closure.CutoffDate, 0, closure.Period ?? string.Empty, IsFirst: false);
         var evidence = await VacationPeriodCloseV2.TargetRightEvidenceAsync(
-            db, closure.EmployeeId, period, closure.RecognizedRights, cancellationToken);
+            db, closure.EmployeeId, period, closure.RecognizedRights, cancellationToken,
+            closure.VinculoLaboralId);
         var currentTarget = closure.EarnedDays;
-        var difference = decimal.Round(currentTarget - evidence.Target, 2, MidpointRounding.AwayFromZero);
+        var difference = decimal.Round(currentTarget - evidence.Target, 4, MidpointRounding.AwayFromZero);
+
+        if (evidence.Conflict is not null)
+        {
+            return Diagnostic(closure, evidence.Target, difference, null,
+                VacationClosingRepairStatus.Ambiguous, evidence.Conflict);
+        }
 
         if (!evidence.HasEvidence && Math.Abs(difference) > 0.01m)
         {

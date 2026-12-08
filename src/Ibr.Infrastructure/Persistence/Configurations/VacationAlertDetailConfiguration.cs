@@ -15,10 +15,10 @@ public class VacationAlertDetailConfiguration : IEntityTypeConfiguration<Vacatio
         builder.Property(detail => detail.EmployeeId).HasColumnName("EmployeeID");
         builder.Property(detail => detail.BossEmployeeIdActual).HasColumnName("BossEmployeeIDActual");
         builder.Property(detail => detail.Clasificacion).HasColumnName("Clasificacion").HasMaxLength(20).IsUnicode(false);
-        builder.Property(detail => detail.DiasRiesgo).HasColumnName("DiasRiesgo").HasColumnType("decimal(10,2)");
-        builder.Property(detail => detail.DiasDevengo).HasColumnName("DiasDevengo").HasColumnType("decimal(10,2)");
-        builder.Property(detail => detail.DiasPlanificados).HasColumnName("DiasPlanificados").HasColumnType("decimal(10,2)");
-        builder.Property(detail => detail.DiasEjecutados).HasColumnName("DiasEjecutados").HasColumnType("decimal(10,2)");
+        builder.Property(detail => detail.DiasRiesgo).HasColumnName("DiasRiesgo").HasColumnType("decimal(12,4)");
+        builder.Property(detail => detail.DiasDevengo).HasColumnName("DiasDevengo").HasColumnType("decimal(12,4)");
+        builder.Property(detail => detail.DiasPlanificados).HasColumnName("DiasPlanificados").HasColumnType("decimal(12,4)");
+        builder.Property(detail => detail.DiasEjecutados).HasColumnName("DiasEjecutados").HasColumnType("decimal(12,4)");
         builder.Property(detail => detail.Estado).HasColumnName("Estado").HasMaxLength(20).IsUnicode(false);
         builder.Property(detail => detail.CreatedAt).HasColumnName("CreatedAt");
         builder.Property(detail => detail.UpdatedAt).HasColumnName("UpdatedAt");

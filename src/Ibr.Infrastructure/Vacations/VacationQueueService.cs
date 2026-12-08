@@ -91,19 +91,8 @@ public sealed class VacationQueueService(
                                && movement.State == VacationMovementState.Vigente)
             .ToListAsync(cancellationToken);
 
-        var allocations = await db.VacationRequestAssignments
-            .AsNoTracking()
-            .Where(assignment => ids.Contains(assignment.Movement.EmployeeId)
-                                 && assignment.Movement.State == VacationMovementState.Vigente)
-            .Select(assignment => new
-            {
-                assignment.Movement.EmployeeId,
-                assignment.MovementId,
-                assignment.Bag,
-                assignment.Period,
-                assignment.Days,
-            })
-            .ToListAsync(cancellationToken);
+        var effectiveAssignments = await VacationEffectiveAssignments
+            .LoadAsync(db, ids, cancellationToken);
 
         var ledgerRows = await db.LedgerFinales
             .AsNoTracking()
@@ -118,17 +107,11 @@ public sealed class VacationQueueService(
         var movementsByEmployee = movements
             .GroupBy(movement => movement.EmployeeId)
             .ToDictionary(group => group.Key, group => group.ToList());
-        var allocationsByEmployee = allocations
-            .GroupBy(allocation => allocation.EmployeeId)
+        var allocationsByEmployee = effectiveAssignments
+            .GroupBy(assignment => assignment.EmployeeId)
             .ToDictionary(
                 group => group.Key,
-                group => (IReadOnlyList<VacationMovementAllocation>)group
-                    .Select(allocation => new VacationMovementAllocation(
-                        allocation.MovementId,
-                        allocation.Bag,
-                        allocation.Period,
-                        allocation.Days))
-                    .ToList());
+                group => (IReadOnlyList<VacationMovementAllocation>)group.ToAllocations());
         var ledgerByEmployee = ledgerRows
             .GroupBy(row => row.EmployeeId)
             .ToDictionary(group => group.Key, group => group.ToList());

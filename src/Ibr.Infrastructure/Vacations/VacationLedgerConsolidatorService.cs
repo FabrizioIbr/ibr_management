@@ -18,8 +18,8 @@ public sealed class VacationLedgerConsolidatorService(
     IImpersonationWriteGuard writeGuard,
     TimeProvider clock) : IVacationLedgerConsolidator
 {
-    /// <summary>Tolerancia en días para considerar que un empleado cuadra.</summary>
-    private const decimal TolDias = 0.01m;
+    /// <summary>Umbral inferior a una unidad de la escala contable de cuatro decimales.</summary>
+    private const decimal TolDias = 0.00005m;
 
     public async Task<AuditoriaFiltrosReport> AuditarDescuadresAsync(
         int? loteId = null,
@@ -291,7 +291,7 @@ public sealed class VacationLedgerConsolidatorService(
         await writeGuard.EnsureCanWriteAsync(cancellationToken);
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
         var c4 = await db.LedgerFinales.AsNoTracking()
-            .Where(row => row.EmployeeId == employeeId)
+            .Where(row => row.EmployeeId == employeeId && row.IsCurrent)
             .OrderBy(row => row.PeriodStartDate)
             .ThenBy(row => row.Period)
             .ThenBy(row => row.BagType)

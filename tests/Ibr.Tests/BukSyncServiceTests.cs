@@ -74,6 +74,37 @@ public sealed class BukSyncServiceTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task SyncAsync_no_sobrescribe_el_derecho_anual_resuelto_por_la_politica_vacacional()
+    {
+        await using (var seed = new IbrDbContext(_options))
+        {
+            seed.Employees.Add(new Employee
+            {
+                EmployeeId = 100,
+                PersonId = 200,
+                CompanyId = 2,
+                FullName = "Boris Abad",
+                Email = "boris@example.test",
+                Status = "activo",
+                HireDate = new DateOnly(2021, 11, 9),
+                DiasVacacionesAnuales = 6m,
+                LastSyncAt = DateTime.Now,
+            });
+            await seed.SaveChangesAsync();
+        }
+
+        // El régimen contractual es General, pero la política ya fue resuelta desde Buk (6 días).
+        _client.Employees[0].CurrentJob!.EmploymentRegimen = "general";
+
+        await CreateService(maxMissingRatio: 1.0).SyncAsync(connectionId: 1);
+
+        await using var db = new IbrDbContext(_options);
+        var employee = await db.Employees.SingleAsync(candidate => candidate.EmployeeId == 100);
+        Assert.Equal(6m, employee.DiasVacacionesAnuales);
+        Assert.Equal("general", employee.RegimenLaboral);
+    }
+
+    [Fact]
     public async Task SyncAsync_is_idempotent_and_updates_existing_rows()
     {
         var service = CreateService();

@@ -195,10 +195,10 @@ public sealed class VacationBagPool
         parts.Add(new VacationBagAllocation(tipo, Trim(take)));
     }
 
-    /// <summary>Quita ceros sobrantes (27.00 → 27, 2.50 → 2.5) para que el JSON se lea como el ejemplo del negocio.</summary>
+    /// <summary>Quita ceros sobrantes conservando cuatro decimales contables.</summary>
     private static decimal Trim(decimal value)
     {
-        var rounded = decimal.Round(value, 2, MidpointRounding.AwayFromZero);
-        return decimal.Parse(rounded.ToString("0.##", CultureInfo.InvariantCulture), CultureInfo.InvariantCulture);
+        var rounded = decimal.Round(value, 4, MidpointRounding.AwayFromZero);
+        return decimal.Parse(rounded.ToString("0.####", CultureInfo.InvariantCulture), CultureInfo.InvariantCulture);
     }
 }

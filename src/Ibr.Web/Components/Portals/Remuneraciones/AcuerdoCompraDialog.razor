@@ -112,6 +112,40 @@
     </div>
 </div>
 
+@if (simulation is not null)
+{
+    <div class="ibr-card" style="margin-top:1rem">
+        <div class="ibr-section-title" style="margin:0 0 .5rem">Previsualización · @simulation.Period</div>
+        <div class="ibr-remu-form__grid">
+            <span>Derecho ganado</span><strong>@Dias(simulation.DiasGanados)</strong>
+            <span>Días gozados</span><strong>@Dias(simulation.DiasGozados)</strong>
+            <span>Días comprados</span><strong>@Dias(simulation.DiasComprados)</strong>
+            <span>Días acumulados</span><strong>@Dias(simulation.DiasAcumulados)</strong>
+            <span>Saldo actual</span><strong>@Dias(simulation.SaldoActual)</strong>
+            <span>Saldo proyectado</span><strong>@Dias(simulation.SaldoProyectado)</strong>
+            <span>Diferencia</span><strong>@Dias(simulation.Diferencia)</strong>
+        </div>
+        <div style="margin-top:.5rem">
+            <span class="ibr-badge ibr-badge--@(simulation.EsElegible ? "success" : "danger")">@simulation.Elegibilidad</span>
+        </div>
+        @foreach (var warning in simulation.Advertencias)
+        {
+            <div class="ibr-remu-form__error" style="margin-top:.35rem"><RadzenIcon Icon="warning" />@warning</div>
+        }
+        @if (simulation.ConflictosPlanificacion.Count > 0)
+        {
+            <div class="ibr-remu-form__error" style="margin-top:.35rem">
+                <RadzenIcon Icon="event_busy" />
+                Conflictos con planificación:
+                @foreach (var conflict in simulation.ConflictosPlanificacion)
+                {
+                    <div>· @conflict.Detalle</div>
+                }
+            </div>
+        }
+    </div>
+}
+
 @if (error is not null)
 {
     <span class="ibr-remu-form__error" style="margin-top:.75rem"><RadzenIcon Icon="error" />@error</span>
@@ -120,6 +154,8 @@
 <div class="ibr-remu-form__footer">
     <RadzenButton Text="Cancelar" ButtonStyle="ButtonStyle.Base" Variant="Variant.Outlined"
                   Click="@(() => DialogService.Close(false))" Disabled="@saving" />
+    <RadzenButton Text="Previsualizar" Icon="preview" ButtonStyle="ButtonStyle.Base" Variant="Variant.Outlined"
+                  Click="PreviewAsync" IsBusy="@simulating" BusyText="Simulando…" Disabled="@saving" />
     <RadzenButton Text="@(Acuerdo is null ? "Guardar compra" : "Guardar cambios")" Icon="save"
                   ButtonStyle="ButtonStyle.Primary" Click="SaveAsync" IsBusy="@saving" BusyText="Guardando…" Disabled="@saving" />
 </div>
@@ -148,6 +184,8 @@
     private bool showSuggestions;
     private bool searching;
     private bool saving;
+    private bool simulating;
+    private RemuneracionSimulacionDto? simulation;
     private CancellationTokenSource? searchCts;
 
     protected override void OnInitialized()
@@ -179,7 +217,7 @@
         periodo = acuerdo.PeriodoComprado;
         dias = acuerdo.DiasComprados;
         montoPagado = acuerdo.MontoPagado;
-        fecha = acuerdo.FechaDocumento;
+        fecha = acuerdo.FechaDocumento ?? fecha;
         documentoSubidoBuk = acuerdo.DocumentoSubidoBuk;
         documentoFirmado = acuerdo.DocumentoFirmado;
         estado = acuerdo.Estado;
@@ -261,48 +299,89 @@
         dniEmpleado = null;
     }
 
-    private async Task SaveAsync()
+    private AcuerdoCompraInput? BuildInput()
     {
         error = null;
 
         if (employeeId <= 0)
         {
             error = "Selecciona un empleado de la lista antes de guardar.";
-            return;
+            return null;
         }
 
         if (string.IsNullOrWhiteSpace(periodo))
         {
             error = "El periodo comprado es obligatorio.";
-            return;
+            return null;
         }
 
         if (dias is not { } diasValue || diasValue <= 0)
         {
             error = "Los días comprados deben ser mayores que cero.";
-            return;
+            return null;
         }
 
         if (fecha is not { } fechaValue)
         {
             error = "La fecha del documento es obligatoria.";
-            return;
+            return null;
         }
+
+        return new AcuerdoCompraInput(
+            Acuerdo?.Id,
+            employeeId,
+            periodo.Trim(),
+            diasValue,
+            montoPagado,
+            fechaValue,
+            documentoSubidoBuk,
+            documentoFirmado,
+            estado);
+    }
+
+    private async Task PreviewAsync()
+    {
+        var input = BuildInput();
+        if (input is null) return;
+
+        simulating = true;
+        try
+        {
+            simulation = await RemuneracionesService.SimularAcuerdoAsync(input);
+        }
+        catch (Exception)
+        {
+            error = "No se pudo simular la compra. Inténtalo de nuevo.";
+        }
+        finally
+        {
+            simulating = false;
+        }
+    }
+
+    private async Task SaveAsync()
+    {
+        var input = BuildInput();
+        if (input is null) return;
 
         saving = true;
         try
         {
-            var result = await RemuneracionesService.SaveAcuerdoAsync(new AcuerdoCompraInput(
-                Acuerdo?.Id,
-                employeeId,
-                periodo.Trim(),
-                diasValue,
-                montoPagado,
-                fechaValue,
-                documentoSubidoBuk,
-                documentoFirmado,
-                estado));
+            // La confirmación revalida el estado real; la simulación es solo una previsualización.
+            simulation = await RemuneracionesService.SimularAcuerdoAsync(input);
+            if (!simulation.EsElegible)
+            {
+                error = string.Join(" ", simulation.Advertencias
+                    .Concat(simulation.ConflictosPlanificacion.Select(conflict => conflict.Detalle)));
+                if (string.IsNullOrWhiteSpace(error))
+                {
+                    error = "La compra no es elegible para contabilizar.";
+                }
 
+                return;
+            }
+
+            var result = await RemuneracionesService.SaveAcuerdoAsync(input);
             if (result.Succeeded)
             {
                 DialogService.Close(true);
@@ -321,4 +400,6 @@
             saving = false;
         }
     }
+
+    private static string Dias(decimal value) => value.ToString("0.##");
 }

@@ -45,15 +45,10 @@ public sealed class VacationMatrixService(
                                && movement.State == VacationMovementState.Vigente)
             .ToListAsync(cancellationToken);
 
-        var assignments = await db.VacationRequestAssignments
-            .AsNoTracking()
-            .Where(assignment => assignment.Movement.EmployeeId == employeeId
-                                 && assignment.Movement.State == VacationMovementState.Vigente
-                                 && assignment.Movement.Type == VacationMovementType.Goce)
-            .Select(assignment => new { assignment.Period, assignment.Bag, assignment.Days })
-            .ToListAsync(cancellationToken);
+        var effectiveAssignments = await VacationEffectiveAssignments
+            .LoadAsync(db, [employeeId], cancellationToken, goceOnly: true);
 
-        var assigned = assignments
+        var assigned = effectiveAssignments
             .GroupBy(item => (item.Period, item.Bag))
             .ToDictionary(group => group.Key, group => group.Sum(item => item.Days));
 

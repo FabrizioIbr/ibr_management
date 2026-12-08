@@ -179,6 +179,30 @@ public sealed class VacationHistoryServiceTests : IAsyncLifetime
     }
 
     [Fact]
+    public void Sense_acepta_consumo_durante_devengo_y_deficit_reconocido_sin_doble_restar_adelantadas()
+    {
+        var accrual = new VacationLedgerProjectionRow(
+            "2026-2027", VacationLedgerCategory.Legales,
+            Ganadas: 0m, Tomadas: 5m, Compensadas: 0m, Adelantadas: 0m,
+            Vencidas: 0m, Truncas: 28.08m, Acumuladas: 0m, Saldo: 23.08m);
+        var negative = accrual with { Truncas = 0m, Saldo = -5m };
+
+        VacationHistoryService.EnsureProjectionHasSense([accrual, negative]);
+    }
+
+    [Fact]
+    public void Sense_rechaza_adelantadas_mayores_al_consumo_bruto()
+    {
+        var inconsistent = new VacationLedgerProjectionRow(
+            "2026-2027", VacationLedgerCategory.Legales,
+            Ganadas: 0m, Tomadas: 5m, Compensadas: 0m, Adelantadas: 5.01m,
+            Vencidas: 0m, Truncas: 28m, Acumuladas: 0m, Saldo: 23m);
+
+        Assert.Throws<InvalidOperationException>(() =>
+            VacationHistoryService.EnsureProjectionHasSense([inconsistent]));
+    }
+
+    [Fact]
     public async Task Superpone_el_historico_con_la_realidad_de_los_movimientos()
     {
         var result = await _service.SuperponerAsync(EmployeeId, "auditor@example.test");

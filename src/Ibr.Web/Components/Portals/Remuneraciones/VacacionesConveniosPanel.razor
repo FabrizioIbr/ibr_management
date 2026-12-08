@@ -188,6 +188,92 @@ else
                     </RadzenDataGrid>
                 </div>
             </RadzenTabsItem>
+
+            <RadzenTabsItem Text="Diagnóstico histórico" Icon="history">
+                <div class="ibr-card ibr-card--flush" style="margin-top:1rem">
+                    <div class="ibr-card__toolbar">
+                        <div class="ibr-remu-tab__intro">
+                            <span class="ibr-section-title" style="margin:0">Diagnóstico histórico</span>
+                            <small>
+                                Clasifica compras, compensaciones y evidencias (Opening:Suspense, C4Evidence:Neto)
+                                frente al Ledger V2. Es solo lectura: no aplica ajustes ni regulariza datos.
+                            </small>
+                        </div>
+                        <span class="ibr-card__toolbar-meta">@diagnosticos.Count observación(es)</span>
+                    </div>
+
+                    <RadzenDataGrid TItem="OperacionHistoricaDiagnosticoDto" Data="@diagnosticos"
+                                    AllowPaging="true" AllowSorting="true" PageSize="15"
+                                    PagerHorizontalAlign="HorizontalAlign.Right" ShowPagingSummary="true"
+                                    PagingSummaryFormat="Página {0} de {1}">
+                        <EmptyTemplate>
+                            <div class="ibr-empty">
+                                <RadzenIcon Icon="history_toggle_off" />
+                                <strong>Sin operaciones históricas para diagnosticar</strong>
+                                <span>No se encontraron compensaciones ni evidencias históricas del colaborador.</span>
+                            </div>
+                        </EmptyTemplate>
+                        <Columns>
+                            <RadzenDataGridColumn TItem="OperacionHistoricaDiagnosticoDto" Title="Mov." Property="MovementId" Width="90px" />
+                            <RadzenDataGridColumn TItem="OperacionHistoricaDiagnosticoDto" Title="Periodo" Property="Period" Width="130px">
+                                <Template Context="row">@(string.IsNullOrWhiteSpace(row.Period) ? "—" : row.Period)</Template>
+                            </RadzenDataGridColumn>
+                            <RadzenDataGridColumn TItem="OperacionHistoricaDiagnosticoDto" Title="Tipo / Bolsa" Width="190px">
+                                <Template Context="row">@row.Type · @(row.Bag ?? "—")</Template>
+                            </RadzenDataGridColumn>
+                            <RadzenDataGridColumn TItem="OperacionHistoricaDiagnosticoDto" Title="Días" Property="Days" Width="100px" TextAlign="TextAlign.Right">
+                                <Template Context="row">@Dias(row.Days)</Template>
+                            </RadzenDataGridColumn>
+                            <RadzenDataGridColumn TItem="OperacionHistoricaDiagnosticoDto" Title="Evidencia" MinWidth="220px">
+                                <Template Context="row">
+                                    <div>@(row.SourceRecordKey ?? "—")</div>
+                                    <small>@(row.ReferenceType ?? "sin referencia")</small>
+                                </Template>
+                            </RadzenDataGridColumn>
+                            <RadzenDataGridColumn TItem="OperacionHistoricaDiagnosticoDto" Title="Clasificación" Width="200px">
+                                <Template Context="row">
+                                    <span class="ibr-badge ibr-badge--@ToneDiagnostico(row.Estado)">@row.Estado</span>
+                                </Template>
+                            </RadzenDataGridColumn>
+                            <RadzenDataGridColumn TItem="OperacionHistoricaDiagnosticoDto" Title="Detalle" MinWidth="280px">
+                                <Template Context="row">
+                                    <small>@row.Detalle</small>
+                                </Template>
+                            </RadzenDataGridColumn>
+                            <RadzenDataGridColumn TItem="OperacionHistoricaDiagnosticoDto" Title="" Width="150px" Sortable="false" Filterable="false" TextAlign="TextAlign.Right">
+                                <Template Context="row">
+                                    <RadzenButton Text="Simular" Icon="play_arrow" Size="ButtonSize.Small"
+                                                  ButtonStyle="ButtonStyle.Base" Variant="Variant.Text"
+                                                  Disabled="@(row.MovementId <= 0)"
+                                                  Click="@(() => SimularConciliacionAsync(row))" />
+                                </Template>
+                            </RadzenDataGridColumn>
+                        </Columns>
+                    </RadzenDataGrid>
+
+                    @if (conciliacion is not null)
+                    {
+                        <div class="ibr-card" style="margin:1rem">
+                            <div class="ibr-section-title" style="margin:0 0 .5rem">
+                                Simulación de conciliación · movimiento @conciliacion.MovementId
+                            </div>
+                            <div class="ibr-remu-form__grid">
+                                <span>Estado</span><strong>@conciliacion.Estado</strong>
+                                <span>Periodo origen</span><strong>@(string.IsNullOrWhiteSpace(conciliacion.PeriodoOrigen) ? "—" : conciliacion.PeriodoOrigen)</strong>
+                                <span>Periodo destino</span><strong>@conciliacion.PeriodoDestino</strong>
+                                <span>Saldo global antes</span><strong>@Dias(conciliacion.SaldoGlobalAntes)</strong>
+                                <span>Saldo global después</span><strong>@Dias(conciliacion.SaldoGlobalDespues)</strong>
+                                <span>Diferencia</span><strong>@Dias(conciliacion.Diferencia)</strong>
+                            </div>
+                            <div style="margin-top:.5rem">@conciliacion.Detalle</div>
+                            @foreach (var warning in conciliacion.Advertencias)
+                            {
+                                <div class="ibr-remu-form__error" style="margin-top:.35rem"><RadzenIcon Icon="warning" />@warning</div>
+                            }
+                        </div>
+                    }
+                </div>
+            </RadzenTabsItem>
         </Tabs>
     </RadzenTabs>
 }
@@ -197,6 +283,8 @@ else
 
     private IReadOnlyList<ConvenioAcumulacionDto> convenios = [];
     private IReadOnlyList<AcuerdoCompraDto> acuerdos = [];
+    private IReadOnlyList<OperacionHistoricaDiagnosticoDto> diagnosticos = [];
+    private ConciliacionHistoricaSimulacionDto? conciliacion;
     private bool loading = true;
     private string? error;
     private int selectedTab;
@@ -216,6 +304,8 @@ else
         {
             convenios = [];
             acuerdos = [];
+            diagnosticos = [];
+            conciliacion = null;
             loading = false;
             error = null;
             return;
@@ -236,6 +326,8 @@ else
             // El DbContext es scoped: las consultas van en serie para no compartir la conexión.
             convenios = await RemuneracionesService.GetConveniosAsync(Empleado.EmployeeId, timeout.Token);
             acuerdos = await RemuneracionesService.GetAcuerdosAsync(Empleado.EmployeeId, timeout.Token);
+            diagnosticos = await RemuneracionesService.GetDiagnosticoHistoricoAsync(Empleado.EmployeeId, timeout.Token);
+            conciliacion = null;
         }
         catch (OperationCanceledException)
         {
@@ -355,10 +447,49 @@ else
         }
     }
 
+    private async Task SimularConciliacionAsync(OperacionHistoricaDiagnosticoDto row)
+    {
+        if (Empleado is null) return;
+
+        var destino = !string.IsNullOrWhiteSpace(row.Period) ? row.Period : row.PeriodoSugerido;
+        if (string.IsNullOrWhiteSpace(destino))
+        {
+            NotificationService.Notify(NotificationSeverity.Warning, "Sin periodo de destino",
+                "No se pudo sugerir un periodo. Remuneraciones debe indicarlo con evidencia documental.");
+            return;
+        }
+
+        try
+        {
+            conciliacion = await RemuneracionesService.SimularConciliacionHistoricaAsync(
+                new ConciliacionHistoricaInput(Empleado.EmployeeId, row.MovementId, destino));
+
+            NotificationService.Notify(
+                conciliacion.PuedeConciliar ? NotificationSeverity.Info : NotificationSeverity.Warning,
+                "Simulación de conciliación",
+                conciliacion.Detalle);
+        }
+        catch (Exception)
+        {
+            NotificationService.Notify(NotificationSeverity.Error, "No se pudo simular la conciliación",
+                "Vuelve a intentarlo en unos segundos.");
+        }
+    }
+
+    private static string ToneDiagnostico(string estado) => estado switch
+    {
+        DiagnosticoHistoricoEstado.Contabilizada => "success",
+        DiagnosticoHistoricoEstado.PosibleDuplicidad => "danger",
+        DiagnosticoHistoricoEstado.DiferenciaFuentes => "warning",
+        DiagnosticoHistoricoEstado.EvidenciaInsuficiente => "neutral",
+        _ => "info"
+    };
+
     private static string ConfirmMessage(string nombre, string periodo, string tipo) =>
         $"¿Estás seguro de eliminar este registro? Se eliminará el {tipo} de {nombre} del periodo {periodo}.";
 
-    private static string Fecha(DateOnly value) => value.ToString("dd/MM/yyyy", Peru);
+    private static string Fecha(DateOnly? value) =>
+        value is { } date ? date.ToString("dd/MM/yyyy", Peru) : "Sin documento";
 
     private static string Dias(decimal? value) => value is { } days ? days.ToString("0.##", Peru) : "—";
 

@@ -203,7 +203,7 @@ internal static class VacationEmployeeLedgerOnboarding
         CancellationToken cancellationToken)
     {
         var existing = await db.LedgerFinales
-            .Where(row => row.EmployeeId == employeeId)
+            .Where(row => row.EmployeeId == employeeId && row.IsCurrent)
             .Select(row => new { row.Period, row.BagType })
             .ToListAsync(cancellationToken);
         var existingKeys = existing

@@ -11,7 +11,7 @@ namespace Ibr.Infrastructure.Vacations;
 /// línea de tiempo: gana la última fila con <c>VigenteDesde</c> menor o igual al primer día
 /// del mes consultado. La caché es corta porque los cambios son manuales y poco frecuentes.
 /// </summary>
-internal sealed class ExpiredDaysPolicyService(IDbContextFactory<IbrDbContext> dbContextFactory) : IExpiredDaysPolicyService
+public sealed class ExpiredDaysPolicyService(IDbContextFactory<IbrDbContext> dbContextFactory) : IExpiredDaysPolicyService
 {
     private static readonly TimeSpan CacheDuration = TimeSpan.FromMinutes(5);
     private readonly object _gate = new();

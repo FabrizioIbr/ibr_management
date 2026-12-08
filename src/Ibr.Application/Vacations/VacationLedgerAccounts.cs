@@ -69,7 +69,7 @@ public static class VacationLedgerAccounts
                     row.Vencidas,
                     row.Saldo,
                     ReservasAprobadas: 0m,
-                    SaldoDisponible: operative ? row.Saldo : 0m,
+                    SaldoDisponible: operative ? Math.Max(0m, row.Saldo) : 0m,
                     SaldoEnSuspense: 0m,
                     row.Acumuladas)
                 {
@@ -374,7 +374,11 @@ public static class VacationLedgerAccounts
         if (take <= 0m) return days;
 
         var reserved = row.ReservasAprobadas + take;
-        rows[index] = row with { ReservasAprobadas = reserved, SaldoDisponible = row.SaldoPendiente - reserved };
+        rows[index] = row with
+        {
+            ReservasAprobadas = reserved,
+            SaldoDisponible = Math.Max(0m, row.SaldoPendiente - reserved),
+        };
 
         return days - take;
     }

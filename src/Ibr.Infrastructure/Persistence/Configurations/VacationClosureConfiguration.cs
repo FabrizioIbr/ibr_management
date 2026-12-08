@@ -18,11 +18,11 @@ public class VacationClosureConfiguration : IEntityTypeConfiguration<VacationClo
         builder.Property(e => e.EarningPeriodId).HasColumnName("EarningPeriodId").HasMaxLength(40);
         builder.Property(e => e.Period).HasColumnName("Periodo").HasMaxLength(20);
         builder.Property(e => e.CutoffDate).HasColumnName("FechaCorte").HasColumnType("date");
-        builder.Property(e => e.EarnedDays).HasColumnName("DiasDevengados").HasColumnType("decimal(10,2)");
-        builder.Property(e => e.TakenDays).HasColumnName("DiasGozados").HasColumnType("decimal(10,2)");
-        builder.Property(e => e.RecognizedRights).HasColumnName("DerechosReconocidos").HasColumnType("decimal(10,2)");
-        builder.Property(e => e.CompensatedDays).HasColumnName("DiasCompensados").HasColumnType("decimal(10,2)");
-        builder.Property(e => e.ClosingBalance).HasColumnName("SaldoCierre").HasColumnType("decimal(10,2)");
+        builder.Property(e => e.EarnedDays).HasColumnName("DiasDevengados").HasColumnType("decimal(12,4)");
+        builder.Property(e => e.TakenDays).HasColumnName("DiasGozados").HasColumnType("decimal(12,4)");
+        builder.Property(e => e.RecognizedRights).HasColumnName("DerechosReconocidos").HasColumnType("decimal(12,4)");
+        builder.Property(e => e.CompensatedDays).HasColumnName("DiasCompensados").HasColumnType("decimal(12,4)");
+        builder.Property(e => e.ClosingBalance).HasColumnName("SaldoCierre").HasColumnType("decimal(12,4)");
         builder.Property(e => e.MovementId).HasColumnName("MovimientoID");
         builder.Property(e => e.ClosedBy).HasColumnName("CerradoPor").HasMaxLength(150);
         builder.Property(e => e.ClosedAt).HasColumnName("CerradoEl").HasColumnType("datetime2")

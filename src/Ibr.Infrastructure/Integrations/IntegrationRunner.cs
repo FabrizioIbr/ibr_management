@@ -27,7 +27,9 @@ internal sealed class IntegrationRunner(
         int? triggeredByUserId = null,
         IReadOnlyCollection<string>? documentNumbers = null,
         CancellationToken cancellationToken = default,
-        Action<int>? onRunCreated = null)
+        Action<int>? onRunCreated = null,
+        int? employeeId = null,
+        IReadOnlyCollection<int>? employeeIds = null)
     {
         // Un contexto por corrida, awaited de principio a fin: la bitácora (run) se crea, se
         // completa y se cierra en la misma instancia sin solaparse con el circuito de la UI.
@@ -103,7 +105,8 @@ internal sealed class IntegrationRunner(
 
             var context = new IntegrationJobContext(
                 endpoint.ConnectionId, endpoint.EndpointId, endpoint.Connection.Provider,
-                endpoint.Code, endpoint.Path, endpoint.PageSize, endpoint.SettingsJson, documentNumbers);
+                endpoint.Code, endpoint.Path, endpoint.PageSize, endpoint.SettingsJson, documentNumbers,
+                run.RunId, employeeId, employeeIds, triggerType);
 
             var counts = await job.RunAsync(context, cancellationToken);
             // El trabajo ya terminó: la bitácora se cierra aunque el token de apagado se haya disparado.

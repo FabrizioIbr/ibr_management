@@ -14,3 +14,5 @@
 - Saldos UI (diferido tras el rediseño de pasos): barra superior fija (`SummaryBar`), skeletons de carga,
   accesibilidad fina (foco programático, atajos de teclado, revisión de contraste) y captura automatizada
   de la pantalla real con sesión autenticada.
+
+- EF Core 10622 (`VacationPlan` ↔ `PlanificacionEnvioDetalle`): `VacationPlan` tiene filtro global `DeletedAt == null` y la FK `Planificacion_Envios_Detalle.PlanID` es requerida. Riesgo latente: una consulta que navegue desde el detalle hacia el plan puede omitir detalles históricos de planes con borrado lógico. Las consultas actuales (`PlanificacionEnvioService.LoadSendDetailsAsync`) no navegan a `Plan` y no están afectadas. Resolución definitiva diferida: evaluar FK opcional o `IgnoreQueryFilters` dirigido; no cambiar esquema sin aprobación.

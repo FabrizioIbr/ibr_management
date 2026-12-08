@@ -139,6 +139,13 @@ public static class VacationOpeningComponent
     public const string Suspense = "Opening:Suspense";
 }
 
+/// <summary>Clasificaciones explícitas de movimientos contables vacacionales.</summary>
+public static class VacationMovementSourceRecordKey
+{
+    /// <summary>Traspaso generado por el cierre que consolida truncas reconocidas como derecho ordinario.</summary>
+    public const string CierreConsolidacionTruncas = "LedgerV2:CierreConsolidacion:Truncas";
+}
+
 /// <summary>Valores de <c>Vacaciones_Movimientos.SourceSystem</c>.</summary>
 public static class VacationMovementSource
 {

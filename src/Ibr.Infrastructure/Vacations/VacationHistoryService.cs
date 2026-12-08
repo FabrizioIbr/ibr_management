@@ -50,16 +50,9 @@ public sealed class VacationHistoryService(
         if (movements.Count == 0)
             throw new InvalidOperationException("No hay movimientos para superponer.");
 
-        var allocations = await db.VacationRequestAssignments
-            .AsNoTracking()
-            .Where(assignment => assignment.Movement.EmployeeId == employeeId
-                                 && assignment.Movement.State == VacationMovementState.Vigente)
-            .Select(assignment => new VacationMovementAllocation(
-                assignment.MovementId,
-                assignment.Bag,
-                assignment.Period,
-                assignment.Days))
-            .ToListAsync(cancellationToken);
+        var allocations = (await VacationEffectiveAssignments
+                .LoadAsync(db, [employeeId], cancellationToken))
+            .ToAllocations();
 
         await EnsureRequestsAreAssignedAsync(db, employeeId, movements, allocations, cancellationToken);
 
@@ -85,8 +78,10 @@ public sealed class VacationHistoryService(
             .Select(row => (row.Period, row.BagType))
             .ToHashSet();
 
-        await VacationOfficialLedgerProjection.SynchronizeAsync(
+        var projectionResult = await VacationOfficialLedgerProjection.SynchronizeAsync(
             db, [employeeId], asOf, clock, cancellationToken);
+        foreach (var (blockedEmployeeId, reason) in projectionResult.BlockedEmployees)
+            logger.LogWarning("No se actualizó LedgerFinal para EmployeeID {EmployeeId}: {Reason}", blockedEmployeeId, reason);
 
         var afterRows = await db.LedgerFinales
             .AsNoTracking()
@@ -165,31 +160,33 @@ public sealed class VacationHistoryService(
 
             var assigned = own.Sum(allocation => allocation.Days);
             var movementDays = Math.Abs(goce.Days);
-            if (Math.Abs(assigned - movementDays) > 0.01m)
+            if (Math.Abs(assigned - movementDays) > 0.00005m)
                 throw new InvalidOperationException(
                     $"El Goce #{goce.Id} tiene {movementDays:0.##} días y sus asignaciones suman " +
                     $"{assigned:0.##}. Corrige la asignación antes de superponer.");
         }
     }
 
-    private static void EnsureProjectionHasSense(IReadOnlyList<VacationLedgerProjectionRow> projection)
+    internal static void EnsureProjectionHasSense(IReadOnlyList<VacationLedgerProjectionRow> projection)
     {
         foreach (var row in projection.Where(row => row.BagType == VacationLedgerCategory.Legales))
         {
-            var consumed = row.Tomadas - row.Adelantadas + row.Compensadas + row.Vencidas;
-            if (consumed > row.Ganadas + 0.01m)
+            // Adelantadas clasifica parte de Tomadas; no es un descuento adicional.
+            // Truncas es derecho reconocido mientras el período está en devengo.
+            if (row.Adelantadas < 0m
+                || row.Adelantadas > row.Tomadas + 0.00005m)
                 throw new InvalidOperationException(
-                    $"El periodo {row.Period} consume {consumed:0.##} días y solo tiene " +
-                    $"{row.Ganadas:0.##} ganados. Corrige los movimientos antes de superponer.");
+                    $"El periodo {row.Period} presenta una inconsistencia estructural en derechos, " +
+                    "consumos o saldo. Corrige los movimientos antes de superponer.");
         }
 
         foreach (var row in projection.Where(row => row.BagType == VacationLedgerCategory.LegalesVencidas))
         {
-            var consumed = row.Tomadas - row.Adelantadas + row.Compensadas;
-            if (consumed > row.Ganadas + row.Acumuladas + 0.01m)
+            if (row.Adelantadas < 0m
+                || row.Adelantadas > row.Tomadas + 0.00005m)
                 throw new InvalidOperationException(
-                    $"Las vencidas del periodo {row.Period} consumen {consumed:0.##} días y solo tienen " +
-                    $"{row.Ganadas + row.Acumuladas:0.##}. Corrige los movimientos antes de superponer.");
+                    $"Las vencidas del periodo {row.Period} presentan una inconsistencia estructural " +
+                    "en derechos, consumos o saldo. Corrige los movimientos antes de superponer.");
         }
     }
 }

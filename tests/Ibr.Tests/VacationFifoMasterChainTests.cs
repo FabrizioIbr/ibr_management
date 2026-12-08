@@ -136,6 +136,33 @@ public sealed class VacationFifoMasterChainTests
         Assert.Equal(0m, result.VencidaNet);
     }
 
+    [Fact]
+    public void Normal_fifo_splits_calendar_day_at_exact_fractional_period_balance()
+    {
+        var oldPeriod = Period(1, VacationBagType.Normal, 29.4167m, VacationPeriodOrigin.Api,
+            new DateOnly(2025, 1, 1));
+        var nextPeriod = Period(2, VacationBagType.Normal, 10m, VacationPeriodOrigin.Api,
+            new DateOnly(2026, 1, 1));
+        var previousConsumption = Request(1, new DateOnly(2026, 11, 1), 5m);
+        var request = Request(2, new DateOnly(2026, 12, 1), 27m);
+
+        var result = VacationFifoEngine.Compute(
+            [oldPeriod, nextPeriod],
+            [previousConsumption, request],
+            definitions: null,
+            asOf: new DateOnly(2026, 12, 31));
+        var assignments = result.Allocations.Where(item => item.Request?.VacationId == 2).ToList();
+
+        Assert.Equal(24.4167m, assignments.Where(item => item.Period.PeriodId == 1).Sum(item => item.Days));
+        Assert.Equal(2.5833m, assignments.Where(item => item.Period.PeriodId == 2).Sum(item => item.Days));
+        Assert.Equal(27m, assignments.Sum(item => item.Days));
+        Assert.Equal(0m, result.Unallocated);
+        Assert.All(result.Periods, item => Assert.True(item.Remaining >= 0m));
+        var boundaryDay = new DateOnly(2026, 12, 25);
+        Assert.Contains(assignments, item => item.Period.PeriodId == 1 && item.EndDate == boundaryDay);
+        Assert.Contains(assignments, item => item.Period.PeriodId == 2 && item.StartDate == boundaryDay);
+    }
+
     private static VacationPeriod Period(
         int id,
         string bag,

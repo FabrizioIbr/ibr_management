@@ -248,9 +248,14 @@ internal sealed class BukApiClient(IIntegrationClientFactory clients, IOptions<B
         var pageSize = Math.Clamp(options.Value.PageSize, MinPageSize, MaxPageSize);
 
         var first = await GetPageAsync<T>(client, path, 1, pageSize, cancellationToken);
-        var items = new List<T>(first.Data ?? []);
+        if (first.Data is null)
+            throw new InvalidOperationException($"Buk devolvió una página sin data para {path}; no se puede considerar un feed completo.");
+        var items = new List<T>(first.Data);
 
-        var totalPages = Math.Min(first.Pagination?.TotalPages ?? 1, MaxPages);
+        var declaredPages = first.Pagination?.TotalPages ?? 1;
+        if (declaredPages < 1 || declaredPages > MaxPages)
+            throw new InvalidOperationException($"Buk reportó {declaredPages} páginas para {path}; el feed no se persistió porque excede el rango validado.");
+        var totalPages = declaredPages;
         if (totalPages <= 1) return items;
 
         // Conocido el total, el resto de páginas baja en paralelo y en orden por slot; el ritmo
@@ -267,7 +272,9 @@ internal sealed class BukApiClient(IIntegrationClientFactory clients, IOptions<B
 
         foreach (var page in remaining)
         {
-            items.AddRange(page.Data ?? []);
+            if (page.Data is null)
+                throw new InvalidOperationException($"Buk devolvió una página sin data para {path}; no se puede considerar un feed completo.");
+            items.AddRange(page.Data);
         }
 
         return items;

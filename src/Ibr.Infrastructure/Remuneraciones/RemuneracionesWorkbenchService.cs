@@ -77,7 +77,7 @@ public sealed class RemuneracionesWorkbenchService(
     {
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
         var periods = await db.LedgerFinales.AsNoTracking()
-            .Where(row => row.Employee.CompanyId == 2 && row.Period != null && row.Period != "")
+            .Where(row => row.IsCurrent && row.Employee.CompanyId == 2 && row.Period != null && row.Period != "")
             .Select(row => row.Period)
             .Distinct()
             .ToListAsync(cancellationToken);
@@ -98,7 +98,7 @@ public sealed class RemuneracionesWorkbenchService(
         if (employee is null) return null;
 
         var ledgerQuery = db.LedgerFinales.AsNoTracking()
-            .Where(row => row.EmployeeId == employeeId);
+            .Where(row => row.EmployeeId == employeeId && row.IsCurrent);
 
         if (!string.IsNullOrWhiteSpace(period))
         {
@@ -364,8 +364,23 @@ public sealed class RemuneracionesWorkbenchService(
     {
         await writeGuard.EnsureCanWriteAsync(cancellationToken);
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
-        var row = await db.LedgerFinales.FirstOrDefaultAsync(item => item.Id == ledgerId, cancellationToken)
-            ?? throw new InvalidOperationException("La fila del ledger ya no existe. Actualiza el panel e inténtalo de nuevo.");
+        var row = await db.LedgerFinales.FirstOrDefaultAsync(
+                item => item.Id == ledgerId && item.IsCurrent, cancellationToken)
+            ?? throw new InvalidOperationException(
+                "La fila vigente del ledger ya no existe. Actualiza el panel e inténtalo de nuevo.");
+
+        var governedByMovements = await db.VacationMovements
+            .AsNoTracking()
+            .AnyAsync(item => item.EmployeeId == row.EmployeeId
+                              && item.State == VacationMovementState.Vigente
+                              && item.Period == row.Period,
+                cancellationToken);
+        if (governedByMovements)
+        {
+            throw new InvalidOperationException(
+                "La fila está gobernada por Vacaciones_Movimientos. Corrige el asiento contable; " +
+                "el Ledger se recalcula desde el libro y no admite edición manual directa.");
+        }
 
         if (request.Valor < 0m)
         {

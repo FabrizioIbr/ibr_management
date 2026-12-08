@@ -42,6 +42,22 @@ public sealed class VacationLedgerAccountsTests
     }
 
     [Fact]
+    public void Conserva_saldo_negativo_pero_bloquea_disponibilidad_y_reserva()
+    {
+        var summary = VacationLedgerAccounts.Build(
+            [Entry(1, VacationMovementType.Goce, VacationMovementBag.Legales, -3.92m)],
+            reservations: [Reservation(100, D(2026, 8, 1))]);
+
+        var row = Assert.Single(summary.Rows, item => item.BagType == VacationLedgerCategory.Legales);
+        Assert.Equal(-3.92m, row.SaldoPendiente);
+        Assert.Equal(0m, row.SaldoDisponible);
+        Assert.Equal(0m, row.ReservasAprobadas);
+        Assert.Equal(-3.92m, summary.TotalSaldoPendiente);
+        // La reserva no se imputa contra el déficit; queda como retención sin asignar.
+        Assert.Equal(-1m, summary.TotalDisponible);
+    }
+
+    [Fact]
     public void El_mismo_dia_reserva_una_sola_vez_y_conserva_los_dos_ids()
     {
         var summary = VacationLedgerAccounts.Build(

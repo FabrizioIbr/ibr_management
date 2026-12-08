@@ -299,20 +299,25 @@ public sealed class VacationFifoProposalService(
 
         while (remaining > 0m)
         {
-            var take = Math.Min(1m, remaining);
-            var lot = SelectLot(order, lots, day);
+            var dayCapacity = Math.Min(1m, remaining);
+            var dayRemaining = dayCapacity;
+            while (dayRemaining > 0m)
+            {
+                var lot = SelectLot(order, lots, day);
+                if (lot is null)
+                {
+                    shortfall += dayRemaining;
+                    dayRemaining = 0m;
+                    continue;
+                }
 
-            if (lot is null)
-            {
-                shortfall += take;
-            }
-            else
-            {
+                var take = Math.Min(dayRemaining, lot.Remaining);
                 lot.Remaining -= take;
                 Append(allocations, lot, day, take);
+                dayRemaining -= take;
             }
 
-            remaining -= take;
+            remaining -= dayCapacity;
             day = day.AddDays(1);
         }
 

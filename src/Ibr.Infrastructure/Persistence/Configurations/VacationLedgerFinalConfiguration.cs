@@ -19,14 +19,14 @@ public class VacationLedgerFinalConfiguration : IEntityTypeConfiguration<Vacatio
         builder.Property(e => e.MaxUseDate).HasColumnName("MaximoGoce").HasColumnType("date");
         builder.Property(e => e.BagType).HasColumnName("Tipo").HasMaxLength(30).IsUnicode(false);
 
-        builder.Property(e => e.EarnedDays).HasColumnName("Ganadas").HasColumnType("decimal(10,2)");
-        builder.Property(e => e.TakenDays).HasColumnName("Tomadas").HasColumnType("decimal(10,2)");
-        builder.Property(e => e.CompensatedDays).HasColumnName("Compensadas").HasColumnType("decimal(10,2)");
-        builder.Property(e => e.AdvancedDays).HasColumnName("Adelantadas").HasColumnType("decimal(10,2)");
-        builder.Property(e => e.ExpiredDays).HasColumnName("Vencidas").HasColumnType("decimal(10,2)");
-        builder.Property(e => e.TruncatedDays).HasColumnName("Truncas").HasColumnType("decimal(10,2)");
-        builder.Property(e => e.AccumulatedDays).HasColumnName("Acumuladas").HasColumnType("decimal(10,2)");
-        builder.Property(e => e.PendingBalance).HasColumnName("SaldoPendiente").HasColumnType("decimal(10,2)");
+        builder.Property(e => e.EarnedDays).HasColumnName("Ganadas").HasColumnType("decimal(12,4)");
+        builder.Property(e => e.TakenDays).HasColumnName("Tomadas").HasColumnType("decimal(12,4)");
+        builder.Property(e => e.CompensatedDays).HasColumnName("Compensadas").HasColumnType("decimal(12,4)");
+        builder.Property(e => e.AdvancedDays).HasColumnName("Adelantadas").HasColumnType("decimal(12,4)");
+        builder.Property(e => e.ExpiredDays).HasColumnName("Vencidas").HasColumnType("decimal(12,4)");
+        builder.Property(e => e.TruncatedDays).HasColumnName("Truncas").HasColumnType("decimal(12,4)");
+        builder.Property(e => e.AccumulatedDays).HasColumnName("Acumuladas").HasColumnType("decimal(12,4)");
+        builder.Property(e => e.PendingBalance).HasColumnName("SaldoPendiente").HasColumnType("decimal(12,4)");
 
         builder.Property(e => e.SourceLoteId).HasColumnName("LoteOrigen");
         builder.Property(e => e.CalculatedAt).HasColumnName("CalculadoEl").HasColumnType("datetime2")
@@ -35,8 +35,8 @@ public class VacationLedgerFinalConfiguration : IEntityTypeConfiguration<Vacatio
         builder.Property(e => e.VinculoLaboralId).HasColumnName("VinculoLaboralId").HasMaxLength(80);
         builder.Property(e => e.EarningPeriodId).HasColumnName("EarningPeriodId").HasMaxLength(40);
         builder.Property(e => e.OpeningRunId).HasColumnName("OpeningRunId");
-        builder.Property(e => e.ReservasAprobadas).HasColumnName("ReservasAprobadas").HasColumnType("decimal(10,2)");
-        builder.Property(e => e.SuspenseDays).HasColumnName("Suspense").HasColumnType("decimal(10,2)");
+        builder.Property(e => e.ReservasAprobadas).HasColumnName("ReservasAprobadas").HasColumnType("decimal(12,4)");
+        builder.Property(e => e.SuspenseDays).HasColumnName("Suspense").HasColumnType("decimal(12,4)");
         builder.Property(e => e.Confidence).HasColumnName("Confianza").HasMaxLength(10);
 
         builder.HasIndex(e => new { e.EmployeeId, e.Period, e.BagType })

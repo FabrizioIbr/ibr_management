@@ -143,7 +143,7 @@ internal sealed class BukVacationsJob(IVacationSyncService sync) : IIntegrationJ
     {
         // La conciliación de planes y el snapshot de indicadores NO se disparan aquí: el snapshot
         // corre por su propio cron (indicators-snapshot) para no solaparse con la sincronización.
-        var result = await sync.SyncAsync(context.ConnectionId, cancellationToken);
+        var result = await sync.SyncWithRunAsync(context.ConnectionId, context.IntegrationRunId, cancellationToken);
 
         // Los empleados que fallaron no abortan la corrida: viajan en Notes y quedan en la
         // bitácora (IntegrationRuns.ErrorMessage) para reintentarlos con «vacation-employee».
@@ -260,7 +260,7 @@ internal sealed class BukVacationEmployeeJob(IVacationSyncService sync) : IInteg
     public async Task<IntegrationJobResult> RunAsync(IntegrationJobContext context, CancellationToken cancellationToken)
     {
         var employeeId = ReadEmployeeId(context.SettingsJson);
-        var result = await sync.SyncEmployeeAsync(context.ConnectionId, employeeId, cancellationToken);
+        var result = await sync.SyncEmployeeWithRunAsync(context.ConnectionId, employeeId, context.IntegrationRunId, cancellationToken);
 
         return new IntegrationJobResult(
             Fetched: result.Periods + result.Requests,

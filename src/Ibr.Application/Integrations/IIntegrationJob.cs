@@ -9,7 +9,11 @@ public sealed record IntegrationJobContext(
     string Path,
     int PageSize,
     string? SettingsJson,
-    IReadOnlyCollection<string>? DocumentNumbers = null);
+    IReadOnlyCollection<string>? DocumentNumbers = null,
+    int? IntegrationRunId = null,
+    int? EmployeeId = null,
+    IReadOnlyCollection<int>? EmployeeIds = null,
+    string? TriggerType = null);
 
 /// <summary>
 /// Conteos de una ejecución, tal como se guardan en <c>IntegrationRuns</c>. <paramref name="Notes"/>

@@ -103,9 +103,31 @@
     </div>
 
     <div class="ibr-field ibr-field--wide">
-        <span class="ibr-remu-form__hint">El convenio reemplaza el consumo FIFO de los días indicados para este periodo.</span>
+        <span class="ibr-remu-form__hint">El convenio protege días pendientes sin reducirlos y sin generar derechos adicionales.</span>
     </div>
 </div>
+
+@if (simulation is not null)
+{
+    <div class="ibr-card" style="margin-top:1rem">
+        <div class="ibr-section-title" style="margin:0 0 .5rem">Previsualización · @simulation.Period</div>
+        <div class="ibr-remu-form__grid">
+            <span>Derecho ganado</span><strong>@Dias(simulation.DiasGanados)</strong>
+            <span>Días gozados</span><strong>@Dias(simulation.DiasGozados)</strong>
+            <span>Días acumulados</span><strong>@Dias(simulation.DiasAcumulados)</strong>
+            <span>Saldo actual</span><strong>@Dias(simulation.SaldoActual)</strong>
+            <span>Saldo proyectado</span><strong>@Dias(simulation.SaldoProyectado)</strong>
+            <span>Diferencia</span><strong>@Dias(simulation.Diferencia)</strong>
+        </div>
+        <div style="margin-top:.5rem">
+            <span class="ibr-badge ibr-badge--@(simulation.EsElegible ? "success" : "danger")">@simulation.Elegibilidad</span>
+        </div>
+        @foreach (var warning in simulation.Advertencias)
+        {
+            <div class="ibr-remu-form__error" style="margin-top:.35rem"><RadzenIcon Icon="warning" />@warning</div>
+        }
+    </div>
+}
 
 @if (error is not null)
 {
@@ -115,6 +137,8 @@
 <div class="ibr-remu-form__footer">
     <RadzenButton Text="Cancelar" ButtonStyle="ButtonStyle.Base" Variant="Variant.Outlined"
                   Click="@(() => DialogService.Close(false))" Disabled="@saving" />
+    <RadzenButton Text="Previsualizar" Icon="preview" ButtonStyle="ButtonStyle.Base" Variant="Variant.Outlined"
+                  Click="PreviewAsync" IsBusy="@simulating" BusyText="Simulando…" Disabled="@saving" />
     <RadzenButton Text="@(Convenio is null ? "Guardar convenio" : "Guardar cambios")" Icon="save"
                   ButtonStyle="ButtonStyle.Primary" Click="SaveAsync" IsBusy="@saving" BusyText="Guardando…" Disabled="@saving" />
 </div>
@@ -142,6 +166,8 @@
     private bool showSuggestions;
     private bool searching;
     private bool saving;
+    private bool simulating;
+    private RemuneracionSimulacionDto? simulation;
     private CancellationTokenSource? searchCts;
 
     protected override void OnInitialized()
@@ -172,7 +198,7 @@
         dniEmpleado = convenio.NumeroDocumento;
         periodo = convenio.PeriodoAcumulado;
         dias = convenio.DiasAcumulados;
-        fecha = convenio.FechaDocumento;
+        fecha = convenio.FechaDocumento ?? fecha;
         documentoSubidoBuk = convenio.DocumentoSubidoBuk;
         documentoFirmado = convenio.DocumentoFirmado;
         estado = convenio.Estado;
@@ -254,47 +280,86 @@
         dniEmpleado = null;
     }
 
-    private async Task SaveAsync()
+    private ConvenioAcumulacionInput? BuildInput()
     {
         error = null;
 
         if (employeeId <= 0)
         {
             error = "Selecciona un empleado de la lista antes de guardar.";
-            return;
+            return null;
         }
 
         if (string.IsNullOrWhiteSpace(periodo))
         {
             error = "El periodo acumulado es obligatorio.";
-            return;
+            return null;
         }
 
         if (dias is not { } diasValue || diasValue <= 0)
         {
             error = "Los días acumulados deben ser mayores que cero.";
-            return;
+            return null;
         }
 
         if (fecha is not { } fechaValue)
         {
             error = "La fecha del documento es obligatoria.";
-            return;
+            return null;
         }
+
+        return new ConvenioAcumulacionInput(
+            Convenio?.Id,
+            employeeId,
+            periodo.Trim(),
+            diasValue,
+            fechaValue,
+            documentoSubidoBuk,
+            documentoFirmado,
+            estado);
+    }
+
+    private async Task PreviewAsync()
+    {
+        var input = BuildInput();
+        if (input is null) return;
+
+        simulating = true;
+        try
+        {
+            simulation = await RemuneracionesService.SimularConvenioAsync(input);
+        }
+        catch (Exception)
+        {
+            error = "No se pudo simular el convenio. Inténtalo de nuevo.";
+        }
+        finally
+        {
+            simulating = false;
+        }
+    }
+
+    private async Task SaveAsync()
+    {
+        var input = BuildInput();
+        if (input is null) return;
 
         saving = true;
         try
         {
-            var result = await RemuneracionesService.SaveConvenioAsync(new ConvenioAcumulacionInput(
-                Convenio?.Id,
-                employeeId,
-                periodo.Trim(),
-                diasValue,
-                fechaValue,
-                documentoSubidoBuk,
-                documentoFirmado,
-                estado));
+            simulation = await RemuneracionesService.SimularConvenioAsync(input);
+            if (!simulation.EsElegible)
+            {
+                error = string.Join(" ", simulation.Advertencias);
+                if (string.IsNullOrWhiteSpace(error))
+                {
+                    error = "El convenio no es elegible para contabilizar.";
+                }
 
+                return;
+            }
+
+            var result = await RemuneracionesService.SaveConvenioAsync(input);
             if (result.Succeeded)
             {
                 DialogService.Close(true);
@@ -313,4 +378,6 @@
             saving = false;
         }
     }
+
+    private static string Dias(decimal value) => value.ToString("0.##");
 }

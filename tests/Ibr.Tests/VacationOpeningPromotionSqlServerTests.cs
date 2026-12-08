@@ -3,6 +3,8 @@ using Ibr.Infrastructure.Persistence;
 using Ibr.Infrastructure.Vacations;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
+using System.Runtime.CompilerServices;
+using System.Text.RegularExpressions;
 
 namespace Ibr.Tests;
 
@@ -16,6 +18,30 @@ public sealed class VacationOpeningPromotionSqlServerTests
 {
     private const string TestConnectionVariable = "IBR_OPENING_AZURE_TEST_CONNECTION";
     private const string AllowNonTestDatabaseVariable = "IBR_OPENING_AZURE_ALLOW_NON_TEST_DB";
+
+    [SqlServerFact]
+    public async Task Promocion_de_apertura_historica_se_ejecuta_sobre_base_temporal_local()
+    {
+        var baseConnection = Environment.GetEnvironmentVariable("IBR_SQLSERVER_TEST_CONNECTION")!;
+        var databaseName = $"ibr_opening_cert_test_{Guid.NewGuid():N}";
+        var master = new SqlConnectionStringBuilder(baseConnection) { InitialCatalog = "master" };
+        var temporary = new SqlConnectionStringBuilder(baseConnection) { InitialCatalog = databaseName };
+        var previousOpeningConnection = Environment.GetEnvironmentVariable(TestConnectionVariable);
+        await ExecuteSqlAsync(master.ConnectionString, $"CREATE DATABASE [{databaseName}];");
+        try
+        {
+            await CreateSchemaAsync(temporary.ConnectionString);
+            await ApplyMigrationsAsync(temporary.ConnectionString);
+            Environment.SetEnvironmentVariable(TestConnectionVariable, temporary.ConnectionString);
+            await Promocion_es_atomica_idempotente_y_rollback_restaura_solo_lo_reemplazado();
+            await Promocion_baja_confianza_queda_pendiente_y_bloquea_lectores_sin_frenar_la_apertura();
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(TestConnectionVariable, previousOpeningConnection);
+            await DropDatabaseAsync(master.ConnectionString, databaseName);
+        }
+    }
 
     [AzureOpeningFact]
     public async Task Promocion_es_atomica_idempotente_y_rollback_restaura_solo_lo_reemplazado()
@@ -191,7 +217,7 @@ public sealed class VacationOpeningPromotionSqlServerTests
         var runId = await NextFreeRunIdAsync(connection);
 
         await ExecuteAsync(connection, null,
-            "INSERT INTO Companies (CompanyID, Name, RUC) VALUES (@company, @name, @ruc);",
+            "INSERT INTO Companies (CompanyID, Name, RUC, IsActive) VALUES (@company, @name, @ruc, 1);",
             ("@company", companyId), ("@name", $"Promo {companyId}"), ("@ruc", $"PROMO-{companyId}"));
         await ExecuteAsync(connection, null,
             "INSERT INTO Empleados (EmployeeID, CompanyID, FullName, Email, TipoDocumento, NumeroDocumento, HireDate, Status) " +
@@ -218,8 +244,8 @@ public sealed class VacationOpeningPromotionSqlServerTests
             "VALUES (@employee, 'Devengo', 'Legales', '2025-2026', @fecha, 10, 'Histórico', 'Vigente', 'Legacy', SYSUTCDATETIME());",
             ("@employee", employeeId), ("@fecha", new DateOnly(2025, 1, 1).ToDateTime(TimeOnly.MinValue)));
         await ExecuteAsync(connection, null,
-            "INSERT INTO Vacaciones_LedgerFinal (EmployeeID, Periodo, Tipo, Ganadas, Tomadas, Compensadas, Truncas, Acumuladas, SaldoPendiente, CalculadoEl, EsVigente) " +
-            "VALUES (@employee, '2025-2026', 'Legales', 10, 0, 0, 0, 0, 10, SYSUTCDATETIME(), 1);",
+            "INSERT INTO Vacaciones_LedgerFinal (EmployeeID, Periodo, Tipo, Ganadas, Tomadas, Compensadas, Adelantadas, Vencidas, Truncas, Acumuladas, SaldoPendiente, ReservasAprobadas, Suspense, CalculadoEl, EsVigente) " +
+            "VALUES (@employee, '2025-2026', 'Legales', 10, 0, 0, 0, 0, 0, 0, 10, 0, 0, SYSUTCDATETIME(), 1);",
             ("@employee", employeeId));
 
         // Temp validada de la corrida.
@@ -289,6 +315,72 @@ public sealed class VacationOpeningPromotionSqlServerTests
 
     private static async Task<int> NextIdAsync(SqlConnection connection, string table, string column) =>
         await ScalarIntAsync(connection, $"SELECT ISNULL(MAX({column}), 0) + 1 FROM dbo.{table};");
+
+    private static async Task CreateSchemaAsync(string connectionString)
+    {
+        var options = new DbContextOptionsBuilder<IbrDbContext>().UseSqlServer(connectionString).Options;
+        await using var db = new IbrDbContext(options);
+        var script = db.Database.GenerateCreateScript();
+        var sanitized = Regex.Replace(script,
+            @",\s*CONSTRAINT \[FK_Portals_Roles_RoleID\][\s\S]*?\)\r?\n", "\r\n",
+            RegexOptions.IgnoreCase);
+        var tablesOnly = Regex.Replace(sanitized, @"ALTER TABLE[\s\S]*?;", string.Empty,
+            RegexOptions.IgnoreCase);
+        var connection = db.Database.GetDbConnection();
+        await connection.OpenAsync();
+        foreach (var batch in Regex.Split(tablesOnly, @"^\s*GO\s*$", RegexOptions.Multiline | RegexOptions.IgnoreCase)
+                     .Where(batch => !string.IsNullOrWhiteSpace(batch)))
+        {
+            await using var command = connection.CreateCommand();
+            command.CommandText = batch;
+            command.CommandTimeout = 120;
+            await command.ExecuteNonQueryAsync();
+        }
+    }
+
+    private static async Task ApplyMigrationsAsync(
+        string connectionString, [CallerFilePath] string sourceFile = "")
+    {
+        var root = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(sourceFile)!, "..", ".."));
+        await using var connection = new SqlConnection(connectionString);
+        await connection.OpenAsync();
+        foreach (var migration in new[]
+                 {
+                     "47_2026-11-25_remapeo_staging.sql",
+                     "49_2026-11-25_staging_convenios_ledger.sql",
+                     "83_2026-12-03_ledger_v2_persistencia.sql",
+                     "84_2026-12-03_temp_v2_staging.sql",
+                     "85_2026-12-04_apertura_v2_oficial.sql",
+                 })
+        {
+            var path = Path.Combine(root, "db", "migrations", migration);
+            var script = await File.ReadAllTextAsync(path);
+            foreach (var batch in Regex.Split(script, @"^\s*GO\s*$",
+                         RegexOptions.Multiline | RegexOptions.IgnoreCase)
+                         .Where(batch => !string.IsNullOrWhiteSpace(batch)))
+            {
+                await using var command = connection.CreateCommand();
+                command.CommandText = batch;
+                command.CommandTimeout = 120;
+                await command.ExecuteNonQueryAsync();
+            }
+        }
+    }
+
+    private static async Task ExecuteSqlAsync(string connectionString, string sql)
+    {
+        await using var connection = new SqlConnection(connectionString);
+        await connection.OpenAsync();
+        await using var command = new SqlCommand(sql, connection) { CommandTimeout = 120 };
+        await command.ExecuteNonQueryAsync();
+    }
+
+    private static async Task DropDatabaseAsync(string masterConnection, string databaseName)
+    {
+        SqlConnection.ClearAllPools();
+        await ExecuteSqlAsync(masterConnection,
+            $"ALTER DATABASE [{databaseName}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [{databaseName}];");
+    }
 
     private static async Task<int> NextFreeRunIdAsync(SqlConnection connection)
     {

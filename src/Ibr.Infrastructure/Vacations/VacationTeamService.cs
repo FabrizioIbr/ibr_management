@@ -21,7 +21,7 @@ using Microsoft.Extensions.Options;
 
 namespace Ibr.Infrastructure.Vacations;
 
-public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContextFactory, IVacationSettingsService settings, IVacationAdminService adminService, TimeProvider clock, IMemoryCache cache, IServiceScopeFactory scopeFactory, ILogger<VacationTeamService> logger, bool enableRegularizacion = true, IImpersonationWriteGuard? writeGuard = null, IOptions<PlanificacionControlOptions>? controlOptions = null, IExpiredDaysPolicyService? policyService = null, IPlanningLedgerReader? planningLedgerReader = null, bool openingPlanningValidation = false, IVacationPlanningGate? vacationPlanningGate = null) : IVacationTeamService
+public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContextFactory, IVacationSettingsService settings, IVacationAdminService adminService, TimeProvider clock, IMemoryCache cache, IServiceScopeFactory scopeFactory, ILogger<VacationTeamService> logger, bool enableRegularizacion = true, IImpersonationWriteGuard? writeGuard = null, IOptions<PlanificacionControlOptions>? controlOptions = null, IExpiredDaysPolicyService? policyService = null, IPlanningLedgerReader? planningLedgerReader = null, bool openingPlanningValidation = false, IVacationPlanningGate? vacationPlanningGate = null, VacationFractionationService? fractionationService = null) : IVacationTeamService
 {
 	private readonly DateOnly planningControlStart = controlOptions?.Value.FechaInicioControlPlanificacion ?? PlanificacionControlOptions.DefaultStart;
 
@@ -760,23 +760,23 @@ public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContex
 				.ToList();
 		}
 
-		var raw = await (from row in db.LedgerFinales.AsNoTracking()
-			where row.EmployeeId == employeeId
-			select new
-			{
-				SourceLoteId = row.SourceLoteId,
-				Row = new VacationLedgerRowDto(row.Id, row.Period, row.BagType, row.EarnedDays, row.TakenDays, row.ExpiredDays, row.TruncatedDays, row.AccumulatedDays, row.PendingBalance, row.MaxUseDate, row.PeriodStartDate, row.PeriodEndDate, row.CompensatedDays)
-			}).ToListAsync(cancellationToken);
-		if (raw.Count == 0)
-		{
-			return Array.Empty<VacationLedgerRowDto>();
-		}
-		int lastLote = raw.Max(item => item.SourceLoteId.GetValueOrDefault());
-		return (from item in raw
-			where item.SourceLoteId.GetValueOrDefault() == lastLote
-			select item.Row into row
-			orderby row.InicioPeriodo ?? DateOnly.MaxValue
-			select row).ThenBy((VacationLedgerRowDto row) => row.Periodo, StringComparer.OrdinalIgnoreCase).ThenBy((VacationLedgerRowDto row) => row.Tipo, StringComparer.OrdinalIgnoreCase).ToList();
+		return await (from row in db.LedgerFinales.AsNoTracking()
+			where row.EmployeeId == employeeId && row.IsCurrent
+			orderby row.PeriodStartDate ?? DateOnly.MaxValue, row.Period, row.BagType
+			select new VacationLedgerRowDto(
+				row.Id,
+				row.Period,
+				row.BagType,
+				row.EarnedDays,
+				row.TakenDays,
+				row.ExpiredDays,
+				row.TruncatedDays,
+				row.AccumulatedDays,
+				row.PendingBalance,
+				row.MaxUseDate,
+				row.PeriodStartDate,
+				row.PeriodEndDate,
+				row.CompensatedDays)).ToListAsync(cancellationToken);
 	}
 
 	public async Task<VacationPlanResult> PlanificarAsync(int bossEmployeeId, int targetEmployeeId, DateOnly start, DateOnly end, bool unrestricted, string? observaciones = null, string? createdByEmail = null, CancellationToken cancellationToken = default(CancellationToken))
@@ -863,6 +863,14 @@ public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContex
 								return result;
 							}
 
+							var fraccionError = await ValidarFraccionamientoAsync(
+								targetEmployeeId, start, end, null, cancellationToken);
+							if (fraccionError is not null)
+							{
+								result = new VacationPlanResult(false, null, fraccionError);
+								return result;
+							}
+
 							SimulacionPlanInterna simulacion = await SimularPlanAsync(
 								bossEmployeeId, targetEmployeeId, unrestricted, start, end, null, db, cancellationToken);
 							DateTime now = clock.UtcStamp();
@@ -891,6 +899,29 @@ public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContex
 			}
 		}
 		return result;
+	}
+
+	private async Task<string?> ValidarFraccionamientoAsync(
+		int employeeId,
+		DateOnly start,
+		DateOnly end,
+		int? excludePlanId,
+		CancellationToken cancellationToken)
+	{
+		if (fractionationService is null) return null;
+
+		var simulation = await fractionationService.SimulatePlanAsync(
+			employeeId, start, end, clock.PeruToday(), excludePlanId, cancellationToken);
+		if (simulation is null || !simulation.Diagnostic.IsPolicyPersisted)
+		{
+			// Sin política adoptada se conserva la validación histórica del planificador.
+			return null;
+		}
+
+		return simulation.HasValidDistribution
+			? null
+			: simulation.RejectionReason
+			  ?? "La planificación no cumple las reglas de fraccionamiento vigentes.";
 	}
 
 	public async Task<VacationPlanResult> ActualizarPlanAsync(int bossEmployeeId, int planId, DateOnly start, DateOnly end, bool unrestricted, string? observaciones = null, CancellationToken cancellationToken = default(CancellationToken))
@@ -968,6 +999,14 @@ public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContex
 							if (pisoError is not null)
 							{
 								result = new VacationPlanResult(false, null, pisoError);
+								return result;
+							}
+
+							var fraccionError = await ValidarFraccionamientoAsync(
+								plan.EmployeeId, start, end, plan.Id, cancellationToken);
+							if (fraccionError is not null)
+							{
+								result = new VacationPlanResult(false, null, fraccionError);
 								return result;
 							}
 
@@ -1660,6 +1699,8 @@ public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContex
 		{
 			int[] employeeIds = balances.Select((VacationBalanceDto vacationBalanceDto) => vacationBalanceDto.EmployeeId).ToArray();
 			Dictionary<int, Employee> accrualEmployees = (await GetTeamEmployeesAsync(db, bossEmployeeId, unrestricted, cancellationToken)).ToDictionary((Employee employee) => employee.EmployeeId);
+			IReadOnlyDictionary<int, decimal?> confirmedAnnualDays = await LoadConfirmedAnnualDaysAsync(
+				db, accrualEmployees.Values, now, cancellationToken);
 			logger.LogInformation("[DIAG-COVERAGE] GetMatriz: {EmployeeCount} colaboradores; inicio reconciliación.", employeeIds.Length);
 			if (reconcilePlanning)
 			{
@@ -1891,7 +1932,7 @@ public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContex
 			IReadOnlyList<VacationMatrizAccrualRowDto> accrualRows;
 			try
 			{
-				accrualRows = BuildAccrualRows(list2, accrualEmployees, months, now);
+				accrualRows = BuildAccrualRows(list2, accrualEmployees, confirmedAnnualDays, months, now);
 			}
 			catch (Exception exception)
 			{
@@ -1901,7 +1942,7 @@ public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContex
 			IReadOnlyList<VacationMatrizAdelantoRowDto> adelantoRows;
 			try
 			{
-				adelantoRows = await BuildAdelantoRowsAsync(db, rows, accrualEmployees, now, cancellationToken);
+				adelantoRows = await BuildAdelantoRowsAsync(db, rows, accrualEmployees, confirmedAnnualDays, now, cancellationToken);
 			}
 			catch (Exception exception)
 			{
@@ -2149,13 +2190,54 @@ public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContex
 		}
 	}
 
-	private static IReadOnlyList<VacationMatrizAccrualRowDto> BuildAccrualRows(IReadOnlyList<VacationMatrizRowDto> rows, IReadOnlyDictionary<int, Employee> employees, IReadOnlyList<VacationMatrizMonthDto> months, DateOnly today)
+	private static async Task<IReadOnlyDictionary<int, decimal?>> LoadConfirmedAnnualDaysAsync(
+		IbrDbContext db,
+		IEnumerable<Employee> employees,
+		DateOnly today,
+		CancellationToken cancellationToken)
+	{
+		var list = employees.ToList();
+		if (list.Count == 0) return new Dictionary<int, decimal?>();
+
+		int[] ids = list.Select(employee => employee.EmployeeId).ToArray();
+		var evidence = await db.PeriodosApiBuk
+			.AsNoTracking()
+			.Where(row => ids.Contains(row.EmployeeId))
+			.ToListAsync(cancellationToken);
+		Dictionary<int, VacationDefinition> definitions = await db.VacationDefinitions
+			.AsNoTracking()
+			.ToDictionaryAsync(definition => definition.DefinitionId, cancellationToken);
+		var employeePeriods = await db.EmployeePeriods
+			.AsNoTracking()
+			.Where(period => ids.Contains(period.EmployeeId))
+			.ToListAsync(cancellationToken);
+
+		var evidenceByEmployee = evidence.ToLookup(row => row.EmployeeId);
+		var periodsByEmployee = employeePeriods.ToLookup(period => period.EmployeeId);
+		var result = new Dictionary<int, decimal?>(list.Count);
+		foreach (Employee employee in list)
+		{
+			DateOnly? vinculoStart = VacationPeriodResolver.ResolveAnchor(
+				employee.HireDate, periodsByEmployee[employee.EmployeeId]);
+			VacationPolicyResolution resolution = VacationPolicyResolver.ResolveCurrent(
+				evidenceByEmployee[employee.EmployeeId],
+				definitions,
+				today,
+				vinculoStart,
+				employee.DiasVacacionesAnuales);
+			result[employee.EmployeeId] = resolution.IsConfirmed ? resolution.NominalAnnualDays : null;
+		}
+
+		return result;
+	}
+
+	private static IReadOnlyList<VacationMatrizAccrualRowDto> BuildAccrualRows(IReadOnlyList<VacationMatrizRowDto> rows, IReadOnlyDictionary<int, Employee> employees, IReadOnlyDictionary<int, decimal?> confirmedAnnualDays, IReadOnlyList<VacationMatrizMonthDto> months, DateOnly today)
 	{
 		List<VacationMatrizAccrualRowDto> list = new List<VacationMatrizAccrualRowDto>(rows.Count);
 		foreach (VacationMatrizRowDto row in rows)
 		{
 			Employee valueOrDefault = employees.GetValueOrDefault(row.EmployeeId);
-			decimal num = ((valueOrDefault?.DiasVacacionesAnuales > (decimal?)0m) ? valueOrDefault.DiasVacacionesAnuales.Value : 30m);
+			decimal num = (confirmedAnnualDays.GetValueOrDefault(row.EmployeeId) ?? 0m);
 			decimal monthlyAccrualDays = RoundDays(num / 12m);
 			DateOnly? hireDate = valueOrDefault?.HireDate;
 			int num2;
@@ -2207,7 +2289,7 @@ public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContex
 		return list;
 	}
 
-	private static async Task<IReadOnlyList<VacationMatrizAdelantoRowDto>> BuildAdelantoRowsAsync(IbrDbContext db, IReadOnlyList<VacationMatrizRowDto> rows, IReadOnlyDictionary<int, Employee> employees, DateOnly today, CancellationToken cancellationToken)
+	private static async Task<IReadOnlyList<VacationMatrizAdelantoRowDto>> BuildAdelantoRowsAsync(IbrDbContext db, IReadOnlyList<VacationMatrizRowDto> rows, IReadOnlyDictionary<int, Employee> employees, IReadOnlyDictionary<int, decimal?> confirmedAnnualDays, DateOnly today, CancellationToken cancellationToken)
 	{
 		List<VacationMatrizRowDto> firstPeriodRows = rows.Where((VacationMatrizRowDto vacationMatrizRowDto) => vacationMatrizRowDto.EsPrimerPeriodo).ToList();
 		if (firstPeriodRows.Count == 0)
@@ -2216,7 +2298,7 @@ public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContex
 		}
 		int[] firstIds = firstPeriodRows.Select((VacationMatrizRowDto vacationMatrizRowDto) => vacationMatrizRowDto.EmployeeId).ToArray();
 		Dictionary<int, (decimal Ganadas, decimal Tomadas, decimal Adelantadas)> ledgerTotals = (await (from ledgerRow in db.LedgerFinales.AsNoTracking()
-			where firstIds.Contains(ledgerRow.EmployeeId)
+			where firstIds.Contains(ledgerRow.EmployeeId) && ledgerRow.IsCurrent
 			group ledgerRow by ledgerRow.EmployeeId into @group
 			select new
 			{
@@ -2244,7 +2326,7 @@ public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContex
 				row = enumerator.Current;
 				Employee employee = employees.GetValueOrDefault(row.EmployeeId);
 				hireDate = employee?.HireDate;
-				decimal annualDays = ((employee?.DiasVacacionesAnuales > (decimal?)0m) ? employee.DiasVacacionesAnuales.Value : 30m);
+				decimal annualDays = (confirmedAnnualDays.GetValueOrDefault(row.EmployeeId) ?? 0m);
 				truncos = 0m;
 				int num;
 				if (hireDate.HasValue)

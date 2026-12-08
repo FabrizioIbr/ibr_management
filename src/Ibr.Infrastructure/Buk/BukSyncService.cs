@@ -284,7 +284,7 @@ internal sealed class BukSyncService(
 
             var newUsers = await CreateUsersAsync(db, employees, options.Value.CompanyId, now, cancellationToken);
 
-            await BackfillEmployeeDetailsAsync(db, connectionId, now,
+            await BackfillEmployeeDetailsAsync(db, connectionId,
                 documentNumbers is { Count: > 0 } ? employees.Select(employee => employee.Id).ToHashSet() : null,
                 cancellationToken);
 
@@ -439,7 +439,6 @@ internal sealed class BukSyncService(
     private async Task BackfillEmployeeDetailsAsync(
         IbrDbContext db,
         int connectionId,
-        DateTime now,
         IReadOnlySet<int>? employeeIds,
         CancellationToken cancellationToken)
     {
@@ -454,7 +453,6 @@ internal sealed class BukSyncService(
                     || employee.JornadaHorasSemana == null
                     || employee.DiasLaboralesSemana == null
                     || employee.DiasLaboralesDetalle == null
-                    || employee.DiasVacacionesAnuales == null
                     || employee.VacacionesProgresivasDesde == null
                     || employee.DocumentNumber == null
                     || employee.Departamento == null));
@@ -490,7 +488,7 @@ internal sealed class BukSyncService(
                     continue;
                 }
 
-                var fields = ApplyEmployeeDetails(employee, detail, now, logger);
+                var fields = ApplyEmployeeDetails(employee, detail);
                 if (fields.Count == 0)
                 {
                     unchanged++;
@@ -516,16 +514,13 @@ internal sealed class BukSyncService(
 
     private static List<string> ApplyEmployeeDetails(
         Employee employee,
-        BukEmployee source,
-        DateTime now,
-        ILogger logger)
+        BukEmployee source)
     {
         var job = source.CurrentJob;
         var days = job?.Days?.Where(day => !string.IsNullOrWhiteSpace(day)).ToList() ?? [];
         var daysCount = days.Count == 0 ? (int?)null : days.Count;
         var daysDetail = days.Count == 0 ? null : string.Concat(days.Select(MapDay));
         var regimen = Truncate(job?.EmploymentRegimen, 50);
-        var vacationDays = VacationDays(regimen, employee.EmployeeId, logger);
         var values = new Dictionary<string, object?>
         {
             ["FechaCese"] = ParseDate(source.ActiveUntil),
@@ -535,7 +530,6 @@ internal sealed class BukSyncService(
             ["JornadaHorasSemana"] = job?.RegularHours is { } hours ? (int?)Math.Round(hours, MidpointRounding.AwayFromZero) : null,
             ["DiasLaboralesSemana"] = daysCount,
             ["DiasLaboralesDetalle"] = Truncate(daysDetail, 10),
-            ["DiasVacacionesAnuales"] = vacationDays,
             ["VacacionesProgresivasDesde"] = ParseDate(source.ProgressiveVacationsStart)
         };
 
@@ -566,7 +560,6 @@ internal sealed class BukSyncService(
         SetIfChanged(employee, nameof(Employee.JornadaHorasSemana), values["JornadaHorasSemana"], fields);
         SetIfChanged(employee, nameof(Employee.DiasLaboralesSemana), values["DiasLaboralesSemana"], fields);
         SetIfChanged(employee, nameof(Employee.DiasLaboralesDetalle), values["DiasLaboralesDetalle"], fields);
-        SetIfChanged(employee, nameof(Employee.DiasVacacionesAnuales), values["DiasVacacionesAnuales"], fields);
         SetIfChanged(employee, nameof(Employee.VacacionesProgresivasDesde), values["VacacionesProgresivasDesde"], fields);
 
         // Departamento viene de custom_attributes.DPTO. Solo se escribe si el detalle lo trae,
@@ -577,15 +570,6 @@ internal sealed class BukSyncService(
         }
 
         return fields;
-    }
-
-    private static decimal VacationDays(string? regimen, int employeeId, ILogger logger)
-    {
-        if (string.Equals(regimen, "general", StringComparison.OrdinalIgnoreCase)) return 30m;
-        if (regimen?.Contains("mype", StringComparison.OrdinalIgnoreCase) == true) return 15m;
-
-        logger.LogWarning("EmployeeID {EmployeeId}: régimen laboral '{Regimen}' no reconocido; se aplican 30 días de vacaciones.", employeeId, regimen ?? "NULL");
-        return 30m;
     }
 
     private static string MapDay(string day) => day.Trim().ToLowerInvariant() switch

@@ -59,7 +59,7 @@ public class PlanificacionEnvioDetalleConfiguration : IEntityTypeConfiguration<P
         builder.Property(detalle => detalle.ConnectId).HasColumnName("Connect_Id").HasMaxLength(100).IsUnicode(false);
         builder.Property(detalle => detalle.FechaInicio).HasColumnType("date");
         builder.Property(detalle => detalle.FechaFin).HasColumnType("date");
-        builder.Property(detalle => detalle.Dias).HasColumnType("decimal(10,2)");
+        builder.Property(detalle => detalle.Dias).HasColumnType("decimal(12,4)");
         builder.Property(detalle => detalle.Periodo).HasMaxLength(50).IsUnicode(false);
         builder.Property(detalle => detalle.TipoVacaciones).HasMaxLength(30).IsUnicode(false);
         builder.Property(detalle => detalle.SnapshotJson).HasColumnName("SnapshotJson");

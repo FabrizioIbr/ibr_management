@@ -16,7 +16,7 @@ public class VacationApiBukConfiguration : IEntityTypeConfiguration<VacationApiB
         builder.Property(e => e.VacationDefinitionId).HasColumnName("VacationDefinitionID");
         builder.Property(e => e.PeriodStartDate).HasColumnName("PeriodStartDate").HasColumnType("date");
         builder.Property(e => e.PeriodEndDate).HasColumnName("PeriodEndDate").HasColumnType("date");
-        builder.Property(e => e.EarnedDays).HasColumnName("EarnedDays").HasColumnType("decimal(10,2)");
+        builder.Property(e => e.EarnedDays).HasColumnName("EarnedDays").HasColumnType("decimal(12,4)");
         builder.Property(e => e.IsProportional).HasColumnName("IsProportional").HasDefaultValue(false);
         builder.Property(e => e.EarnedAt).HasColumnName("EarnedAt").HasColumnType("date");
         builder.Property(e => e.Compensated).HasColumnName("Compensated").HasDefaultValue(false);

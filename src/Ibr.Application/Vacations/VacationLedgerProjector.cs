@@ -52,6 +52,7 @@ public static class VacationLedgerProjector
                 IsOpening(movement.ReferenceType),
                 IsActive(movement.State),
                 movement.SourceRecordKey,
+                movement.ReferenceType,
                 ClassificationBag: null,
                 AccumulatedEvidence: 0m));
 
@@ -83,6 +84,7 @@ public static class VacationLedgerProjector
                 IsOpening(entry.ReferenceType),
                 entry.IsActive,
                 entry.SourceRecordKey,
+                entry.ReferenceType,
                 entry.ClassificationBag,
                 entry.AccumulatedEvidence));
 
@@ -118,7 +120,7 @@ public static class VacationLedgerProjector
 
                 var evidence = index == 0 ? movement.AccumulatedEvidence : 0m;
                 Apply(cell, movement.Type, bag, days, esAcumulada, movement.IsOpening,
-                    movement.SourceRecordKey, evidence);
+                    movement.ReferenceType, movement.SourceRecordKey, evidence);
             }
         }
 
@@ -274,12 +276,23 @@ public static class VacationLedgerProjector
         decimal days,
         bool esAcumulada,
         bool isOpening,
+        string? referenceType,
         string? sourceRecordKey,
         decimal accumulatedEvidence)
     {
         var normalizedType = NormalizeType(type);
         var normalizedBag = NormalizeBag(bag);
         cell.EvidenceAcumuladas += accumulatedEvidence;
+
+        // Un convenio de acumulación protege días ya vencidos: refleja Acumuladas pero no crea ni
+        // reduce saldo. No debe reutilizar la rama de vencimiento, que sí mueve el pendiente.
+        if (normalizedType == VacationMovementType.Vencidas
+            && string.Equals(referenceType, "Convenio", StringComparison.OrdinalIgnoreCase))
+        {
+            // Solo informa días protegidos: no reemplaza Ganadas ni entra en la fórmula del saldo.
+            cell.AcumuladasConvenio += days;
+            return;
+        }
 
         if (normalizedType == VacationMovementType.Ganadas
             || normalizedType == VacationMovementType.Devengo)
@@ -359,10 +372,24 @@ public static class VacationLedgerProjector
         }
         else if (normalizedType == VacationMovementType.Traspaso)
         {
-            // Los traspasos no crean derecho: mueven saldo. Se contabilizan aparte para que
-            // Ganadas no se infle y el par origen/destino siga sumando cero en el global.
-            cell.Traspasos += days;
-            cell.Saldo += days;
+            if (IsComponent(sourceRecordKey, VacationMovementSourceRecordKey.CierreConsolidacionTruncas))
+            {
+                // Solo las piernas expresamente marcadas por cierres V2 reclasifican truncas
+                // como derecho legal. Los traspasos históricos siguen la regla genérica debajo.
+                if (normalizedBag == VacationMovementBag.Truncas)
+                    cell.Truncas += days;
+                else if (normalizedBag == VacationMovementBag.Legales)
+                    cell.Ganadas += days;
+
+                cell.Saldo += days;
+            }
+            else
+            {
+                // Los traspasos históricos no crean derecho: mueven saldo sin alterar Ganadas
+                // ni Truncas y se contabilizan aparte.
+                cell.Traspasos += days;
+                cell.Saldo += days;
+            }
         }
     }
 
@@ -449,6 +476,7 @@ public static class VacationLedgerProjector
         target.VencidasRecibidas += source.VencidasRecibidas;
         target.Truncas += source.Truncas;
         target.Acumuladas += source.Acumuladas;
+        target.AcumuladasConvenio += source.AcumuladasConvenio;
         target.EvidenceAcumuladas += source.EvidenceAcumuladas;
         target.Traspasos += source.Traspasos;
         target.Saldo += source.Saldo;
@@ -468,7 +496,7 @@ public static class VacationLedgerProjector
                 Round(cell.Adelantadas),
                 Round(cell.Vencidas),
                 Round(cell.Truncas),
-                Round(cell.Acumuladas + cell.EvidenceAcumuladas),
+                Round(cell.Acumuladas + cell.AcumuladasConvenio + cell.EvidenceAcumuladas),
                 Round(ganadas - cell.Tomadas - cell.Compensadas + cell.Acumuladas + cell.Traspasos));
         }
 
@@ -483,7 +511,7 @@ public static class VacationLedgerProjector
                 Round(cell.Adelantadas),
                 Round(cell.Vencidas),
                 Round(cell.Truncas),
-                Round(cell.Acumuladas + cell.EvidenceAcumuladas),
+                Round(cell.Acumuladas + cell.AcumuladasConvenio + cell.EvidenceAcumuladas),
                 Round(cell.Saldo));
         }
 
@@ -497,7 +525,7 @@ public static class VacationLedgerProjector
             Round(cell.Adelantadas),
             Round(cell.Vencidas),
             Round(cell.Truncas),
-            Round(cell.Acumuladas),
+            Round(cell.Acumuladas + cell.AcumuladasConvenio),
             Round(legalesGanadas - cell.Tomadas - cell.Compensadas - cell.Vencidas + cell.Truncas + cell.Traspasos));
     }
 
@@ -537,7 +565,7 @@ public static class VacationLedgerProjector
         string.Equals(state, VacationMovementState.Vigente, StringComparison.OrdinalIgnoreCase);
 
     private static decimal Round(decimal value) =>
-        decimal.Round(value, 2, MidpointRounding.AwayFromZero);
+        decimal.Round(value, 4, MidpointRounding.AwayFromZero);
 
     private static bool Eq(decimal left, decimal right) =>
         Math.Abs(left - right) <= Tolerance;
@@ -552,6 +580,7 @@ public static class VacationLedgerProjector
         bool IsOpening,
         bool IsActive,
         string? SourceRecordKey,
+        string? ReferenceType,
         string? ClassificationBag,
         decimal AccumulatedEvidence);
 
@@ -566,6 +595,7 @@ public static class VacationLedgerProjector
         public decimal VencidasRecibidas { get; set; }
         public decimal Truncas { get; set; }
         public decimal Acumuladas { get; set; }
+        public decimal AcumuladasConvenio { get; set; }
         public decimal EvidenceAcumuladas { get; set; }
         public decimal Traspasos { get; set; }
         public decimal Saldo { get; set; }

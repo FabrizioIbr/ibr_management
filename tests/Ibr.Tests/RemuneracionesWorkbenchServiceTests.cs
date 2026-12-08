@@ -273,6 +273,74 @@ public sealed class RemuneracionesWorkbenchServiceTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Lectores_operativos_ignoran_filas_desactivadas()
+    {
+        _db.LedgerFinales.Add(new VacationLedgerFinal
+        {
+            EmployeeId = 10,
+            Period = "2023-2024",
+            BagType = VacationLedgerCategory.Legales,
+            PendingBalance = 99m,
+            IsCurrent = false,
+            CalculatedAt = Now.UtcDateTime
+        });
+        await _db.SaveChangesAsync();
+
+        var detail = await _service.GetEmpleadoDetalleAsync(10, null);
+        Assert.NotNull(detail);
+        Assert.DoesNotContain(detail!.Ledger, row => row.Periodo == "2023-2024");
+
+        var periods = await _service.GetPeriodosAsync();
+        Assert.DoesNotContain(periods, row =>
+            string.Equals(row.Periodo, "2023-2024", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public async Task UpdateLedgerCell_rechaza_una_fila_desactivada()
+    {
+        var inactive = new VacationLedgerFinal
+        {
+            EmployeeId = 10,
+            Period = "2023-2024",
+            BagType = VacationLedgerCategory.Legales,
+            PendingBalance = 99m,
+            IsCurrent = false,
+            CalculatedAt = Now.UtcDateTime
+        };
+        _db.LedgerFinales.Add(inactive);
+        await _db.SaveChangesAsync();
+
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            _service.UpdateLedgerCellAsync(inactive.Id, new LedgerCellUpdateRequest(LedgerCampos.Ganadas, 1m)));
+
+        Assert.Contains("vigente", exception.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task UpdateLedgerCell_rechaza_una_fila_gobernada_por_movimientos()
+    {
+        _db.VacationMovements.Add(new VacationMovement
+        {
+            EmployeeId = 10,
+            Type = VacationMovementType.Devengo,
+            Bag = VacationMovementBag.Legales,
+            Period = "2025-2026",
+            Date = new DateOnly(2026, 1, 1),
+            Days = 30m,
+            ReferenceType = VacationMovementReference.Manual,
+            State = VacationMovementState.Vigente,
+            CreatedBy = "test",
+            CreatedAt = Now.UtcDateTime,
+        });
+        await _db.SaveChangesAsync();
+
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            _service.UpdateLedgerCellAsync(_legalesId, new LedgerCellUpdateRequest(LedgerCampos.Ganadas, 1m)));
+
+        Assert.Contains("Vacaciones_Movimientos", exception.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
     public async Task UpdateLedgerCell_changes_the_value_and_stamps_the_calculation()
     {
         var result = await _service.UpdateLedgerCellAsync(
@@ -424,13 +492,13 @@ public sealed class RemuneracionesWorkbenchServiceTests : IAsyncLifetime
         var remuneration = new RemuneracionesService(_factory, new AllowAllWriteGuard(), new FixedClock(Now));
 
         var saved = await remuneration.SaveConvenioAsync(new ConvenioAcumulacionInput(
-            null, 10, "2024-2025", 14m, new DateOnly(2025, 1, 15), false, false, "Activo"));
-        Assert.True(saved.Succeeded);
+            null, 10, "2024-2025", 8m, new DateOnly(2025, 1, 15), true, true, "Activo"));
+        Assert.True(saved.Succeeded, saved.Error);
 
         var detail = await _service.GetEmpleadoDetalleAsync(10, "2024-2025");
         Assert.NotNull(detail);
         var vencidas = Assert.Single(detail.Ledger, row => row.Bolsa == VacationLedgerCategory.LegalesVencidas);
-        Assert.Equal(14m, vencidas.Acumuladas);
+        Assert.Equal(8m, vencidas.Acumuladas);
         Assert.Equal(new DateOnly(2026, 1, 1), vencidas.MaximoGoce);
     }
 

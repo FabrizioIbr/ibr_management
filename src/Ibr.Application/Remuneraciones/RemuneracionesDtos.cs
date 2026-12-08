@@ -1,6 +1,6 @@
-ï»¿namespace Ibr.Application.Remuneraciones;
+namespace Ibr.Application.Remuneraciones;
 
-/// <summary>Convenio fÃ­sico de acumulaciÃ³n de dÃ­as (tabla <c>Convenios_Acumulacion</c>).</summary>
+/// <summary>Convenio físico de acumulación de días (tabla <c>Convenios_Acumulacion</c>).</summary>
 public sealed record ConvenioAcumulacionDto(
     int Id,
     int EmployeeId,
@@ -8,12 +8,12 @@ public sealed record ConvenioAcumulacionDto(
     string NombreCompleto,
     string PeriodoAcumulado,
     decimal DiasAcumulados,
-    DateOnly FechaDocumento,
+    DateOnly? FechaDocumento,
     bool DocumentoSubidoBuk,
     bool DocumentoFirmado,
     string Estado);
 
-/// <summary>Acuerdo de compra de dÃ­as (tabla <c>Acuerdos_Compra</c>).</summary>
+/// <summary>Acuerdo de compra de días (tabla <c>Acuerdos_Compra</c>).</summary>
 public sealed record AcuerdoCompraDto(
     int Id,
     int EmployeeId,
@@ -22,7 +22,7 @@ public sealed record AcuerdoCompraDto(
     string PeriodoComprado,
     decimal DiasComprados,
     decimal? MontoPagado,
-    DateOnly FechaDocumento,
+    DateOnly? FechaDocumento,
     bool DocumentoSubidoBuk,
     bool DocumentoFirmado,
     string Estado);
@@ -30,7 +30,7 @@ public sealed record AcuerdoCompraDto(
 /// <summary>Empleado encontrado por documento, para autocompletar el nombre en el formulario.</summary>
 public sealed record EmpleadoDocumentoDto(int EmployeeId, string NombreCompleto, string? NumeroDocumento);
 
-/// <summary>Datos que se guardan al crear o editar un convenio de acumulaciÃ³n.</summary>
+/// <summary>Datos que se guardan al crear o editar un convenio de acumulación.</summary>
 public sealed record ConvenioAcumulacionInput(
     int? Id,
     int EmployeeId,
@@ -62,8 +62,8 @@ public static class EstadosRemuneracion
 }
 
 /// <summary>
-/// Periodos del formulario: ventana mÃ³vil de 5 aÃ±os. Para 2026 devuelve
-/// 2023-2024 â€¦ 2027-2028; en 2028 devuelve 2025-2026 â€¦ 2029-2030.
+/// Periodos del formulario: ventana móvil de 5 años. Para 2026 devuelve
+/// 2023-2024 … 2027-2028; en 2028 devuelve 2025-2026 … 2029-2030.
 /// </summary>
 public static class PeriodosRemuneracion
 {
@@ -77,3 +77,6 @@ public static class PeriodosRemuneracion
             .ToList();
     }
 }
+
+
+

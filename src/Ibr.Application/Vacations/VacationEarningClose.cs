@@ -15,7 +15,9 @@ public sealed record VacationEarningCloseInput(
     decimal RecognizedRights,
     decimal ConsumedDays,
     DateOnly ClosureDate,
-    string RuleVersion = "v1");
+    string RuleVersion = "v1",
+    decimal UnconsumedTruncas = 0m,
+    decimal RecognizedTruncas = 0m);
 
 /// <summary>
 /// Plan de cierre sin duplicar derechos: publica solo el residual <c>max(0, T − P)</c>,
@@ -27,19 +29,20 @@ public sealed record VacationEarningClosePlan(
     decimal ResidualCredit,
     decimal TruncasToLegales,
     decimal AdvancedExcess,
+    decimal TruncasReduction,
     bool RequiresReview,
     IReadOnlyList<VacationLedgerDraftLeg> Legs)
 {
     /// <summary>Total de derechos reconocidos después del cierre (debe ser igual a T).</summary>
-    public decimal TotalRecognizedAfter => Input.RecognizedRights + ResidualCredit;
+    public decimal TotalRecognizedAfter => Input.RecognizedRights + ResidualCredit - TruncasReduction;
 
-    /// <summary>Saldo pendiente después del cierre (T − C), nunca negativo.</summary>
-    public decimal PendingAfter => Math.Max(0m, Input.TargetRight - Input.ConsumedDays);
+    /// <summary>Saldo pendiente después del cierre (T − C); conserva déficits reconocidos.</summary>
+    public decimal PendingAfter => Input.TargetRight - Input.ConsumedDays;
 }
 
 public static class VacationEarningClosePlanner
 {
-    private const decimal Tolerance = 0.01m;
+    private const decimal Tolerance = 0.00005m;
 
     public static VacationEarningClosePlan Plan(VacationEarningCloseInput input)
     {
@@ -50,21 +53,57 @@ public static class VacationEarningClosePlanner
             throw new ArgumentOutOfRangeException(nameof(input), "Los derechos reconocidos no pueden ser negativos.");
         if (input.ConsumedDays < 0m)
             throw new ArgumentOutOfRangeException(nameof(input), "El goce contabilizado no puede ser negativo.");
+        if (input.UnconsumedTruncas < 0m)
+            throw new ArgumentOutOfRangeException(nameof(input), "Las truncas no consumidas no pueden ser negativas.");
+        if (input.RecognizedTruncas < 0m)
+            throw new ArgumentOutOfRangeException(nameof(input), "Las truncas reconocidas no pueden ser negativas.");
 
-        // P > T: no se cierra automáticamente ni se borra el exceso.
+        // P > T: sólo puede reconocerse automáticamente si el excedente cabe en truncas
+        // todavía no consumidas. La reducción queda registrada con una pierna trazable.
         if (input.RecognizedRights > input.TargetRight + Tolerance)
         {
+            var reduction = Round(input.RecognizedRights - input.TargetRight);
+            if (input.UnconsumedTruncas >= reduction)
+            {
+                var reclassReduction = input.RecognizedTruncas > 0m
+                    ? Round(Math.Min(input.TargetRight, Math.Max(0m, input.RecognizedTruncas - reduction)))
+                    : Round(Math.Max(0m, input.TargetRight - input.ConsumedDays));
+                var reductionKey = $"Closing:{input.VinculoLaboralId}:{input.EarningPeriodId}:{input.RuleVersion}:truncas-reduction";
+                var reductionLegs = new List<VacationLedgerDraftLeg>
+                {
+                    new(VacationMovementType.Truncas, VacationMovementBag.Truncas, input.Period,
+                        -reduction, PostingKey: reductionKey),
+                };
+                if (reclassReduction > 0m)
+                {
+                    var reclassKey = $"Closing:{input.VinculoLaboralId}:{input.EarningPeriodId}:{input.RuleVersion}:truncas";
+                    reductionLegs.Add(new VacationLedgerDraftLeg(VacationMovementType.Traspaso,
+                        VacationMovementBag.Truncas, input.Period, -reclassReduction,
+                        PostingKey: $"{reclassKey}:out"));
+                    reductionLegs.Add(new VacationLedgerDraftLeg(VacationMovementType.Traspaso,
+                        VacationMovementBag.Legales, input.Period, reclassReduction,
+                        PostingKey: $"{reclassKey}:in"));
+                }
+
+                return new VacationEarningClosePlan(input, 0m, reclassReduction,
+                    Math.Max(0m, input.ConsumedDays - input.RecognizedRights), reduction,
+                    false, reductionLegs);
+            }
+
             return new VacationEarningClosePlan(
                 input,
                 ResidualCredit: 0m,
                 TruncasToLegales: 0m,
                 AdvancedExcess: Math.Max(0m, input.ConsumedDays - input.RecognizedRights),
+                TruncasReduction: 0m,
                 RequiresReview: true,
                 Legs: []);
         }
 
         var residual = Round(Math.Max(0m, input.TargetRight - input.RecognizedRights));
-        var reclass = Round(Math.Max(0m, input.RecognizedRights - input.ConsumedDays));
+        var reclass = input.RecognizedTruncas > 0m
+            ? Round(Math.Min(input.TargetRight, input.RecognizedTruncas))
+            : Round(Math.Max(0m, input.RecognizedRights - input.ConsumedDays));
         var advanced = Round(Math.Max(0m, input.ConsumedDays - input.RecognizedRights));
 
         var legs = new List<VacationLedgerDraftLeg>();
@@ -102,12 +141,13 @@ public static class VacationEarningClosePlanner
             residual,
             reclass,
             advanced,
+            TruncasReduction: 0m,
             RequiresReview: false,
             legs);
     }
 
     private static decimal Round(decimal value) =>
-        decimal.Round(value, 2, MidpointRounding.AwayFromZero);
+        decimal.Round(value, 4, MidpointRounding.AwayFromZero);
 }
 
 /// <summary>
@@ -126,7 +166,7 @@ public static class VacationConventionPlanner
 
         var rescued = decimal.Round(
             Math.Max(0m, Math.Min(convention.DocumentedDays, convention.AvailableNonConsumedDays)),
-            2,
+            4,
             MidpointRounding.AwayFromZero);
 
         if (rescued == 0m) return new VacationConventionPlan(0m, []);

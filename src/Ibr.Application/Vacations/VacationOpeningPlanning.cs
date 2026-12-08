@@ -179,7 +179,7 @@ public static class VacationOpeningAssignmentDistributor
             var isLast = index == ordered.Count - 1;
             var portion = isLast
                 ? days - allocated
-                : Math.Round(days * ordered[index].Value / totalDays, 2, MidpointRounding.AwayFromZero);
+                : Math.Round(days * ordered[index].Value / totalDays, 4, MidpointRounding.AwayFromZero);
 
             allocated += portion;
             if (portion <= 0m) continue;

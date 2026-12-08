@@ -116,6 +116,7 @@ public static class DependencyInjection
         // Reloj único: "hoy" de negocio en Lima y marcas de auditoría en UTC (ver PeruTime).
         services.AddSingleton(TimeProvider.System);
         services.AddSingleton<IExpiredDaysPolicyService, ExpiredDaysPolicyService>();
+        services.AddScoped<VacationLedgerReprojectionDryRunService>();
 
         services.Configure<SecurityOptions>(configuration.GetSection(SecurityOptions.SectionName));
 
@@ -220,6 +221,10 @@ public static class DependencyInjection
         // ---- Proveedores: cada job se registra por Provider + Code ----
         services.Configure<BukOptions>(configuration.GetSection(BukOptions.SectionName));
         services.AddScoped<IBukApiClient, BukApiClient>();
+        services.AddScoped<IVacationBukFeedCoordinator, VacationBukFeedCoordinator>();
+        services.AddScoped<VacationConsolidationStateService>();
+        services.Configure<VacationConsolidationOptions>(configuration.GetSection(VacationConsolidationOptions.SectionName));
+        services.AddScoped<IVacationConsolidationOrchestrator, VacationConsolidationOrchestrator>();
         services.AddScoped<IBukSyncService, BukSyncService>();
         services.AddScoped<ICompanySyncService, CompanySyncService>();
     services.AddScoped<IIntegrationJob, BukEmployeesJob>();
@@ -229,11 +234,27 @@ public static class DependencyInjection
         services.AddScoped<IIntegrationJob, BukVacationDefinitionsJob>();
         services.AddScoped<IIntegrationJob, BukVacationEmployeeJob>();
         services.AddScoped<IIntegrationJob, BukVacationLedgerJob>();
-        services.AddScoped<IVacationSyncService, VacationSyncService>();
+        services.AddScoped<IIntegrationJob, BukVacationConsolidationJob>();
+        services.AddScoped<VacationSyncService>();
+        services.AddScoped<IVacationSyncService>(provider => provider.GetRequiredService<VacationSyncService>());
         services.AddScoped<IVacationAdminService, VacationAdminService>();
+        services.AddScoped<IVacationHistoricalConciliationService>(provider =>
+            new VacationHistoricalConciliationService(
+                provider.GetRequiredService<IDbContextFactory<IbrDbContext>>(),
+                provider.GetRequiredService<TimeProvider>(),
+                contentRootPath,
+                provider.GetService<IImpersonationWriteGuard>()));
         services.AddScoped<IRemuneracionesService, RemuneracionesService>();
         services.AddScoped<IRemuneracionesWorkbenchService, RemuneracionesWorkbenchService>();
         services.AddScoped<IVacationMovementService, VacationMovementService>();
+        services.AddScoped<VacationMovementService>();
+        services.AddScoped<VacationPeriodRecoveryService>();
+        services.AddScoped<VacationLedgerRegularizationSimulationService>();
+        services.AddScoped<VacationLedgerRegularizationApplyService>();
+        services.AddScoped<VacationFractionationPolicyService>();
+        services.AddScoped<VacationFractionationAttributionReader>();
+        services.AddScoped<VacationFractionationAttributionService>();
+        services.AddScoped<VacationFractionationService>();
         services.AddScoped<IVacationFifoProposalService, VacationFifoProposalService>();
         services.Configure<VacationBukLedgerOptions>(configuration.GetSection("Vacations:BukLedger"));
         services.AddScoped<IVacationBukLedgerPostingService, BukVacationLedgerPostingService>();
@@ -297,7 +318,8 @@ public static class DependencyInjection
                 provider.GetService<IExpiredDaysPolicyService>(),
                 provider.GetRequiredService<IPlanningLedgerReader>(),
                 provider.GetRequiredService<IOptions<VacationOpeningPlanningOptions>>().Value.Enabled,
-                provider.GetRequiredService<IVacationPlanningGate>());
+                provider.GetRequiredService<IVacationPlanningGate>(),
+                provider.GetRequiredService<VacationFractionationService>());
         });
 
         // Motor MPAV: planificación adaptativa con bloques, secuencia y auditoría.

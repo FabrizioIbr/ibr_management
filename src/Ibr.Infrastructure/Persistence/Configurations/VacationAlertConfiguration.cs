@@ -21,10 +21,10 @@ public class VacationAlertConfiguration : IEntityTypeConfiguration<VacationAlert
         builder.Property(alert => alert.GerenteEmployeeId).HasColumnName("GerenteEmployeeID");
         builder.Property(alert => alert.Etapa).HasColumnName("Etapa").HasMaxLength(20).IsUnicode(false);
         builder.Property(alert => alert.Estado).HasColumnName("Estado").HasMaxLength(20).IsUnicode(false);
-        builder.Property(alert => alert.DiasRiesgoTotal).HasColumnName("DiasRiesgoTotal").HasColumnType("decimal(10,2)");
-        builder.Property(alert => alert.DiasPlanificados).HasColumnName("DiasPlanificados").HasColumnType("decimal(10,2)");
-        builder.Property(alert => alert.DiasEjecutados).HasColumnName("DiasEjecutados").HasColumnType("decimal(10,2)");
-        builder.Property(alert => alert.DiasDevengoTotal).HasColumnName("DiasDevengoTotal").HasColumnType("decimal(10,2)");
+        builder.Property(alert => alert.DiasRiesgoTotal).HasColumnName("DiasRiesgoTotal").HasColumnType("decimal(12,4)");
+        builder.Property(alert => alert.DiasPlanificados).HasColumnName("DiasPlanificados").HasColumnType("decimal(12,4)");
+        builder.Property(alert => alert.DiasEjecutados).HasColumnName("DiasEjecutados").HasColumnType("decimal(12,4)");
+        builder.Property(alert => alert.DiasDevengoTotal).HasColumnName("DiasDevengoTotal").HasColumnType("decimal(12,4)");
         builder.Property(alert => alert.FechaInicio).HasColumnName("FechaInicio").HasColumnType("date");
         builder.Property(alert => alert.FechaVencePlan).HasColumnName("FechaVencePlan").HasColumnType("date");
         builder.Property(alert => alert.FechaVenceEjecucion).HasColumnName("FechaVenceEjecucion").HasColumnType("date");

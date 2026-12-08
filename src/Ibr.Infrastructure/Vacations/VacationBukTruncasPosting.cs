@@ -15,7 +15,8 @@ namespace Ibr.Infrastructure.Vacations;
 internal static class VacationBukTruncasPosting
 {
     private const string Actor = "Sincronización Buk";
-    private const decimal Tolerance = 0.01m;
+    // Solo ignora ruido inferior a una unidad de la escala almacenada (4 decimales).
+    private const decimal Tolerance = 0.00005m;
 
     public static async Task<VacationBukTruncasResult> ApplyAsync(
         IbrDbContext db,
@@ -53,15 +54,57 @@ internal static class VacationBukTruncasPosting
             .ToList();
         if (proportional.Count == 0) return VacationBukTruncasResult.Empty;
 
+        // Si Buk ya publicó el derecho consolidado del período, la transición Truncas→Legales
+        // pertenece al cierre por aniversario. Postear aquí el recorte a cero borraría las truncas
+        // antes de que el cierre pueda reclasificarlas.
+        var hasConsolidated = evidence.Any(item =>
+            item.Proportional != true
+            && item.Compensated != true
+            && item.EarnedDays > 0m
+            && item.VacationDefinitionId != VacationDefinition.DefinicionLegalesVencidasId
+            && DateOnly.TryParse(item.PeriodStartDate, out var consolidatedStart)
+            && string.Equals(Label(consolidatedStart), current.Label, StringComparison.OrdinalIgnoreCase));
+
         var expected = Round(proportional.Sum(item => item.EarnedDays));
         var vinculo = CesesClaves.VinculoLaboralId(employeeId, hireDate);
         var recognized = await RecognizedTruncasAsync(
             db, employeeId, vinculo, current.Label, cancellationToken);
+
+        // Si Buk ya publicó el derecho consolidado del período, la transición Truncas→Legales
+        // pertenece al cierre por aniversario. Postear aquí el recorte a cero borraría las truncas
+        // antes de que el cierre pueda reclasificarlas.
+        if (hasConsolidated)
+        {
+            return new VacationBukTruncasResult(false, expected, recognized, 0m, current.Label);
+        }
+
+        if (expected <= 0m && recognized > 0m)
+        {
+            // Un cero puede ser una corrección legítima del proporcional Buk o el inicio del
+            // aniversario. Si las truncas vienen de la apertura, se protege y se deriva a revisión.
+            var apertureTruncas = await db.VacationMovements
+                .AsNoTracking()
+                .Where(movement => movement.EmployeeId == employeeId
+                                   && movement.State == VacationMovementState.Vigente
+                                   && movement.Bag == VacationMovementBag.Truncas
+                                   && movement.ReferenceType == VacationMovementReference.Apertura
+                                   && (movement.Period == current.Label || movement.EarningPeriodId == current.Label))
+                .SumAsync(movement => movement.Days, cancellationToken);
+
+            if (apertureTruncas > 0m)
+            {
+                return new VacationBukTruncasResult(
+                    false, expected, recognized, 0m, current.Label,
+                    RequiresReview: true,
+                    ReviewReason: "Proporcional Buk en cero con truncas de apertura; reducción protegida hasta consolidar el período.");
+            }
+        }
+
         var delta = Round(expected - recognized);
         if (Math.Abs(delta) <= Tolerance)
             return new VacationBukTruncasResult(false, expected, recognized, 0m, current.Label);
 
-        var postingKey = $"BukTruncas:{employeeId}:{vinculo}:{current.Label}:{expected:0.##}:{today:yyyy-MM-dd}";
+        var postingKey = $"BukTruncas:{employeeId}:{vinculo}:{current.Label}:{expected:0.####}:{today:yyyy-MM-dd}";
         await movementService.RegistrarTruncaAjusteAsync(
             new VacationTruncaInput(
                 employeeId,
@@ -74,7 +117,7 @@ internal static class VacationBukTruncasPosting
                 EarningPeriodId: current.Label,
                 PostingKey: postingKey,
                 SourceSystem: VacationMovementSource.Buk,
-                SourceRecordKey: $"BukTruncas:{current.Label}:{expected:0.##}"),
+                SourceRecordKey: $"BukTruncas:{current.Label}:{expected:0.####}"),
             cancellationToken);
 
         return new VacationBukTruncasResult(true, expected, recognized, delta, current.Label);
@@ -107,7 +150,7 @@ internal static class VacationBukTruncasPosting
     private static string Label(DateOnly start) => $"{start.Year}-{start.Year + 1}";
 
     private static decimal Round(decimal value) =>
-        decimal.Round(value, 2, MidpointRounding.AwayFromZero);
+        decimal.Round(value, 4, MidpointRounding.AwayFromZero);
 }
 
 internal sealed record VacationBukTruncasResult(
@@ -115,7 +158,9 @@ internal sealed record VacationBukTruncasResult(
     decimal Expected,
     decimal PreviouslyRecognized,
     decimal Delta,
-    string? Period)
+    string? Period,
+    bool RequiresReview = false,
+    string? ReviewReason = null)
 {
     public static readonly VacationBukTruncasResult Empty = new(false, 0m, 0m, 0m, null);
 }

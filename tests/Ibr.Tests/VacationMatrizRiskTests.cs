@@ -47,6 +47,17 @@ public sealed class VacationMatrizRiskTests : IAsyncLifetime
             Employee(15, "Sofi Primer Periodo", hire: new DateOnly(2026, 1, 1)),
             Employee(16, "Convenio con disponible"));
 
+        // Sofi está en su primer periodo: su política confirmada (General) viene de un devengo
+        // proporcional en Buk. El nominal (30) no se toma del registro proporcional (26.92).
+        _db.PeriodosApiBuk.Add(new VacationApiBuk
+        {
+            EmployeeId = 15,
+            VacationDefinitionId = 8,
+            PeriodStartDate = new DateOnly(2026, 1, 1),
+            EarnedDays = 26.92m,
+            IsProportional = true,
+        });
+
         // 10: 4 días vencidos (prioritaria caducada) → tramo en el mes actual.
         _db.LedgerFinales.Add(Ledger(10, "2023-2024", VacationLedgerCategory.LegalesVencidas,
             pending: 4m, start: new DateOnly(2023, 8, 1), expires: new DateOnly(2026, 6, 30)));
@@ -249,6 +260,20 @@ public sealed class VacationMatrizRiskTests : IAsyncLifetime
         Assert.Equal(6m, row.MetaPlanificacion);
         Assert.Equal(2m, row.CoberturaMeta);
         Assert.Equal(4m, row.FaltanteMeta);
+    }
+
+    [Fact]
+    public async Task El_devengo_no_usa_un_30_heredado_cuando_no_hay_evidencia_de_politica()
+    {
+        var employee = await _db.Employees.SingleAsync(candidate => candidate.EmployeeId == 13);
+        employee.DiasVacacionesAnuales = 30m;
+        await _db.SaveChangesAsync();
+
+        var matriz = await _service.GetMatrizAsync(1, unrestricted: false);
+
+        var devengo = Assert.Single(matriz.DevengoRows, item => item.EmployeeId == 13);
+        Assert.Equal(0m, devengo.AnnualVacationDays);
+        Assert.Equal(0m, devengo.MonthlyAccrualDays);
     }
 
     [Fact]

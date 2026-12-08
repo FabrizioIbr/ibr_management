@@ -69,8 +69,37 @@ public sealed class VacationPlanningDataSource(
             return null;
         }
 
-        var ledgerRows = snapshot.Rows
+        var employee = await db.Employees.AsNoTracking()
+            .FirstOrDefaultAsync(item => item.EmployeeId == employeeId, cancellationToken);
+        var periods = await db.EmployeePeriods.AsNoTracking()
+            .Where(period => period.EmployeeId == employeeId)
+            .ToListAsync(cancellationToken);
+
+        IReadOnlyList<VacationLaborLink> links;
+        try
+        {
+            links = employee is null ? [] : VacationLaborLinkResolver.Resolve(employee, periods);
+        }
+        catch
+        {
+            links = [];
+        }
+
+        var employeeRows = snapshot.Rows
             .Where(row => row.EmployeeId == employeeId && row.IsCurrent)
+            .ToList();
+
+        // Con reingresos se planifica solo con el vínculo vigente: los derechos de contrataciones
+        // anteriores no se consumen ni se mezclan por coincidir la etiqueta anual.
+        if (links.Count > 1)
+        {
+            var currentVinculo = VacationLaborLinkResolver.Current(links)?.VinculoLaboralId;
+            employeeRows = employeeRows
+                .Where(row => SameText(row.VinculoLaboralId, currentVinculo))
+                .ToList();
+        }
+
+        var ledgerRows = employeeRows
             .Select(row => new LedgerBalanceRow(
                 row.BagType,
                 row.PendingBalance,
@@ -219,6 +248,9 @@ public sealed class VacationPlanningDataSource(
             GlobalPolicy.SeparacionMinimaDias,
             GlobalPolicy.MaxDiasEleccion);
     }
+    private static bool SameText(string? left, string? right) =>
+        string.Equals(left ?? string.Empty, right ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+
     private static DateOnly ResolveControlStart(IConfiguration? configuration)
     {
         var raw = configuration?["PlanificacionControl:FechaInicioControlPlanificacion"];

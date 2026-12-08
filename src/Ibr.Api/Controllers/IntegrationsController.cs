@@ -9,8 +9,11 @@ using Microsoft.Extensions.Hosting;
 
 namespace Ibr.Api.Controllers;
 
-/// <summary>Filtros opcionales de una corrida manual. Hoy los usa employees-history.</summary>
-public sealed record IntegrationRunRequest(IReadOnlyList<string>? DocumentNumbers);
+/// <summary>Filtros opcionales de una corrida manual por documento o colaborador.</summary>
+public sealed record IntegrationRunRequest(
+    IReadOnlyList<string>? DocumentNumbers = null,
+    int? EmployeeId = null,
+    IReadOnlyList<int>? EmployeeIds = null);
 
 [ApiController]
 [Authorize(Policy = Ibr.Application.Auth.PortalPolicies.IntegrationsAdmin)]
@@ -49,7 +52,9 @@ public sealed class IntegrationsController(
                 IntegrationTrigger.Manual,
                 CurrentUserId,
                 request?.DocumentNumbers,
-                cancellationToken));
+                cancellationToken,
+                employeeId: request?.EmployeeId,
+                employeeIds: request?.EmployeeIds));
         }
         catch (InvalidOperationException exception)
         {

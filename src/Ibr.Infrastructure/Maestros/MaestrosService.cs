@@ -1,6 +1,9 @@
 ﻿using System.Globalization;
 using Ibr.Application.Auth;
 using Ibr.Application.Maestros;
+using Ibr.Application.Time;
+using Ibr.Application.Vacations;
+using Ibr.Domain.Entities;
 using Ibr.Infrastructure.Persistence;
 using Ibr.Infrastructure.Portals;
 using Microsoft.EntityFrameworkCore;
@@ -16,24 +19,31 @@ public sealed class MaestrosService(
     IDbContextFactory<IbrDbContext> dbContextFactory,
     IServiceProvider services,
     IMemoryCache cache,
-    IImpersonationWriteGuard? writeGuard = null) : IMaestrosService
+    IImpersonationWriteGuard? writeGuard = null,
+    TimeProvider? clock = null) : IMaestrosService
 {
     public IReadOnlyList<CatalogSchema> GetCatalogs()
     {
         using var db = dbContextFactory.CreateDbContext();
-        return MaestrosCatalogRegistry.All.Select(catalog => catalog.GetSchema(db.Model)).ToList();
+        return MaestrosCatalogRegistry.All
+            .Select(catalog => WithPolicyStatusField(catalog.GetSchema(db.Model)))
+            .ToList();
     }
 
     public CatalogSchema? FindCatalog(string slug)
     {
         using var db = dbContextFactory.CreateDbContext();
-        return MaestrosCatalogRegistry.Find(slug)?.GetSchema(db.Model);
+        var schema = MaestrosCatalogRegistry.Find(slug)?.GetSchema(db.Model);
+        return schema is null ? null : WithPolicyStatusField(schema);
     }
 
     public async Task<IReadOnlyList<IDictionary<string, object?>>> GetRecordsAsync(string slug, CancellationToken cancellationToken = default)
     {
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
-        return await Catalog(slug).GetRecordsAsync(new CatalogContext(db, services, cache), cancellationToken);
+        var records = await Catalog(slug).GetRecordsAsync(new CatalogContext(db, services, cache), cancellationToken);
+        return slug == "empleados"
+            ? await AddPolicyStatusAsync(db, records, cancellationToken)
+            : records;
     }
 
     public async Task<IReadOnlyDictionary<string, IReadOnlyList<LookupOption>>> GetLookupsAsync(string slug, CancellationToken cancellationToken = default)
@@ -133,6 +143,110 @@ public sealed class MaestrosService(
 
         return null;
     }
+
+    private const string PolicyStatusField = "PoliticaVacacionalEstado";
+
+    /// <summary>
+    /// Campo virtual de solo lectura para distinguir en Maestros una política confirmada de un
+    /// valor heredado, pendiente, ambiguo o desconocido. No se persiste ni se edita.
+    /// </summary>
+    private static CatalogSchema WithPolicyStatusField(CatalogSchema schema)
+    {
+        if (schema.Slug != "empleados"
+            || schema.Fields.Any(field => field.Name == PolicyStatusField))
+        {
+            return schema;
+        }
+
+        var field = new FieldSchema(
+            PolicyStatusField,
+            "Política vacacional",
+            FieldKind.Text,
+            typeof(string),
+            ShowInGrid: true,
+            ShowInForm: false,
+            Section: "Datos contractuales");
+
+        return schema with { Fields = [.. schema.Fields, field] };
+    }
+
+    private async Task<IReadOnlyList<IDictionary<string, object?>>> AddPolicyStatusAsync(
+        IbrDbContext db,
+        IReadOnlyList<IDictionary<string, object?>> records,
+        CancellationToken cancellationToken)
+    {
+        if (records.Count == 0) return records;
+
+        var ids = records
+            .Select(record => record.TryGetValue("EmployeeId", out var raw) && raw is not null
+                ? Convert.ToInt32(raw, CultureInfo.InvariantCulture)
+                : 0)
+            .Where(id => id > 0)
+            .Distinct()
+            .ToArray();
+        if (ids.Length == 0) return records;
+
+        var employees = await db.Employees
+            .AsNoTracking()
+            .Where(employee => ids.Contains(employee.EmployeeId))
+            .Select(employee => new { employee.EmployeeId, employee.HireDate, employee.DiasVacacionesAnuales })
+            .ToListAsync(cancellationToken);
+        var evidence = await db.PeriodosApiBuk
+            .AsNoTracking()
+            .Where(row => ids.Contains(row.EmployeeId))
+            .ToListAsync(cancellationToken);
+        var definitions = await db.VacationDefinitions
+            .AsNoTracking()
+            .ToDictionaryAsync(definition => definition.DefinitionId, cancellationToken);
+        var employeePeriods = await db.EmployeePeriods
+            .AsNoTracking()
+            .Where(period => ids.Contains(period.EmployeeId))
+            .ToListAsync(cancellationToken);
+
+        var evidenceByEmployee = evidence.ToLookup(row => row.EmployeeId);
+        var periodsByEmployee = employeePeriods.ToLookup(period => period.EmployeeId);
+        var statuses = new Dictionary<int, string>(employees.Count);
+        var today = (clock ?? TimeProvider.System).PeruToday();
+        foreach (var employee in employees)
+        {
+            DateOnly? vinculoStart = VacationPeriodResolver.ResolveAnchor(
+                employee.HireDate, periodsByEmployee[employee.EmployeeId]);
+            var resolution = VacationPolicyResolver.ResolveCurrent(
+                evidenceByEmployee[employee.EmployeeId],
+                definitions,
+                today,
+                vinculoStart,
+                employee.DiasVacacionesAnuales);
+            statuses[employee.EmployeeId] = PolicyStatusText(resolution);
+        }
+
+        foreach (var record in records)
+        {
+            if (record.TryGetValue("EmployeeId", out var raw) && raw is not null
+                && statuses.TryGetValue(Convert.ToInt32(raw, CultureInfo.InvariantCulture), out var status))
+            {
+                record[PolicyStatusField] = status;
+            }
+        }
+
+        return records;
+    }
+
+    private static string PolicyStatusText(VacationPolicyResolution resolution) => resolution.Status switch
+    {
+        VacationPolicyStatus.Confirmed =>
+            $"Confirmada · {resolution.Name ?? resolution.Code ?? $"Def-{resolution.DefinitionId}"} · {resolution.NominalAnnualDays:0.##} días",
+        VacationPolicyStatus.PendingReview =>
+            $"Pendiente de validación · {resolution.Name ?? resolution.Code ?? $"Def-{resolution.DefinitionId}"}",
+        VacationPolicyStatus.Ambiguous => "Ambígua · revisar definiciones",
+        VacationPolicyStatus.Unknown => "Desconocida · requiere revisión",
+        VacationPolicyStatus.Unverified when resolution.InheritedAnnualDays is { } inherited =>
+            $"Heredada sin verificar · {inherited:0.##} días",
+        VacationPolicyStatus.Unverified => "Sin evidencia de política",
+        VacationPolicyStatus.NotAnnual => "Sin política anual ordinaria",
+        VacationPolicyStatus.Administrative => "Bolsa administrativa independiente",
+        _ => resolution.Status.ToString()
+    };
 
     private static bool TryReadInt(IDictionary<string, object?> values, string key, out int? result)
     {

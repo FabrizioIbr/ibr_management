@@ -56,6 +56,72 @@ public sealed class VacationEarningCloseTests
         Assert.Empty(plan.Legs);
     }
 
+    [Theory]
+    [InlineData(30, 28, 5, 25)]
+    [InlineData(28, 28, 5, 23)]
+    [InlineData(29.5833, 29.5833, 6, 23.5833)]
+    public void Cierre_reclasifica_truncas_y_preserva_consumo(decimal target, decimal recognized,
+        decimal consumed, decimal balance)
+    {
+        var plan = VacationEarningClosePlanner.Plan(Input(target, recognized, consumed) with
+        {
+            UnconsumedTruncas = Math.Max(0m, recognized - consumed),
+            RecognizedTruncas = recognized,
+        });
+
+        Assert.False(plan.RequiresReview);
+        Assert.Equal(target, plan.TotalRecognizedAfter);
+        Assert.Equal(balance, plan.PendingAfter);
+        Assert.Equal(consumed, plan.Input.ConsumedDays);
+        Assert.Equal(Math.Min(target, recognized), plan.TruncasToLegales);
+        Assert.DoesNotContain(plan.Legs, leg => leg.Type == VacationMovementType.Goce);
+    }
+
+    [Fact]
+    public void Reduccion_de_derecho_retirar_truncas_no_consumidas_con_clave_trazable()
+    {
+        var plan = VacationEarningClosePlanner.Plan(Input(30m, 35m, 4m) with
+        {
+            UnconsumedTruncas = 31m,
+            RecognizedTruncas = 35m,
+        });
+
+        Assert.False(plan.RequiresReview);
+        Assert.Equal(5m, plan.TruncasReduction);
+        Assert.Equal(30m, plan.TotalRecognizedAfter);
+        Assert.Contains(plan.Legs, leg => leg.Type == VacationMovementType.Truncas
+                                          && leg.Days == -5m
+                                          && leg.PostingKey!.EndsWith(":truncas-reduction", StringComparison.Ordinal));
+        Assert.Equal(0m, plan.Legs.Where(leg => leg.Type == VacationMovementType.Goce).Sum(leg => leg.Days));
+    }
+
+    [Fact]
+    public void Reduccion_que_alcanza_consumos_o_no_tiene_truncas_suficientes_requiere_revision()
+    {
+        var plan = VacationEarningClosePlanner.Plan(Input(30m, 35m, 4m) with
+        {
+            UnconsumedTruncas = 4.99m,
+            RecognizedTruncas = 35m,
+        });
+
+        Assert.True(plan.RequiresReview);
+        Assert.Empty(plan.Legs);
+    }
+
+    [Fact]
+    public void Reduccion_de_cuatro_decimales_reconoce_delta_0001_sin_redondearlo()
+    {
+        var plan = VacationEarningClosePlanner.Plan(Input(29.5833m, 29.5834m, 6m) with
+        {
+            UnconsumedTruncas = 0.0001m,
+            RecognizedTruncas = 0.0001m,
+        });
+
+        Assert.False(plan.RequiresReview);
+        Assert.Equal(0.0001m, plan.TruncasReduction);
+        Assert.Contains(plan.Legs, leg => leg.Type == VacationMovementType.Truncas && leg.Days == -0.0001m);
+    }
+
     [Fact]
     public void Reejecutar_el_cierre_produce_los_mismos_asientos_y_claves()
     {

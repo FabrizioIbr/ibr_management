@@ -21,12 +21,20 @@ internal sealed class VacationSyncService(
     TimeProvider clock,
     IVacationMovementService? movementService = null,
     IOptions<VacationBukLedgerOptions>? bukLedger = null,
-    IVacationBukLedgerPostingService? bukPosting = null) : IVacationSyncService
+    IVacationBukLedgerPostingService? bukPosting = null,
+    IVacationBukFeedCoordinator? feedCoordinator = null,
+    VacationConsolidationStateService? consolidationState = null) : IVacationSyncService
 {
     /// <summary>Solicitudes por transacción para no bloquear <c>Solicitudes_Vacaciones</c> toda la corrida.</summary>
     private const int SaveBatchSize = 100;
 
-    public async Task<VacationSyncResult> SyncAsync(int connectionId, CancellationToken cancellationToken = default)
+    public Task<VacationSyncResult> SyncAsync(int connectionId, CancellationToken cancellationToken = default) =>
+        SyncCoreAsync(connectionId, integrationRunId: null, cancellationToken);
+
+    public Task<VacationSyncResult> SyncWithRunAsync(int connectionId, int? integrationRunId, CancellationToken cancellationToken = default) =>
+        SyncCoreAsync(connectionId, integrationRunId, cancellationToken);
+
+    private async Task<VacationSyncResult> SyncCoreAsync(int connectionId, int? integrationRunId, CancellationToken cancellationToken)
     {
         var syncWatch = Stopwatch.StartNew();
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
@@ -51,11 +59,16 @@ internal sealed class VacationSyncService(
 
         var earnedTargetIds = isFullPass
             ? targetIds
-            : await FindNewVinculoTargetsAsync(db, targetIds, cancellationToken);
+            : await FindPolicyRefreshTargetsAsync(
+                db,
+                targetIds,
+                today,
+                await FindNewVinculoTargetsAsync(db, targetIds, cancellationToken),
+                cancellationToken);
         if (!isFullPass)
         {
             logger.LogInformation(
-                "Vacaciones: ciclo incremental; earned_vacations se leerá solo para {Count} vínculo(s) nuevo(s).",
+                "Vacaciones: ciclo incremental; earned_vacations se leerá para {Count} colaborador(es) con vínculo nuevo, política por resolver o período por vencer.",
                 earnedTargetIds.Count);
         }
 
@@ -70,7 +83,7 @@ internal sealed class VacationSyncService(
             dbContextFactory, VacationSystemWriteGuard.Instance, clock);
 
         var employeeSync = await SyncEmployeesAsync(
-            connectionId, earnedTargetIds, today, closeService, cancellationToken);
+            connectionId, earnedTargetIds, today, closeService, isFullPass, integrationRunId, cancellationToken);
         var periods = employeeSync.Periods;
         var ledgerUpdated = employeeSync.LedgerUpdated;
         var projectionIds = employeeSync.ProjectionIds;
@@ -166,8 +179,34 @@ internal sealed class VacationSyncService(
         if (projectionTargets.Count > 0)
         {
             var projectionTimer = BeginStage("proyección V2 a LedgerFinal");
-            await VacationOfficialLedgerProjection.SynchronizeAsync(
-                db, projectionTargets, today, clock, cancellationToken);
+            if (feedCoordinator is null)
+            {
+                var result = await VacationOfficialLedgerProjection.SynchronizeAsync(
+                    db, projectionTargets, today, clock, cancellationToken);
+                LogProjectionBlocks(result.BlockedEmployees);
+            }
+            else
+            {
+                // Reclamar en orden y por lotes acotados evita cruces de locks y no retiene una
+                // conexión SQL por cada colaborador de una pasada completa.
+                foreach (var batch in projectionTargets.Distinct().Order().Chunk(16))
+                {
+                    var projectionLeases = new List<IAsyncDisposable>(batch.Length);
+                    try
+                    {
+                        foreach (var employeeId in batch)
+                            projectionLeases.Add(await feedCoordinator.EnterAsync(employeeId, cancellationToken));
+                        var result = await VacationOfficialLedgerProjection.SynchronizeAsync(
+                            db, batch, today, clock, cancellationToken);
+                        LogProjectionBlocks(result.BlockedEmployees);
+                    }
+                    finally
+                    {
+                        foreach (var lease in projectionLeases.AsEnumerable().Reverse())
+                            await lease.DisposeAsync();
+                    }
+                }
+            }
             EndStage(projectionTimer, $"colaboradores proyectados {projectionTargets.Count}.");
         }
         else
@@ -239,6 +278,8 @@ internal sealed class VacationSyncService(
         IReadOnlyList<int> targetIds,
         DateOnly today,
         IVacationMovementService closeService,
+        bool fullPass,
+        int? integrationRunId,
         CancellationToken cancellationToken)
     {
         if (targetIds.Count == 0)
@@ -253,7 +294,7 @@ internal sealed class VacationSyncService(
         var failed = new ConcurrentQueue<int>();
         var projectionIds = new ConcurrentDictionary<int, byte>();
         var concurrency = Math.Clamp(options.Value.MaxDegreeOfParallelism, 1, 16);
-        DateOnly? cutoff = null;
+        var definitions = await LoadVacationDefinitionsAsync(cancellationToken);
 
         var timer = BeginStage("earned_vacations y V2 por colaborador");
         logger.LogInformation(
@@ -268,27 +309,47 @@ internal sealed class VacationSyncService(
                 async (employeeId, token) =>
                 {
                     await using var worker = await dbContextFactory.CreateDbContextAsync(token);
+                    await using var feedLease = feedCoordinator is null
+                        ? null
+                        : await feedCoordinator.EnterAsync(employeeId, token);
 
                     var earnedTask = CaptureAsync(
                         async () => (IReadOnlyList<BukEarnedVacation>?)await bukApiClient.GetEarnedVacationsAsync(connectionId, employeeId, token),
                         token);
                     var (earned, earnedError) = await earnedTask;
 
-                    var stagedPeriods = 0;
+                    var stagedPeriods = new ApiPeriodSyncResult(0, 0, 0, 0);
                     var stagedLedger = false;
                     var ok = true;
 
                     if (earnedError is not null)
                     {
                         logger.LogError(earnedError, "EmployeeID {EmployeeId}: error sincronizando Vacaciones_ApiBuk.", employeeId);
+                        if (consolidationState is not null)
+                            await consolidationState.RecordQueryAsync(worker, employeeId, null,
+                                VacationConsolidationEvidenceResult.QueryError, false, integrationRunId,
+                                earnedError.Message, token);
                         ok = false;
                     }
                     else
                     {
                         try
                         {
+                            // El incremental reduce los empleados consultados, no el feed del empleado.
+                            // Persistimos toda respuesta earned_vacations para conservar evidencia C3.
                             stagedPeriods = await UpsertApiPeriodsAsync(
-                                worker, employeeId, FilterCronRows(earned!, cutoff), incremental: true, saveChanges: false, token);
+                                worker, employeeId, earned!, saveChanges: false, token);
+                            if (consolidationState is not null)
+                                await consolidationState.RecordQueryAsync(worker, employeeId, earned!,
+                                    earned!.Count == 0 ? VacationConsolidationEvidenceResult.Empty : VacationConsolidationEvidenceResult.CompleteValid,
+                                    true, integrationRunId, null, token);
+                            logger.LogInformation(
+                                "EmployeeID {EmployeeId}: evidencia earned_vacations insertada {Inserted}, modificada {Updated}, sin cambios {Unchanged}, retirada por reconciliación {Deleted}.",
+                                employeeId, stagedPeriods.Inserted, stagedPeriods.Updated,
+                                stagedPeriods.Unchanged, stagedPeriods.Deleted);
+
+                            await ApplyAnnualDaysPolicyAsync(
+                                worker, employeeId, earned!, definitions, today, token);
 
                             var onboardingEvidence = earned!;
                             var onboarding = await VacationEmployeeLedgerOnboarding.ApplyAsync(
@@ -298,6 +359,9 @@ internal sealed class VacationSyncService(
 
                             var close = await VacationPeriodCloseV2.ApplyAsync(
                                 worker, closeService, employeeId, today, clock.UtcStamp(), token);
+                            if (consolidationState is not null)
+                                await consolidationState.MarkClosedPeriodsAsync(
+                                    worker, employeeId, close.ClosedPeriods, today, token);
                             LogCloseResult(employeeId, close);
                             earned = ExcludeClosedProportional(onboardingEvidence, close.ClosedPeriods);
                             var v2Changed = onboarding.Onboarded || close.Closed > 0;
@@ -323,6 +387,19 @@ internal sealed class VacationSyncService(
                         }
                         catch (Exception exception) when (exception is not OperationCanceledException)
                         {
+                            if (consolidationState is not null && earned is not null)
+                            {
+                                try
+                                {
+                                    await consolidationState.RecordQueryAsync(worker, employeeId, earned,
+                                        VacationConsolidationEvidenceResult.Incomplete, false, integrationRunId,
+                                        exception.Message, token);
+                                }
+                                catch (Exception auditException)
+                                {
+                                    logger.LogError(auditException, "EmployeeID {EmployeeId}: no se pudo registrar el resultado de evidencia vacacional.", employeeId);
+                                }
+                            }
                             logger.LogError(exception, "EmployeeID {EmployeeId}: error preparando el Ledger V2.", employeeId);
                             ok = false;
                         }
@@ -339,7 +416,7 @@ internal sealed class VacationSyncService(
                     }
 
                     if (stagedLedger) Interlocked.Increment(ref ledgerUpdated);
-                    Interlocked.Add(ref periods, stagedPeriods);
+                    Interlocked.Add(ref periods, stagedPeriods.Inserted + stagedPeriods.Updated);
                     if (!ok) failed.Enqueue(employeeId);
                     var done = Interlocked.Increment(ref processed);
                     if (done % 50 == 0)
@@ -455,15 +532,92 @@ internal sealed class VacationSyncService(
         return targets;
     }
 
+    /// <summary>
+    /// En la pasada incremental solo se consulta Buk para los vínculos nuevos. Esta segunda señal
+    /// agrega dos casos que también pueden cambiar la política nominal sin un vínculo nuevo:
+    /// una política local aún no confirmada, o el vencimiento del último período conocido
+    /// (aniversario), momento en que Buk puede publicar un nuevo devengo con otra definición.
+    /// </summary>
+    private async Task<IReadOnlyList<int>> FindPolicyRefreshTargetsAsync(
+        IbrDbContext db,
+        IReadOnlyList<int> eligible,
+        DateOnly today,
+        IReadOnlyList<int> newVinculoTargets,
+        CancellationToken cancellationToken)
+    {
+        if (eligible.Count == 0) return newVinculoTargets;
+
+        int[] ids = eligible.ToArray();
+        var employees = await db.Employees
+            .AsNoTracking()
+            .Where(employee => ids.Contains(employee.EmployeeId))
+            .Select(employee => new { employee.EmployeeId, employee.HireDate, employee.DiasVacacionesAnuales })
+            .ToListAsync(cancellationToken);
+        var evidence = await db.PeriodosApiBuk
+            .AsNoTracking()
+            .Where(row => ids.Contains(row.EmployeeId))
+            .ToListAsync(cancellationToken);
+        var definitions = await db.VacationDefinitions
+            .AsNoTracking()
+            .ToDictionaryAsync(definition => definition.DefinitionId, cancellationToken);
+        var employeePeriods = await db.EmployeePeriods
+            .AsNoTracking()
+            .Where(period => ids.Contains(period.EmployeeId))
+            .ToListAsync(cancellationToken);
+
+        var evidenceByEmployee = evidence.ToLookup(row => row.EmployeeId);
+        var periodsByEmployee = employeePeriods.ToLookup(period => period.EmployeeId);
+        var targets = new HashSet<int>(newVinculoTargets);
+
+        foreach (var employee in employees)
+        {
+            var rows = evidenceByEmployee[employee.EmployeeId].ToList();
+            if (rows.Count == 0) continue;
+
+            DateOnly? vinculoStart = VacationPeriodResolver.ResolveAnchor(
+                employee.HireDate, periodsByEmployee[employee.EmployeeId]);
+            var resolution = VacationPolicyResolver.ResolveCurrent(
+                rows, definitions, today, vinculoStart, employee.DiasVacacionesAnuales);
+            if (!resolution.IsConfirmed)
+            {
+                targets.Add(employee.EmployeeId);
+                continue;
+            }
+
+            var latestStart = rows
+                .Where(VacationPolicyResolver.HasPolicyEvidence)
+                .Select(row => row.PeriodStartDate)
+                .DefaultIfEmpty()
+                .Max();
+            if (latestStart != default && latestStart.AddYears(1) <= today)
+            {
+                targets.Add(employee.EmployeeId);
+            }
+        }
+
+        return targets.OrderBy(id => id).ToList();
+    }
+
     private sealed record FutureHire(int EmployeeId, DateOnly HireDate);
 
     private sealed record ActiveEmployeesEligibility(
         IReadOnlyList<int> Eligible,
         IReadOnlyList<FutureHire> OmittedFutureHires);
 
-    public async Task<VacationSyncResult> SyncEmployeeAsync(int connectionId, int employeeId, CancellationToken cancellationToken = default)
+    public Task<VacationSyncResult> SyncEmployeeAsync(int connectionId, int employeeId, CancellationToken cancellationToken = default) =>
+        SyncEmployeeCoreAsync(connectionId, employeeId, integrationRunId: null, cancellationToken);
+
+    public Task<VacationSyncResult> SyncEmployeeWithRunAsync(
+        int connectionId, int employeeId, int? integrationRunId, CancellationToken cancellationToken = default) =>
+        SyncEmployeeCoreAsync(connectionId, employeeId, integrationRunId, cancellationToken);
+
+    private async Task<VacationSyncResult> SyncEmployeeCoreAsync(
+        int connectionId, int employeeId, int? integrationRunId, CancellationToken cancellationToken)
     {
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
+        await using var feedLease = feedCoordinator is null
+            ? null
+            : await feedCoordinator.EnterAsync(employeeId, cancellationToken);
         var employee = await db.Employees.FirstOrDefaultAsync(candidate => candidate.EmployeeId == employeeId, cancellationToken)
             ?? throw new InvalidOperationException($"No existe el colaborador #{employeeId}; no es un Id de Buk conocido por esta conexión.");
 
@@ -472,13 +626,56 @@ internal sealed class VacationSyncService(
         // Las dos lecturas de Buk son independientes: salen en paralelo y todo se guarda UNA vez.
         var earnedTask = bukApiClient.GetEarnedVacationsAsync(connectionId, employeeId, cancellationToken);
         var availableTask = bukApiClient.GetAvailableVacationsAsync(connectionId, employeeId, cancellationToken);
-        await Task.WhenAll(earnedTask, availableTask);
+        try
+        {
+            await Task.WhenAll(earnedTask, availableTask);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            if (consolidationState is not null)
+            {
+                var queryResult = earnedTask.IsCompletedSuccessfully
+                    ? earnedTask.Result.Count == 0 ? VacationConsolidationEvidenceResult.Empty : VacationConsolidationEvidenceResult.CompleteValid
+                    : VacationConsolidationEvidenceResult.QueryError;
+                await consolidationState.RecordQueryAsync(db, employeeId,
+                    earnedTask.IsCompletedSuccessfully ? earnedTask.Result : null,
+                    queryResult, earnedTask.IsCompletedSuccessfully, integrationRunId,
+                    earnedTask.Exception?.GetBaseException().Message ?? exception.Message, cancellationToken);
+            }
+            throw;
+        }
         var earned = earnedTask.Result;
         var today = clock.PeruToday();
         var closeService = movementService ?? new VacationMovementService(
             dbContextFactory, VacationSystemWriteGuard.Instance, clock);
 
-        var periods = await UpsertApiPeriodsAsync(db, employeeId, earned, incremental: false, saveChanges: false, cancellationToken);
+        ApiPeriodSyncResult apiPeriods;
+        try
+        {
+            apiPeriods = await UpsertApiPeriodsAsync(db, employeeId, earned, saveChanges: false, cancellationToken);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            if (consolidationState is not null)
+            {
+                var ambiguous = exception.Message.Contains("identidad ambigua", StringComparison.OrdinalIgnoreCase);
+                await consolidationState.RecordQueryAsync(db, employeeId, earned,
+                    ambiguous ? VacationConsolidationEvidenceResult.Ambiguous : VacationConsolidationEvidenceResult.Incomplete,
+                    ambiguous, integrationRunId, exception.Message, cancellationToken);
+            }
+            throw;
+        }
+        if (consolidationState is not null)
+            await consolidationState.RecordQueryAsync(db, employeeId, earned,
+                earned.Count == 0 ? VacationConsolidationEvidenceResult.Empty : VacationConsolidationEvidenceResult.CompleteValid,
+                true, integrationRunId, null, cancellationToken);
+        var periods = apiPeriods.Inserted + apiPeriods.Updated;
+        logger.LogInformation(
+            "EmployeeID {EmployeeId}: evidencia earned_vacations insertada {Inserted}, modificada {Updated}, sin cambios {Unchanged}, retirada por reconciliación {Deleted}.",
+            employeeId, apiPeriods.Inserted, apiPeriods.Updated, apiPeriods.Unchanged, apiPeriods.Deleted);
+
+        var definitions = await LoadVacationDefinitionsAsync(cancellationToken);
+        await ApplyAnnualDaysPolicyAsync(db, employeeId, earned, definitions, today, cancellationToken);
 
         var onboardingEvidence = earned;
         var onboarding = await VacationEmployeeLedgerOnboarding.ApplyAsync(
@@ -488,6 +685,8 @@ internal sealed class VacationSyncService(
 
         var close = await VacationPeriodCloseV2.ApplyAsync(
             db, closeService, employeeId, today, clock.UtcStamp(), cancellationToken);
+        if (consolidationState is not null)
+            await consolidationState.MarkClosedPeriodsAsync(db, employeeId, close.ClosedPeriods, today, cancellationToken);
         LogCloseResult(employeeId, close);
         earned = ExcludeClosedProportional(onboardingEvidence, close.ClosedPeriods);
 
@@ -538,8 +737,9 @@ internal sealed class VacationSyncService(
         // El escaneo manual también deja los planes alineados con Buk en el mismo instante.
         var reconciliation = await VacationPlanReconciler.ReconcileAsync(db, [employeeId], clock, cancellationToken);
         await ProcessBukPostingAsync([employeeId], cancellationToken);
-        await VacationOfficialLedgerProjection.SynchronizeAsync(
+        var projectionResult = await VacationOfficialLedgerProjection.SynchronizeAsync(
             db, [employeeId], today, clock, cancellationToken);
+        LogProjectionBlocks(projectionResult.BlockedEmployees);
 
         logger.LogInformation(
             "Sincronización del colaborador {EmployeeId}: periodos ApiBuk {Periods}, saldo {Saldo}, solicitudes {Requests}, C4 {Ledger}, planes ajustados {Reconciled}.",
@@ -664,84 +864,236 @@ internal sealed class VacationSyncService(
     }
 
     /// <summary>
-    /// Espejo de <c>earned_vacations</c> en <c>Vacaciones_ApiBuk</c> (Capa 3). Idempotente: en modo
-    /// completo (escaneo manual) reemplaza TODAS las filas del empleado por el feed histórico; en modo
-    /// incremental (cron nocturno) la <paramref name="source"/> ya viene filtrada y solo reescribe las
-    /// filas proporcionales/compensadas, conservando el historial regular de escaneos anteriores.
+    /// Actualiza el derecho anual nominal desde la política resuelta con evidencia Buk. Solo aplica
+    /// políticas confirmadas: las pendientes, desconocidas o ambiguas se registran para revisión y
+    /// dejan intacto el valor previo (nunca se cae silenciosamente a 30 días).
+    /// </summary>
+    private async Task ApplyAnnualDaysPolicyAsync(
+        IbrDbContext db,
+        int employeeId,
+        IReadOnlyList<BukEarnedVacation> source,
+        IReadOnlyDictionary<int, VacationDefinition> definitions,
+        DateOnly today,
+        CancellationToken cancellationToken)
+    {
+        var evidence = new List<VacationApiBuk>(source.Count);
+        foreach (var item in source)
+        {
+            if (ParseDate(item.PeriodStartDate) is not { } start) continue;
+
+            evidence.Add(new VacationApiBuk
+            {
+                EmployeeId = employeeId,
+                VacationDefinitionId = item.VacationDefinitionId,
+                PeriodStartDate = start,
+                EarnedDays = item.EarnedDays,
+                IsProportional = item.Proportional ?? false,
+                Compensated = item.Compensated ?? false,
+            });
+        }
+
+        if (evidence.Count == 0) return;
+
+        var employee = await db.Employees
+            .FirstOrDefaultAsync(candidate => candidate.EmployeeId == employeeId, cancellationToken);
+        if (employee is null) return;
+
+        var employeePeriods = await db.EmployeePeriods
+            .AsNoTracking()
+            .Where(period => period.EmployeeId == employeeId)
+            .ToListAsync(cancellationToken);
+        var vinculoStart = VacationPeriodResolver.ResolveAnchor(employee.HireDate, employeePeriods);
+
+        var resolution = VacationPolicyResolver.ResolveCurrent(
+            evidence, definitions, today, vinculoStart, employee.DiasVacacionesAnuales);
+        if (resolution.IsConfirmed && resolution.NominalAnnualDays is { } nominal)
+        {
+            if (employee.DiasVacacionesAnuales != nominal)
+            {
+                employee.DiasVacacionesAnuales = nominal;
+                logger.LogInformation(
+                    "EmployeeID {EmployeeId}: derecho anual nominal {Days} días desde política {Code} (Def-{DefinitionId}).",
+                    employeeId, nominal, resolution.Code ?? "(sin código)", resolution.DefinitionId);
+            }
+
+            return;
+        }
+
+        // Un valor previo no confirmado no debe quedar como si fuera una política válida.
+        if (resolution.InheritedAnnualDays is not null)
+        {
+            employee.DiasVacacionesAnuales = null;
+        }
+
+        logger.LogWarning(
+            "EmployeeID {EmployeeId}: política vacacional no confirmada ({Status}): {Reason}. Derecho anual heredado {Inherited}.",
+            employeeId, resolution.Status, resolution.ReviewReason,
+            resolution.InheritedAnnualDays?.ToString("0.##") ?? "(sin valor)");
+    }
+
+    private async Task<IReadOnlyDictionary<int, VacationDefinition>> LoadVacationDefinitionsAsync(
+        CancellationToken cancellationToken)
+    {
+        await using var definitionsDb = await dbContextFactory.CreateDbContextAsync(cancellationToken);
+        return await definitionsDb.VacationDefinitions
+            .AsNoTracking()
+            .ToDictionaryAsync(definition => definition.DefinitionId, cancellationToken);
+    }
+
+    /// <summary>
+    /// Espejo completo de <c>earned_vacations</c> en <c>Vacaciones_ApiBuk</c> (Capa 3).
+    /// El llamador limita los empleados; toda respuesta completa del empleado se reconcilia.
     /// Con <paramref name="saveChanges"/> en falso deja los cambios staging: quien orquesta guarda
     /// una sola vez por empleado.
     /// La conciliación con C1 y la generación del ledger C4 se hacen en fases posteriores sobre esta
     /// capa cruda, sin heurísticas de gemelos.
     /// </summary>
-    private async Task<int> UpsertApiPeriodsAsync(
+    internal async Task<bool> FetchAndPersistConsolidationFeedAsync(
+        IbrDbContext db,
+        int connectionId,
+        int employeeId,
+        int? integrationRunId,
+        IReadOnlySet<long> trackingIds,
+        CancellationToken cancellationToken)
+    {
+        if (consolidationState is null)
+            throw new InvalidOperationException("El seguimiento de consolidación no está registrado.");
+
+        var feed = await bukApiClient.GetEarnedVacationsAsync(connectionId, employeeId, cancellationToken);
+        if (feed.Count == 0)
+        {
+            await consolidationState.RecordQueryAsync(db, employeeId, feed,
+                VacationConsolidationEvidenceResult.Empty, isComplete: true, integrationRunId,
+                errorDetail: null, cancellationToken, trackingIds);
+            return false;
+        }
+
+        try
+        {
+            await UpsertApiPeriodsAsync(db, employeeId, feed, saveChanges: false, cancellationToken);
+        }
+        catch (InvalidOperationException exception)
+        {
+            await consolidationState.RecordQueryAsync(db, employeeId, feed,
+                VacationConsolidationEvidenceResult.Ambiguous, isComplete: true, integrationRunId,
+                exception.Message, cancellationToken, trackingIds);
+            return false;
+        }
+
+        await consolidationState.RecordQueryAsync(db, employeeId, feed,
+            VacationConsolidationEvidenceResult.CompleteValid, isComplete: true, integrationRunId,
+            errorDetail: null, cancellationToken, trackingIds);
+        return true;
+    }
+
+    private async Task<ApiPeriodSyncResult> UpsertApiPeriodsAsync(
         IbrDbContext db,
         int employeeId,
         IReadOnlyList<BukEarnedVacation> source,
-        bool incremental,
         bool saveChanges,
         CancellationToken cancellationToken)
     {
         var existing = await db.PeriodosApiBuk
             .Where(period => period.EmployeeId == employeeId)
             .ToListAsync(cancellationToken);
-        if (incremental)
+        if (source.Count == 0)
         {
-            // El cron solo reescribe la trunca actual; el historial (regular y compensado) no se toca.
-            existing = existing.Where(period => period.IsProportional).ToList();
+            // Una respuesta vacía puede ser legítima para un ingreso sin devengos, pero si ya
+            // existe evidencia previa no se elimina: se conserva el espejo hasta tener una lectura
+            // completa y válida. La corrida puede reintentarse sin pérdida.
+            if (existing.Count > 0)
+            {
+                logger.LogWarning(
+                    "EmployeeID {EmployeeId}: earned_vacations vacío; se conserva la evidencia previa ({Count} filas).",
+                    employeeId, existing.Count);
+            }
+            return new ApiPeriodSyncResult(0, 0, 0, 0);
         }
-        db.PeriodosApiBuk.RemoveRange(existing);
 
-        var syncedAt = clock.UtcStamp();
-        var inserted = 0;
+        // Validar todo antes de modificar el contexto: una fila incompleta o una identidad repetida
+        // invalida el feed completo del colaborador y conserva la evidencia previamente almacenada.
+        var normalized = new List<(BukEarnedVacation Item, DateOnly Start, DateOnly? EarnedAt, DateOnly? Expiration)>();
         foreach (var item in source)
         {
             var start = ParseDate(item.PeriodStartDate);
-            if (start is null) continue;
-
-            db.PeriodosApiBuk.Add(new VacationApiBuk
-            {
-                EmployeeId = employeeId,
-                VacationDefinitionId = item.VacationDefinitionId,
-                PeriodStartDate = start.Value,
-                PeriodEndDate = ParseDate(item.PeriodStartDate) is { } s ? s.AddYears(1).AddDays(-1) : null,
-                EarnedDays = item.EarnedDays,
-                IsProportional = item.Proportional ?? false,
-                EarnedAt = ParseDate(item.EarnedAt),
-                Compensated = item.Compensated ?? false,
-                ExpirationDate = ParseDate(item.ExpirationDate),
-                SyncedAt = syncedAt,
-            });
-            inserted++;
+            if (start is null)
+                throw new InvalidOperationException($"EmployeeID {employeeId}: earned_vacations contiene PeriodStartDate inválido; se conserva la evidencia previa.");
+            normalized.Add((item, start.Value, ParseDate(item.EarnedAt), ParseDate(item.ExpirationDate)));
         }
+
+        static string Identity(DateOnly start, int? definitionId, bool proportional, bool compensated) =>
+            $"{start:yyyy-MM-dd}|{definitionId?.ToString() ?? "null"}|{proportional}|{compensated}";
+        var duplicate = normalized.GroupBy(row => Identity(row.Start, row.Item.VacationDefinitionId,
+                row.Item.Proportional ?? false, row.Item.Compensated ?? false))
+            .FirstOrDefault(group => group.Count() > 1);
+        if (duplicate is not null)
+            throw new InvalidOperationException($"EmployeeID {employeeId}: earned_vacations contiene identidad ambigua ({duplicate.Key}); se conserva la evidencia previa.");
+
+        var existingDuplicate = existing.GroupBy(row => Identity(row.PeriodStartDate, row.VacationDefinitionId,
+                row.IsProportional, row.Compensated))
+            .FirstOrDefault(group => group.Count() > 1);
+        if (existingDuplicate is not null)
+            throw new InvalidOperationException($"EmployeeID {employeeId}: ApiBuk ya contiene identidad ambigua ({existingDuplicate.Key}); se conserva la evidencia previa.");
+
+        var syncedAt = clock.UtcStamp();
+        var existingByKey = existing.ToDictionary(row => Identity(row.PeriodStartDate, row.VacationDefinitionId,
+            row.IsProportional, row.Compensated));
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var inserted = 0;
+        var updated = 0;
+        var unchanged = 0;
+        foreach (var row in normalized)
+        {
+            var item = row.Item;
+            var key = Identity(row.Start, item.VacationDefinitionId, item.Proportional ?? false, item.Compensated ?? false);
+            seen.Add(key);
+            if (!existingByKey.TryGetValue(key, out var entity))
+            {
+                db.PeriodosApiBuk.Add(new VacationApiBuk
+                {
+                    EmployeeId = employeeId,
+                    VacationDefinitionId = item.VacationDefinitionId,
+                    PeriodStartDate = row.Start,
+                    PeriodEndDate = row.Start.AddYears(1).AddDays(-1),
+                    EarnedDays = item.EarnedDays,
+                    IsProportional = item.Proportional ?? false,
+                    EarnedAt = row.EarnedAt,
+                    Compensated = item.Compensated ?? false,
+                    ExpirationDate = row.Expiration,
+                    SyncedAt = syncedAt,
+                });
+                inserted++;
+                continue;
+            }
+
+            var changed = decimal.Round(entity.EarnedDays, 4, MidpointRounding.AwayFromZero)
+                    != decimal.Round(item.EarnedDays, 4, MidpointRounding.AwayFromZero)
+                || entity.PeriodEndDate != row.Start.AddYears(1).AddDays(-1)
+                || entity.EarnedAt != row.EarnedAt
+                || entity.ExpirationDate != row.Expiration;
+            if (!changed) { unchanged++; continue; }
+            entity.EarnedDays = item.EarnedDays;
+            entity.PeriodEndDate = row.Start.AddYears(1).AddDays(-1);
+            entity.EarnedAt = row.EarnedAt;
+            entity.ExpirationDate = row.Expiration;
+            entity.SyncedAt = syncedAt;
+            updated++;
+        }
+
+        var stale = existing.Where(row => !seen.Contains(Identity(row.PeriodStartDate,
+            row.VacationDefinitionId, row.IsProportional, row.Compensated))).ToList();
+        db.PeriodosApiBuk.RemoveRange(stale);
 
         if (saveChanges)
         {
             await db.SaveChangesAsync(cancellationToken);
         }
-        return inserted;
+        return new ApiPeriodSyncResult(inserted, updated, unchanged, stale.Count);
     }
+
+    private sealed record ApiPeriodSyncResult(int Inserted, int Updated, int Unchanged, int Deleted);
 
     /// <summary>
-    /// Cron: solo se conserva el periodo trunco actual (<c>proportional = true</c>) y nunca uno
-    /// anterior a la <c>FechaCorte</c> del Excel limpio publicado. El pasado no se recalcula.
-    /// </summary>
-    private static List<BukEarnedVacation> FilterCronRows(
-        IReadOnlyList<BukEarnedVacation> source,
-        DateOnly? cutoff)
-    {
-        var kept = new List<BukEarnedVacation>();
-        foreach (var item in source)
-        {
-            if (item.Proportional != true) continue;
-            if (ParseDate(item.PeriodStartDate) is not { } start) continue;
-            if (cutoff is { } corte && start < corte) continue;
-
-            kept.Add(item);
-        }
-
-        return kept;
-    }
-
     /// <summary>
     /// Ejecuta una lectura de Buk capturando su error en el resultado (la cancelación sí se deja
     /// pasar): permite lanzar <c>earned_vacations</c> y <c>vacations_available</c> juntas con
@@ -1185,6 +1537,14 @@ internal sealed class VacationSyncService(
 
     private void LogTruncasResult(int employeeId, VacationBukTruncasResult result)
     {
+        if (result.RequiresReview)
+        {
+            logger.LogWarning(
+                "EmployeeID {EmployeeId}: truncas V2 {Period} requieren revisión. Buk {Expected:0.##}, " +
+                "reconocidas {Recognized:0.##}. {Reason}",
+                employeeId, result.Period, result.Expected, result.PreviouslyRecognized, result.ReviewReason);
+        }
+
         if (!result.Posted) return;
 
         logger.LogInformation(
@@ -1195,6 +1555,12 @@ internal sealed class VacationSyncService(
             result.Delta,
             result.Expected,
             result.PreviouslyRecognized);
+    }
+
+    private void LogProjectionBlocks(IReadOnlyDictionary<int, string> blockedEmployees)
+    {
+        foreach (var (employeeId, reason) in blockedEmployees)
+            logger.LogWarning("Ledger V2 no se reproyectó para EmployeeID {EmployeeId}: {Reason}", employeeId, reason);
     }
 
     private static DateOnly? ParseDate(string? value) =>

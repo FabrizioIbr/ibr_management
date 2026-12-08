@@ -23,6 +23,7 @@ public sealed class MaestrosServiceTests : IAsyncLifetime
         await _connection.OpenAsync();
         // Users.CreatedAt tiene default SQL Server getdate(); se emula en SQLite.
         _connection.CreateFunction("getdate", () => DateTime.Now);
+        _connection.CreateFunction("sysutcdatetime", () => DateTime.UtcNow);
 
         var options = new DbContextOptionsBuilder<IbrDbContext>().UseSqlite(_connection).Options;
         _dbContext = new IbrDbContext(options);
@@ -256,6 +257,94 @@ public sealed class MaestrosServiceTests : IAsyncLifetime
             .SingleAsync(candidate => candidate.EndpointId == endpoint.EndpointId);
         Assert.True(saved.IsEnabled);
         Assert.Null(saved.SettingsJson);
+    }
+
+    [Fact]
+    public void Employee_schema_exposes_read_only_policy_status_field()
+    {
+        var schema = _service.FindCatalog("empleados")!;
+
+        var status = schema.Fields.Single(field => field.Name == "PoliticaVacacionalEstado");
+        Assert.True(status.ShowInGrid);
+        Assert.False(status.ShowInForm);
+        Assert.Equal("Datos contractuales", status.Section);
+    }
+
+    [Fact]
+    public async Task Employee_records_distinguish_confirmed_policy_from_unverified_value()
+    {
+        _dbContext.Companies.Add(new Company { CompanyId = 1, Name = "IBR", IsActive = true });
+        _dbContext.Employees.AddRange(
+            new Employee
+            {
+                EmployeeId = 10,
+                CompanyId = 1,
+                FullName = "Parcial Confirmado",
+                Email = "parcial@example.test",
+                DiasVacacionesAnuales = 6m,
+                HireDate = new DateOnly(2026, 1, 1),
+            },
+            new Employee
+            {
+                EmployeeId = 11,
+                CompanyId = 1,
+                FullName = "Heredado Sin Evidencia",
+                Email = "heredado@example.test",
+                DiasVacacionesAnuales = 30m,
+                HireDate = new DateOnly(2020, 1, 1),
+            });
+        _dbContext.VacationDefinitions.Add(new VacationDefinition
+        {
+            DefinitionId = 12,
+            Code = "tiempo_parcial_ibr_peru_s_a",
+            Name = "Tiempo parcial IBR PERU S.A.",
+        });
+        _dbContext.PeriodosApiBuk.Add(new VacationApiBuk
+        {
+            EmployeeId = 10,
+            VacationDefinitionId = 12,
+            PeriodStartDate = new DateOnly(2026, 1, 1),
+            EarnedDays = 0m,
+            IsProportional = true,
+        });
+        await _dbContext.SaveChangesAsync();
+        _dbContext.ChangeTracker.Clear();
+
+        var records = await _service.GetRecordsAsync("empleados");
+
+        var confirmed = Assert.Single(records, row => (int)row["EmployeeId"]! == 10);
+        var inherited = Assert.Single(records, row => (int)row["EmployeeId"]! == 11);
+        Assert.Contains("Confirmada", (string)confirmed["PoliticaVacacionalEstado"]!);
+        Assert.Contains("6", (string)confirmed["PoliticaVacacionalEstado"]!);
+        Assert.Contains("Heredada sin verificar", (string)inherited["PoliticaVacacionalEstado"]!);
+    }
+
+    [Fact]
+    public async Task Manual_save_cannot_override_the_policy_derived_annual_days()
+    {
+        _dbContext.Companies.Add(new Company { CompanyId = 1, Name = "IBR", IsActive = true });
+        _dbContext.Employees.Add(new Employee
+        {
+            EmployeeId = 10,
+            CompanyId = 1,
+            FullName = "Parcial Confirmado",
+            Email = "parcial@example.test",
+            DiasVacacionesAnuales = 6m,
+            HireDate = new DateOnly(2026, 1, 1),
+        });
+        await _dbContext.SaveChangesAsync();
+        _dbContext.ChangeTracker.Clear();
+
+        var row = Assert.Single(await _service.GetRecordsAsync("empleados"));
+        row[nameof(Employee.DiasVacacionesAnuales)] = 99m;
+        row[nameof(Employee.BossIdMap)] = null;
+
+        var result = await _service.SaveAsync("empleados", row);
+
+        Assert.True(result.Succeeded, result.Error);
+        _dbContext.ChangeTracker.Clear();
+        var saved = await _dbContext.Employees.AsNoTracking().SingleAsync(employee => employee.EmployeeId == 10);
+        Assert.Equal(6m, saved.DiasVacacionesAnuales);
     }
 
     [Fact]

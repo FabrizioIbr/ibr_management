@@ -27,5 +27,7 @@ public interface IIntegrationRunner
         int? triggeredByUserId = null,
         IReadOnlyCollection<string>? documentNumbers = null,
         CancellationToken cancellationToken = default,
-        Action<int>? onRunCreated = null);
+        Action<int>? onRunCreated = null,
+        int? employeeId = null,
+        IReadOnlyCollection<int>? employeeIds = null);
 }

@@ -4,6 +4,7 @@ using Ibr.Application.Vacations;
 using Ibr.Domain.Entities;
 using Ibr.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 
 namespace Ibr.Infrastructure.Vacations;
 
@@ -24,7 +25,8 @@ internal static class VacationC4EvidenceIncorporation
         DateOnly asOf,
         DateTime now,
         CancellationToken cancellationToken = default,
-        IImpersonationWriteGuard? writeGuard = null)
+        IImpersonationWriteGuard? writeGuard = null,
+        ILogger? logger = null)
     {
         if (writeGuard is not null) await writeGuard.EnsureCanWriteAsync(cancellationToken);
 
@@ -37,13 +39,86 @@ internal static class VacationC4EvidenceIncorporation
             .ToListAsync(cancellationToken);
         if (ledger.Count == 0) return 0;
 
-        var evidence = ledger
+        var employees = await db.Employees
+            .AsNoTracking()
+            .Where(employee => ids.Contains(employee.EmployeeId))
+            .ToListAsync(cancellationToken);
+        var employeePeriods = await db.EmployeePeriods
+            .AsNoTracking()
+            .Where(period => ids.Contains(period.EmployeeId))
+            .ToListAsync(cancellationToken);
+        var linksByEmployee = new Dictionary<int, IReadOnlyList<VacationLaborLink>>();
+        foreach (var employee in employees)
+        {
+            try
+            {
+                linksByEmployee[employee.EmployeeId] = VacationLaborLinkResolver.Resolve(
+                    employee,
+                    employeePeriods.Where(period => period.EmployeeId == employee.EmployeeId));
+            }
+            catch
+            {
+                linksByEmployee[employee.EmployeeId] = [];
+            }
+        }
+
+        var rawEvidence = ledger
             .GroupBy(row => (row.EmployeeId, row.Period, Bag: VacationOpeningClassificationEvidence.ResolveBag(row, asOf)))
             .Select(group => group
                 .OrderByDescending(row => row.IsCurrent)
                 .ThenByDescending(row => row.CalculatedAt)
                 .First())
             .Where(row => !VacationLedgerProjector.IsEmpty(row))
+            .ToList();
+
+        // C4 no debe publicar períodos anuales inválidos (p. ej. "2026-2026"). No se rechazan
+        // etiquetas especiales legítimas de otros regímenes: solo se valida el patrón anual
+        // AAAA-(AAAA+1) y su coherencia con la fecha de inicio y el vínculo.
+        var accepted = new List<VacationLedgerFinal>();
+        foreach (var row in rawEvidence)
+        {
+            if (!IsPeriodConsistent(row) || !IsVinculoConsistent(row))
+            {
+                logger?.LogWarning(
+                    "C4: se omite evidencia del colaborador {EmployeeId} con período inconsistente {Period} " +
+                    "(vínculo {Vinculo}, inicio {Start}, fin {End}). No se contabiliza.",
+                    row.EmployeeId, row.Period, row.VinculoLaboralId, row.PeriodStartDate, row.PeriodEndDate);
+                continue;
+            }
+
+            accepted.Add(row);
+        }
+
+        // Si dos períodos distintos comparten exactamente las mismas fechas, se conserva el que
+        // tiene la etiqueta anual canónica y el otro queda como observación (no se duplican truncas).
+        var skipped = new HashSet<(int EmployeeId, string Period)>();
+        foreach (var group in accepted
+                     .Where(row => row.PeriodStartDate is not null && row.PeriodEndDate is not null)
+                     .GroupBy(row => (row.EmployeeId, row.PeriodStartDate, row.PeriodEndDate)))
+        {
+            var distinctPeriods = group
+                .Select(row => (row.Period ?? string.Empty).Trim())
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            if (distinctPeriods.Count <= 1) continue;
+
+            var preferred = group
+                .OrderByDescending(IsCanonicalAnnual)
+                .ThenByDescending(row => row.Period, StringComparer.OrdinalIgnoreCase)
+                .First();
+
+            foreach (var row in group.Where(row => !SamePeriod(row.Period, preferred.Period)))
+            {
+                skipped.Add((row.EmployeeId, (row.Period ?? string.Empty).Trim()));
+                logger?.LogWarning(
+                    "C4: el período {Period} del colaborador {EmployeeId} duplica las fechas del período " +
+                    "{Preferred} y se omite para no duplicar truncas.",
+                    row.Period, row.EmployeeId, preferred.Period);
+            }
+        }
+
+        var evidence = accepted
+            .Where(row => !skipped.Contains((row.EmployeeId, (row.Period ?? string.Empty).Trim())))
             .ToList();
         if (evidence.Count == 0) return 0;
 
@@ -52,18 +127,9 @@ internal static class VacationC4EvidenceIncorporation
             .Where(movement => ids.Contains(movement.EmployeeId)
                                && movement.State == VacationMovementState.Vigente)
             .ToListAsync(cancellationToken);
-        var movementIds = movements.Select(movement => movement.Id).ToArray();
-        var allocations = movementIds.Length == 0
-            ? []
-            : await db.VacationRequestAssignments
-                .AsNoTracking()
-                .Where(assignment => movementIds.Contains(assignment.MovementId))
-                .Select(assignment => new VacationMovementAllocation(
-                    assignment.MovementId,
-                    assignment.Bag,
-                    assignment.Period,
-                    assignment.Days))
-                .ToListAsync(cancellationToken);
+        var allocations = (await VacationEffectiveAssignments
+                .LoadAsync(db, ids, cancellationToken))
+            .ToAllocations();
 
         var enrichedEntries = VacationOpeningClassificationEvidence.EnrichEntries(movements, ledger, asOf);
         var enrichedAllocations = VacationOpeningClassificationEvidence.EnrichAllocations(
@@ -86,12 +152,6 @@ internal static class VacationC4EvidenceIncorporation
             represented.Add((movement.EmployeeId, allocation.Period, bag));
         }
 
-        var employees = await db.Employees
-            .AsNoTracking()
-            .Where(employee => ids.Contains(employee.EmployeeId))
-            .Select(employee => new { employee.EmployeeId, employee.HireDate })
-            .ToDictionaryAsync(employee => employee.EmployeeId, employee => employee.HireDate, cancellationToken);
-
         var existingPostingKeys = await db.VacationMovements
             .AsNoTracking()
             .Where(movement => ids.Contains(movement.EmployeeId)
@@ -112,11 +172,16 @@ internal static class VacationC4EvidenceIncorporation
             var legacyNetKey = PostingKey(row, bag, "Neto");
             if (existingKeys.Contains(legacyNetKey)) continue;
 
-            var vinculo = !string.IsNullOrWhiteSpace(row.VinculoLaboralId)
-                ? row.VinculoLaboralId.Trim()
-                : employees.GetValueOrDefault(row.EmployeeId) is { } hireDate
-                    ? CesesClaves.VinculoLaboralId(row.EmployeeId, hireDate)
-                    : $"C4:{row.EmployeeId}:{row.Period}";
+            var vinculo = ResolveEvidenceVinculo(
+                row, linksByEmployee.GetValueOrDefault(row.EmployeeId) ?? []);
+            if (vinculo is null)
+            {
+                logger?.LogWarning(
+                    "C4: la evidencia del colaborador {EmployeeId} para el período {Period} no tiene " +
+                    "vínculo inequívoco (inicio {Start}). Se omite para no imputarla a la contratación actual.",
+                    row.EmployeeId, row.Period, row.PeriodStartDate);
+                continue;
+            }
             var date = row.MaxUseDate ?? row.PeriodEndDate ?? row.PeriodStartDate ?? new DateOnly(asOf.Year, 1, 1);
 
             var components = Components(row, bag);
@@ -154,7 +219,7 @@ internal static class VacationC4EvidenceIncorporation
             }
 
             var residual = Round(row.PendingBalance - components.Sum(component => component.Days));
-            if (Math.Abs(residual) > 0.01m && !existingKeys.Contains(legacyNetKey))
+            if (residual != 0m && !existingKeys.Contains(legacyNetKey))
             {
                 db.VacationMovements.Add(new VacationMovement
                 {
@@ -229,6 +294,94 @@ internal static class VacationC4EvidenceIncorporation
     private static string PostingKey(VacationLedgerFinal row, string bag, string component) =>
         $"{EvidencePrefix}{row.EmployeeId}:{row.Period}:{bag}:{component}";
 
+    /// <summary>
+    /// Resuelve el vínculo de una evidencia C4. Un vínculo explícito manda. Si falta, se busca por
+    /// las fechas del período (o por el año de la etiqueta anual) entre los vínculos del empleado.
+    /// Nunca se asigna por defecto la contratación actual: si es ambiguo, devuelve null.
+    /// </summary>
+    private static string? ResolveEvidenceVinculo(
+        VacationLedgerFinal row,
+        IReadOnlyList<VacationLaborLink> links)
+    {
+        if (!string.IsNullOrWhiteSpace(row.VinculoLaboralId))
+            return row.VinculoLaboralId.Trim();
+
+        if (links.Count == 0) return null;
+
+        DateOnly? probe = row.PeriodStartDate;
+        if (probe is null
+            && TryParseAnnualLabel((row.Period ?? string.Empty).Trim(), out var startYear, out _))
+        {
+            probe = new DateOnly(startYear, 1, 1);
+        }
+
+        if (probe is null) return null;
+
+        try
+        {
+            return VacationLaborLinkResolver.ResolveForDate(links, probe.Value)?.VinculoLaboralId;
+        }
+        catch (InvalidOperationException)
+        {
+            // La fecha cae en más de un vínculo: evidencia ambigua, no se imputa.
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Valida la etiqueta de período: si es anual (AAAA-AAAA) debe ser AAAA-(AAAA+1) y coincidir
+    /// con la fecha de inicio. Las etiquetas especiales no anuales se aceptan sin rechazo masivo.
+    /// </summary>
+    private static bool IsPeriodConsistent(VacationLedgerFinal row)
+    {
+        var period = row.Period?.Trim();
+        if (string.IsNullOrWhiteSpace(period)) return true;
+        if (!TryParseAnnualLabel(period, out var startYear, out var endYear)) return true;
+        if (endYear != startYear + 1) return false;
+        return row.PeriodStartDate is not { } start || start.Year == startYear;
+    }
+
+    private static bool TryParseAnnualLabel(string period, out int startYear, out int endYear)
+    {
+        startYear = 0;
+        endYear = 0;
+        var parts = period.Split('-');
+        return parts.Length == 2
+               && parts[0].Length == 4
+               && parts[1].Length == 4
+               && int.TryParse(parts[0], out startYear)
+               && int.TryParse(parts[1], out endYear);
+    }
+
+    /// <summary>Etiqueta anual preferida: AAAA-(AAAA+1) coherente con la fecha de inicio.</summary>
+    private static bool IsCanonicalAnnual(VacationLedgerFinal row)
+    {
+        var period = row.Period?.Trim();
+        if (string.IsNullOrWhiteSpace(period)) return false;
+        if (!TryParseAnnualLabel(period, out var startYear, out var endYear)) return false;
+        if (endYear != startYear + 1) return false;
+        return row.PeriodStartDate is not { } start || start.Year == startYear;
+    }
+
+    /// <summary>El vínculo, cuando está presente, debe apuntar al mismo EmployeeID de la fila.</summary>
+    private static bool IsVinculoConsistent(VacationLedgerFinal row)
+    {
+        var vinculo = row.VinculoLaboralId?.Trim();
+        if (string.IsNullOrWhiteSpace(vinculo)) return true;
+        if (!vinculo.StartsWith("BUK:", StringComparison.OrdinalIgnoreCase)) return true;
+
+        var parts = vinculo.Split(':');
+        return parts.Length < 2
+               || !int.TryParse(parts[1], out var employeeId)
+               || employeeId == row.EmployeeId;
+    }
+
+    private static bool SamePeriod(string? left, string? right) =>
+        string.Equals(
+            (left ?? string.Empty).Trim(),
+            (right ?? string.Empty).Trim(),
+            StringComparison.OrdinalIgnoreCase);
+
     private static string? Category(string? bag)
     {
         if (string.IsNullOrWhiteSpace(bag)) return null;
@@ -257,7 +410,7 @@ internal static class VacationC4EvidenceIncorporation
     };
 
     private static decimal Round(decimal value) =>
-        decimal.Round(value, 2, MidpointRounding.AwayFromZero);
+        decimal.Round(value, 4, MidpointRounding.AwayFromZero);
 
     private sealed record EvidenceComponent(
         string Name,

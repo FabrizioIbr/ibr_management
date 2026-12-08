@@ -14,7 +14,7 @@ public class VacationPlanConfiguration : IEntityTypeConfiguration<VacationPlan>
         builder.Property(plan => plan.EmployeeId).HasColumnName("EmployeeID");
         builder.Property(plan => plan.FechaInicioPropuesta).HasColumnType("date");
         builder.Property(plan => plan.FechaFinPropuesta).HasColumnType("date");
-        builder.Property(plan => plan.DiasPropuestos).HasColumnType("decimal(10,2)");
+        builder.Property(plan => plan.DiasPropuestos).HasColumnType("decimal(12,4)");
         builder.Property(plan => plan.Estado).HasMaxLength(50).IsUnicode(false).HasDefaultValueSql("('Planificado')");
         builder.Property(plan => plan.Origen).HasColumnName("Origen").HasMaxLength(30).IsUnicode(false)
             .HasDefaultValue(VacationPlanOrigin.Aprobador);

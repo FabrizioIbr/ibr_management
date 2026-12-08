@@ -129,6 +129,27 @@ public sealed class VacationPreviewServiceTests : IAsyncLifetime
         Assert.Equal(7m, request.Sugerencias.Sum(item => item.Days));
     }
 
+    [Fact]
+    public async Task Preview_divide_el_dia_y_conserva_el_total_decimal_de_la_solicitud()
+    {
+        await _db.VacationRequests.ExecuteDeleteAsync();
+        var start = new DateOnly(2026, 12, 1);
+        _db.VacationRequests.Add(Request(200, start, 27m));
+        _db.VacationMovements.AddRange(
+            Movement(VacationMovementType.Devengo, VacationMovementBag.Legales, "2025-2026", 29.4167m, new DateOnly(2026, 1, 1)),
+            Movement(VacationMovementType.Goce, VacationMovementBag.Legales, "2025-2026", -5m, new DateOnly(2026, 2, 1)),
+            Movement(VacationMovementType.Devengo, VacationMovementBag.Legales, "2026-2027", 10m, new DateOnly(2026, 11, 1)));
+        await _db.SaveChangesAsync();
+        _db.ChangeTracker.Clear();
+
+        var preview = await _service.PreviewAsync(new VacationPreviewInput(EmployeeId, [], []));
+        var suggestions = preview.Solicitudes.Single(item => item.VacationId == 200).Sugerencias;
+
+        Assert.Equal(24.4167m, suggestions.Where(item => item.Period == "2025-2026").Sum(item => item.Days));
+        Assert.Equal(2.5833m, suggestions.Where(item => item.Period == "2026-2027").Sum(item => item.Days));
+        Assert.Equal(27.0000m, suggestions.Sum(item => item.Days));
+    }
+
     private static VacationRequest Request(int id, DateOnly start, decimal days) => new()
     {
         VacationId = id,
@@ -139,5 +160,17 @@ public sealed class VacationPreviewServiceTests : IAsyncLifetime
         WorkingDays = days,
         Status = "approved",
         RequestedAt = Now.UtcDateTime,
+    };
+
+    private static VacationMovement Movement(string type, string bag, string period, decimal days, DateOnly date) => new()
+    {
+        EmployeeId = EmployeeId,
+        Type = type,
+        Bag = bag,
+        Period = period,
+        Days = days,
+        Date = date,
+        State = VacationMovementState.Vigente,
+        CreatedAt = Now.UtcDateTime,
     };
 }

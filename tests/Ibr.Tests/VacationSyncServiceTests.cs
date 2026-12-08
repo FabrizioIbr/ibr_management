@@ -1,4 +1,5 @@
-﻿using Ibr.Application.Vacations;
+﻿using Ibr.Application.Ceses;
+using Ibr.Application.Vacations;
 using Ibr.Domain.Entities;
 using Ibr.Infrastructure.Buk;
 using Ibr.Infrastructure.Persistence;
@@ -105,7 +106,7 @@ public sealed class VacationSyncServiceTests : IAsyncLifetime
     public async Task DisposeAsync() => await _connection.DisposeAsync();
 
     [Fact]
-    public async Task SyncAsync_only_refreshes_current_truncas_without_touching_history()
+    public async Task SyncAsync_full_pass_persists_regular_compensated_and_proportional_history()
     {
         await CreateService().SyncAsync(connectionId: 1);
 
@@ -115,13 +116,16 @@ public sealed class VacationSyncServiceTests : IAsyncLifetime
             .OrderBy(row => row.PeriodStartDate)
             .ToListAsync();
 
-        // El historial regular y la compensación antigua se conservan intactos.
+        // La pasada completa espeja todo el feed: regular consolidado y compensaciones históricas.
         var regular = Assert.Single(rows, row => !row.IsProportional && !row.Compensated);
         Assert.Equal(new DateOnly(2024, 8, 1), regular.PeriodStartDate);
+        Assert.Equal(30m, regular.EarnedDays);
 
-        var compensada = Assert.Single(rows, row => row.Compensated);
-        Assert.Equal(new DateOnly(2025, 8, 1), compensada.PeriodStartDate);
-        Assert.Equal(5m, compensada.EarnedDays);
+        var compensadas = rows.Where(row => row.Compensated).OrderBy(row => row.PeriodStartDate).ToList();
+        Assert.Equal(2, compensadas.Count);
+        Assert.Equal(new DateOnly(2025, 8, 1), compensadas[0].PeriodStartDate);
+        Assert.Equal(5m, compensadas[0].EarnedDays);
+        Assert.Equal(new DateOnly(2026, 8, 1), compensadas[1].PeriodStartDate);
 
         // La trunca actual entra con el valor de la API.
         var trunca = Assert.Single(rows, row => row.IsProportional);
@@ -485,6 +489,23 @@ public sealed class VacationSyncServiceTests : IAsyncLifetime
         Assert.Equal(2, await replay.VacationMovements.CountAsync(row =>
             row.EmployeeId == employeeId
             && row.ReferenceType == VacationMovementReference.Cierre));
+    }
+
+    [Fact]
+    public async Task SyncAsync_acepta_fecha_de_consolidacion_Buk_un_dia_despues_del_aniversario()
+    {
+        const int employeeId = 7309;
+        var hireDate = new DateOnly(2025, 8, 1);
+        await SeedV2OpeningAsync(employeeId, hireDate, blocked: false);
+        _client.Earned = [Earned(8, "2025-08-02", 29.5833m)];
+
+        await CreateService(new FixedClock(new DateTimeOffset(2026, 12, 6, 8, 0, 0, TimeSpan.Zero)))
+            .SyncAsync(connectionId: 1);
+
+        await using var db = new IbrDbContext(_options);
+        var closure = await db.VacationClosures.SingleAsync(row => row.EmployeeId == employeeId);
+        Assert.Equal(29.5833m, closure.EarnedDays);
+        Assert.Equal(25.5833m, closure.ClosingBalance);
     }
 
     [Fact]
@@ -1558,6 +1579,169 @@ public sealed class VacationSyncServiceTests : IAsyncLifetime
         Assert.DoesNotContain(existingId, _client.EarnedCalls);
     }
 
+    [Theory]
+    [InlineData(7201, "Jairo")]
+    [InlineData(7202, "Gunter")]
+    public async Task SyncAsync_incremental_persists_full_feed_including_new_consolidated_right(int employeeId, string name)
+    {
+        await SeedEmployeeAsync(employeeId, name, new DateOnly(2025, 8, 1));
+        var priorStart = new DateOnly(2025, 8, 1);
+        await using (var seed = new IbrDbContext(_options))
+        {
+            seed.PeriodosApiBuk.Add(new VacationApiBuk
+            {
+                EmployeeId = employeeId,
+                VacationDefinitionId = 8,
+                PeriodStartDate = priorStart,
+                PeriodEndDate = priorStart.AddYears(1).AddDays(-1),
+                EarnedDays = 29.75m,
+                SyncedAt = DateTime.UtcNow,
+            });
+            await seed.SaveChangesAsync();
+        }
+
+        _client.Earned =
+        [
+            Earned(8, "2025-08-01", 29.75m),
+            Earned(8, "2026-08-01", 30m),
+        ];
+        var noon = new FixedClock(new DateTimeOffset(2026, 11, 19, 17, 0, 0, TimeSpan.Zero));
+
+        var result = await CreateService(noon).SyncAsync(connectionId: 1);
+
+        Assert.Equal(0, result.Failed);
+        Assert.Equal(new[] { employeeId }, _client.EarnedCalls);
+        await using var db = new IbrDbContext(_options);
+        var rows = await db.PeriodosApiBuk.Where(row => row.EmployeeId == employeeId)
+            .OrderBy(row => row.PeriodStartDate).ToListAsync();
+        Assert.Equal(2, rows.Count);
+        Assert.Equal(29.75m, rows[0].EarnedDays);
+        Assert.Equal(30m, rows[1].EarnedDays);
+    }
+
+    [Fact]
+    public async Task SyncAsync_incremental_updates_consolidated_evidence_and_is_idempotent()
+    {
+        const int employeeId = 7203;
+        var start = new DateOnly(2025, 8, 1);
+        await SeedEmployeeAsync(employeeId, "Brayan", start);
+        await using (var seed = new IbrDbContext(_options))
+        {
+            seed.PeriodosApiBuk.Add(new VacationApiBuk
+            {
+                EmployeeId = employeeId,
+                VacationDefinitionId = 8,
+                PeriodStartDate = start,
+                PeriodEndDate = start.AddYears(1).AddDays(-1),
+                EarnedDays = 29.75m,
+                SyncedAt = DateTime.UtcNow,
+            });
+            await seed.SaveChangesAsync();
+        }
+        _client.Earned = [Earned(8, "2025-08-01", 29.5833m)];
+        var noon = new FixedClock(new DateTimeOffset(2026, 11, 19, 17, 0, 0, TimeSpan.Zero));
+
+        var first = await CreateService(noon).SyncAsync(connectionId: 1);
+        DateTime firstSync;
+        await using (var verify = new IbrDbContext(_options))
+        {
+            var row = await verify.PeriodosApiBuk.SingleAsync(row => row.EmployeeId == employeeId);
+            Assert.Equal(29.5833m, row.EarnedDays);
+            firstSync = row.SyncedAt;
+        }
+
+        _client.EarnedCalls.Clear();
+        var second = await CreateService(noon).SyncAsync(connectionId: 1);
+        await using var final = new IbrDbContext(_options);
+        var unchanged = await final.PeriodosApiBuk.SingleAsync(row => row.EmployeeId == employeeId);
+        Assert.Equal(0, first.Failed);
+        Assert.Equal(0, second.Failed);
+        Assert.Equal(firstSync, unchanged.SyncedAt);
+        Assert.Equal(29.5833m, unchanged.EarnedDays);
+    }
+
+    [Fact]
+    public async Task SyncAsync_invalid_feed_preserves_prior_evidence_and_marks_employee_failed()
+    {
+        const int employeeId = 7204;
+        var start = new DateOnly(2025, 8, 1);
+        await SeedEmployeeAsync(employeeId, "Feed incompleto", start);
+        await using (var seed = new IbrDbContext(_options))
+        {
+            seed.PeriodosApiBuk.Add(new VacationApiBuk
+            {
+                EmployeeId = employeeId,
+                VacationDefinitionId = 8,
+                PeriodStartDate = start,
+                PeriodEndDate = start.AddYears(1).AddDays(-1),
+                EarnedDays = 29.75m,
+                SyncedAt = DateTime.UtcNow,
+            });
+            await seed.SaveChangesAsync();
+        }
+        _client.Earned = [Earned(8, "fecha-inválida", 30m)];
+        var noon = new FixedClock(new DateTimeOffset(2026, 11, 19, 17, 0, 0, TimeSpan.Zero));
+
+        var result = await CreateService(noon).SyncAsync(connectionId: 1);
+
+        Assert.Equal(1, result.Failed);
+        await using var db = new IbrDbContext(_options);
+        var preserved = await db.PeriodosApiBuk.SingleAsync(row => row.EmployeeId == employeeId);
+        Assert.Equal(29.75m, preserved.EarnedDays);
+        Assert.Equal(start, preserved.PeriodStartDate);
+    }
+
+    [Fact]
+    public async Task SyncAsync_ambiguous_duplicate_identity_preserves_prior_evidence()
+    {
+        const int employeeId = 7205;
+        var start = new DateOnly(2025, 8, 1);
+        await SeedEmployeeAsync(employeeId, "Feed duplicado", start);
+        await using (var seed = new IbrDbContext(_options))
+        {
+            seed.PeriodosApiBuk.Add(new VacationApiBuk
+            {
+                EmployeeId = employeeId,
+                VacationDefinitionId = 8,
+                PeriodStartDate = start,
+                PeriodEndDate = start.AddYears(1).AddDays(-1),
+                EarnedDays = 29.75m,
+                SyncedAt = DateTime.UtcNow,
+            });
+            await seed.SaveChangesAsync();
+        }
+        _client.Earned = [Earned(8, "2025-08-01", 30m), Earned(8, "2025-08-01", 31m)];
+        var noon = new FixedClock(new DateTimeOffset(2026, 11, 19, 17, 0, 0, TimeSpan.Zero));
+
+        var result = await CreateService(noon).SyncAsync(connectionId: 1);
+
+        Assert.Equal(1, result.Failed);
+        await using var db = new IbrDbContext(_options);
+        var preserved = await db.PeriodosApiBuk.SingleAsync(row => row.EmployeeId == employeeId);
+        Assert.Equal(29.75m, preserved.EarnedDays);
+    }
+
+    [Theory]
+    [InlineData(7206, "Daisy", "22.3333", false)]
+    [InlineData(7207, "Martha", "28.08", true)]
+    public async Task SyncAsync_preserves_buk_value_and_proportional_classification(
+        int employeeId, string name, string daysText, bool proportional)
+    {
+        var days = decimal.Parse(daysText, System.Globalization.CultureInfo.InvariantCulture);
+        var start = new DateOnly(2026, 8, 1);
+        await SeedEmployeeAsync(employeeId, name, start);
+        _client.Earned = [Earned(8, "2026-08-01", days, proportional)];
+        var noon = new FixedClock(new DateTimeOffset(2026, 11, 19, 17, 0, 0, TimeSpan.Zero));
+
+        var result = await CreateService(noon).SyncAsync(connectionId: 1);
+
+        Assert.Equal(0, result.Failed);
+        await using var db = new IbrDbContext(_options);
+        var row = await db.PeriodosApiBuk.SingleAsync(item => item.EmployeeId == employeeId);
+        Assert.Equal(days, row.EarnedDays);
+        Assert.Equal(proportional, row.IsProportional);
+    }
+
     [Fact]
     public async Task SyncAsync_incremental_does_not_read_vacations_available()
     {
@@ -1569,6 +1753,471 @@ public sealed class VacationSyncServiceTests : IAsyncLifetime
 
         Assert.Empty(_client.AvailableCalls);
         Assert.Equal(0, result.BalancesProcessed);
+    }
+
+    [Fact]
+    public async Task SyncEmployeeAsync_resuelve_el_derecho_anual_desde_un_unico_registro_proporcional()
+    {
+        const int employeeId = 20801;
+        await SeedEmployeeAsync(employeeId, "Priscilla Tiempo Parcial", new DateOnly(2026, 1, 1));
+
+        await using (var seed = new IbrDbContext(_options))
+        {
+            seed.VacationDefinitions.Add(new VacationDefinition
+            {
+                DefinitionId = 12,
+                Code = "tiempo_parcial_ibr_peru_s_a",
+                Name = "Tiempo parcial IBR PERU S.A.",
+                VacationTypeCode = "legales",
+                VacationTypeName = "Legales",
+            });
+            var employee = await seed.Employees.SingleAsync(candidate => candidate.EmployeeId == employeeId);
+            employee.JornadaHorasSemana = 48;
+            employee.DiasVacacionesAnuales = 30m;
+            await seed.SaveChangesAsync();
+        }
+
+        _client.Earned = [Earned(12, "2026-01-01", 2.82m, proportional: true)];
+
+        await CreateService().SyncEmployeeAsync(connectionId: 1, employeeId);
+
+        await using var db = new IbrDbContext(_options);
+        var updated = await db.Employees.SingleAsync(candidate => candidate.EmployeeId == employeeId);
+        Assert.Equal(6m, updated.DiasVacacionesAnuales);
+    }
+
+    [Fact]
+    public async Task SyncEmployeeAsync_no_aplica_30_dias_para_una_politica_desconocida()
+    {
+        const int employeeId = 20802;
+        await SeedEmployeeAsync(employeeId, "Política Desconocida", new DateOnly(2020, 1, 1));
+        await SetAnnualDaysAsync(employeeId, 30m);
+        _client.Earned = [Earned(99, "2026-01-01", 12m)];
+
+        await CreateService().SyncEmployeeAsync(connectionId: 1, employeeId);
+
+        await using var db = new IbrDbContext(_options);
+        var employee = await db.Employees.SingleAsync(candidate => candidate.EmployeeId == employeeId);
+        Assert.Null(employee.DiasVacacionesAnuales);
+    }
+
+    [Fact]
+    public async Task SyncEmployeeAsync_no_aplica_una_politica_pendiente_de_confirmacion()
+    {
+        const int employeeId = 20803;
+        await SeedEmployeeAsync(employeeId, "Política Pendiente", new DateOnly(2020, 1, 1));
+        await SetAnnualDaysAsync(employeeId, 30m);
+
+        await using (var seed = new IbrDbContext(_options))
+        {
+            seed.VacationDefinitions.Add(new VacationDefinition
+            {
+                DefinitionId = 9,
+                Code = "mype_practica",
+                Name = "MYPE práctica",
+                VacationTypeCode = "legales",
+                VacationTypeName = "Legales",
+            });
+            await seed.SaveChangesAsync();
+        }
+
+        _client.Earned = [Earned(9, "2026-01-01", 15m)];
+
+        await CreateService().SyncEmployeeAsync(connectionId: 1, employeeId);
+
+        await using var db = new IbrDbContext(_options);
+        var employee = await db.Employees.SingleAsync(candidate => candidate.EmployeeId == employeeId);
+        Assert.Null(employee.DiasVacacionesAnuales);
+    }
+
+    [Fact]
+    public async Task SyncEmployeeAsync_resuelve_un_nuevo_empleado_general_con_30_dias()
+    {
+        const int employeeId = 20806;
+        await SeedEmployeeAsync(employeeId, "Nuevo General", new DateOnly(2026, 1, 1));
+        _client.Earned = [Earned(8, "2026-01-01", 30m)];
+
+        await CreateService().SyncEmployeeAsync(connectionId: 1, employeeId);
+
+        await using var db = new IbrDbContext(_options);
+        var employee = await db.Employees.SingleAsync(candidate => candidate.EmployeeId == employeeId);
+        Assert.Equal(30m, employee.DiasVacacionesAnuales);
+    }
+
+    [Fact]
+    public async Task SyncEmployeeAsync_resuelve_la_politica_con_un_proporcional_de_cero_dias()
+    {
+        const int employeeId = 20804;
+        await SeedEmployeeAsync(employeeId, "Ingreso Cero Días", new DateOnly(2026, 1, 1));
+        await SetAnnualDaysAsync(employeeId, 30m);
+
+        await using (var seed = new IbrDbContext(_options))
+        {
+            seed.VacationDefinitions.Add(new VacationDefinition
+            {
+                DefinitionId = 12,
+                Code = "tiempo_parcial_ibr_peru_s_a",
+                Name = "Tiempo parcial IBR PERU S.A.",
+                VacationTypeCode = "legales",
+                VacationTypeName = "Legales",
+            });
+            await seed.SaveChangesAsync();
+        }
+
+        _client.Earned = [Earned(12, "2026-01-01", 0m, proportional: true)];
+
+        await CreateService().SyncEmployeeAsync(connectionId: 1, employeeId);
+
+        await using var db = new IbrDbContext(_options);
+        var employee = await db.Employees.SingleAsync(candidate => candidate.EmployeeId == employeeId);
+        Assert.Equal(6m, employee.DiasVacacionesAnuales);
+    }
+
+    [Fact]
+    public async Task SyncAsync_incremental_refresca_la_politica_al_vencer_el_periodo()
+    {
+        const int employeeId = 20805;
+        var hireDate = new DateOnly(2025, 1, 1);
+        await SeedEmployeeAsync(employeeId, "Cambio de Política", hireDate);
+        await SetAnnualDaysAsync(employeeId, 6m);
+
+        await using (var seed = new IbrDbContext(_options))
+        {
+            seed.VacationDefinitions.Add(new VacationDefinition
+            {
+                DefinitionId = 8,
+                Code = "general",
+                Name = "General",
+                VacationTypeCode = "legales",
+                VacationTypeName = "Legales",
+            });
+            seed.PeriodosApiBuk.Add(new VacationApiBuk
+            {
+                EmployeeId = employeeId,
+                VacationDefinitionId = 12,
+                PeriodStartDate = hireDate,
+                EarnedDays = 6m,
+            });
+            seed.VacationMovements.Add(new VacationMovement
+            {
+                EmployeeId = employeeId,
+                Type = VacationMovementType.Devengo,
+                Bag = VacationMovementBag.Legales,
+                Period = "2025-2026",
+                EarningPeriodId = "2025-2026",
+                VinculoLaboralId = CesesClaves.VinculoLaboralId(employeeId, hireDate),
+                Date = hireDate,
+                Days = 6m,
+                State = VacationMovementState.Vigente,
+                ReferenceType = VacationMovementReference.Manual,
+                CreatedBy = "tester",
+                CreatedAt = new DateTime(2025, 1, 1, 0, 0, 0, DateTimeKind.Utc),
+            });
+            await seed.SaveChangesAsync();
+        }
+
+        _client.Earned = [Earned(8, "2026-01-01", 30m)];
+        var clock = new FixedClock(new DateTimeOffset(2026, 1, 2, 17, 0, 0, TimeSpan.Zero));
+
+        await CreateService(clock).SyncAsync(connectionId: 1);
+
+        await using var db = new IbrDbContext(_options);
+        var employee = await db.Employees.SingleAsync(candidate => candidate.EmployeeId == employeeId);
+        Assert.Equal(30m, employee.DiasVacacionesAnuales);
+    }
+
+    [Fact]
+    public async Task SyncAsync_full_pass_persists_consolidated_earned_rows()
+    {
+        const int employeeId = 20810;
+        await SeedEmployeeAsync(employeeId, "Consolidado Persistido", new DateOnly(2020, 1, 1));
+        _client.Earned =
+        [
+            Earned(8, "2025-01-01", 30m),
+            Earned(8, "2026-01-01", 0.17m, proportional: true),
+        ];
+
+        await CreateService(new FixedClock(new DateTimeOffset(2026, 12, 6, 8, 0, 0, TimeSpan.Zero)))
+            .SyncAsync(connectionId: 1);
+
+        await using var db = new IbrDbContext(_options);
+        var rows = await db.PeriodosApiBuk
+            .Where(row => row.EmployeeId == employeeId)
+            .OrderBy(row => row.PeriodStartDate)
+            .ToListAsync();
+        Assert.Contains(rows, row => row.VacationDefinitionId == 8
+                                      && !row.IsProportional
+                                      && row.PeriodStartDate == new DateOnly(2025, 1, 1)
+                                      && row.EarnedDays == 30m);
+        Assert.Contains(rows, row => row.IsProportional
+                                      && row.PeriodStartDate == new DateOnly(2026, 1, 1)
+                                      && row.EarnedDays == 0.17m);
+    }
+
+    [Fact]
+    public async Task SyncAsync_Gabriel_consolida_30_sin_descontar_dos_veces_las_truncas()
+    {
+        const int employeeId = 13553;
+        var hireDate = new DateOnly(2022, 12, 5);
+        await SeedEmployeeAsync(employeeId, "Gabriel Aniversario", hireDate);
+        await SeedGabrielOpeningAsync(employeeId, hireDate);
+
+        _client.Earned =
+        [
+            Earned(8, "2025-12-05", 30m),
+            Earned(8, "2025-12-05", 0m, proportional: true),
+            Earned(8, "2026-12-05", 0.17m, proportional: true),
+        ];
+
+        var service = CreateService(new FixedClock(new DateTimeOffset(2026, 12, 6, 8, 0, 0, TimeSpan.Zero)));
+        await service.SyncAsync(connectionId: 1);
+
+        await using var db = new IbrDbContext(_options);
+        var closure = await db.VacationClosures.SingleAsync(row => row.EmployeeId == employeeId);
+        Assert.Equal(30m, closure.EarnedDays);
+        Assert.Equal(1m, closure.TakenDays);
+        Assert.Equal(29m, closure.ClosingBalance);
+
+        // No debe existir un asiento Buk que lleve las truncas del período cerrado a cero.
+        Assert.False(await db.VacationMovements.AnyAsync(row =>
+            row.EmployeeId == employeeId
+            && row.Period == "2025-2026"
+            && row.Bag == VacationMovementBag.Truncas
+            && row.SourceSystem == VacationMovementSource.Buk
+            && row.Days == -29.67m));
+
+        var pending = await db.LedgerFinales
+            .Where(row => row.EmployeeId == employeeId && row.IsCurrent)
+            .SumAsync(row => row.PendingBalance);
+        Assert.Equal(29.17m, pending);
+
+        // Reejecutar no duplica cierre, reclasificación ni truncas nuevas.
+        await service.SyncAsync(connectionId: 1);
+        await using var replay = new IbrDbContext(_options);
+        Assert.Equal(1, await replay.VacationClosures.CountAsync(row => row.EmployeeId == employeeId));
+        Assert.Equal(1, await replay.VacationMovements.CountAsync(row =>
+            row.EmployeeId == employeeId
+            && row.Period == "2026-2027"
+            && row.Bag == VacationMovementBag.Truncas
+            && row.SourceSystem == VacationMovementSource.Buk));
+    }
+
+    [Fact]
+    public async Task SyncAsync_espera_el_consolidado_y_no_pierde_truncas_cuando_llega_tarde()
+    {
+        const int employeeId = 13554;
+        var hireDate = new DateOnly(2022, 12, 5);
+        await SeedEmployeeAsync(employeeId, "Consolidado Tardío", hireDate);
+        await SeedGabrielOpeningAsync(employeeId, hireDate);
+
+        // Primera corrida: nuevas truncas del período actual, sin derecho consolidado anterior.
+        _client.Earned =
+        [
+            Earned(8, "2025-12-05", 0m, proportional: true),
+            Earned(8, "2026-12-05", 0.17m, proportional: true),
+        ];
+        var service = CreateService(new FixedClock(new DateTimeOffset(2026, 12, 6, 8, 0, 0, TimeSpan.Zero)));
+        await service.SyncAsync(connectionId: 1);
+
+        await using (var db = new IbrDbContext(_options))
+        {
+            Assert.False(await db.VacationClosures.AnyAsync(row => row.EmployeeId == employeeId));
+            var openingTruncas = await db.VacationMovements.SingleAsync(row =>
+                row.EmployeeId == employeeId
+                && row.Period == "2025-2026"
+                && row.Bag == VacationMovementBag.Truncas
+                && row.ReferenceType == VacationMovementReference.Apertura);
+            Assert.Equal(29.67m, openingTruncas.Days);
+        }
+
+        // Segunda corrida: llega el derecho consolidado. El cierre se completa sin duplicar truncas.
+        _client.Earned =
+        [
+            Earned(8, "2025-12-05", 30m),
+            Earned(8, "2026-12-05", 0.17m, proportional: true),
+        ];
+        await service.SyncAsync(connectionId: 1);
+
+        await using (var db = new IbrDbContext(_options))
+        {
+            var closure = await db.VacationClosures.SingleAsync(row => row.EmployeeId == employeeId);
+            Assert.Equal(30m, closure.EarnedDays);
+            Assert.Equal(29m, closure.ClosingBalance);
+            Assert.Equal(1, await db.VacationMovements.CountAsync(row =>
+                row.EmployeeId == employeeId
+                && row.Period == "2026-2027"
+                && row.Bag == VacationMovementBag.Truncas
+                && row.SourceSystem == VacationMovementSource.Buk));
+        }
+    }
+
+    [Fact]
+    public async Task SyncAsync_consolida_el_nominal_de_6_dias_para_tiempo_parcial()
+    {
+        const int employeeId = 20811;
+        var hireDate = new DateOnly(2021, 1, 1);
+        await SeedEmployeeAsync(employeeId, "Parcial Aniversario", hireDate);
+
+        await using (var seed = new IbrDbContext(_options))
+        {
+            seed.VacationDefinitions.Add(new VacationDefinition
+            {
+                DefinitionId = 12,
+                Code = "tiempo_parcial_ibr_peru_s_a",
+                Name = "Tiempo parcial IBR PERU S.A.",
+                VacationTypeCode = "legales",
+                VacationTypeName = "Legales",
+            });
+            seed.VacationMovements.Add(new VacationMovement
+            {
+                EmployeeId = employeeId,
+                Type = VacationMovementType.Ajuste,
+                Bag = VacationMovementBag.Truncas,
+                Period = "2025-2026",
+                EarningPeriodId = "2025-2026",
+                VinculoLaboralId = CesesClaves.VinculoLaboralId(employeeId, hireDate),
+                Date = new DateOnly(2025, 1, 1),
+                Days = 5m,
+                ReferenceType = VacationMovementReference.Apertura,
+                SourceRecordKey = VacationOpeningComponent.Truncas,
+                SourceSystem = VacationMovementSource.Opening,
+                State = VacationMovementState.Vigente,
+                CreatedBy = "tester",
+                CreatedAt = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc),
+            });
+            await seed.SaveChangesAsync();
+        }
+
+        _client.Earned =
+        [
+            Earned(12, "2025-01-01", 6m),
+        ];
+
+        await CreateService(new FixedClock(new DateTimeOffset(2026, 12, 6, 8, 0, 0, TimeSpan.Zero)))
+            .SyncAsync(connectionId: 1);
+
+        await using var db = new IbrDbContext(_options);
+        var closure = await db.VacationClosures.SingleAsync(row => row.EmployeeId == employeeId);
+        Assert.Equal(6m, closure.EarnedDays);
+        Assert.Equal(0m, closure.TakenDays);
+        Assert.Equal(6m, closure.ClosingBalance);
+    }
+
+    [Fact]
+    public async Task SyncAsync_consolida_derecho_reducido_29_9167_sin_convertirlo_a_30()
+    {
+        const int employeeId = 20812;
+        var hireDate = new DateOnly(2020, 3, 31);
+        await SeedEmployeeAsync(employeeId, "Derecho Reducido", hireDate);
+
+        await using (var seed = new IbrDbContext(_options))
+        {
+            seed.VacationMovements.Add(new VacationMovement
+            {
+                EmployeeId = employeeId,
+                Type = VacationMovementType.Ajuste,
+                Bag = VacationMovementBag.Truncas,
+                Period = "2025-2026",
+                EarningPeriodId = "2025-2026",
+                VinculoLaboralId = CesesClaves.VinculoLaboralId(employeeId, hireDate),
+                Date = new DateOnly(2026, 3, 31),
+                Days = 29.9167m,
+                ReferenceType = VacationMovementReference.Apertura,
+                SourceRecordKey = VacationOpeningComponent.Truncas,
+                SourceSystem = VacationMovementSource.Opening,
+                State = VacationMovementState.Vigente,
+                CreatedBy = "tester",
+                CreatedAt = new DateTime(2026, 3, 31, 0, 0, 0, DateTimeKind.Utc),
+            });
+            await seed.SaveChangesAsync();
+        }
+
+        _client.Earned = [Earned(8, "2025-03-31", 29.9167m)];
+
+        await CreateService(new FixedClock(new DateTimeOffset(2026, 12, 6, 8, 0, 0, TimeSpan.Zero)))
+            .SyncAsync(connectionId: 1);
+
+        await using var db = new IbrDbContext(_options);
+        var closure = await db.VacationClosures.SingleAsync(row => row.EmployeeId == employeeId);
+        Assert.NotEqual(30m, closure.EarnedDays);
+        // La precisión unificada conserva el derecho Buk de cuatro decimales.
+        Assert.Equal(29.9167m, closure.EarnedDays);
+    }
+
+    [Fact]
+    public async Task SyncAsync_respuesta_vacia_no_elimina_la_evidencia_previa()
+    {
+        const int employeeId = 20813;
+        await SeedEmployeeAsync(employeeId, "Evidencia Previa", new DateOnly(2020, 1, 1));
+        await using (var seed = new IbrDbContext(_options))
+        {
+            seed.PeriodosApiBuk.Add(new VacationApiBuk
+            {
+                EmployeeId = employeeId,
+                VacationDefinitionId = 8,
+                PeriodStartDate = new DateOnly(2025, 1, 1),
+                EarnedDays = 30m,
+                IsProportional = false,
+                SyncedAt = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc),
+            });
+            await seed.SaveChangesAsync();
+        }
+
+        _client.Earned = [];
+        await CreateService(new FixedClock(new DateTimeOffset(2026, 12, 6, 8, 0, 0, TimeSpan.Zero)))
+            .SyncAsync(connectionId: 1);
+
+        await using var db = new IbrDbContext(_options);
+        Assert.Equal(1, await db.PeriodosApiBuk.CountAsync(row => row.EmployeeId == employeeId));
+    }
+
+    private async Task SeedGabrielOpeningAsync(int employeeId, DateOnly hireDate)
+    {
+        const string period = "2025-2026";
+        var vinculo = CesesClaves.VinculoLaboralId(employeeId, hireDate);
+        await using var db = new IbrDbContext(_options);
+        db.VacationMovements.AddRange(
+            new VacationMovement
+            {
+                EmployeeId = employeeId,
+                Type = VacationMovementType.Ajuste,
+                Bag = VacationMovementBag.Truncas,
+                Period = period,
+                EarningPeriodId = period,
+                VinculoLaboralId = vinculo,
+                Date = new DateOnly(2025, 12, 5),
+                Days = 29.67m,
+                ReferenceType = VacationMovementReference.Apertura,
+                SourceRecordKey = VacationOpeningComponent.Truncas,
+                SourceSystem = VacationMovementSource.Opening,
+                State = VacationMovementState.Vigente,
+                CreatedBy = "tester",
+                CreatedAt = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc),
+            },
+            new VacationMovement
+            {
+                EmployeeId = employeeId,
+                Type = VacationMovementType.Goce,
+                Bag = VacationMovementBag.Legales,
+                Period = period,
+                EarningPeriodId = period,
+                VinculoLaboralId = vinculo,
+                Date = new DateOnly(2026, 6, 1),
+                Days = -1m,
+                ReferenceType = VacationMovementReference.Manual,
+                State = VacationMovementState.Vigente,
+                CreatedBy = "tester",
+                CreatedAt = new DateTime(2026, 6, 1, 0, 0, 0, DateTimeKind.Utc),
+            });
+        await db.SaveChangesAsync();
+    }
+
+    private async Task SetAnnualDaysAsync(int employeeId, decimal? days)
+    {
+        await using var db = new IbrDbContext(_options);
+        var employee = await db.Employees.SingleAsync(candidate => candidate.EmployeeId == employeeId);
+        employee.DiasVacacionesAnuales = days;
+        await db.SaveChangesAsync();
     }
 
     private async Task AddActiveEmployeeAsync(int employeeId, string fullName, DateOnly? hireDate = null)
@@ -1716,7 +2365,11 @@ public sealed class VacationSyncServiceTests : IAsyncLifetime
 
         _client.Active.Clear();
         _client.Active.Add(new BukEmployee { Id = employeeId, FullName = "Cierre V2" });
-        _client.Earned = [Earned(8, "2026-08-01", 2.5m, proportional: true)];
+        _client.Earned =
+        [
+            Earned(8, hireDate.ToString("yyyy-MM-dd"), 30m),
+            Earned(8, "2026-08-01", 2.5m, proportional: true),
+        ];
     }
 
     private async Task SeedEmployeeAsync(int employeeId, string fullName, DateOnly? hireDate = null)

@@ -331,34 +331,42 @@ public sealed class VacationPreviewService(
 
         while (remaining > 0m)
         {
-            var take = Math.Min(1m, remaining);
-            var lot = BagOrder
-                .SelectMany(bag => lots.Where(candidate => candidate.Bag == bag
-                                                           && candidate.Remaining > 0m
-                                                           && (candidate.ExpiresOn is null || day <= candidate.ExpiresOn)))
-                .OrderBy(candidate => candidate.ExpiresOn ?? DateOnly.MaxValue)
-                .FirstOrDefault();
-
-            if (lot is null)
+            var dayCapacity = Math.Min(1m, remaining);
+            var dayRemaining = dayCapacity;
+            while (dayRemaining > 0m)
             {
-                var period = anchor is { } start ? VacationPeriodResolver.Resolve(day, start) : null;
-                if (period?.IsFirst == true)
+                var lot = BagOrder
+                    .SelectMany(bag => lots.Where(candidate => candidate.Bag == bag
+                                                               && candidate.Remaining > 0m
+                                                               && (candidate.ExpiresOn is null || day <= candidate.ExpiresOn)))
+                    .OrderBy(candidate => candidate.ExpiresOn ?? DateOnly.MaxValue)
+                    .FirstOrDefault();
+
+                if (lot is null)
                 {
-                    suggestions.Add(new VacationDraftSuggestionDto(
-                        VacationMovementBag.Adelantada, period.Label, take, true));
+                    var period = anchor is { } start ? VacationPeriodResolver.Resolve(day, start) : null;
+                    if (period?.IsFirst == true)
+                    {
+                        suggestions.Add(new VacationDraftSuggestionDto(
+                            VacationMovementBag.Adelantada, period.Label, dayRemaining, true));
+                    }
+                    else
+                    {
+                        suggestions.Add(new VacationDraftSuggestionDto("SinSaldo", null, dayRemaining, false));
+                    }
+
+                    dayRemaining = 0m;
                 }
                 else
                 {
-                    suggestions.Add(new VacationDraftSuggestionDto("SinSaldo", null, take, false));
+                    var take = Math.Min(dayRemaining, lot.Remaining);
+                    lot.Remaining -= take;
+                    suggestions.Add(new VacationDraftSuggestionDto(lot.Bag, lot.Period, take, false));
+                    dayRemaining -= take;
                 }
             }
-            else
-            {
-                lot.Remaining -= take;
-                suggestions.Add(new VacationDraftSuggestionDto(lot.Bag, lot.Period, take, false));
-            }
 
-            remaining -= take;
+            remaining -= dayCapacity;
             day = day.AddDays(1);
         }
 

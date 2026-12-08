@@ -14,6 +14,9 @@ public interface IVacationSyncService
     /// </summary>
     Task<VacationSyncResult> SyncAsync(int connectionId, CancellationToken cancellationToken = default);
 
+    Task<VacationSyncResult> SyncWithRunAsync(int connectionId, int? integrationRunId, CancellationToken cancellationToken = default) =>
+        SyncAsync(connectionId, cancellationToken);
+
     /// <summary>
     /// Escaneo manual de UN solo colaborador (vista Remuneraciones): a diferencia del cron, extrae
     /// TODO el historial de <c>earned_vacations</c> —proporcional, compensado o antiguo— hacia
@@ -24,6 +27,9 @@ public interface IVacationSyncService
     /// <param name="connectionId">Conexión de Buk que se usa.</param>
     /// <param name="employeeId">Id de Buk del colaborador (coincide con <c>Employee.EmployeeId</c> local).</param>
     Task<VacationSyncResult> SyncEmployeeAsync(int connectionId, int employeeId, CancellationToken cancellationToken = default);
+
+    Task<VacationSyncResult> SyncEmployeeWithRunAsync(int connectionId, int employeeId, int? integrationRunId, CancellationToken cancellationToken = default) =>
+        SyncEmployeeAsync(connectionId, employeeId, cancellationToken);
 
     /// <summary>
     /// Sincroniza el catálogo de definiciones de vacaciones (<c>GET vacation_definitions</c>) hacia

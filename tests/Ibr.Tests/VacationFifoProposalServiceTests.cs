@@ -195,6 +195,115 @@ public sealed class VacationFifoProposalServiceTests : IAsyncLifetime
                                                     && item.Kind == VacationProposalCaseKind.DiasInconsistentes);
     }
 
+    [Fact]
+    public async Task Propuesta_FIFO_divide_el_dia_al_agotar_el_derecho_proporcional()
+    {
+        var start = D(2026, 12, 1);
+        _db.VacationMovements.AddRange(
+            Movement(MinayaId, VacationMovementType.Devengo, VacationMovementBag.Legales,
+                "2025-2026", 29.4167m, D(2026, 1, 1)),
+            Movement(MinayaId, VacationMovementType.Goce, VacationMovementBag.Legales,
+                "2025-2026", -5m, D(2026, 2, 1)),
+            Movement(MinayaId, VacationMovementType.Devengo, VacationMovementBag.Legales,
+                "2026-2027", 10m, D(2026, 11, 1)));
+        _db.VacationRequests.Add(Request(80, MinayaId, start, 27m, start.AddDays(26)));
+        await _db.SaveChangesAsync();
+        _db.ChangeTracker.Clear();
+
+        var result = await CreateProposal().ProposeAsync(MinayaId);
+        var allocations = result.Solicitudes.Single(item => item.VacationId == 80).Assignments;
+
+        Assert.Equal(24.4167m, allocations.Where(item => item.Period == "2025-2026").Sum(item => item.Days));
+        Assert.Equal(2.5833m, allocations.Where(item => item.Period == "2026-2027").Sum(item => item.Days));
+        Assert.Equal(27.0000m, allocations.Sum(item => item.Days));
+        var boundaryDay = start.AddDays(24);
+        Assert.Contains(allocations, item => item.Period == "2025-2026" && item.To == boundaryDay);
+        Assert.Contains(allocations, item => item.Period == "2026-2027" && item.From == boundaryDay);
+        Assert.All(allocations, item => Assert.True(item.Days > 0m));
+    }
+
+    [Fact]
+    public async Task Propuesta_FIFO_consume_remanentes_de_tres_bolsas_sin_sobreasignar()
+    {
+        _db.VacationMovements.AddRange(
+            Movement(MinayaId, VacationMovementType.Devengo, VacationMovementBag.Legales,
+                "2025-2026", 0.4167m, D(2026, 1, 1)),
+            Movement(MinayaId, VacationMovementType.Devengo, VacationMovementBag.LegalesVencidas,
+                "2024-2025", 0.3332m, D(2026, 1, 2)),
+            Movement(MinayaId, VacationMovementType.Devengo, VacationMovementBag.Truncas,
+                "2026-2027", 0.2501m, D(2026, 1, 3)));
+        _db.VacationRequests.Add(Request(81, MinayaId, D(2026, 12, 1), 1m));
+        await _db.SaveChangesAsync();
+        _db.ChangeTracker.Clear();
+
+        var result = await CreateProposal().ProposeAsync(MinayaId);
+        var allocations = result.Solicitudes.Single(item => item.VacationId == 81).Assignments;
+
+        Assert.Equal(1m, allocations.Sum(item => item.Days));
+        Assert.Equal(0.3332m, allocations.Where(item => item.Bag == VacationMovementBag.LegalesVencidas).Sum(item => item.Days));
+        Assert.Equal(0.4167m, allocations.Where(item => item.Bag == VacationMovementBag.Legales).Sum(item => item.Days));
+        Assert.Equal(0.2501m, allocations.Where(item => item.Bag == VacationMovementBag.Truncas).Sum(item => item.Days));
+    }
+
+    [Fact]
+    public async Task Propuesta_FIFO_preserva_residual_de_una_diezmilesima_entre_solicitudes()
+    {
+        _db.VacationMovements.AddRange(
+            Movement(MinayaId, VacationMovementType.Devengo, VacationMovementBag.Legales,
+                "2025-2026", 1.0001m, D(2026, 1, 1)),
+            Movement(MinayaId, VacationMovementType.Devengo, VacationMovementBag.Legales,
+                "2026-2027", 2m, D(2026, 2, 1)));
+        _db.VacationRequests.AddRange(
+            Request(82, MinayaId, D(2026, 12, 1), 1m),
+            Request(83, MinayaId, D(2026, 12, 2), 1m));
+        await _db.SaveChangesAsync();
+        _db.ChangeTracker.Clear();
+
+        var result = await CreateProposal().ProposeAsync(MinayaId);
+        var second = result.Solicitudes.Single(item => item.VacationId == 83).Assignments;
+
+        Assert.Equal(0.0001m, second.Where(item => item.Period == "2025-2026").Sum(item => item.Days));
+        Assert.Equal(0.9999m, second.Where(item => item.Period == "2026-2027").Sum(item => item.Days));
+        Assert.Equal(1m, second.Sum(item => item.Days));
+    }
+
+    [Fact]
+    public async Task Propuesta_FIFO_informa_insuficiencia_sin_inventar_derechos()
+    {
+        _db.VacationMovements.Add(Movement(MinayaId, VacationMovementType.Devengo,
+            VacationMovementBag.Legales, "2025-2026", 0.4m, D(2026, 1, 1)));
+        _db.VacationRequests.Add(Request(84, MinayaId, D(2026, 12, 1), 1m));
+        await _db.SaveChangesAsync();
+        _db.ChangeTracker.Clear();
+
+        var result = await CreateProposal().ProposeAsync(MinayaId);
+        var proposal = result.Solicitudes.Single(item => item.VacationId == 84);
+
+        Assert.Equal(0.4m, proposal.Assignments.Sum(item => item.Days));
+        Assert.Contains(result.Casos, item => item.VacationId == 84
+                                              && item.Kind == VacationProposalCaseKind.SinSaldo
+                                              && item.Days == 0.6m);
+    }
+
+    [Fact]
+    public async Task Propuesta_FIFO_no_consumo_lotes_vencidos_en_la_fecha_de_la_solicitud()
+    {
+        _db.VacationMovements.AddRange(
+            Movement(MinayaId, VacationMovementType.Devengo, VacationMovementBag.Legales,
+                "2024-2025", 5m, D(2025, 1, 1)),
+            Movement(MinayaId, VacationMovementType.Devengo, VacationMovementBag.Legales,
+                "2026-2027", 1m, D(2026, 11, 1)));
+        _db.VacationRequests.Add(Request(85, MinayaId, D(2026, 12, 1), 1m));
+        await _db.SaveChangesAsync();
+        _db.ChangeTracker.Clear();
+
+        var result = await CreateProposal().ProposeAsync(MinayaId);
+        var allocation = result.Solicitudes.Single(item => item.VacationId == 85).Assignments.Single();
+
+        Assert.Equal("2026-2027", allocation.Period);
+        Assert.Equal(1m, allocation.Days);
+    }
+
     private VacationFifoProposalService CreateProposal(
         bool priorizarLegales = false,
         DateOnly? activation = null)

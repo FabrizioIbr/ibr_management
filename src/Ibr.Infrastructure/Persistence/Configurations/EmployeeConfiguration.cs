@@ -37,11 +37,11 @@ public class EmployeeConfiguration : IEntityTypeConfiguration<Employee>
         builder.Property(employee => employee.JornadaHorasSemana);
         builder.Property(employee => employee.DiasLaboralesSemana);
         builder.Property(employee => employee.DiasLaboralesDetalle).HasMaxLength(10).IsUnicode(false);
-        builder.Property(employee => employee.DiasVacacionesAnuales).HasColumnType("decimal(5,2)");
+        builder.Property(employee => employee.DiasVacacionesAnuales).HasColumnType("decimal(12,4)");
         builder.Property(employee => employee.VacacionesProgresivasDesde).HasColumnType("date");
-        builder.Property(employee => employee.SaldoActualBuk).HasColumnType("decimal(10,2)");
-        builder.Property(employee => employee.SaldoLegalesBuk).HasColumnType("decimal(10,2)");
-        builder.Property(employee => employee.SaldoLegalesVencidasBuk).HasColumnType("decimal(10,2)");
+        builder.Property(employee => employee.SaldoActualBuk).HasColumnType("decimal(12,4)");
+        builder.Property(employee => employee.SaldoLegalesBuk).HasColumnType("decimal(12,4)");
+        builder.Property(employee => employee.SaldoLegalesVencidasBuk).HasColumnType("decimal(12,4)");
         builder.Property(employee => employee.SaldosBukSyncAt).HasColumnType("datetime2");
 
         // Buscador del modo Camaleón (ImpersonationService.SearchAsync): WHERE CompanyID + LIKE sobre

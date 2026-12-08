@@ -413,19 +413,26 @@ internal static class VacationFifoEngine
 
             for (var day = request.StartDate; day <= request.EndDate && allocated < toAllocate; day = day.AddDays(1))
             {
-                var take = Math.Min(1, toAllocate - allocated);
-                var slot = FirstAvailable(slots, day, request.EndDate);
-                if (slot is null)
+                var dayCapacity = Math.Min(1m, toAllocate - allocated);
+                var dayRemaining = dayCapacity;
+                while (dayRemaining > 0m)
                 {
-                    unallocated += take;
-                    allocated += take;
-                    continue;
-                }
+                    var slot = FirstAvailable(slots, day, request.EndDate);
+                    if (slot is null)
+                    {
+                        unallocated += dayRemaining;
+                        allocated += dayRemaining;
+                        dayRemaining = 0m;
+                        continue;
+                    }
 
-                slot.Remaining -= take;
-                slot.Consumed += take;
-                AddDraft(drafts, request, slot, day, take);
-                allocated += take;
+                    var take = Math.Min(dayRemaining, slot.Remaining);
+                    slot.Remaining -= take;
+                    slot.Consumed += take;
+                    AddDraft(drafts, request, slot, day, take);
+                    allocated += take;
+                    dayRemaining -= take;
+                }
             }
 
             // Si Buk reporta más días que el rango calendario, el excedente se consume FIFO.

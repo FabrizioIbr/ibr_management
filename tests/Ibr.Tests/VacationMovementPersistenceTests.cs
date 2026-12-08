@@ -429,6 +429,133 @@ public sealed class VacationMovementPersistenceTests : IAsyncLifetime
         Assert.All(created, row => Assert.Equal(VacationMovementType.Traspaso, row.Type));
     }
 
+    [Theory]
+    [InlineData(30, 30, 25)]
+    [InlineData(29.5833, 29.5833, 24.5833)]
+    [InlineData(28.08, 28.08, 23.08)]
+    [InlineData(27, 27, 22)]
+    public async Task Proyecta_cierre_de_truncas_como_derecho_ordinario(
+        decimal targetRight, decimal expectedEarned, decimal expectedBalance)
+    {
+        await _service.RegistrarAperturaAsync(new VacationOpeningInput(
+            EmployeeId, D(2026, 1, 1), "Caso de reproyección", "tester",
+            [new VacationOpeningLineInput(
+                VacationMovementBag.Legales, Period, 23.08m,
+                PostingKey: "Opening:repro:1", VinculoLaboralId: Vinculo,
+                DerechosGenerados: 0m, TruncasGeneradas: 28.08m,
+                GoceEfectivo: 5m, Compensaciones: 0m)]));
+
+        var command = new VacationEarningCloseCommand(
+            EmployeeId, Vinculo, Period, Period, targetRight, 0m, 0m,
+            D(2026, 12, 31), "tester", PostingKeyPrefix: "Close:repro");
+        var first = await _service.RegistrarCierrePeriodoAsync(command);
+        var movementCount = await _db.VacationMovements.CountAsync();
+        var second = await _service.RegistrarCierrePeriodoAsync(command);
+
+        var movements = await _db.VacationMovements.AsNoTracking().ToListAsync();
+        var row = Assert.Single(VacationLedgerProjector.Build(movements));
+        Assert.Equal(VacationLedgerProjector.Build(movements), VacationLedgerProjector.Build(movements));
+
+        Assert.Equal(expectedEarned, row.Ganadas);
+        Assert.Equal(0m, row.Truncas);
+        Assert.Equal(5m, row.Tomadas);
+        Assert.Equal(expectedBalance, row.Saldo);
+        Assert.Equal(first.Select(item => item.MovementId), second.Select(item => item.MovementId));
+        Assert.Equal(movementCount, await _db.VacationMovements.CountAsync());
+        Assert.Single(await _db.VacationClosures.ToListAsync());
+        if (targetRight == 27m)
+            Assert.Contains(movements, movement => movement.Type == VacationMovementType.Truncas
+                                                   && movement.Days == -1.08m
+                                                   && movement.PostingKey!.EndsWith("truncas-reduction"));
+    }
+
+    [Fact]
+    public async Task Sin_evidencia_el_periodo_conserva_truncas_y_consumo()
+    {
+        await _service.RegistrarAperturaAsync(new VacationOpeningInput(
+            EmployeeId, D(2026, 1, 1), "Caso sin evidencia", "tester",
+            [new VacationOpeningLineInput(
+                VacationMovementBag.Legales, Period, 23.08m,
+                PostingKey: "Opening:no-evidence:1", VinculoLaboralId: Vinculo,
+                DerechosGenerados: 0m, TruncasGeneradas: 28.08m,
+                GoceEfectivo: 5m, Compensaciones: 0m)]));
+
+        var row = Assert.Single(VacationLedgerProjector.Build(
+            await _db.VacationMovements.AsNoTracking().ToListAsync()));
+
+        Assert.Equal(0m, row.Ganadas);
+        Assert.Equal(28.08m, row.Truncas);
+        Assert.Equal(5m, row.Tomadas);
+        Assert.Equal(23.08m, row.Saldo);
+    }
+
+    [Fact]
+    public async Task El_reverso_de_las_piernas_del_cierre_conserva_su_clasificacion_y_es_neutral()
+    {
+        await _service.RegistrarAperturaAsync(new VacationOpeningInput(
+            EmployeeId, D(2026, 1, 1), "Caso reverso de cierre", "tester",
+            [new VacationOpeningLineInput(
+                VacationMovementBag.Legales, Period, 23.08m,
+                PostingKey: "Opening:reversal-close", VinculoLaboralId: Vinculo,
+                DerechosGenerados: 0m, TruncasGeneradas: 28.08m,
+                GoceEfectivo: 5m, Compensaciones: 0m)]));
+        await _service.RegistrarCierrePeriodoAsync(new VacationEarningCloseCommand(
+            EmployeeId, Vinculo, Period, Period, 30m, 0m, 0m,
+            D(2026, 12, 31), "tester", PostingKeyPrefix: "Close:reversal-close"));
+
+        var transferLegs = await _db.VacationMovements.AsNoTracking()
+            .Where(row => row.ReferenceType == VacationMovementReference.Cierre
+                          && row.Type == VacationMovementType.Traspaso)
+            .ToListAsync();
+        Assert.Equal(2, transferLegs.Count);
+        Assert.All(transferLegs, movement =>
+            Assert.Equal(VacationMovementSourceRecordKey.CierreConsolidacionTruncas, movement.SourceRecordKey));
+
+        foreach (var movement in transferLegs)
+        {
+            await _service.RegistrarReversoAsync(new VacationReversalInput(
+                movement.Id, "Anulación de prueba", "tester", D(2027, 1, 1),
+                $"Reversal:close:{movement.Id}"));
+        }
+
+        var allMovements = await _db.VacationMovements.AsNoTracking().ToListAsync();
+        var row = Assert.Single(VacationLedgerProjector.Build(allMovements));
+        Assert.Equal(1.92m, row.Ganadas);
+        Assert.Equal(28.08m, row.Truncas);
+        Assert.Equal(5m, row.Tomadas);
+        Assert.Equal(25m, row.Saldo);
+        Assert.Equal(2, allMovements.Count(movement =>
+            movement.ReversalOfMovementId is not null
+            && movement.SourceRecordKey == VacationMovementSourceRecordKey.CierreConsolidacionTruncas));
+    }
+
+    [Fact]
+    public async Task La_consolidacion_conserva_consumos_y_compensaciones()
+    {
+        await _service.RegistrarAperturaAsync(new VacationOpeningInput(
+            EmployeeId, D(2026, 1, 1), "Caso con compensación", "tester",
+            [new VacationOpeningLineInput(
+                VacationMovementBag.Legales, Period, 21.08m,
+                PostingKey: "Opening:compensation-close", VinculoLaboralId: Vinculo,
+                DerechosGenerados: 0m, TruncasGeneradas: 28.08m,
+                GoceEfectivo: 5m, Compensaciones: 2m)]));
+        await _service.RegistrarCierrePeriodoAsync(new VacationEarningCloseCommand(
+            EmployeeId, Vinculo, Period, Period, 30m, 0m, 0m,
+            D(2026, 12, 31), "tester", PostingKeyPrefix: "Close:compensation-close"));
+
+        var row = Assert.Single(VacationLedgerProjector.Build(
+            await _db.VacationMovements.AsNoTracking().ToListAsync()));
+        var closure = await _db.VacationClosures.AsNoTracking().SingleAsync();
+
+        Assert.Equal(30m, row.Ganadas);
+        Assert.Equal(0m, row.Truncas);
+        Assert.Equal(5m, row.Tomadas);
+        Assert.Equal(2m, row.Compensadas);
+        Assert.Equal(23m, row.Saldo);
+        Assert.Equal(2m, closure.CompensatedDays);
+        Assert.Equal(23m, closure.ClosingBalance);
+    }
+
     [Fact]
     public async Task El_cierre_persiste_las_compensaciones_reconocidas()
     {

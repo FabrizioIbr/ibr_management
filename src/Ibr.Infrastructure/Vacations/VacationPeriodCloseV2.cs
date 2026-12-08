@@ -15,7 +15,6 @@ internal static class VacationPeriodCloseV2
 {
     private const string Actor = "Sincronización Buk";
     private const string RuleVersion = "sync-v1";
-    private const decimal Tolerance = 0.01m;
 
     public static async Task<VacationPeriodCloseV2Result> ApplyAsync(
         IbrDbContext db,
@@ -23,7 +22,8 @@ internal static class VacationPeriodCloseV2
         int employeeId,
         DateOnly today,
         DateTime now,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        IReadOnlySet<string>? targetEarningPeriodIds = null)
     {
         if (await VacationOpeningReviewPolicy.IsBlockedAsync(db, employeeId, cancellationToken))
             return VacationPeriodCloseV2Result.Empty with { SkippedByConfidence = 1 };
@@ -63,7 +63,9 @@ internal static class VacationPeriodCloseV2
             })
             .Where(item => item.Period is not null
                            && !string.IsNullOrWhiteSpace(item.Movement.VinculoLaboralId)
-                           && !string.IsNullOrWhiteSpace(item.Movement.EarningPeriodId))
+                           && !string.IsNullOrWhiteSpace(item.Movement.EarningPeriodId)
+                           && (targetEarningPeriodIds is null
+                               || targetEarningPeriodIds.Contains(item.Movement.EarningPeriodId.Trim())))
             .GroupBy(item => new
             {
                 Vinculo = item.Movement.VinculoLaboralId!.Trim(),
@@ -94,16 +96,23 @@ internal static class VacationPeriodCloseV2
                 continue;
             }
 
-            var target = await TargetRightAsync(
-                db, employeeId, group.Key.Period, recognized, cancellationToken);
-            if (target + Tolerance < recognized)
+            var targetEvidence = await TargetRightEvidenceAsync(
+                db, employeeId, group.Key.Period, recognized, cancellationToken, group.Key.Vinculo);
+            if (targetEvidence.Conflict is not null)
             {
-                warnings.Add(
-                    $"{group.Key.Vinculo}/{group.Key.Period.Label}: derechos persistidos " +
-                    $"{recognized:0.##} > derecho objetivo {target:0.##}; cierre automático bloqueado.");
+                warnings.Add($"{group.Key.Vinculo}/{group.Key.Period.Label}: {targetEvidence.Conflict}");
                 continue;
             }
 
+            if (!targetEvidence.HasEvidence)
+            {
+                warnings.Add(
+                    $"{group.Key.Vinculo}/{group.Key.Period.Label}: derecho consolidado Buk aún no disponible; " +
+                    "cierre provisional omitido (no se reducen truncas ni derechos).");
+                continue;
+            }
+
+            var target = targetEvidence.Target;
             var prefix = $"AutoClose:{group.Key.Vinculo}:{group.Key.EarningPeriodId}:{RuleVersion}";
             try
             {
@@ -177,9 +186,10 @@ internal static class VacationPeriodCloseV2
 
     private static decimal RecognizedTruncas(IEnumerable<VacationMovement> movements) =>
         Round(Math.Max(0m, movements
-            .Where(movement => movement.Type == VacationMovementType.Truncas
-                               || (movement.ReferenceType == VacationMovementReference.Apertura
-                                   && IsComponent(movement.SourceRecordKey, VacationOpeningComponent.Truncas)))
+            .Where(movement => string.Equals(movement.Bag, VacationMovementBag.Truncas, StringComparison.Ordinal)
+                               && (movement.Type == VacationMovementType.Truncas
+                                   || (movement.ReferenceType == VacationMovementReference.Apertura
+                                       && IsComponent(movement.SourceRecordKey, VacationOpeningComponent.Truncas))))
             .Sum(movement => movement.Days)));
 
     internal static async Task<decimal> TargetRightAsync(
@@ -195,8 +205,34 @@ internal static class VacationPeriodCloseV2
         int employeeId,
         VacationLaborPeriod period,
         decimal fallback,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? expectedVinculoLaboralId = null)
     {
+        if (!string.IsNullOrWhiteSpace(expectedVinculoLaboralId))
+        {
+            var employee = await db.Employees.AsNoTracking()
+                .FirstOrDefaultAsync(item => item.EmployeeId == employeeId, cancellationToken);
+            var periods = await db.EmployeePeriods.AsNoTracking()
+                .Where(item => item.EmployeeId == employeeId)
+                .ToListAsync(cancellationToken);
+            if (employee is null)
+                return new VacationTargetRightEvidence(0m, false, "No se pudo resolver el vínculo laboral del empleado.");
+
+            try
+            {
+                var links = VacationLaborLinkResolver.Resolve(employee, periods);
+                var periodLink = VacationLaborLinkResolver.ResolveForDate(links, period.Start);
+                if (periodLink is null || !string.Equals(periodLink.VinculoLaboralId,
+                        expectedVinculoLaboralId, StringComparison.OrdinalIgnoreCase))
+                    return new VacationTargetRightEvidence(0m, false,
+                        $"El período {period.Label} no corresponde inequívocamente al vínculo {expectedVinculoLaboralId}.");
+            }
+            catch (InvalidOperationException exception)
+            {
+                return new VacationTargetRightEvidence(0m, false, exception.Message);
+            }
+        }
+
         var definitions = await db.VacationDefinitions
             .AsNoTracking()
             .ToDictionaryAsync(definition => definition.DefinitionId, cancellationToken);
@@ -204,7 +240,8 @@ internal static class VacationPeriodCloseV2
         var persisted = await db.PeriodosApiBuk
             .AsNoTracking()
             .Where(row => row.EmployeeId == employeeId
-                          && row.PeriodStartDate == period.Start
+                          && row.PeriodStartDate >= period.Start.AddDays(-1)
+                          && row.PeriodStartDate <= period.Start.AddDays(1)
                           && !row.IsProportional
                           && !row.Compensated
                           && row.EarnedDays > 0m)
@@ -214,23 +251,44 @@ internal static class VacationPeriodCloseV2
             .Entries<VacationApiBuk>()
             .Where(entry => entry.State == EntityState.Added
                             && entry.Entity.EmployeeId == employeeId
-                            && entry.Entity.PeriodStartDate == period.Start
+                            && entry.Entity.PeriodStartDate >= period.Start.AddDays(-1)
+                            && entry.Entity.PeriodStartDate <= period.Start.AddDays(1)
                             && !entry.Entity.IsProportional
                             && !entry.Entity.Compensated
                             && entry.Entity.EarnedDays > 0m)
             .Select(entry => entry.Entity)
             .ToList();
 
+        return EvaluateTargetRightEvidence(period, definitions, persisted.Concat(pending));
+    }
+
+    internal static VacationTargetRightEvidence EvaluateTargetRightEvidence(
+        VacationLaborPeriod period,
+        IReadOnlyDictionary<int, VacationDefinition> definitions,
+        IEnumerable<VacationApiBuk> source)
+    {
         // El derecho anual solo se compone de la bolsa Legales normal. Las vencidas y las
         // truncas son bolsas separadas y no pueden sumarse como un segundo derecho anual.
-        var target = persisted
-            .Where(row => IsAnnualLegal(row.VacationDefinitionId, row.IsProportional, row.Compensated, row.EarnedDays, definitions))
-            .Sum(row => row.EarnedDays)
-            + pending
-            .Where(row => IsAnnualLegal(row.VacationDefinitionId, row.IsProportional, row.Compensated, row.EarnedDays, definitions))
-            .Sum(row => row.EarnedDays);
+        var rows = source.ToList();
+        var candidates = rows
+            .Where(row => row.PeriodStartDate >= period.Start.AddDays(-1)
+                          && row.PeriodStartDate <= period.Start.AddDays(1)
+                          && IsAnnualLegal(row.VacationDefinitionId, row.IsProportional, row.Compensated, row.EarnedDays, definitions)
+                          && (row.PeriodEndDate is null
+                              || (row.PeriodEndDate >= period.End.AddDays(-1)
+                                  && row.PeriodEndDate <= period.End.AddDays(1))))
+            .ToList();
 
-        return new VacationTargetRightEvidence(target > 0m ? Round(target) : fallback, target > 0m);
+        // earned_vacations no expone VinculoLaboralId. Para no asignar evidencia a dos
+        // aniversarios cercanos, aceptamos una sola fila ordinaria dentro de la ventana
+        // explícita ±1 día; duplicidad o dos definiciones candidatas es conflicto.
+        if (candidates.Count > 1)
+            return new VacationTargetRightEvidence(0m, false,
+                $"Hay {candidates.Count} filas ordinarias earned_vacations en la ventana de aniversario ±1 día; evidencia ambigua.");
+
+        var target = candidates.Sum(row => row.EarnedDays);
+
+        return new VacationTargetRightEvidence(target > 0m ? Round(target) : 0m, target > 0m);
     }
 
     private static bool IsAnnualLegal(
@@ -242,6 +300,8 @@ internal static class VacationPeriodCloseV2
         earnedDays > 0m
         && !isProportional
         && !compensated
+        && (definitionId is not { } definitionKey
+            || definitions.GetValueOrDefault(definitionKey)?.EsNoVencible != true)
         && string.Equals(
             BukDefinitionBag.Of(
                 definitionId,
@@ -258,7 +318,7 @@ internal static class VacationPeriodCloseV2
         CancellationToken cancellationToken)
     {
         var existing = await db.LedgerFinales
-            .Where(row => row.EmployeeId == employeeId && row.Period == current.Label)
+            .Where(row => row.EmployeeId == employeeId && row.Period == current.Label && row.IsCurrent)
             .Select(row => row.BagType)
             .ToListAsync(cancellationToken);
 
@@ -309,10 +369,10 @@ internal static class VacationPeriodCloseV2
         string.Equals(value?.Trim(), component, StringComparison.OrdinalIgnoreCase);
 
     private static decimal Round(decimal value) =>
-        decimal.Round(value, 2, MidpointRounding.AwayFromZero);
+        decimal.Round(value, 4, MidpointRounding.AwayFromZero);
 }
 
-internal sealed record VacationTargetRightEvidence(decimal Target, bool HasEvidence);
+internal sealed record VacationTargetRightEvidence(decimal Target, bool HasEvidence, string? Conflict = null);
 
 internal sealed record VacationPeriodCloseV2Result(
     IReadOnlySet<string> ClosedPeriods,

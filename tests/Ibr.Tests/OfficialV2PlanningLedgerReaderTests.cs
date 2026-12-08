@@ -145,10 +145,12 @@ public sealed class OfficialV2PlanningLedgerReaderTests
         Assert.Equal(3m, row.TakenDays);
         Assert.Equal(1m, row.AccumulatedDays);
         Assert.Equal(1m, row.PendingBalance);
+        Assert.Equal("BUK:6761:2020-01-01", row.VinculoLaboralId);
+        Assert.Equal("2024-2025", row.EarningPeriodId);
     }
 
     [Fact]
-    public async Task Proyecta_la_evidencia_C4_cuando_todavia_no_hay_movimientos_V2()
+    public async Task Proyecta_la_evidencia_C4_vigente_cuando_todavia_no_hay_movimientos_V2()
     {
         await using var connection = new SqliteConnection("DataSource=:memory:");
         await connection.OpenAsync();
@@ -174,7 +176,7 @@ public sealed class OfficialV2PlanningLedgerReaderTests
             AccumulatedDays = 3m,
             PendingBalance = 5m,
             Confidence = "Media",
-            IsCurrent = false,
+            IsCurrent = true,
             OpeningRunId = 847,
             CalculatedAt = now,
         });
@@ -197,6 +199,243 @@ public sealed class OfficialV2PlanningLedgerReaderTests
         Assert.True(row.IsCurrent);
         Assert.Empty(snapshot.BlockedEmployees);
     }
+
+    [Fact]
+    public async Task No_recupera_evidencia_C4_desactivada_sin_movimientos_V2()
+    {
+        await using var connection = new SqliteConnection("DataSource=:memory:");
+        await connection.OpenAsync();
+        var options = new DbContextOptionsBuilder<IbrDbContext>().UseSqlite(connection).Options;
+        await using var db = new IbrDbContext(options);
+        await db.Database.EnsureCreatedAsync();
+
+        var now = new DateTime(2026, 11, 30, 0, 0, 0, DateTimeKind.Utc);
+        db.Companies.Add(new Company
+            { CompanyId = 2, Name = "IBR", IsActive = true, CreatedAt = now, UpdatedAt = now });
+        db.Employees.Add(Employee(6761, new DateOnly(2019, 2, 4)));
+        db.LedgerFinales.Add(new VacationLedgerFinal
+        {
+            EmployeeId = 6761,
+            Period = "2024-2025",
+            BagType = VacationLedgerCategory.LegalesVencidas,
+            EarnedDays = 30m,
+            TakenDays = 25m,
+            PendingBalance = 5m,
+            IsCurrent = false,
+            OpeningRunId = 847,
+            CalculatedAt = now,
+        });
+        await db.SaveChangesAsync();
+
+        var reader = new OfficialV2PlanningLedgerReader(TimeProvider.System);
+        var snapshot = await reader.LoadAsync(db, [6761], AsOf);
+
+        Assert.Empty(snapshot.Rows);
+        Assert.Contains(6761, snapshot.BlockedEmployees);
+    }
+
+    [Fact]
+    public async Task Proyecta_truncas_en_cero_cuando_el_reverso_neutraliza_el_movimiento_original()
+    {
+        await using var connection = new SqliteConnection("DataSource=:memory:");
+        await connection.OpenAsync();
+        var options = new DbContextOptionsBuilder<IbrDbContext>().UseSqlite(connection).Options;
+        await using var db = new IbrDbContext(options);
+        await db.Database.EnsureCreatedAsync();
+
+        var now = new DateTime(2026, 12, 6, 0, 0, 0, DateTimeKind.Utc);
+        db.Companies.Add(new Company { CompanyId = 2, Name = "IBR", IsActive = true, CreatedAt = now, UpdatedAt = now });
+        db.Employees.Add(Employee(13553, new DateOnly(2022, 12, 5)));
+
+        var original = new VacationMovement
+        {
+            EmployeeId = 13553,
+            Type = VacationMovementType.Truncas,
+            Bag = VacationMovementBag.Truncas,
+            Period = "2025-2026",
+            EarningPeriodId = "2025-2026",
+            VinculoLaboralId = "BUK:13553:2022-12-05",
+            Date = new DateOnly(2026, 12, 4),
+            Days = -29.67m,
+            ReferenceType = VacationMovementReference.Manual,
+            State = VacationMovementState.Vigente,
+            SourceSystem = VacationMovementSource.Buk,
+            SourceRecordKey = "BukTruncas:2025-2026:0",
+            PostingKey = "BukTruncas:13553:2025-2026:0",
+            CreatedAt = now,
+        };
+        var rights = OpeningAdjustment(13553, "2025-2026", VacationOpeningComponent.Derechos, 30m);
+        rights.VinculoLaboralId = "BUK:13553:2022-12-05";
+        db.VacationMovements.AddRange(
+            original,
+            rights,
+            new VacationMovement
+            {
+                EmployeeId = 13553,
+                Type = VacationMovementType.Goce,
+                Bag = VacationMovementBag.Legales,
+                Period = "2025-2026",
+                EarningPeriodId = "2025-2026",
+                VinculoLaboralId = "BUK:13553:2022-12-05",
+                Date = new DateOnly(2026, 11, 9),
+                Days = -1m,
+                ReferenceType = VacationMovementReference.Solicitud,
+                State = VacationMovementState.Vigente,
+                PostingKey = "Goce:13553:33890",
+                CreatedAt = now,
+            });
+        await db.SaveChangesAsync();
+
+        db.VacationMovements.Add(new VacationMovement
+        {
+            EmployeeId = 13553,
+            Type = VacationMovementType.Truncas,
+            Bag = VacationMovementBag.Truncas,
+            Period = "2025-2026",
+            EarningPeriodId = "2025-2026",
+            VinculoLaboralId = "BUK:13553:2022-12-05",
+            Date = new DateOnly(2026, 12, 4),
+            Days = 29.67m,
+            ReferenceType = VacationMovementReference.Manual,
+            State = VacationMovementState.Vigente,
+            ReversalOfMovementId = original.Id,
+            PostingKey = $"RecoveryTruncas:{original.Id}:v1",
+            CreatedAt = now,
+        });
+        db.LedgerFinales.Add(new VacationLedgerFinal
+        {
+            EmployeeId = 13553,
+            Period = "2025-2026",
+            BagType = VacationLedgerCategory.Legales,
+            EarnedDays = 30m,
+            TakenDays = 1m,
+            TruncatedDays = -29.67m,
+            PendingBalance = 29m,
+            IsCurrent = true,
+            CalculatedAt = now,
+        });
+        await db.SaveChangesAsync();
+
+        var reader = new OfficialV2PlanningLedgerReader(TimeProvider.System);
+        var snapshot = await reader.LoadAsync(db, [13553], AsOf);
+
+        var row = Assert.Single(snapshot.Rows, candidate => candidate.Period == "2025-2026");
+        Assert.Equal(0m, row.TruncatedDays);
+        Assert.Equal(1m, row.TakenDays);
+        Assert.Equal(30m, row.EarnedDays);
+    }
+
+    [Fact]
+    public async Task Reingreso_mismo_anio_no_mezcla_derechos_ni_hereda_fechas_anteriores()
+    {
+        await using var connection = new SqliteConnection("DataSource=:memory:");
+        await connection.OpenAsync();
+        connection.CreateFunction("getdate", () => DateTime.UtcNow);
+        connection.CreateFunction("sysutcdatetime", () => DateTime.UtcNow);
+        connection.CreateFunction("getutcdate", () => DateTime.UtcNow);
+        var options = new DbContextOptionsBuilder<IbrDbContext>().UseSqlite(connection).Options;
+        await using var db = new IbrDbContext(options);
+        await db.Database.EnsureCreatedAsync();
+
+        var now = new DateTime(2026, 12, 6, 0, 0, 0, DateTimeKind.Utc);
+        const int employeeId = 23106;
+        const string oldVinculo = "BUK:23106:2026-09-09";
+        const string newVinculo = "BUK:23106:2026-12-02";
+
+        db.Companies.Add(new Company
+            { CompanyId = 2, Name = "IBR", IsActive = true, CreatedAt = now, UpdatedAt = now });
+        db.Employees.Add(new Employee
+        {
+            EmployeeId = employeeId,
+            CompanyId = 2,
+            FullName = "Raúl Tello",
+            Email = "raul@ibr.test",
+            HireDate = new DateOnly(2026, 12, 2),
+            Status = "activo",
+        });
+        db.EmployeePeriods.Add(new EmployeePeriod
+        {
+            PeriodId = 1,
+            EmployeeId = employeeId,
+            PreviousHireDate = new DateOnly(2026, 9, 9),
+            TerminationDate = new DateOnly(2026, 11, 30),
+            VinculoLaboralId = oldVinculo,
+            CreadoEl = now,
+        });
+
+        db.VacationMovements.AddRange(
+            MovementFor(employeeId, oldVinculo, 30m),
+            GoceFor(employeeId, oldVinculo, -20m),
+            MovementFor(employeeId, newVinculo, 30m),
+            GoceFor(employeeId, newVinculo, -5m));
+
+        db.LedgerFinales.Add(new VacationLedgerFinal
+        {
+            EmployeeId = employeeId,
+            Period = "2026-2027",
+            PeriodStartDate = new DateOnly(2026, 12, 2),
+            PeriodEndDate = new DateOnly(2027, 12, 1),
+            MaxUseDate = new DateOnly(2028, 12, 1),
+            BagType = VacationLedgerCategory.Legales,
+            TruncatedDays = 0.42m,
+            PendingBalance = 0.42m,
+            IsCurrent = true,
+            VinculoLaboralId = newVinculo,
+            EarningPeriodId = "2026-2027",
+            CalculatedAt = now,
+        });
+        await db.SaveChangesAsync();
+
+        var reader = new OfficialV2PlanningLedgerReader(TimeProvider.System);
+        var snapshot = await reader.LoadAsync(db, [employeeId], AsOf);
+
+        var row = Assert.Single(snapshot.Rows, item => item.Period == "2026-2027");
+        Assert.Equal(newVinculo, row.VinculoLaboralId);
+        Assert.Equal(5m, row.TakenDays);
+        Assert.Equal(new DateOnly(2026, 12, 2), row.PeriodStartDate);
+        Assert.Equal(new DateOnly(2027, 12, 1), row.PeriodEndDate);
+        Assert.Contains(employeeId, snapshot.BlockedEmployees);
+        Assert.DoesNotContain(snapshot.Rows, item =>
+            string.Equals(item.VinculoLaboralId, oldVinculo, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static VacationMovement MovementFor(int employeeId, string vinculo, decimal days) =>
+        new()
+        {
+            EmployeeId = employeeId,
+            Type = VacationMovementType.Ajuste,
+            Bag = VacationMovementBag.Legales,
+            Period = "2026-2027",
+            EarningPeriodId = "2026-2027",
+            Date = new DateOnly(2026, 12, 2),
+            Days = days,
+            ReferenceType = VacationMovementReference.Apertura,
+            State = VacationMovementState.Vigente,
+            SourceSystem = VacationMovementSource.Opening,
+            SourceRecordKey = VacationOpeningComponent.Derechos,
+            OpeningRunId = 847,
+            VinculoLaboralId = vinculo,
+            PostingKey = $"Test:{employeeId}:{vinculo}:Derechos",
+            CreatedAt = new DateTime(2026, 12, 2, 0, 0, 0, DateTimeKind.Utc),
+        };
+
+    private static VacationMovement GoceFor(int employeeId, string vinculo, decimal days) =>
+        new()
+        {
+            EmployeeId = employeeId,
+            Type = VacationMovementType.Goce,
+            Bag = VacationMovementBag.Legales,
+            Period = "2026-2027",
+            EarningPeriodId = "2026-2027",
+            Date = new DateOnly(2026, 12, 3),
+            Days = days,
+            ReferenceType = VacationMovementReference.Manual,
+            State = VacationMovementState.Vigente,
+            SourceSystem = VacationMovementSource.Ibr,
+            VinculoLaboralId = vinculo,
+            PostingKey = $"Test:{employeeId}:{vinculo}:Goce:{Guid.NewGuid():N}",
+            CreatedAt = new DateTime(2026, 12, 3, 0, 0, 0, DateTimeKind.Utc),
+        };
 
     private static Employee Employee(int id, DateOnly hireDate) =>
         new()

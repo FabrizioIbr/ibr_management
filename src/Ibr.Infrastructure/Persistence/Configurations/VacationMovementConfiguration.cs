@@ -17,7 +17,7 @@ public class VacationMovementConfiguration : IEntityTypeConfiguration<VacationMo
         builder.Property(e => e.Bag).HasColumnName("Bolsa").HasMaxLength(20).IsUnicode(false);
         builder.Property(e => e.Period).HasColumnName("Periodo").HasMaxLength(20);
         builder.Property(e => e.Date).HasColumnName("Fecha").HasColumnType("date");
-        builder.Property(e => e.Days).HasColumnName("Dias").HasColumnType("decimal(10,2)");
+        builder.Property(e => e.Days).HasColumnName("Dias").HasColumnType("decimal(12,4)");
         builder.Property(e => e.ReferenceType).HasColumnName("ReferenciaTipo").HasMaxLength(20).IsUnicode(false);
         builder.Property(e => e.ReferenceId).HasColumnName("ReferenciaID");
         builder.Property(e => e.Reason).HasColumnName("Motivo").HasMaxLength(500);

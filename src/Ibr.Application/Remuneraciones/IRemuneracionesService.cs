@@ -31,4 +31,75 @@ public interface IRemuneracionesService
     Task<SaveResult> DeleteConvenioAsync(int id, CancellationToken cancellationToken = default);
 
     Task<SaveResult> DeleteAcuerdoAsync(int id, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Previsualiza una compra sin escribir: derechos, goces, comprados, acumulados, saldo actual y
+    /// proyectado, conflictos de planificación y elegibilidad. Reutiliza las reglas de confirmación.
+    /// </summary>
+    Task<RemuneracionSimulacionDto> SimularAcuerdoAsync(
+        AcuerdoCompraInput input,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>Previsualiza un convenio sin escribir. El convenio no reduce el saldo.</summary>
+    Task<RemuneracionSimulacionDto> SimularConvenioAsync(
+        ConvenioAcumulacionInput input,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Diagnóstico histórico de compras/compensaciones/acumulaciones y sus representaciones
+    /// (Opening:Suspense, C4Evidence:Neto). No aplica ajustes.
+    /// </summary>
+    Task<IReadOnlyList<OperacionHistoricaDiagnosticoDto>> GetDiagnosticoHistoricoAsync(
+        int employeeId,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Simula la reimputación de un asiento histórico a un período. No escribe ni crea movimientos;
+    /// informa si preserva el saldo global y qué revisiones exige.
+    /// </summary>
+    Task<ConciliacionHistoricaSimulacionDto> SimularConciliacionHistoricaAsync(
+        ConciliacionHistoricaInput input,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Inventario consolidado de compras, ventas y acumulaciones históricas de los Excel maestros,
+    /// contrastado con Ledger, movimientos y tablas documentales. Solo lectura.
+    /// </summary>
+    Task<ConciliacionHistoricaInventarioDto> GetInventarioHistoricoAsync(
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Propuesta de incorporación histórica sin persistir nada. Repetirla produce el mismo
+    /// resultado y los registros ya contabilizados tienen impacto contable cero.
+    /// </summary>
+    Task<ConciliacionHistoricaInventarioDto> SimularIncorporacionHistoricaAsync(
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Variante del inventario histórico enfocada en la propuesta de incorporación (misma salida,
+    /// sin persistir). Se conserva el nombre histórico del método.
+    /// </summary>
+    Task<ConciliacionHistoricaInventarioDto> SimularConciliacionHistoricaAsync(
+        CancellationToken cancellationToken = default);
+}
+
+/// <summary>Contrato del inventario histórico de compras y acumulaciones (solo lectura).</summary>
+public interface IVacationHistoricalConciliationService
+{
+    Task<ConciliacionHistoricaInventarioDto> BuildAsync(bool simulation, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Incorpora evidencia histórica validada. Es transaccional, idempotente y no genera
+    /// movimientos ni reproyecta el Ledger.
+    /// </summary>
+    Task<ConciliacionHistoricaIncorporacionResultDto> IncorporateAsync(
+        ConciliacionHistoricaIncorporacionInput input,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Completa la documentación de un histórico ya incorporado sin crear movimientos.
+    /// </summary>
+    Task<ConciliacionHistoricaIncorporacionResultDto> DocumentAsync(
+        ConciliacionHistoricaDocumentoInput input,
+        CancellationToken cancellationToken = default);
 }

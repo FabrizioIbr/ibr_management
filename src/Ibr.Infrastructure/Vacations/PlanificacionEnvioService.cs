@@ -647,7 +647,7 @@ public sealed class PlanificacionEnvioService(
     private static string Signature(IReadOnlyList<PlanificacionEnvioSnapshotDto> snapshots)
     {
         var raw = string.Join("|", snapshots.Select(snapshot =>
-            $"{snapshot.PlanId}:{snapshot.StartDate:yyyyMMdd}:{snapshot.EndDate:yyyyMMdd}:{snapshot.Days:0.##}:{snapshot.UpdatedAt:O}:{snapshot.EstadoPlan}"));
+            $"{snapshot.PlanId}:{snapshot.StartDate:yyyyMMdd}:{snapshot.EndDate:yyyyMMdd}:{snapshot.Days:0.####}:{snapshot.UpdatedAt:O}:{snapshot.EstadoPlan}"));
         return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(raw)));
     }
 

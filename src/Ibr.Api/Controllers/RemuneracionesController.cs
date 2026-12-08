@@ -158,7 +158,7 @@ public sealed class RemuneracionesController(
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
         var employeeId = await db.LedgerFinales
             .AsNoTracking()
-            .Where(row => row.Id == ledgerId)
+            .Where(row => row.Id == ledgerId && row.IsCurrent)
             .Select(row => (int?)row.EmployeeId)
             .FirstOrDefaultAsync(cancellationToken);
 
