@@ -75,6 +75,36 @@ public static class VacationReservationBuilder
                               && (excludeVacationId == null || request.VacationId != excludeVacationId))
             .ToListAsync(cancellationToken);
 
+        // La reserva debe usar la misma decisión FIFO que el goce. Se reutiliza el núcleo del
+        // motor de propuesta; no se crea un segundo FIFO de reservas.
+        var effectiveGoce = await VacationEffectiveAssignments.LoadAsync(
+            db, ids, cancellationToken, goceOnly: true);
+        var goceByRequest = effectiveGoce
+            .GroupBy(row => row.VacationId)
+            .ToDictionary(
+                group => group.Key,
+                group => group.Select(row => new ReservationSegment(
+                    row.Bag, row.Period, row.Days, DateOnly.MinValue)).ToList());
+        var proposalCache = new Dictionary<int, VacationFifoProposalDto?>();
+
+        async Task<VacationFifoProposalDto?> GetProposalAsync(int employeeId)
+        {
+            if (proposalCache.TryGetValue(employeeId, out var cached)) return cached;
+            try
+            {
+                var proposal = await VacationFifoProposalService.ProposeCoreAsync(
+                    db, employeeId, asOf, priorizarLegales: false, activadoEl: null,
+                    cancellationToken);
+                proposalCache[employeeId] = proposal;
+                return proposal;
+            }
+            catch
+            {
+                proposalCache[employeeId] = null;
+                return null;
+            }
+        }
+
         var reservations = new List<VacationReservationDay>();
         foreach (var request in requests)
         {
@@ -100,24 +130,93 @@ public static class VacationReservationBuilder
             var pending = Math.Max(0m, request.CalendarDays - goceDays);
             if (pending <= 0m) continue;
 
-            var remaining = pending;
-            for (var date = request.StartDate > asOf ? request.StartDate : asOf.AddDays(1);
-                 date <= request.EndDate && remaining > 0m;
-                 date = date.AddDays(1))
+            var proposal = await GetProposalAsync(request.EmployeeId);
+            var proposed = proposal?.Solicitudes
+                .FirstOrDefault(item => item.VacationId == request.VacationId);
+            var segments = proposed is null
+                ? []
+                : proposed.Assignments
+                    .Select(item => new ReservationSegment(
+                        item.Bag, item.Period, item.Days, item.From))
+                    .ToList();
+
+            // Se descuenta el goce efectivo ya contabilizado de las mismas bolsas/períodos para
+            // reservar únicamente los días restantes. Nunca se reserva dos veces el mismo día.
+            if (goceByRequest.TryGetValue(request.VacationId, out var consumed))
             {
-                var take = Math.Min(1m, remaining);
+                foreach (var goce in consumed)
+                {
+                    var remainingGoce = goce.Days;
+                    for (var index = 0; index < segments.Count && remainingGoce > 0m; index++)
+                    {
+                        var segment = segments[index];
+                        if (!SameBagPeriod(segment, goce)) continue;
+                        var take = Math.Min(remainingGoce, segment.Days);
+                        segments[index] = segment with { Days = segment.Days - take };
+                        remainingGoce -= take;
+                    }
+
+                    // Si el goce fue reasignado manualmente a una bolsa/período que no está en la
+                    // propuesta, se descuenta del final para no inventar una reserva ya consumida.
+                    for (var index = segments.Count - 1; index >= 0 && remainingGoce > 0m; index--)
+                    {
+                        var segment = segments[index];
+                        var take = Math.Min(remainingGoce, segment.Days);
+                        segments[index] = segment with { Days = segment.Days - take };
+                        remainingGoce -= take;
+                    }
+                }
+            }
+
+            segments = segments.Where(item => item.Days > 0m).ToList();
+            var segmentTotal = segments.Sum(item => item.Days);
+            if (segmentTotal > pending)
+            {
+                var excess = segmentTotal - pending;
+                for (var index = segments.Count - 1; index >= 0 && excess > 0m; index--)
+                {
+                    var take = Math.Min(excess, segments[index].Days);
+                    segments[index] = segments[index] with { Days = segments[index].Days - take };
+                    excess -= take;
+                }
+
+                segments = segments.Where(item => item.Days > 0m).ToList();
+            }
+            else if (segmentTotal < pending)
+            {
+                segments.Add(new ReservationSegment(
+                    Bag: null, Period: null, pending - segmentTotal,
+                    request.StartDate > asOf ? request.StartDate : asOf.AddDays(1)));
+            }
+
+            var usedDates = new HashSet<DateOnly>();
+            foreach (var segment in segments)
+            {
+                if (segment.Days <= 0m) continue;
+                var date = segment.From > asOf ? segment.From : asOf.AddDays(1);
+                while (usedDates.Contains(date)) date = date.AddDays(1);
+                usedDates.Add(date);
                 reservations.Add(new VacationReservationDay(
                     request.VacationId,
                     date,
-                    take,
+                    segment.Days,
                     link.VinculoLaboralId,
-                    Period: null,
-                    Bag: null,
+                    segment.Period,
+                    segment.Bag,
                     request.EmployeeId));
-                remaining -= take;
             }
         }
 
         return reservations;
     }
+
+    private static bool SameBagPeriod(ReservationSegment left, ReservationSegment right) =>
+        string.Equals(left.Bag ?? string.Empty, right.Bag ?? string.Empty, StringComparison.OrdinalIgnoreCase)
+        && string.Equals(left.Period ?? string.Empty, right.Period ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+
+    private sealed record ReservationSegment(
+        string? Bag,
+        string? Period,
+        decimal Days,
+        DateOnly From);
 }

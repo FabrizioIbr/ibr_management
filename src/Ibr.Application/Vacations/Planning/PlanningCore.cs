@@ -109,7 +109,8 @@ public sealed record AvailabilityBucketsInput(
     int AcumuladasCurrentCents,
     int LegalExpiredCents,
     int AcumuladasExpiredCents,
-    ExpiredDaysPolicy Policy);
+    ExpiredDaysPolicy Policy,
+    int HoldCents = 0);
 
 public sealed record AvailabilityResult(
     int UsableCents,
@@ -135,6 +136,7 @@ public static class AvailabilityCalculator
         var excluded = input.Policy == ExpiredDaysPolicy.Freeze ? legalExpired : 0;
         var usable = current + acumuladasExpired;
         if (input.Policy == ExpiredDaysPolicy.Carry) usable += legalExpired;
+        usable = Math.Max(0, usable - Math.Max(0, input.HoldCents));
 
         return new AvailabilityResult(
             usable,

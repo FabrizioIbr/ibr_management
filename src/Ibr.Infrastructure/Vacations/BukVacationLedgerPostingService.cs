@@ -8,8 +8,8 @@ using Microsoft.Extensions.Options;
 namespace Ibr.Infrastructure.Vacations;
 
 /// <summary>
-/// Consumidor Buk �?' Ledger V2. Buk aporta solicitudes; el Ledger conserva la autoridad contable.
-/// Desactivado para escrituras reales por configuración hasta validar apertura y persistencia.
+/// Consumidor Buk ï¿½?' Ledger V2. Buk aporta solicitudes; el Ledger conserva la autoridad contable.
+/// Desactivado para escrituras reales por configuraciÃ³n hasta validar apertura y persistencia.
 /// </summary>
 public sealed class BukVacationLedgerPostingService(
     IDbContextFactory<IbrDbContext> dbContextFactory,
@@ -115,7 +115,7 @@ public sealed class BukVacationLedgerPostingService(
             if (request.StartDate <= openingCutoff && request.EndDate > openingCutoff)
             {
                 return Item(request, null, VacationBukPostingAction.Review, effectiveDays, null, [],
-                    $"La solicitud cruza el corte de apertura {openingCutoff:yyyy-MM-dd}; requiere revisión.");
+                    $"La solicitud cruza el corte de apertura {openingCutoff:yyyy-MM-dd}; requiere revisiÃ³n.");
             }
         }
 
@@ -124,7 +124,7 @@ public sealed class BukVacationLedgerPostingService(
             || string.Equals(request.EstadoMapeo, VacationRequestMapeoEstado.MapeadaTemp, StringComparison.OrdinalIgnoreCase))
         {
             return Item(request, null, VacationBukPostingAction.Review, effectiveDays, null, [],
-                "Solicitud requiere auditoría o mapeo temporal.");
+                "Solicitud requiere auditorÃ­a o mapeo temporal.");
         }
 
         var inclusiveDays = request.EndDate.DayNumber - request.StartDate.DayNumber + 1;
@@ -144,7 +144,7 @@ public sealed class BukVacationLedgerPostingService(
         var context = await GetEmployeeContextAsync(request.EmployeeId, employeeCache, cancellationToken);
         if (context is null)
             return Item(request, null, VacationBukPostingAction.Review, effectiveDays, null, [],
-                "No se pudo resolver un vínculo laboral inequívoco.");
+                "No se pudo resolver un vÃ­nculo laboral inequÃ­voco.");
 
         VacationLaborLink? link;
         try
@@ -159,29 +159,29 @@ public sealed class BukVacationLedgerPostingService(
 
         if (link is null)
             return Item(request, null, VacationBukPostingAction.Review, effectiveDays, null, [],
-                "La solicitud no cae en un vínculo conocido.");
+                "La solicitud no cae en un vÃ­nculo conocido.");
 
         var period = VacationPeriodResolver.Resolve(request.StartDate, context.Anchor);
         if (period is null)
             return Item(request, link.VinculoLaboralId, VacationBukPostingAction.Review, effectiveDays, null, [],
-                "No se pudo resolver el período laboral.");
+                "No se pudo resolver el perÃ­odo laboral.");
 
-        // Solo una incidencia concreta del período/vínculo bloquea. Una clasificación histórica Baja
-        // en otro período no impide publicar una solicitud aprobada válida.
+        // Solo una incidencia concreta del perÃ­odo/vÃ­nculo bloquea. Una clasificaciÃ³n histÃ³rica Baja
+        // en otro perÃ­odo no impide publicar una solicitud aprobada vÃ¡lida.
         if (await HasPendingReviewAsync(request.EmployeeId, link.VinculoLaboralId, period.Label, cancellationToken))
             return Item(request, link.VinculoLaboralId, VacationBukPostingAction.Review, effectiveDays,
-                period.Label, [], "El período tiene un asiento pendiente de revisión.");
+                period.Label, [], "El perÃ­odo tiene un asiento pendiente de revisiÃ³n.");
 
         if (effectiveDays <= 0m)
         {
             if (currentGoce is not null)
             {
-                return await ReverseAsync(request, currentGoce, "Solicitud aún futura; se revierte goce previo.",
+                return await ReverseAsync(request, currentGoce, "Solicitud aÃºn futura; se revierte goce previo.",
                     cancellationToken);
             }
 
             return Item(request, link.VinculoLaboralId, VacationBukPostingAction.Reserved, 0m, period.Label, [],
-                $"Reserva futura de {reservedDays:0.##} días.");
+                $"Reserva futura de {reservedDays:0.##} dÃ­as.");
         }
 
         var generation = await GetReversalGenerationAsync(request.VacationId, cancellationToken);
@@ -190,25 +190,25 @@ public sealed class BukVacationLedgerPostingService(
             && string.Equals(currentGoce.PostingKey, expectedKey, StringComparison.OrdinalIgnoreCase))
         {
             return Item(request, link.VinculoLaboralId, VacationBukPostingAction.Skipped, effectiveDays,
-                period.Label, [], "El goce ya está al día.");
+                period.Label, [], "El goce ya estÃ¡ al dÃ­a.");
         }
 
-        // Una reasignación/regularización manual válida de Remuneraciones no se reemplaza por FIFO
-        // automático mientras los días efectivos no cambien. La sincronización conserva la decisión.
+        // Una reasignaciÃ³n/regularizaciÃ³n manual vÃ¡lida de Remuneraciones no se reemplaza por FIFO
+        // automÃ¡tico mientras los dÃ­as efectivos no cambien. La sincronizaciÃ³n conserva la decisiÃ³n.
         if (currentGoce is not null
             && currentGoce.PreviousMovementId is not null
             && Math.Abs(Math.Abs(currentGoce.Days) - effectiveDays) <= 0.01m)
         {
             return Item(request, link.VinculoLaboralId, VacationBukPostingAction.Skipped, effectiveDays,
-                period.Label, [], "Se conserva la asignación manual vigente de Remuneraciones.");
+                period.Label, [], "Se conserva la asignaciÃ³n manual vigente de Remuneraciones.");
         }
 
         if (options.Value.DryRun)
         {
             return Item(request, link.VinculoLaboralId, VacationBukPostingAction.DryRun, effectiveDays,
                 period.Label, [], currentGoce is null
-                    ? "Se publicaría el goce efectivo."
-                    : "Se revertiría y republicaría el goce en una transacción.");
+                    ? "Se publicarÃ­a el goce efectivo."
+                    : "Se revertirÃ­a y republicarÃ­a el goce en una transacciÃ³n.");
         }
 
         var proposal = await GetProposalAsync(
@@ -239,14 +239,14 @@ public sealed class BukVacationLedgerPostingService(
         if (string.Equals(proposalRequest.Status, VacationProposalStatus.Revision, StringComparison.OrdinalIgnoreCase))
         {
             return Item(request, link.VinculoLaboralId, VacationBukPostingAction.Review, effectiveDays,
-                period.Label, [], "La propuesta FIFO está en revisión.");
+                period.Label, [], "La propuesta FIFO estÃ¡ en revisiÃ³n.");
         }
 
         var allocations = Allocate(proposalRequest, effectiveDays);
         if (allocations is null)
         {
             return Item(request, link.VinculoLaboralId, VacationBukPostingAction.Review, effectiveDays,
-                period.Label, [], "Las asignaciones FIFO no cubren los días efectivos.");
+                period.Label, [], "Las asignaciones FIFO no cubren los dÃ­as efectivos.");
         }
 
         try
@@ -256,7 +256,7 @@ public sealed class BukVacationLedgerPostingService(
                 await movements.ReemplazarGoceAsignadoAsync(new VacationReplaceGoceInput(
                     currentGoce.Id,
                     $"BukReversal:{request.VacationId}:{currentGoce.Id}",
-                    "Actualización de solicitud Buk",
+                    "ActualizaciÃ³n de solicitud Buk",
                     "BukLedger",
                     today,
                     new VacationAssignedGoceInput(
@@ -267,7 +267,7 @@ public sealed class BukVacationLedgerPostingService(
                         period.Label,
                         expectedKey,
                         effectiveDays,
-                        allocations)), cancellationToken);
+                        allocations)), cancellationToken, requireProjection: true);
             }
             else
             {
@@ -279,11 +279,11 @@ public sealed class BukVacationLedgerPostingService(
                     period.Label,
                     expectedKey,
                     effectiveDays,
-                    allocations), cancellationToken);
+                    allocations), cancellationToken, requireProjection: true);
             }
 
             return Item(request, link.VinculoLaboralId, VacationBukPostingAction.Posted, effectiveDays,
-                period.Label, allocations, $"Reserva futura de {reservedDays:0.##} días.");
+                period.Label, allocations, $"Reserva futura de {reservedDays:0.##} dÃ­as.");
         }
         catch (Exception exception)
         {

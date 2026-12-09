@@ -1,4 +1,4 @@
-﻿namespace Ibr.Application.Vacations;
+namespace Ibr.Application.Vacations;
 
 /// <summary>
 /// Libro de movimientos de vacaciones. El saldo no se persiste: se calcula sumando
@@ -113,12 +113,14 @@ public interface IVacationMovementService
     /// <summary>Goce V2 con reparto FIFO explícito por vínculo y período.</summary>
     Task<VacationMovementDto> RegistrarGoceAsignadoAsync(
         VacationAssignedGoceInput input,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        bool requireProjection = false);
 
     /// <summary>Reverso y nueva publicación del goce en una única transacción.</summary>
     Task<VacationMovementDto> ReemplazarGoceAsignadoAsync(
         VacationReplaceGoceInput input,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        bool requireProjection = false);
 }
 
 /// <summary>Saldo total y su desglose. <c>Total</c> = suma de todas las líneas vigentes.</summary>

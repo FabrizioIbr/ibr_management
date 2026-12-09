@@ -1,4 +1,5 @@
-﻿using Ibr.Domain.Entities;
+﻿using Ibr.Application.Vacations;
+using Ibr.Domain.Entities;
 using Ibr.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
 
@@ -10,6 +11,9 @@ public sealed record PlanningLedgerSnapshot(
 {
     /// <summary>Empleados con apertura pendiente de revisión: no son operables por FIFO/planificación.</summary>
     public IReadOnlySet<int> BlockedEmployees { get; init; } = new HashSet<int>();
+
+    /// <summary>Reservas/suspense que no pudieron imputarse a una fila C4 y restringen al vínculo.</summary>
+    public IReadOnlyList<VacationVinculoHold> Holds { get; init; } = [];
 
     public static PlanningLedgerSnapshot Empty { get; } =
         new([], new Dictionary<int, decimal>());

@@ -41,6 +41,7 @@ public sealed class VacationLedgerRegularizationService(
         decimal ReservasAprobadas,
         decimal Adelantos,
         decimal CompromisosPendientes,
+        decimal PlanificacionesPendientes,
         decimal DisponibilidadNeta,
         string OriginalConfidence,
         string ProposedConfidence,
@@ -289,20 +290,31 @@ public sealed class VacationLedgerRegularizationService(
             });
         }
 
-        // C4 oficial: saldo contable y disponibilidad operativa proyectada. La disponibilidad
-        // descuenta reservas y solicitudes aprobadas futuras/en curso aÃºn sin atribuciÃ³n; el goce
-        // ya ejecutado no se vuelve a restar (SaldoFuncional ya lo incluye).
         var legalRows = ledger
             .Where(row => string.Equals(row.BagType, VacationLedgerCategory.Legales, StringComparison.Ordinal)
                           || string.Equals(row.BagType, VacationLedgerCategory.LegalesVencidas, StringComparison.Ordinal))
             .ToList();
         var saldoContable = Round(legalRows.Sum(row => row.PendingBalance));
-        var reservasAprobadas = Round(legalRows.Sum(row => row.ReservasAprobadas));
         var adelantos = Round(legalRows.Sum(row => row.AdvancedDays));
-        var compromisosPendientes = Round(requests
-            .Where(request => request.End > today && request.AttributedDays + Tolerance < request.Days)
-            .Sum(request => request.Days - request.AttributedDays));
-        var disponibilidadNeta = Round(evaluation.SaldoFuncional - reservasAprobadas - compromisosPendientes);
+
+        // Semántica contable única: el goce efectivo sale de movimientos/asignaciones vigentes,
+        // la reserva restante del builder autoritativo y los planes pendientes no conciliados.
+        var effectiveGoce = Round((await VacationEffectiveAssignments.LoadAsync(
+            db, [employeeId], cancellationToken, goceOnly: true)).Sum(row => row.Days));
+        var c4Taken = Round(legalRows.Sum(row => row.TakenDays));
+        var goceNoReflejado = Round(Math.Max(0m, effectiveGoce - c4Taken));
+        var reservasRestantes = Round((await VacationReservationBuilder.BuildAsync(
+            db, [employeeId], today, cancellationToken: cancellationToken)).Sum(row => row.Days));
+        var planificacionesPendientes = Round(await db.VacationPlans.AsNoTracking()
+            .Where(plan => plan.EmployeeId == employeeId
+                           && plan.DeletedAt == null
+                           && plan.Estado == VacationPlanStatus.Pendiente
+                           && plan.SolicitudId == null)
+            .SumAsync(plan => (decimal?)plan.DiasPropuestos, cancellationToken) ?? 0m);
+
+        var saldoContableProyectado = Round(saldoContable + truncasDelta - goceNoReflejado);
+        var disponibilidadNeta = Round(
+            saldoContableProyectado - reservasRestantes - planificacionesPendientes);
 
         return new EmployeePlan(
             employeeId,
@@ -312,13 +324,14 @@ public sealed class VacationLedgerRegularizationService(
             truncasC3,
             reconocidas,
             truncasDelta,
-            evaluation.Gozadas,
+            effectiveGoce,
             evaluation.DerechoPendiente,
             evaluation.SaldoFuncional,
-            saldoContable,
-            reservasAprobadas,
+            saldoContableProyectado,
+            reservasRestantes,
             adelantos,
-            compromisosPendientes,
+            reservasRestantes,
+            planificacionesPendientes,
             disponibilidadNeta,
             evaluation.OriginalConfidence,
             evaluation.ProposedConfidence,
@@ -537,7 +550,8 @@ public sealed class VacationLedgerRegularizationService(
     }
 
     private static EmployeePlan EmptyPlan(int employeeId, string reason) =>
-        new(employeeId, null, null, 0m, 0m, 0m, 0m, 0m, 0m, 0m, 0m, 0m, 0m, 0m, 0m,
+        new(employeeId, null, null,
+            0m, 0m, 0m, 0m, 0m, 0m, 0m, 0m, 0m, 0m, 0m, 0m, 0m,
             "Baja", "Baja", reason, false, 0, []);
 
     private static string Label(DateOnly start) => $"{start.Year}-{start.Year + 1}";

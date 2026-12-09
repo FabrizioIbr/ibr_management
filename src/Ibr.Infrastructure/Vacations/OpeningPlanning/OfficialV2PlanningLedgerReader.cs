@@ -342,6 +342,7 @@ public sealed class OfficialV2PlanningLedgerReader(TimeProvider clock) : IPlanni
         return new PlanningLedgerSnapshot(rows, suspenseByEmployee)
         {
             BlockedEmployees = blockedEmployees,
+            Holds = summary.Holds,
         };
     }
 

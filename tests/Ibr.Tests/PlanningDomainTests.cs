@@ -348,6 +348,26 @@ public sealed class PlanningDomainTests
     }
 
     [Fact]
+    public void Hold_sin_atribucion_reduce_la_disponibilidad_de_los_consumidores_C4()
+    {
+        var input = new AvailabilityBucketsInput(
+            LegalCurrentCents: 3050,
+            TruncasCurrentCents: 50,
+            AcumuladasCurrentCents: 0,
+            LegalExpiredCents: 2000,
+            AcumuladasExpiredCents: 0,
+            Policy: ExpiredDaysPolicy.Carry);
+
+        var withoutHold = AvailabilityCalculator.Calculate(input);
+        var withHold = AvailabilityCalculator.Calculate(input with { HoldCents = 500 });
+
+        Assert.Equal(5100, withoutHold.UsableCents);
+        Assert.Equal(4600, withHold.UsableCents);
+        Assert.Equal(withoutHold.LegalCents, withHold.LegalCents);
+        Assert.Equal(withoutHold.TruncasCents, withHold.TruncasCents);
+    }
+
+    [Fact]
     public void Franja_de_eleccion_reserva_riesgo_y_topa_dias_libres()
     {
         // 30.5 usables, 20 de riesgo → quedan 10.5, pero el máximo de elección es 5.

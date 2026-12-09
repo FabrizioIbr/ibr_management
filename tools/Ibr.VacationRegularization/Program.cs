@@ -3,7 +3,7 @@ using Ibr.Infrastructure.Persistence;
 using Ibr.Infrastructure.Vacations;
 using Microsoft.EntityFrameworkCore;
 
-// Ejecutor controlado de regularización de Ledger V2.
+// Ejecutor controlado de regularizaciÃ³n de Ledger V2.
 // Dry-run por defecto (solo lectura). El apply exige --apply --confirm APPLY.
 // No sincroniza Buk, no reconstruye apertura, no toca MPAV ni fraccionamiento.
 
@@ -26,7 +26,7 @@ foreach (var raw in employeeText.Split(',', StringSplitOptions.RemoveEmptyEntrie
 {
     if (!int.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out var id) || id <= 0)
     {
-        Console.Error.WriteLine($"EmployeeID inválido: '{raw}'.");
+        Console.Error.WriteLine($"EmployeeID invÃ¡lido: '{raw}'.");
         return 2;
     }
     ids.Add(id);
@@ -36,7 +36,7 @@ var apply = argv.Any(value => string.Equals(value, "--apply", StringComparison.O
 var confirm = GetOption(argv, "--confirm");
 if (apply && !string.Equals(confirm, "APPLY", StringComparison.Ordinal))
 {
-    Console.Error.WriteLine("El apply requiere autorización explícita: --confirm APPLY");
+    Console.Error.WriteLine("El apply requiere autorizaciÃ³n explÃ­cita: --confirm APPLY");
     return 3;
 }
 
@@ -45,7 +45,7 @@ var connection = GetOption(argv, "--connection")
                  ?? Environment.GetEnvironmentVariable("ConnectionStrings__Default");
 if (string.IsNullOrWhiteSpace(connection))
 {
-    Console.Error.WriteLine("Falta la cadena de conexión (--connection o IBR_CONNECTION).");
+    Console.Error.WriteLine("Falta la cadena de conexiÃ³n (--connection o IBR_CONNECTION).");
     return 2;
 }
 
@@ -70,7 +70,7 @@ var service = new VacationLedgerRegularizationService(factory, TimeProvider.Syst
 void Print(string mode, VacationLedgerRegularizationService.Plan plan)
 {
     Console.WriteLine($"== {mode} ==");
-    Console.WriteLine("EmployeeID | Periodo | GanadasC3 | TruncasC3 | Reconocidas | TruncasDelta | Gozadas | GanadasPend | SaldoFuncional | SaldoC4 | Reservas | Adelantos | Compromisos | DispNeta | Conf.orig | Conf.prop | FIFO(rep) | SinAtribucion | Revision");
+    Console.WriteLine("EmployeeID | Periodo | GanadasC3 | TruncasC3 | Reconocidas | TruncasDelta | Gozadas | GanadasPend | SaldoFuncional | SaldoC4 | Reservas | Adelantos | Compromisos | PlanesPend | DispNeta | Conf.orig | Conf.prop | FIFO(rep) | SinAtribucion | Revision");
     foreach (var item in plan.Employees)
     {
         Console.WriteLine(string.Join(" | ",
@@ -102,7 +102,7 @@ try
 
     var applied = await service.RunAsync(ids, apply: true);
     Print("APPLY (transaccional por colaborador)", applied);
-    Console.WriteLine("Aplicado. Reejecuta el dry-run para verificar TruncasDelta≈0.");
+    Console.WriteLine("Aplicado. Reejecuta el dry-run para verificar TruncasDeltaâ‰ˆ0.");
     return 0;
 }
 catch (Exception exception)

@@ -36,7 +36,30 @@ public sealed class VacationFifoProposalService(
         int? excludeGoceForVacationId = null)
     {
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
+        var (priorizarLegales, activadoEl) = ReadOrderSwitch();
+        return await ProposeCoreAsync(
+            db,
+            employeeId,
+            clock.PeruToday(),
+            priorizarLegales,
+            activadoEl,
+            cancellationToken,
+            excludeGoceForVacationId);
+    }
 
+    /// <summary>
+    /// Núcleo de propuesta FIFO reutilizable sobre un DbContext existente. Es la única resolución de
+    /// bolsa/período de derechos; las reservas y los goces deben consumir esta misma decisión.
+    /// </summary>
+    internal static async Task<VacationFifoProposalDto> ProposeCoreAsync(
+        IbrDbContext db,
+        int employeeId,
+        DateOnly asOf,
+        bool priorizarLegales,
+        DateOnly? activadoEl,
+        CancellationToken cancellationToken,
+        int? excludeGoceForVacationId = null)
+    {
         var employee = await db.Employees
             .AsNoTracking()
             .FirstOrDefaultAsync(item => item.EmployeeId == employeeId
@@ -70,8 +93,6 @@ public sealed class VacationFifoProposalService(
             .ThenBy(request => request.VacationId)
             .ToListAsync(cancellationToken);
 
-        var asOf = clock.PeruToday();
-        var (priorizarLegales, activadoEl) = ReadOrderSwitch();
         var expiredPolicy = await VacationFractionationConcurrencyLocks.GetExpiredPolicyAsync(
             db, asOf, cancellationToken);
 

@@ -120,6 +120,23 @@ public sealed class VacationPlanningDataSource(
         var suspense = snapshot.SuspenseByEmployee.GetValueOrDefault(employeeId);
         buckets = ApplyOpeningAdjustments(buckets, snapshot.Rows, suspense);
 
+        // Las reservas que no pudieron imputarse a una fila C4 siguen siendo compromisos. Se
+        // reutiliza el hold dinámico del ledger, sin inventar período/bolsa y sin restar dos veces
+        // las reservas que ya están en C4.ReservasAprobadas.
+        if (includeReservations)
+        {
+            var currentVinculo = links.Count > 1
+                ? VacationLaborLinkResolver.Current(links)?.VinculoLaboralId
+                : null;
+            var holdDays = snapshot.Holds
+                .Where(hold => hold.EmployeeId == employeeId
+                               && (currentVinculo is null
+                                   || SameText(hold.VinculoLaboralId, currentVinculo)))
+                .Sum(hold => hold.ReservasSinAsignar);
+            if (holdDays > 0m)
+                buckets = buckets with { HoldCents = PlanningCents.FromDays(holdDays) };
+        }
+
         return buckets;
     }
 
