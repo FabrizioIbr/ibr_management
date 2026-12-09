@@ -8,11 +8,11 @@ Diagramas derivados por **análisis estático del repositorio**, no de una plant
 
 | Archivo | Qué contiene |
 |---|---|
-| [`arquitectura-tecnologica.html`](./arquitectura-tecnologica.html) | Visor interactivo: pestañas, zoom, arrastre, copiar Mermaid y descargar SVG |
-| [`flujo-tecnologico.mmd`](./flujo-tecnologico.mmd) | Flujo técnico con límites por capa, layout **ELK** y estilos de línea |
-| [`c4-nivel1-contexto.mmd`](./c4-nivel1-contexto.mmd) | C4 N1 · actores y sistemas externos |
-| [`c4-nivel2-contenedores.mmd`](./c4-nivel2-contenedores.mmd) | C4 N2 · procesos, bibliotecas y almacenes |
-| [`c4-nivel3-integraciones.mmd`](./c4-nivel3-integraciones.mmd) | C4 N3 · componentes del motor de integraciones |
+| [`arquitectura-tecnologica.html`](arquitectura-tecnologica.html) | Visor interactivo: pestañas, zoom, arrastre, copiar Mermaid y descargar SVG |
+| [`flujo-tecnologico.mmd`](flujo-tecnologico.mmd) | Flujo técnico con límites por capa, layout **ELK** y estilos de línea |
+| [`c4-nivel1-contexto.mmd`](c4-nivel1-contexto.mmd) | C4 N1 · actores y sistemas externos |
+| [`c4-nivel2-contenedores.mmd`](c4-nivel2-contenedores.mmd) | C4 N2 · procesos, bibliotecas y almacenes |
+| [`c4-nivel3-integraciones.mmd`](c4-nivel3-integraciones.mmd) | C4 N3 · componentes del motor de integraciones |
 
 ## Cómo leerlos
 
@@ -255,8 +255,8 @@ C4Component
 
 ## Qué no muestra
 
-- El detalle página por página de la UI (para eso está [`docs/ui-standards.md`](../ui-standards.md)).
-- Columnas y tipos de cada tabla: eso vive en `Configurations/*.cs` y en `sql/`.
+- El detalle página por página de la UI (para eso está [`docs/estandares/ui-standards.md`](../estandares/ui-standards.md)).
+- Columnas y tipos de cada tabla: eso vive en `Configurations/*.cs` y en `db/migrations/`.
 - Topología de red, App Service, Key Vault y Managed Identity (solo se dibujan como dependencias externas).
 - Versiones de paquetes NuGet más allá del framework y de las librerías relevantes.
 

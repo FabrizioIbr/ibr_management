@@ -41,7 +41,7 @@ hasta extraer su definición.
 | T10 | `Portals` | Portales del dashboard | Externa + EF | 27 (`Code`) | **Activa** | `PortalConfiguration.cs:11`; catálogo `portales` (`:159`) |
 | T11 | `PortalSections` | Secciones/rutas de cada portal | Externa + EF | — | **Activa** | `PortalSectionConfiguration.cs:12`; catálogo `secciones` (`:181`) |
 | T12 | `UserPortals` | Puente Portal↔AppUser (acceso) | Externa + EF (join) | — | **Activa** | `PortalConfiguration.cs:29-48`; `PortalAccessService` |
-| T13 | `Log_Impersonation` | Auditoría del modo Camaleón | DDL | 10 (+28, 29) | **Activa (auditoría)** | `ImpersonationLogConfiguration.cs:11`; **sin FK a propósito** (`docs/diccionario-datos.md:88`); `AGENTS.md` §4 prohíbe tocarla |
+| T13 | `Log_Impersonation` | Auditoría del modo Camaleón | DDL | 10 (+28, 29) | **Activa (auditoría)** | `ImpersonationLogConfiguration.cs:11`; **sin FK a propósito** (`docs/historico/diccionario-datos.md:88`); `AGENTS.md` §4 prohíbe tocarla |
 | T14 | `Users` | Identidad legacy (nombre/apellido/cargo) | Externa + EF | — | **Histórica (uso residual)** | `UserService.cs:13` la lee para `GET /api/users`; `IUserSessionValidator.cs:9`: «datos legacy. Ya no autentica» |
 | T15 | `UserRoles` | Puente legacy User↔Role | Externa + EF (join) | — | **Histórica (escritura por catálogo)** | `UserConfiguration.cs:35`; `.Many(nameof(User.Roles))` en catálogo `usuarios` (`:29`) sigue escribiendo |
 | T16 | `Positions` | Cargos legacy | Externa + EF | — | **Sin verificar** | `MaestrosCatalogRegistry.cs:145`: «la instalación actual **no tiene** la tabla Positions», pero `Users.PositionID` tiene FK hacia ella y `/api/users` la usa en un `JOIN` ([R6](06-riesgos.md#r6--positions-existencia-contradictoria)) |
@@ -147,7 +147,7 @@ hasta extraer su definición.
 
 | ID | Tabla | Propósito | Estructura | Script | Clasificación | Evidencia clave |
 |---|---|---|---|---|---|---|
-| T61 | `CesadoProceso` | Expediente de cese | DDL | 56 (+57, 70) | **Preparada** | 0 referencias en `src/**/*.cs`; `db/queries/ceses_backfill_expediente_clave.sql:26` la consulta |
+| T61 | `CesadoProceso` | Expediente de cese | DDL | 56 (+57, 70) | **Preparada** | 0 referencias en `src/**/*.cs`; `db/operaciones/ceses_backfill_expediente_clave.sql:26` la consulta |
 | T62 | `TrasladoActivos` | Solicitudes de traslado (espejo Zoho) | DDL | 56 (+58, 72) | **Preparada** | ídem; `Zoho:Modules:TrasladoActivos` en `appsettings.json:34` |
 | T63 | `TrasladoActivosHistorial` | Historial de estados del traslado | DDL | 56 | **Preparada** | ídem |
 | T64 | `ZohoSyncEstado` | Cursor de sincronización por módulo | DDL | 56 (+71) | **Preparada** | ídem |

@@ -44,7 +44,7 @@ pertenece a una iniciativa en curso (portal externo / ceses / Zoho).
 
 | Tabla | Evidencia de "preparada" | Consumidor previsto |
 |---|---|---|
-| T61 `CesadoProceso` | script 56; `db/queries/ceses_backfill_expediente_clave.sql` | portal externo / ceses-liquidaciones |
+| T61 `CesadoProceso` | script 56; `db/operaciones/ceses_backfill_expediente_clave.sql` | portal externo / ceses-liquidaciones |
 | T62 `TrasladoActivos` | scripts 56, 58, 72 | espejo de Zoho `SOLICITUD_FINANZAS` (`appsettings.json:34`) |
 | T63 `TrasladoActivosHistorial` | script 56 | historial público del traslado |
 | T64 `ZohoSyncEstado` | scripts 56, 71 | cursor de sincronización |

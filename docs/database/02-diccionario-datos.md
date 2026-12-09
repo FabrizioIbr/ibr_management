@@ -6,7 +6,7 @@ Diccionario de las **74 tablas + 1 vista**. Fuente de verdad por columna:
   tipo, default, FK, índice). El tipo se escribe como lo declara EF (`HasColumnType`) o su convención.
 - **Tablas solo-DDL** → el script de `db/migrations/` que las crea (columnas y tipos literales).
 
-> **Este documento sustituye a [`docs/diccionario-datos.md`](../diccionario-datos.md)**, que quedó
+> **Este documento sustituye a [`docs/historico/diccionario-datos.md`](../historico/diccionario-datos.md)**, que quedó
 > desactualizado. Las correcciones concretas están en §13.
 
 Convenciones: `NN` = `NOT NULL`; `?` = admite `NULL`; `→` = clave foránea; `UQ` = índice único;
@@ -651,7 +651,7 @@ Portal_Notificaciones (PortalId) ····> Portals (PortalId)   ← NO existe FK
 del resto del esquema (columnas en español con sufijo `*ID` en mayúsculas). Es una señal de que el par se
 creó con otro estándar o por otro equipo. No se renombra: la BD es intacta.
 
-## 14. Correcciones a `docs/diccionario-datos.md`| Punto | Lo que decía | Lo que hay (evidencia) |
+## 14. Correcciones a `docs/historico/diccionario-datos.md`| Punto | Lo que decía | Lo que hay (evidencia) |
 |---|---|---|
 | Columnas de `Empleados` | incluía `BukEmployeeID`, `SourceHash`, `LastChangedAt` | **no existen**: 24:60-61 y 26 las borraron; `EmployeeConfiguration.cs` no las mapea |
 | Columnas de `Empleados` | no incluía `TipoDocumento`, `NumeroDocumento`, `Departamento`, `MissingSyncs`, `BossIDMap` | existen (+13, +25, +53, +61) |

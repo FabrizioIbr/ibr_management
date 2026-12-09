@@ -14,6 +14,7 @@ db/
   migrations/    NN_<fecha>_<tema>.sql  cambios incrementales posteriores al baseline
   archive/       scripts históricos ya consolidados en el baseline (solo referencia)
   queries/       consultas SQL ad-hoc de análisis (NO son migraciones)
+  operaciones/   scripts que modifican datos o esquema temporal (NO son migraciones)
 ```
 
 ## Regla de aplicación

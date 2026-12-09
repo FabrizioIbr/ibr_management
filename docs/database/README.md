@@ -1,3 +1,5 @@
+> **Nota de vigencia (2026-12-09):** se actualiza la cuenta a los scripts **existentes** (92 migraciones y 22 consultas en `db/queries`). El **estado de aplicaci�n** por entorno no se verific� en esta fase; no se afirma que est�n aplicadas.
+
 # Auditoría integral de la base de datos `ibr_management`
 
 > **Estado: auditoría cerrada (2026-11-30).** Ver [14-cierre-auditoria.md](14-cierre-auditoria.md).
@@ -18,7 +20,7 @@
 | Objetos inventariados | **76 tablas + 1 vista** (`dbo.vw_Solicitudes_Vacaciones_Limpio`) |
 | Tablas mapeadas por EF Core | **50** = 46 `DbSet` + 4 puentes `UsingEntity` (46 configuraciones en 43 archivos) |
 | Tablas sin mapeo EF | **26** (12 de portal externo/Zoho, 9 de staging/remapeo, 2 respaldos, 1 legacy nunca usada, 2 del Centro de Notificaciones) |
-| Scripts revisados | 74 migraciones (`db/migrations/01…74`) + 15 consultas (`db/queries`) + baseline (`db/baseline`, vacío) |
+| Scripts revisados | 92 migraciones (`db/migrations/01..92`) + 22 consultas (`db/queries`) + baseline (`db/baseline`, vacío) |
 
 ### 1.1 Limitación material de esta auditoría
 
@@ -42,14 +44,14 @@ Ninguna recomendación de eliminación se apoya en un dato `Sin verificar`.
 
 | Evidencia | Uso en esta auditoría |
 |---|---|
-| `db/migrations/01–74` | DDL real: creación, alteración, borrado, FK, índices, CHECK, datos semilla |
+| `db/migrations/01..92` | DDL real: creación, alteración, borrado, FK, índices, CHECK, datos semilla |
 | `src/Ibr.Infrastructure/Persistence/IbrDbContext.cs` | 46 `DbSet` (49 tablas contando puentes) |
 | `…/Configurations/*.cs` (43 archivos) | `ToTable`/`HasColumnName`: el nombre SQL real |
 | `…/Maestros/MaestrosCatalogRegistry.cs` | **acceso dinámico por reflexión**: 15 catálogos que consultan y escriben tablas sin un `db.X` explícito |
 | `…/Vacations/VacationLedgerConsolidatorService.cs` | SQL crudo sobre `vw_Solicitudes_Vacaciones_Limpio` |
 | Comentarios de código (`VacationAdminService`, `VacationMasterCutoff`) | **prueba de qué scripts destructivos se aplicaron** |
-| `db/LEEME.md`, `db/ANALISIS-ESQUEMA.md`, `docs/diccionario-datos.md` | documentación previa, contrastada y corregida aquí |
-| `docs/deuda.md`, `docs/decisiones/*` | deuda declarada y reglas innegociables |
+| `db/LEEME.md`, `db/ANALISIS-ESQUEMA.md`, `docs/historico/diccionario-datos.md` | documentación previa, contrastada y corregida aquí |
+| `docs/operaciones/deuda.md`, `docs/decisiones/*` | deuda declarada y reglas innegociables |
 
 ## 2. Resumen ejecutivo
 
@@ -80,8 +82,8 @@ documental severa.**
    exige la consideración especial del encargo. Se documenta, se protege y **no se propone su borrado**.
 6. **No existe baseline del esquema vivo.** `db/baseline/` solo contiene `.gitkeep`; `db/LEEME.md:26`
    asume un `00_baseline.sql` que no está en el repositorio. El esquema de referencia es, hoy, la suma
-   de 74 scripts aplicados manualmente y de forma selectiva. Esto es la causa raíz de todo el *drift*.
-7. **La documentación de datos estaba desactualizada.** `docs/diccionario-datos.md` describe columnas que
+   de los scripts existentes aplicados manualmente y de forma selectiva. Esto es la causa raíz de todo el *drift*.
+7. **La documentación de datos estaba desactualizada.** `docs/historico/diccionario-datos.md` describe columnas que
    ya no existen (`Empleados.BukEmployeeID`, `SourceHash`, `LastChangedAt`; `Usuarios.Email`, `AppRole`,
    `PasswordHash`) y omite otras vigentes (`Empleados.TipoDocumento`, `NumeroDocumento`, `Departamento`,
    `MissingSyncs`, `BossIDMap`; `Portals.Code`), y no cubre 53 de las 74 tablas. Este paquete lo sustituye

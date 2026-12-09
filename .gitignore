@@ -63,7 +63,9 @@ BenchmarkDotNet.Artifacts/
 # .NET
 project.lock.json
 project.fragment.lock.json
-artifacts/
+# Solo la carpeta de salida de build en la raíz. Anclada a la raíz para no
+# ocultar carpetas legítimas llamadas "artifacts" en otras partes del árbol.
+/artifacts/
 
 # Tye
 .tye/
@@ -487,3 +489,35 @@ App_Data/
 
 # Volcados locales de salidas de dotnet (dotnet list package --vulnerable, etc.)
 vuln.txt
+
+
+# ---------------------------------------------------------------------------
+# Datos sensibles y evidencia local — NO versionar
+#
+# Reglas explícitas por ruta. No se usan patrones genéricos (*.xlsx, *.csv,
+# *.json) porque ocultarían archivos legítimos del repositorio.
+# Custodia, retención y condiciones de retiro: docs/auditoria/01-gobernanza-datos.md
+# ---------------------------------------------------------------------------
+
+# Exportación operativa de ceses (dato personal). Permanece versionada en el
+# historial; esta regla evita reincorporarla. Su retiro requiere aprobación.
+/data_cese.xlsx
+
+# Insumos de reconstrucción histórica de nómina. Requeridos por la herramienta
+# de incorporación histórica y por el importador de apertura; se custodian
+# fuera del repositorio.
+/docs/arquitectura/macro_indemnizable.xlsm
+/docs/arquitectura/vacaciones_acumuladas_compensadas.xlsx
+
+# Paquete de auditoría y simulación de apertura (CSV de empleados, saldos y
+# solicitudes). Insumo de tools/Ibr.OpeningSimulation y de los importadores de
+# apertura. No portable: se aprovisiona desde almacenamiento seguro externo.
+/db/db_queries/
+
+# Evidencia generada por herramientas (contiene datos de empleados). La regla
+# /artifacts/ de la sección .NET la excluye; se documenta aquí su custodia.
+/artifacts/
+
+# Excel maestro de Base Maestra (posible dato personal). La prueba ya no depende
+# de él; se conserva localmente y se custodia fuera del repositorio.
+/docs/arquitectura/data_master.xlsx

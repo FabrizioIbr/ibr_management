@@ -184,8 +184,8 @@ Añadir la FK requiere validar primero que no hay huérfanos y **aprobación de 
 | `40_...drop_tablas_simplificacion.sql:21-48` | `DROP` de 8 tablas (incluye 4,271 filas de C1) |
 | `44_...drop_solicitudes_tipo.sql` | `DROP COLUMN` |
 | `55_...limpiar_empleados_historicos.sql` | **`DELETE` masivo de `Empleados`** con lista blanca de 337 DNI y guarda `DB_NAME()='ibr_management'` |
-| `db/queries/eliminar_movimientos_truncas.sql` | `DELETE` incondicional de movimientos `Truncas` |
-| `db/queries/correccion_comp_acum_piloto.sql`, `mapeo_*.sql`, `rebuild_*.sql` | `DELETE` físicos de movimientos |
+| `db/operaciones/historico/eliminar_movimientos_truncas.sql` | `DELETE` incondicional de movimientos `Truncas` |
+| `db/operaciones/historico/correccion_comp_acum_piloto.sql`, `mapeo_*.sql`, `rebuild_*.sql` | `DELETE` físicos de movimientos |
 
 **Impacto:** un `for` ingenuo sobre `db/migrations/*.sql` destruye datos de producción. El 55 es
 especialmente grave: su `#Keep` está **hardcodeado** y cualquier empleado nuevo no listado queda fuera
@@ -199,7 +199,7 @@ confunda; (c) documentar la lista roja en el runbook.
 
 ## R10 · `Empleados.MotivoCese` asumida por una consulta
 
-**Evidencia:** `db/queries/ceses_backfill_expediente_clave.sql:58` lee `e.MotivoCese` desde
+**Evidencia:** `db/operaciones/ceses_backfill_expediente_clave.sql:58` lee `e.MotivoCese` desde
 `dbo.Empleados`. Ninguna migración añade esa columna a `Empleados`: el 70 la añade a `CesadoProceso` y a
 `EmpleadoPeriodos`. En el modelo EF **sí** existe (`EmployeeConfiguration.cs:34`), así que o la creó un
 DBA o la asunción es incorrecta.

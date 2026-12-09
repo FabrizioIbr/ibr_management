@@ -1,5 +1,5 @@
 @AGENTS.md
-@docs/ui-standards.md
+@docs/estandares/ui-standards.md
 
 ## Planificador de vacaciones — estado actual
 

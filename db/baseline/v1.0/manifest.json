@@ -1,0 +1,62 @@
+{
+    "version":  "v1.0",
+    "status":  "blocked_pending_production_schema",
+    "generated_at":  "2026-12-09",
+    "reference":  {
+                      "environment":  "production (NOT accessed)",
+                      "local_database_used":  false,
+                      "reason_blocked":  "No authorized read-only production metadata access available; local SQL intentionally outdated and not used.",
+                      "git_commit":  "607abcd96767a939d54e7d317402b56b38c45b28",
+                      "git_branch":  "feat/vacaciones-integracion-20261205",
+                      "worktree_dirty":  true,
+                      "last_migration_included":  "92_2026-12-07_endpoint_consolidacion_vacacional.sql",
+                      "migration_count":  92
+                  },
+    "baseline_sql_generated":  false,
+    "object_inventory":  "pending_production_metadata",
+    "artifacts":  [
+                      {
+                          "path":  "db/baseline/v1.0/README.md",
+                          "sha256":  "82D357179CE03452304795D17255713F82707ABD33246BD5402CC1BC176582DF",
+                          "size_bytes":  2845
+                      },
+                      {
+                          "path":  "db/baseline/v1.0/traceability.csv",
+                          "sha256":  "87F0C3159709AFBB809890D776A293665844E48FA37E8138F90AD42B7B17F907",
+                          "size_bytes":  36247
+                      },
+                      {
+                          "path":  "db/baseline/v1.0/metadata/extract_schema_metadata.sql",
+                          "sha256":  "E4BA5F9BEB26A3A646A16185B76D1CF7087D1392F6B6FE515E4251DF2239820B",
+                          "size_bytes":  9427
+                      },
+                      {
+                          "path":  "db/baseline/v1.0/sql/README.md",
+                          "sha256":  "410955A7F57703EACDE609902ECF3BE9964E889C2DA4A8105AD13C1C5673FAEC",
+                          "size_bytes":  1252
+                      }
+                  ],
+    "planned_sql_scripts":  [
+                                "10_core_catalogs.sql",
+                                "20_identity_portals.sql",
+                                "30_employees_sync.sql",
+                                "40_vacations_ledger.sql",
+                                "50_planning_mpav.sql",
+                                "60_fractionation_consolidation.sql",
+                                "70_integrations_automation.sql",
+                                "80_indicators_alerts.sql",
+                                "90_ceses_external_portal.sql",
+                                "95_views.sql"
+                            ],
+    "pending_divergences":  [
+                                "Production schema not captured yet",
+                                "Staging/temp tables inclusion pending decision",
+                                "MPAV cutoff pending decision",
+                                "Reference data not authored"
+                            ],
+    "notes":  [
+                  "No baseline SQL must be generated until production metadata is validated.",
+                  "Do not use local ibr_management as source of truth.",
+                  "Historical migrations remain in db/migrations until Phase 5C validation."
+              ]
+}

@@ -77,7 +77,7 @@ Queda registrado como ejemplo de por qué esta matriz no se apoya solo en conteo
 | `Remapeo_Lotes` y 5 `*_Temp` | **N** hoy, uso planificado | `db/ANALISIS-ESQUEMA.md:11-26`; scripts 47 y 49 |
 | `Vacaciones_StgLote`, `_StgReporteExcel`, `_StgMapeoSolicitudes` | **N** | scripts 31/33; 0 referencias |
 | `Vacaciones_EstadoEmpleado` | **N** desde su creación | script 38; 0 referencias |
-| `CesadoProceso`, `TrasladoActivos*`, `ZohoKardex*`, `ZohoSync*`, `PortalExterno*` | **N** en este repositorio | scripts 56, 70–73; único uso detectado en `db/queries/ceses_backfill_expediente_clave.sql` |
+| `CesadoProceso`, `TrasladoActivos*`, `ZohoKardex*`, `ZohoSync*`, `PortalExterno*` | **N** en este repositorio | scripts 56, 70–73; único uso detectado en `db/operaciones/ceses_backfill_expediente_clave.sql` |
 | `Vacaciones_Periodos_Bak_20261114` | **R** (dependencia de script) | `19:25-28` |
 | `Empleados_Historico_Backup_20261127` | **N** | `55:357-367` |
 

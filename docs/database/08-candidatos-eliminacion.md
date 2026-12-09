@@ -103,7 +103,7 @@ obsoletas**: no tienen referencias *en este repositorio*, pero son el modelo de 
 consumidor (portal externo / ceses-liquidaciones).
 
 **Evidencia de que no son residuo:** los scripts 70–74 están **marcados «NO ejecutar todavía»**, lo que
-indica trabajo planificado, no abandonado; y `db/queries/ceses_backfill_expediente_clave.sql` las trata
+indica trabajo planificado, no abandonado; y `db/operaciones/ceses_backfill_expediente_clave.sql` las trata
 como operativas.
 
 **Acción:** ninguna desde `Ibr.Management`. Cualquier decisión debe tomarla el dueño de ese sistema.

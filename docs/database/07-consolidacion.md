@@ -33,7 +33,7 @@ producto + migración planificada, no una limpieza.
 
 **Riesgo si no se decide:** doble fuente de verdad. Un cambio en el motor de movimientos no se refleja
 en C4 hasta que corra la consolidación, y viceversa. El propio repo conserva dos políticas
-contradictorias sobre `Truncas` (`db/migrations/39` crea movimientos; `db/queries/eliminar_movimientos_truncas.sql`
+contradictorias sobre `Truncas` (`db/migrations/39` crea movimientos; `db/operaciones/historico/eliminar_movimientos_truncas.sql`
 los borra) — síntoma de la ambigüedad.
 
 **Recomendación:** **no fusionar tablas**. Definir por escrito cuál es la fuente de verdad del saldo

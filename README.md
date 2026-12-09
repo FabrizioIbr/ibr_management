@@ -217,7 +217,7 @@ UPDATE Usuarios SET CanImpersonate = 1 WHERE EmailCorporativo = 'correo@ibr.com.
 
 ## Interfaz web
 
-`src/Ibr.Web` sigue el estándar de [docs/ui-standards.md](docs/ui-standards.md): listados con `SchemaDataGrid`, alta/edición en el popup `SchemaForm.OpenAsync(...)` y páginas dentro de `PortalLayout`.
+`src/Ibr.Web` sigue el estándar de [docs/estandares/ui-standards.md](docs/estandares/ui-standards.md): listados con `SchemaDataGrid`, alta/edición en el popup `SchemaForm.OpenAsync(...)` y páginas dentro de `PortalLayout`.
 
 - Los portales (tarjeta del Dashboard + sidebar propio) y sus secciones **viven en la BD** (`Portals`, `PortalSections`, `UserPortals`) y se administran en Gestión Maestros.
 - El menú de portales se cachea **5 minutos por usuario** (`IMemoryCache`); guardar o eliminar en Gestión Maestros invalida la caché. Si no hay caché, `GetPortalsAsync` es 100% `AsNoTracking` y proyecta solo los campos del menú.
@@ -301,9 +301,14 @@ ibr_management/
 │  └─ Ibr.Web/             host Blazor Server + Radzen
 ├─ tests/Ibr.Tests/        xUnit + SQLite en memoria + FixedClock
 ├─ docs/
-│  ├─ ui-standards.md      estándar de UI y recetas de páginas
-│  ├─ estructura.md        organización de carpetas y portales
-│  └─ arquitectura/        diagramas C4, flujo técnico y visor HTML
+|  |- estandares/            convenciones, UI y estructura del repo
+|  |- modulos/               reglas funcionales por modulo
+|  |- integraciones/         motor de conexiones
+|  |- database/              auditoria y diccionario de datos
+|  |- operaciones/           despliegue, portales y deuda
+|  |- auditoria/             auditorias estructurales y de datos
+|  |- historico/             documentos superados o cerrados
+|  `- arquitectura/          diagramas C4, flujo tecnico y visor HTML
 ├─ db/migrations/                    scripts de esquema idempotentes con fecha
 ├─ tools/                  scripts de mantenimiento del repositorio
 ├─ AGENTS.md · CLAUDE.md   instrucciones para asistentes de IA
@@ -317,10 +322,11 @@ ibr_management/
 | Documento | Para qué |
 |---|---|
 | [AGENTS.md](AGENTS.md) | Reglas de trabajo: nombres de BD, fechas, integraciones, UI. **Lectura obligatoria** antes de cambiar código. |
-| [docs/ui-standards.md](docs/ui-standards.md) | Componentes Radzen, `SchemaDataGrid`, `SchemaForm`, receta para portales nuevos. |
-| [docs/estructura.md](docs/estructura.md) | Organización de carpetas y cómo se crea un portal nuevo. **Léelo antes de añadir una página.** |
-| [docs/despliegue.md](docs/despliegue.md) | Manual de despliegue: Key Vault, variables de entorno, SSL, publicación y rollback. |
-| [docs/diccionario-datos.md](docs/diccionario-datos.md) | Diccionario de datos: entidad C# ↔ tabla y columna reales de SQL Server. |
+| [docs/README.md](docs/README.md) | Indice central de documentacion y fuentes oficiales por tema. |
+| [docs/estandares/ui-standards.md](docs/estandares/ui-standards.md) | Componentes Radzen, `SchemaDataGrid`, `SchemaForm`, receta para portales nuevos. |
+| [docs/estandares/estructura.md](docs/estandares/estructura.md) | Organización de carpetas y cómo se crea un portal nuevo. **Léelo antes de añadir una página.** |
+| [docs/operaciones/despliegue.md](docs/operaciones/despliegue.md) | Manual de despliegue: Key Vault, variables de entorno, SSL, publicación y rollback. |
+| [docs/database/02-diccionario-datos.md](docs/database/02-diccionario-datos.md) | Diccionario de datos oficial (el hist�rico vive en `docs/historico/`). Entidad C# ↔ tabla y columna reales de SQL Server. |
 | [docs/arquitectura/README.md](docs/arquitectura/README.md) | Diagramas C4 (contexto, contenedores, componentes) en Mermaid. |
 | [docs/arquitectura/arquitectura-tecnologica.html](docs/arquitectura/arquitectura-tecnologica.html) | Los mismos diagramas, interactivos. |
 | [CLAUDE.md](CLAUDE.md) | Punto de entrada para asistentes: reexporta `AGENTS.md` y el estándar de UI. |
@@ -355,10 +361,10 @@ dotnet test
 Sin errores ni advertencias nuevas. No modifiques el esquema de la base de datos sin que se pida explícitamente.
 
 ## Fuentes de verdad
-- Convenciones de codigo y UI: docs/convenciones.md
-- Crear un portal paso a paso: docs/portales.md
+- Convenciones de codigo y UI: docs/estandares/convenciones.md
+- Crear un portal paso a paso: docs/operaciones/portales.md
 - Decisiones de arquitectura: docs/decisiones/
-- Deuda conocida: docs/deuda.md
-- Diccionario de datos: docs/diccionario-datos.md
-- Auditoria de estructura: docs/auditoria-estructura.md
+- Deuda conocida: docs/operaciones/deuda.md
+- Diccionario de datos: docs/database/02-diccionario-datos.md
+- Auditoria de estructura: docs/historico/auditoria-estructura.md
 

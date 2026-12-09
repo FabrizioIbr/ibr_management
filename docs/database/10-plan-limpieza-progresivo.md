@@ -65,7 +65,7 @@ Fase 6  Dominio portal externo          (fuera de alcance de Ibr.Management)
 | Mover `db/queries/` fuera del árbol de migraciones (o renombrar el directorio a `db/operaciones/`) para que ningún runner lo confunda | `git revert` |
 | Corregir el orden 11↔13 y 22↔23 **en la documentación**, no en los scripts (ya aplicados) | `git revert` |
 | Añadir `docs/database/` al índice de documentación del repo | `git revert` |
-| Actualizar `docs/diccionario-datos.md` para que apunte al nuevo diccionario | `git revert` |
+| Actualizar `docs/historico/diccionario-datos.md` para que apunte al nuevo diccionario | `git revert` |
 
 **Puerta G1:** revisión por pares del diff. Sin cambios en BD.
 

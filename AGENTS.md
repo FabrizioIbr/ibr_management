@@ -16,7 +16,7 @@ src/Ibr.Infrastructure/ EF, servicios, integraciones
 src/Ibr.Api/            controladores
 tests/Ibr.Tests/        xUnit + SQLite en memoria
 db/migrations/          scripts SQL idempotentes, orden numérico
-docs/                   arquitectura, portales, convenciones, decisiones, deuda
+docs/                   README, arquitectura, estandares, operaciones, modulos, database, auditoria, historico
 ```
 
 ## Reglas innegociables
@@ -34,9 +34,9 @@ docs/                   arquitectura, portales, convenciones, decisiones, deuda
 
 ## Antes de cambiar algo
 
-- Lee `docs/convenciones.md`, `docs/portales.md` y `docs/deuda.md`.
+- Lee `docs/estandares/convenciones.md`, `docs/operaciones/portales.md` y `docs/operaciones/deuda.md`.
 - Si el cambio toca esquema, pide autorización y entrega un script en `db/migrations/`.
-- Si es UI, revisa `docs/convenciones.md`.
+- Si es UI, revisa `docs/estandares/convenciones.md`.
 - No cambies autorización, sync ni suplantación sin pedirlo.
 
 ## Pruebas

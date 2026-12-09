@@ -9,6 +9,7 @@
   </Folder>
   <Folder Name="/tools/">
     <Project Path="tools/Ibr.MailTest/Ibr.MailTest.csproj" />
+    <Project Path="tools/Ibr.SqlReadOnlyCheck/Ibr.SqlReadOnlyCheck.csproj" />
     <Project Path="tools/Ibr.ZohoDiscovery/Ibr.ZohoDiscovery.csproj" />
   </Folder>
 </Solution>
