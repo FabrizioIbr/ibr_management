@@ -24,6 +24,20 @@ public sealed record VacationRequestDto(
     public bool FueEliminada => RequiereAuditoria;
 }
 
+public static class VacationPlanningRequestMatchStatus
+{
+    public const string Planned = "Planificada";
+    public const string Unplanned = "Sin planificación";
+    public const string DifferentDates = "Fechas diferentes";
+}
+
+/// <summary>Solicitud pendiente de Buk y su correspondencia informativa, sin mutaciones de conciliación.</summary>
+public sealed record VacationPendingPlanningRequestDto(
+    int VacationId, int EmployeeId, string EmployeeName, string? EmployeeEmail,
+    DateOnly StartDate, DateOnly EndDate, decimal CalendarDays, decimal WorkingDays,
+    string Status, int? PlanId, DateOnly? PlanStartDate, DateOnly? PlanEndDate,
+    string PlanningMatchStatus);
+
 public sealed record VacationRequestFilterDto(
     string? Employee,
     DateOnly? StartFrom,

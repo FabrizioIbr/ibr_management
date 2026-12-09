@@ -22,6 +22,14 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Content Include="..\..\db\migrations\89_2026-12-07_fraccionamiento_7_8_15.sql">
+      <Link>db\migrations\89_2026-12-07_fraccionamiento_7_8_15.sql</Link>
+      <TargetPath>db\migrations\89_2026-12-07_fraccionamiento_7_8_15.sql</TargetPath>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\..\src\Ibr.Application\Ibr.Application.csproj" />
     <ProjectReference Include="..\..\src\Ibr.Infrastructure\Ibr.Infrastructure.csproj" />
     <ProjectReference Include="..\..\src\Ibr.Web\Ibr.Web.csproj" />

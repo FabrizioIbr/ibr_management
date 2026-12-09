@@ -42,6 +42,15 @@
     <button type="button" role="tab" aria-selected="@(activeTab == 1)"
             class="primary-tab @(activeTab == 1 ? "primary-tab--active" : null)"
             @onclick="() => activeTab = 1">Planificación</button>
+    <button type="button" role="tab" aria-selected="@(activeTab == 2)"
+            class="primary-tab @(activeTab == 2 ? "primary-tab--active" : null)"
+            @onclick="() => activeTab = 2">Solicitudes pendientes</button>
+    <button type="button" role="tab" aria-selected="@(activeTab == 2)"
+            class="primary-tab @(activeTab == 2 ? "primary-tab--active" : null)"
+            @onclick="() => activeTab = 2">Solicitudes pendientes</button>
+    <button type="button" role="tab" aria-selected="@(activeTab == 2)"
+            class="primary-tab @(activeTab == 2 ? "primary-tab--active" : null)"
+            @onclick="() => activeTab = 2">Solicitudes pendientes</button>
 </div>
 
 <div class="planificacion-tabs">
@@ -352,6 +361,24 @@
                         </table>
                     </div>
                 </div>
+            }
+        </RadzenTabsItem>
+        <RadzenTabsItem Text="Solicitudes pendientes">
+            @if (activeTab == 2 && bossEmployeeId > 0)
+            {
+                <PendingPlanningRequestsTab BossEmployeeId="@bossEmployeeId" />
+            }
+        </RadzenTabsItem>
+        <RadzenTabsItem Text="Solicitudes pendientes">
+            @if (activeTab == 2 && bossEmployeeId > 0)
+            {
+                <PendingPlanningRequestsTab BossEmployeeId="@bossEmployeeId" />
+            }
+        </RadzenTabsItem>
+        <RadzenTabsItem Text="Solicitudes pendientes">
+            @if (activeTab == 2 && bossEmployeeId > 0)
+            {
+                <PendingPlanningRequestsTab BossEmployeeId="@bossEmployeeId" />
             }
         </RadzenTabsItem>
     </Tabs>

@@ -259,6 +259,7 @@ public static class DependencyInjection
         services.AddScoped<VacationFractionationAttributionReader>();
         services.AddScoped<VacationFractionationAttributionService>();
         services.AddScoped<VacationFractionationService>();
+        services.AddScoped<VacationPlanningAvailabilityService>();
         services.AddScoped<IVacationFifoProposalService, VacationFifoProposalService>();
         services.Configure<VacationBukLedgerOptions>(configuration.GetSection("Vacations:BukLedger"));
         services.AddScoped<IVacationBukLedgerPostingService, BukVacationLedgerPostingService>();
@@ -323,7 +324,8 @@ public static class DependencyInjection
                 provider.GetRequiredService<IPlanningLedgerReader>(),
                 provider.GetRequiredService<IOptions<VacationOpeningPlanningOptions>>().Value.Enabled,
                 provider.GetRequiredService<IVacationPlanningGate>(),
-                provider.GetRequiredService<VacationFractionationService>());
+                provider.GetRequiredService<VacationFractionationService>(),
+                provider.GetRequiredService<VacationFractionationAttributionService>());
         });
 
         // Motor MPAV: planificación adaptativa con bloques, secuencia y auditoría.
@@ -354,6 +356,7 @@ public static class DependencyInjection
                 provider.GetRequiredService<IDbContextFactory<IbrDbContext>>(),
                 provider.GetRequiredService<TimeProvider>(),
                 provider.GetService<IImpersonationWriteGuard>()));
+        services.AddScoped<IMpavAdvisorService, MpavAdvisorService>();
         return services;
     }
 }

@@ -38,7 +38,9 @@ public sealed class VacationMatrizEjecutadoTests : IAsyncLifetime
         _db.Companies.Add(new Company { CompanyId = 2, Name = "IBR Perú", IsActive = true });
         _db.Employees.AddRange(
             new Employee { EmployeeId = 1, CompanyId = 2, FullName = "Jefa Uno", Email = "jefa@example.test", Status = "activo", BossId = null, HireDate = new DateOnly(2020, 1, 1) },
-            new Employee { EmployeeId = 10, CompanyId = 2, FullName = "Erick Estados", Email = "erick@example.test", Status = "activo", BossId = 1, HireDate = new DateOnly(2020, 1, 1) });
+            new Employee { EmployeeId = 10, CompanyId = 2, FullName = "Erick Estados", Email = "erick@example.test", Status = "activo", BossId = 1, HireDate = new DateOnly(2020, 1, 1) },
+            new Employee { EmployeeId = 99, CompanyId = 2, FullName = "Otro Jefe", Email = "otro@example.test", Status = "activo", BossId = null, HireDate = new DateOnly(2020, 1, 1) },
+            new Employee { EmployeeId = 20, CompanyId = 2, FullName = "Fuera Alcance", Email = "fuera@example.test", Status = "activo", BossId = 99, HireDate = new DateOnly(2020, 1, 1) });
 
         _db.LedgerFinales.AddRange(
             new VacationLedgerFinal
@@ -72,7 +74,14 @@ public sealed class VacationMatrizEjecutadoTests : IAsyncLifetime
             Request(502, 10, new DateOnly(2026, 12, 1), new DateOnly(2026, 12, 5), "pre_approved"),
             Request(503, 10, new DateOnly(2026, 12, 15), new DateOnly(2026, 12, 20), "approved"),
             Request(504, 10, new DateOnly(2026, 11, 2), new DateOnly(2026, 11, 10), "approved"),
-            Request(35604, 10, new DateOnly(2026, 12, 1), new DateOnly(2026, 12, 2), "pre_approved"));
+            Request(35604, 10, new DateOnly(2026, 12, 1), new DateOnly(2026, 12, 2), "pre_approved"),
+            Request(505, 10, new DateOnly(2026, 12, 3), new DateOnly(2026, 12, 4), "rejected"),
+            Request(506, 10, new DateOnly(2026, 12, 6), new DateOnly(2026, 12, 7), "cancelled"),
+            Request(509, 10, new DateOnly(2026, 12, 8), new DateOnly(2026, 12, 9), "canceled"),
+            Request(507, 10, new DateOnly(2027, 2, 10), new DateOnly(2027, 2, 12), "submitted"),
+            Request(508, 10, new DateOnly(2027, 2, 10), new DateOnly(2027, 2, 12), "pre_approved"),
+            Request(510, 10, new DateOnly(2026, 12, 10), new DateOnly(2026, 12, 11), "submitted", requiresAudit: true),
+            Request(520, 20, new DateOnly(2026, 12, 8), new DateOnly(2026, 12, 9), "submitted"));
 
         await _db.SaveChangesAsync();
         _db.ChangeTracker.Clear();
@@ -127,11 +136,52 @@ public sealed class VacationMatrizEjecutadoTests : IAsyncLifetime
         Assert.Equal(new DateOnly(2026, 11, 20), trunco.Start);
     }
 
+    [Fact]
+    public async Task Solicitudes_pendientes_clasifica_planes_sin_mutar_y_respeta_alcance()
+    {
+        var exact = Plan(101, 10, new DateOnly(2027, 1, 5), new DateOnly(2027, 1, 8));
+        exact.SolicitudId = 501;
+        var mismatched = Plan(102, 10, new DateOnly(2026, 12, 2), new DateOnly(2026, 12, 6));
+        mismatched.SolicitudId = 502;
+        var sameMonthButUnrelated = Plan(103, 10, new DateOnly(2026, 12, 10), new DateOnly(2026, 12, 12));
+        var bukMirror = Plan(104, 10, new DateOnly(2026, 12, 1), new DateOnly(2026, 12, 2));
+        bukMirror.SolicitudId = 35604;
+        bukMirror.Origen = VacationPlanOrigin.BukEspejo;
+        var exactByDatesOnly = Plan(105, 10, new DateOnly(2027, 2, 10), new DateOnly(2027, 2, 12));
+        _db.VacationPlans.AddRange(exact, mismatched, sameMonthButUnrelated, bukMirror, exactByDatesOnly);
+        await _db.SaveChangesAsync();
+        _db.ChangeTracker.Clear();
+        var planCountBefore = await _db.VacationPlans.CountAsync();
+        var requestCountBefore = await _db.VacationRequests.CountAsync();
+
+        var rows = await _service.GetPendingPlanningRequestsAsync(1, unrestricted: false);
+
+        Assert.Equal(5, rows.Count);
+        Assert.Equal([501, 502, 507, 508, 35604], rows.Select(row => row.VacationId).OrderBy(id => id));
+        Assert.Equal(VacationPlanningRequestMatchStatus.Planned,
+            rows.Single(row => row.VacationId == 501).PlanningMatchStatus);
+        var different = rows.Single(row => row.VacationId == 502);
+        Assert.Equal(VacationPlanningRequestMatchStatus.DifferentDates, different.PlanningMatchStatus);
+        Assert.Equal(102, different.PlanId);
+        Assert.Equal(new DateOnly(2026, 12, 2), different.PlanStartDate);
+        Assert.Equal(VacationPlanningRequestMatchStatus.Unplanned,
+            rows.Single(row => row.VacationId == 35604).PlanningMatchStatus);
+        Assert.Equal(VacationPlanningRequestMatchStatus.Unplanned,
+            rows.Single(row => row.VacationId == 507).PlanningMatchStatus);
+        Assert.Equal(VacationPlanningRequestMatchStatus.Unplanned,
+            rows.Single(row => row.VacationId == 508).PlanningMatchStatus);
+        Assert.All(rows, row => Assert.Contains(row.Status, new[] { "submitted", "pre_approved" }));
+        Assert.DoesNotContain(rows, row => row.EmployeeId == 20);
+        Assert.Equal(planCountBefore, await _db.VacationPlans.CountAsync());
+        Assert.Equal(requestCountBefore, await _db.VacationRequests.CountAsync());
+        Assert.Empty(await _db.VacationFractionationAttributions.ToListAsync());
+    }
+
     private static VacationMatrizBlockDto BloqueDe(VacationMatrizRowDto fila, int vacationId) =>
         fila.Blocks.Single(block => block.VacationId == vacationId || block.MatchVacationId == vacationId);
 
     private static VacationRequest Request(
-        int id, int employeeId, DateOnly start, DateOnly end, string status) => new()
+        int id, int employeeId, DateOnly start, DateOnly end, string status, bool requiresAudit = false) => new()
     {
         VacationId = id,
         EmployeeId = employeeId,
@@ -141,6 +191,14 @@ public sealed class VacationMatrizEjecutadoTests : IAsyncLifetime
         WorkingDays = end.DayNumber - start.DayNumber + 1,
         Status = status,
         RequestedAt = Now.UtcDateTime.AddDays(-5),
+        RequiereAuditoria = requiresAudit,
+    };
+
+    private static VacationPlan Plan(int id, int employeeId, DateOnly start, DateOnly end) => new()
+    {
+        Id = id, EmployeeId = employeeId, FechaInicioPropuesta = start, FechaFinPropuesta = end,
+        DiasPropuestos = end.DayNumber - start.DayNumber + 1, Estado = VacationPlanStatus.Pendiente,
+        CreatedAt = Now.UtcDateTime, UpdatedAt = Now.UtcDateTime
     };
 
     private sealed class FakeSettings : IVacationSettingsService

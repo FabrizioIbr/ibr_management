@@ -4,6 +4,7 @@ using System.Text.Json;
 using Ibr.Application.Auth;
 using Ibr.Application.Time;
 using Ibr.Application.Vacations.Fractionation;
+using Ibr.Application.Vacations;
 using Ibr.Domain.Entities;
 using Ibr.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
@@ -23,6 +24,127 @@ public sealed class VacationFractionationAttributionService(
     private static readonly ConcurrentDictionary<string, SemaphoreSlim> Gates = new();
     private readonly VacationFractionationService _fractionationService =
         fractionationService ?? new(dbContextFactory, clock);
+
+    /// <summary>
+    /// Reemplaza todas las patas de atribución de un plan dentro de la transacción que posee el
+    /// llamador. La operación valida el conjunto agregado y deja que SQL temporal conserve las
+    /// versiones anteriores de las filas sustituidas.
+    /// </summary>
+    public async Task ReplacePlanDistributionAsync(
+        IbrDbContext db,
+        VacationPlan plan,
+        IReadOnlyList<VacationPlanningAllocationLeg> legs,
+        int? actorEmployeeId,
+        string? actorEmail,
+        CancellationToken cancellationToken = default)
+    {
+        await writeGuard.EnsureCanWriteAsync(cancellationToken);
+        if (plan.Id <= 0 || plan.EmployeeId <= 0)
+            throw new ArgumentException("El plan debe estar persistido antes de atribuirlo.", nameof(plan));
+
+        var ordered = legs.OrderBy(leg => leg.StartDate).ThenBy(leg => leg.EndDate).ToList();
+        if (ordered.Count == 0 || ordered.Sum(leg => leg.Days) != plan.DiasPropuestos)
+            throw new InvalidOperationException("La distribución debe cubrir exactamente los días del plan.");
+        if (ordered.Any(leg => leg.StartDate < plan.FechaInicioPropuesta
+                               || leg.EndDate > plan.FechaFinPropuesta
+                               || leg.EndDate < leg.StartDate
+                               || leg.EndDate.DayNumber - leg.StartDate.DayNumber + 1 != leg.Days
+                               || string.IsNullOrWhiteSpace(leg.VinculoLaboralId)
+                               || string.IsNullOrWhiteSpace(leg.EarningPeriodId)))
+            throw new InvalidOperationException("La distribución contiene fechas o identidad de período inválidas.");
+        for (var index = 1; index < ordered.Count; index++)
+            if (ordered[index].StartDate <= ordered[index - 1].EndDate)
+                throw new InvalidOperationException("Los tramos de la distribución no pueden superponerse.");
+        if (ordered.Any(leg => leg.Block == VacationFractionationBlock.Fixed7 && leg.Days != 7
+                               || leg.Block == VacationFractionationBlock.Fixed8 && leg.Days != 8))
+            throw new InvalidOperationException("Un bloque fijo debe conservar sus 7 u 8 días consecutivos.");
+
+        var asOf = clock.PeruToday();
+        var groups = ordered.GroupBy(leg => (leg.VinculoLaboralId.Trim(), leg.EarningPeriodId.Trim()))
+            .OrderBy(group => group.Key.Item1, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(group => group.Key.Item2, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        foreach (var group in groups)
+            await VacationFractionationConcurrencyLocks.LockForEligibilityAsync(
+                db, plan.EmployeeId, group.Key.Item1, group.Key.Item2, asOf, cancellationToken);
+
+        var diagnostics = await _fractionationService.BuildAsync(
+            db, [plan.EmployeeId], asOf, excludePlanId: plan.Id,
+            includePersistedMetadata: true, cancellationToken: cancellationToken);
+        var requests = ordered.GroupBy(leg =>
+                (Vinculo: leg.VinculoLaboralId.Trim(), Earning: leg.EarningPeriodId.Trim(), leg.Block))
+            .Select(group => new VacationFractionationAttributionWriteRequest(
+                plan.EmployeeId, group.Key.Vinculo, group.Key.Earning,
+                VacationFractionationOriginType.Plan, plan.Id, group.Key.Block,
+                group.Sum(leg => leg.Days), VacationFractionationAttribution.Confirmed,
+                JsonSerializer.Serialize(group.Select(leg => new
+                {
+                    leg.Period, leg.StartDate, leg.EndDate, leg.Days, leg.Policy, Block = leg.Block
+                }), new JsonSerializerOptions(JsonSerializerDefaults.Web)), actorEmployeeId, actorEmail))
+            .ToList();
+        foreach (var request in requests)
+        {
+            Validate(request);
+            var policy = await db.VacationFractionationPolicies.AsNoTracking().FirstOrDefaultAsync(row =>
+                row.EmployeeId == plan.EmployeeId
+                && row.VinculoLaboralId == request.VinculoLaboralId
+                && row.EarningPeriodId == request.EarningPeriodId, cancellationToken)
+                ?? throw new InvalidOperationException("No existe una política adoptada para el período atribuido.");
+            if (ordered.First(leg => leg.VinculoLaboralId.Trim() == request.VinculoLaboralId
+                                     && leg.EarningPeriodId.Trim() == request.EarningPeriodId
+                                     && leg.Block == request.Block).Policy
+                != VacationFractionationPersistenceMap.PolicyFromDb(policy.Policy))
+                throw new InvalidOperationException("La política del período cambió; vuelve a simular la distribución.");
+            if (!await IsEffectiveOriginAsync(db, plan.EmployeeId, request.VinculoLaboralId,
+                    request.EarningPeriodId, request.OriginType, request.OriginId,
+                    request.Attribution, cancellationToken))
+                throw new InvalidOperationException("El plan ya no es un origen vigente para atribución.");
+            var diagnostic = diagnostics.FirstOrDefault(row =>
+                string.Equals(row.VinculoLaboralId, request.VinculoLaboralId, StringComparison.OrdinalIgnoreCase)
+                && string.Equals(row.EarningPeriodId, request.EarningPeriodId, StringComparison.OrdinalIgnoreCase));
+            if (diagnostic is null || !diagnostic.IsPolicyPersisted)
+                throw new InvalidOperationException("El período no tiene una política adoptada y verificable.");
+
+            var blockName = VacationFractionationPersistenceMap.BlockToDb(request.Block);
+            var pending = request.Block switch
+            {
+                VacationFractionationBlock.Fixed7 => diagnostic.Fixed7.Pending,
+                VacationFractionationBlock.Fixed8 => diagnostic.Fixed8.Pending,
+                VacationFractionationBlock.Flexible => diagnostic.Flexible.Pending,
+                _ => 0m
+            };
+            var inferred = request.Block switch
+            {
+                VacationFractionationBlock.Fixed7 => Math.Min(diagnostic.Fixed7.InferredReserved, diagnostic.Flexible.Pending),
+                VacationFractionationBlock.Fixed8 => Math.Min(diagnostic.Fixed8.InferredReserved, diagnostic.Flexible.Pending),
+                _ => 0m
+            };
+            if (request.Days > pending + inferred + 0.00005m)
+                throw new InvalidOperationException($"La capacidad del bloque {blockName} se excede: disponible {pending + inferred:0.####}, solicitado {request.Days:0.####}.");
+        }
+
+        var oldRows = await db.VacationFractionationAttributions.Where(row =>
+            row.EmployeeId == plan.EmployeeId
+            && row.OriginType == VacationFractionationOriginType.Plan
+            && row.OriginId == plan.Id).ToListAsync(cancellationToken);
+        db.VacationFractionationAttributions.RemoveRange(oldRows);
+        db.VacationFractionationAttributions.AddRange(requests.Select(request => new VacationFractionationAttributionRecord
+        {
+            EmployeeId = request.EmployeeId,
+            VinculoLaboralId = request.VinculoLaboralId,
+            EarningPeriodId = request.EarningPeriodId,
+            OriginType = request.OriginType,
+            OriginId = request.OriginId,
+            Block = VacationFractionationPersistenceMap.BlockToDb(request.Block),
+            Days = request.Days,
+            Attribution = VacationFractionationPersistenceMap.AttributionToDb(request.Attribution),
+            EvidenceJson = request.EvidenceJson,
+            CreatedAt = clock.UtcStamp(),
+            CreatedByEmployeeId = actorEmployeeId,
+            CreatedByEmail = Normalize(actorEmail)
+        }));
+        await db.SaveChangesAsync(cancellationToken);
+    }
 
     public async Task<VacationFractionationAttributionWriteResult> SaveAsync(
         VacationFractionationAttributionWriteRequest request,

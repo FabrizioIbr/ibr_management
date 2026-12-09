@@ -7,6 +7,7 @@ using Ibr.Application.Auth;
 using Ibr.Application.Mail;
 using Ibr.Application.Time;
 using Ibr.Application.Vacations;
+using Ibr.Application.Vacations.Fractionation;
 using Ibr.Application.Vacations.Planning;
 using Ibr.Application.Vacations.Communication;
 using Ibr.Domain.Entities;
@@ -160,6 +161,7 @@ public sealed class PlanificacionEnvioService(
             .OrderBy(snapshot => snapshot.StartDate)
             .ThenBy(snapshot => snapshot.PlanId)
             .ToList();
+        snapshots = await AttachFractionationAsync(db, snapshots, cancellationToken);
 
         var signature = Signature(snapshots);
         var email = NormalizeEmail(await LoadCorporateEmailAsync(db, employeeId, cancellationToken));
@@ -278,6 +280,7 @@ public sealed class PlanificacionEnvioService(
             .OrderBy(snapshot => snapshot.StartDate)
             .ThenBy(snapshot => snapshot.PlanId)
             .ToList();
+        snapshots = await AttachFractionationAsync(db, snapshots, cancellationToken);
         var currentSignature = Signature(snapshots);
 
         if (selected.Count != request.PlanIds.Distinct().Count()
@@ -635,6 +638,27 @@ public sealed class PlanificacionEnvioService(
         plan.SolicitudId?.ToString(CultureInfo.InvariantCulture),
         plan.Estado,
         periods);
+
+    private static async Task<List<PlanificacionEnvioSnapshotDto>> AttachFractionationAsync(
+        IbrDbContext db,
+        IReadOnlyList<PlanificacionEnvioSnapshotDto> snapshots,
+        CancellationToken cancellationToken)
+    {
+        var planIds = snapshots.Select(snapshot => snapshot.PlanId).Distinct().ToArray();
+        if (planIds.Length == 0) return snapshots.ToList();
+        var rows = await db.VacationFractionationAttributions.AsNoTracking()
+            .Where(row => planIds.Contains(row.OriginId)
+                          && row.OriginType == VacationFractionationOriginType.Plan)
+            .ToListAsync(cancellationToken);
+        var byPlan = rows.GroupBy(row => row.OriginId).ToDictionary(group => group.Key, group =>
+            (IReadOnlyList<PlanificacionEnvioFraccionamientoDto>)group.Select(row =>
+                new PlanificacionEnvioFraccionamientoDto(row.VinculoLaboralId, row.EarningPeriodId,
+                    row.Block, row.Days, row.Attribution, row.EvidenceJson)).ToList());
+        return snapshots.Select(snapshot => snapshot with
+        {
+            AtribucionesFraccionamiento = byPlan.GetValueOrDefault(snapshot.PlanId, [])
+        }).ToList();
+    }
 
     private static string VacationType(VacationPlan plan)
     {

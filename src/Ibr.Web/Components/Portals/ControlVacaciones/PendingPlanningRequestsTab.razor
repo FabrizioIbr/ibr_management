@@ -1,0 +1,192 @@
+@* Solicitudes pendientes de Buk con correspondencia informativa de planes; carga bajo demanda desde VacationBalances. *@
+@using Ibr.Application.Vacations
+@inject IVacationTeamService TeamService
+@inject NavigationManager Navigation
+@inject ILogger<PendingPlanningRequestsTab> Logger
+
+<section class="pending-requests">
+    @if (loading)
+    {
+        <div class="ibr-skeleton" style="min-height:320px"></div>
+    }
+    else if (error is not null)
+    {
+        <RadzenAlert AlertStyle="AlertStyle.Warning" AllowClose="false">
+            <span>@error</span>
+            <RadzenButton Text="Reintentar" Icon="refresh" ButtonStyle="ButtonStyle.Base"
+                          Variant="Variant.Text" Click="LoadAsync" Disabled="@loading" />
+        </RadzenAlert>
+    }
+    else
+    {
+        <div class="pending-requests__metrics" aria-label="Resumen de solicitudes pendientes">
+            <div class="pending-requests__metric"><span>Solicitudes pendientes</span><strong>@requests.Count</strong></div>
+            <div class="pending-requests__metric"><span>Con planificación</span><strong>@PlannedCount</strong></div>
+            <div class="pending-requests__metric"><span>Sin planificación</span><strong>@UnplannedCount</strong></div>
+        </div>
+
+        <div class="ibr-card pending-requests__filters">
+            <div class="ibr-field">
+                <label class="ibr-field__label">Buscar colaborador</label>
+                <RadzenTextBox @bind-Value="searchTerm" Immediate="true" Placeholder="Nombre o correo…" />
+            </div>
+            <div class="ibr-field">
+                <label class="ibr-field__label">Planificación</label>
+                <RadzenDropDown @bind-Value="planningFilter" Data="@PlanningOptions" TextProperty="Label" ValueProperty="Value" />
+            </div>
+            @if (PendingStatuses.Count > 1)
+            {
+                <div class="ibr-field">
+                    <label class="ibr-field__label">Estado de solicitud</label>
+                    <RadzenDropDown @bind-Value="statusFilter" Data="@StatusOptions" TextProperty="Label" ValueProperty="Value" />
+                </div>
+            }
+        </div>
+
+        <div class="ibr-card ibr-card--flush">
+            <div class="ibr-card__toolbar">
+                <span class="ibr-card__toolbar-meta">@Visible.Count de @requests.Count solicitudes</span>
+            </div>
+            <div class="pending-requests__grid">
+                <RadzenDataGrid TItem="VacationPendingPlanningRequestDto" Data="@Visible"
+                                AllowPaging="true" AllowSorting="true" PageSize="12"
+                                PagerHorizontalAlign="HorizontalAlign.Right" ShowPagingSummary="true"
+                                PagingSummaryFormat="Página {0} de {1}">
+                    <EmptyTemplate>
+                        <div class="ibr-empty">
+                            <RadzenIcon Icon="inbox" />
+                            <strong>@(requests.Count == 0 ? "No hay solicitudes pendientes" : "Sin resultados")</strong>
+                            <span>@(requests.Count == 0 ? "Las solicitudes pendientes de tu equipo aparecerán aquí." : "Ninguna solicitud coincide con los filtros aplicados.")</span>
+                        </div>
+                    </EmptyTemplate>
+                    <Columns>
+                        <RadzenDataGridColumn TItem="VacationPendingPlanningRequestDto" Title="Colaborador" Property="EmployeeName" MinWidth="230px">
+                            <Template Context="row">
+                                <div class="ibr-cell-primary">
+                                    <Avatar Name="@row.EmployeeName" />
+                                    <div class="ibr-cell-primary__text">
+                                        <div class="ibr-cell-primary__name">@row.EmployeeName</div>
+                                        @if (!string.IsNullOrWhiteSpace(row.EmployeeEmail))
+                                        {
+                                            <div class="ibr-balance-email">@row.EmployeeEmail</div>
+                                        }
+                                    </div>
+                                </div>
+                            </Template>
+                        </RadzenDataGridColumn>
+                        <RadzenDataGridColumn TItem="VacationPendingPlanningRequestDto" Title="Fecha inicio" Property="StartDate" Width="125px">
+                            <Template Context="row">@VacationUi.Date(row.StartDate)</Template>
+                        </RadzenDataGridColumn>
+                        <RadzenDataGridColumn TItem="VacationPendingPlanningRequestDto" Title="Fecha fin" Property="EndDate" Width="125px">
+                            <Template Context="row">@VacationUi.Date(row.EndDate)</Template>
+                        </RadzenDataGridColumn>
+                        <RadzenDataGridColumn TItem="VacationPendingPlanningRequestDto" Title="Días" Property="CalendarDays" Width="85px" TextAlign="TextAlign.Right">
+                            <Template Context="row">@VacationUi.Days(row.CalendarDays)</Template>
+                        </RadzenDataGridColumn>
+                        <RadzenDataGridColumn TItem="VacationPendingPlanningRequestDto" Title="Estado Buk" Property="Status" Width="145px">
+                            <Template Context="row">
+                                @{ var buk = VacationUi.BukStatus(row.Status); }
+                                <span class="ibr-badge ibr-badge--@buk.BadgeClass">@buk.Label</span>
+                            </Template>
+                        </RadzenDataGridColumn>
+                        <RadzenDataGridColumn TItem="VacationPendingPlanningRequestDto" Title="Planificación" Property="PlanningMatchStatus" Width="175px">
+                            <Template Context="row">
+                                <span class="ibr-badge ibr-badge--@PlanningTone(row.PlanningMatchStatus)" title="@PlanDetail(row)">@row.PlanningMatchStatus</span>
+                            </Template>
+                        </RadzenDataGridColumn>
+                        <RadzenDataGridColumn TItem="VacationPendingPlanningRequestDto" Title="Acciones" Width="165px" Sortable="false" Filterable="false">
+                            <Template Context="row">
+                                <RadzenButton Text="Ver planificación" Icon="event_note" ButtonStyle="ButtonStyle.Base"
+                                              Variant="Variant.Text" Size="ButtonSize.Small"
+                                              Click="@(() => GoToPlanning(row.EmployeeId))" />
+                            </Template>
+                        </RadzenDataGridColumn>
+                    </Columns>
+                </RadzenDataGrid>
+            </div>
+        </div>
+    }
+</section>
+
+@code {
+    [Parameter, EditorRequired] public int BossEmployeeId { get; set; }
+
+    private IReadOnlyList<VacationPendingPlanningRequestDto> requests = [];
+    private bool loading = true;
+    private string? error;
+    private string searchTerm = string.Empty;
+    private string planningFilter = "all";
+    private string statusFilter = "all";
+
+    private sealed record FilterOption(string Value, string Label);
+
+    private static readonly IReadOnlyList<FilterOption> PlanningOptions =
+    [
+        new("all", "Todas"),
+        new(VacationPlanningRequestMatchStatus.Planned, VacationPlanningRequestMatchStatus.Planned),
+        new(VacationPlanningRequestMatchStatus.Unplanned, VacationPlanningRequestMatchStatus.Unplanned),
+        new(VacationPlanningRequestMatchStatus.DifferentDates, VacationPlanningRequestMatchStatus.DifferentDates)
+    ];
+
+    private IReadOnlyList<FilterOption> StatusOptions => [new("all", "Todos"), .. PendingStatuses];
+    private IReadOnlyList<FilterOption> PendingStatuses => requests
+        .Select(row => row.Status).Distinct(StringComparer.OrdinalIgnoreCase)
+        .Select(status => new FilterOption(status, VacationUi.BukStatus(status).Label)).ToList();
+    private int PlannedCount => requests.Count(row => row.PlanningMatchStatus == VacationPlanningRequestMatchStatus.Planned);
+    private int UnplannedCount => requests.Count(row => row.PlanningMatchStatus != VacationPlanningRequestMatchStatus.Planned);
+
+    private IReadOnlyList<VacationPendingPlanningRequestDto> Visible => requests
+        .Where(row => planningFilter == "all" || row.PlanningMatchStatus == planningFilter)
+        .Where(row => statusFilter == "all" || row.Status == statusFilter)
+        .Where(MatchesSearch)
+        .OrderBy(row => row.StartDate).ThenBy(row => row.EmployeeName).ThenBy(row => row.VacationId)
+        .ToList();
+
+    protected override async Task OnInitializedAsync() => await LoadAsync();
+
+    private async Task LoadAsync()
+    {
+        loading = true;
+        error = null;
+        using var timeout = UiTimeout.Create();
+        try
+        {
+            requests = await TeamService.GetPendingPlanningRequestsAsync(BossEmployeeId, unrestricted: false, timeout.Token);
+        }
+        catch (OperationCanceledException)
+        {
+            error = $"La consulta superó los {UiTimeout.Duration.TotalSeconds:0} segundos. Vuelve a intentarlo.";
+        }
+        catch (Exception exception)
+        {
+            Logger.LogError(exception, "Error al cargar solicitudes pendientes para el aprobador {BossEmployeeId}.", BossEmployeeId);
+            error = "No se pudieron cargar las solicitudes pendientes. Vuelve a intentarlo.";
+        }
+        finally
+        {
+            loading = false;
+        }
+    }
+
+    private bool MatchesSearch(VacationPendingPlanningRequestDto row)
+    {
+        if (string.IsNullOrWhiteSpace(searchTerm)) return true;
+        var haystack = $"{row.EmployeeName} {row.EmployeeEmail}";
+        return searchTerm.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .All(part => haystack.Contains(part, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static string PlanningTone(string status) => status switch
+    {
+        VacationPlanningRequestMatchStatus.Planned => "success",
+        VacationPlanningRequestMatchStatus.DifferentDates => "warning",
+        _ => "neutral"
+    };
+
+    private static string PlanDetail(VacationPendingPlanningRequestDto row) => row.PlanningMatchStatus == VacationPlanningRequestMatchStatus.DifferentDates
+        ? $"Plan vinculado: {VacationUi.Date(row.PlanStartDate)} – {VacationUi.Date(row.PlanEndDate)}"
+        : row.PlanningMatchStatus;
+
+    private void GoToPlanning(int employeeId) =>
+        Navigation.NavigateTo($"/control-vacaciones/planificacion/{employeeId}");
+}

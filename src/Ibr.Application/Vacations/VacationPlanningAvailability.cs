@@ -28,4 +28,5 @@ public sealed record VacationPlanningAvailabilityDto(
     bool IsCovered,
     string? RejectionReason,
     IReadOnlyList<VacationFractionationDiagnostic> Periods,
-    IReadOnlyList<VacationPlanningAllocationAlternative> Alternatives);
+    IReadOnlyList<VacationPlanningAllocationAlternative> Alternatives,
+    IReadOnlyList<VacationPlanningAllocationLeg>? ExistingAllocation = null);

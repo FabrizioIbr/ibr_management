@@ -4,12 +4,42 @@ using Ibr.Application.Vacations.Planning;
 using Ibr.Domain.Entities;
 using Ibr.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 
 namespace Ibr.Infrastructure.Vacations;
 
 /// <summary>Locks the policy key and every persisted source used by eligibility diagnostics.</summary>
 internal static class VacationFractionationConcurrencyLocks
 {
+    public static async Task LockForPlanWriteAsync(
+        IbrDbContext db,
+        int employeeId,
+        IReadOnlyCollection<Ibr.Application.Vacations.VacationPlanningAllocationLeg> legs,
+        CancellationToken cancellationToken)
+    {
+        if (!db.Database.IsSqlServer()) return;
+        var transaction = db.Database.CurrentTransaction?.GetDbTransaction()
+            ?? throw new InvalidOperationException("La validación de disponibilidad requiere una transacción activa.");
+        var resources = legs
+            .Select(leg => $"VacationClose:{employeeId}:{leg.VinculoLaboralId.Trim()}:{leg.EarningPeriodId.Trim()}")
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(resource => resource, StringComparer.OrdinalIgnoreCase);
+        var connection = db.Database.GetDbConnection();
+        foreach (var resource in resources)
+        {
+            await using var command = connection.CreateCommand();
+            command.Transaction = transaction;
+            command.CommandText = "DECLARE @resultado INT; EXEC @resultado = sp_getapplock @Resource=@recurso, @LockMode='Exclusive', @LockOwner='Transaction', @LockTimeout=60000; SELECT @resultado;";
+            var parameter = command.CreateParameter();
+            parameter.ParameterName = "@recurso";
+            parameter.Value = resource;
+            command.Parameters.Add(parameter);
+            var result = await command.ExecuteScalarAsync(cancellationToken);
+            if (result is null || result == DBNull.Value || Convert.ToInt32(result) < 0)
+                throw new InvalidOperationException("La disponibilidad cambió y no se pudo bloquear para revalidarla. Actualiza la disponibilidad e inténtalo nuevamente.");
+        }
+    }
+
     public static async Task LockForEligibilityAsync(
         IbrDbContext db,
         int employeeId,
@@ -26,9 +56,6 @@ internal static class VacationFractionationConcurrencyLocks
             WHERE EmployeeID = {employeeId}
               AND VinculoLaboralId = {vinculo}
               AND EarningPeriodId = {earning};
-            """, cancellationToken);
-        await db.Database.ExecuteSqlInterpolatedAsync($"""
-            SELECT EmployeeID FROM dbo.Empleados WITH (UPDLOCK, HOLDLOCK) WHERE EmployeeID = {employeeId};
             """, cancellationToken);
         await db.Database.ExecuteSqlInterpolatedAsync($"""
             SELECT EmployeeID FROM dbo.EmpleadoPeriodos WITH (UPDLOCK, HOLDLOCK) WHERE EmployeeID = {employeeId};

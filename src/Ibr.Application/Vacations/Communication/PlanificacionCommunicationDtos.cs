@@ -88,11 +88,20 @@ public sealed record PlanificacionEnvioSnapshotDto(
     DateTime? UpdatedAt,
     string? SolicitudId,
     string? EstadoPlan,
-    IReadOnlyList<PlanificacionEnvioPeriodoDto>? Periodos = null)
+    IReadOnlyList<PlanificacionEnvioPeriodoDto>? Periodos = null,
+    IReadOnlyList<PlanificacionEnvioFraccionamientoDto>? AtribucionesFraccionamiento = null)
 {
     public string FechaTexto => $"{StartDate:dd/MM/yyyy} al {EndDate:dd/MM/yyyy}";
     public string DiasTexto => Days.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture);
 }
+
+public sealed record PlanificacionEnvioFraccionamientoDto(
+    string VinculoLaboralId,
+    string EarningPeriodId,
+    string Bloque,
+    decimal Dias,
+    string Atribucion,
+    string? EvidenciaJson);
 
 public sealed record PlanificacionEnvioPreviewDto(
     string ClaveIdempotencia,

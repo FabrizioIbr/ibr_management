@@ -448,24 +448,20 @@ public sealed class VacationFractionationService(
                 }
             }
 
-            if (effective.Count > 1
-                && string.Equals(origin.Key.OriginType, VacationFractionationOriginType.Plan, StringComparison.Ordinal))
+            if (string.Equals(origin.Key.OriginType, VacationFractionationOriginType.Plan, StringComparison.Ordinal)
+                && plans.ContainsKey(origin.Key.OriginId))
             {
-                var index = planned.FindIndex(row => row.VacationId == origin.Key.OriginId);
-                if (index >= 0 && Math.Abs(effectiveDays - planned[index].Days) <= 0.01m)
+                var matching = planned.Select((row, index) => (row, index))
+                    .Where(item => item.row.VacationId == origin.Key.OriginId).ToList();
+                var baselineDays = matching.Sum(item => item.row.Days);
+                var attributedLegs = effective.SelectMany(row => MapPersistedPlanLegs(row, plans, period)).ToList();
+                if (Math.Abs(attributedLegs.Sum(row => row.Days) - effectiveDays) <= 0.01m
+                    && (matching.Count == 0 || Math.Abs(effectiveDays - baselineDays) <= 0.01m))
                 {
-                    var raw = planned[index];
-                    planned.RemoveAt(index);
-                    for (var offset = 0; offset < effective.Count; offset++)
-                    {
-                        var attribution = effective[offset];
-                        planned.Insert(index + offset, raw with
-                        {
-                            Block = attribution.Block,
-                            Days = attribution.Days,
-                            Attribution = attribution.Attribution
-                        });
-                    }
+                    var insertionIndex = matching.Count > 0 ? matching[0].index : planned.Count;
+                    foreach (var item in matching.OrderByDescending(item => item.index))
+                        planned.RemoveAt(item.index);
+                    planned.InsertRange(insertionIndex, attributedLegs);
                     continue;
                 }
             }
@@ -522,6 +518,40 @@ public sealed class VacationFractionationService(
                 // Las compras ya están representadas por Compensadas del Ledger. La atribución
                 // persistida es auditoría del bloque y no se suma como un segundo consumo.
             }
+        }
+    }
+
+    private static IReadOnlyList<VacationFractionationPlanned> MapPersistedPlanLegs(
+        VacationFractionationPersistedAttribution attribution,
+        IReadOnlyDictionary<int, VacationPlan> plans,
+        string period)
+    {
+        if (!plans.TryGetValue(attribution.OriginId, out var plan)) return [];
+        try
+        {
+            using var json = System.Text.Json.JsonDocument.Parse(attribution.EvidenceJson ?? "[]");
+            if (json.RootElement.ValueKind != System.Text.Json.JsonValueKind.Array) return [];
+            var result = new List<VacationFractionationPlanned>();
+            foreach (var leg in json.RootElement.EnumerateArray())
+            {
+                if (!leg.TryGetProperty("startDate", out var startValue)
+                    || !leg.TryGetProperty("endDate", out var endValue)
+                    || !leg.TryGetProperty("days", out var daysValue)
+                    || !DateOnly.TryParse(startValue.GetString(), out var start)
+                    || !DateOnly.TryParse(endValue.GetString(), out var end)
+                    || !daysValue.TryGetDecimal(out var days)
+                    || end < start || end.DayNumber - start.DayNumber + 1 != days)
+                    continue;
+                result.Add(new VacationFractionationPlanned(
+                    plan.Id, attribution.VinculoLaboralId, attribution.EarningPeriodId, period,
+                    attribution.Block, days, start, end, attribution.Attribution,
+                    HasCompleteIdentity: true, IsContinuous: true, IsCompleteInPeriod: true));
+            }
+            return result;
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            return [];
         }
     }
 

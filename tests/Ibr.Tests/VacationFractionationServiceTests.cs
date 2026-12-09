@@ -2,13 +2,16 @@ using Ibr.Application.Remuneraciones;
 using Ibr.Application.Vacations;
 using Ibr.Application.Vacations.Fractionation;
 using Ibr.Application.Vacations.Indicators;
+using Ibr.Application.Vacations.Mpav;
 using Ibr.Application.Vacations.Planning;
 using Ibr.Domain.Entities;
 using Ibr.Infrastructure.Persistence;
 using Ibr.Infrastructure.Remuneraciones;
 using Ibr.Infrastructure.Vacations;
+using Ibr.Infrastructure.Vacations.Mpav;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using System.Reflection;
 
 namespace Ibr.Tests;
 
@@ -16,6 +19,439 @@ public sealed class VacationFractionationServiceTests
 {
     private static readonly DateTimeOffset Now = new(2026, 11, 1, 15, 0, 0, TimeSpan.Zero);
     private static readonly DateOnly AsOf = new(2026, 11, 1);
+
+    [Fact]
+    public async Task Asesor_mpav_recomienda_cantidad_valida_mas_cercana_y_expone_alternativas()
+    {
+        await using var fixture = await Fixture.CreateAsync(employeeId: 7101);
+        await fixture.AddPolicyAsync();
+        var ledger = await fixture.Db.LedgerFinales.SingleAsync();
+        ledger.PeriodEndDate = new DateOnly(2025, 12, 4);
+        ledger.MaxUseDate = new DateOnly(2027, 2, 28); // cuatro meses inclusivos desde noviembre
+        await fixture.Db.SaveChangesAsync();
+        fixture.Db.ChangeTracker.Clear();
+        var advisor = CreateAdvisor(fixture, authorized: true);
+        var request = AdviceRequest(fixture);
+        var before = await fixture.Db.VacationPlans.CountAsync();
+
+        var advice = await advisor.RecommendMonthlyAsync(request);
+
+        Assert.NotNull(advice);
+        Assert.Equal(7.5m, advice!.ReferencePace);
+        Assert.Equal(7, advice.SuggestedDays); // empate entre 7 y 8: desempate por menor exceso
+        Assert.Contains(advice.QuantityAlternatives!, option => option.Days == 7);
+        Assert.Contains(advice.QuantityAlternatives!, option => option.Days == 8);
+        Assert.False(advice.DatesValidated);
+        Assert.True(advice.IsPotentiallyCompatible);
+        Assert.NotEmpty(advice.RemainingCapacity!);
+        Assert.Equal(before, await fixture.Db.VacationPlans.CountAsync());
+    }
+
+    [Fact]
+    public async Task Asesor_mpav_rechaza_colaborador_fuera_del_alcance_sin_consultar_datos()
+    {
+        await using var fixture = await Fixture.CreateAsync(employeeId: 7102);
+        var advisor = CreateAdvisor(fixture, authorized: false);
+
+        var advice = await advisor.DiagnoseAsync(AdviceRequest(fixture));
+
+        Assert.Null(advice);
+    }
+
+    [Fact]
+    public async Task Asesor_mpav_separa_proximidad_de_presion_y_no_divide_por_cero()
+    {
+        await using var fixture = await Fixture.CreateAsync(employeeId: 7103, recognized: 30m, pending: 21m);
+        await fixture.AddPolicyAsync();
+        var ledger = await fixture.Db.LedgerFinales.SingleAsync();
+        ledger.PeriodEndDate = new DateOnly(2025, 12, 4);
+        ledger.MaxUseDate = new DateOnly(2026, 11, 1); // último día útil: cero meses posteriores
+        await fixture.Db.SaveChangesAsync();
+        fixture.Db.ChangeTracker.Clear();
+        var advisor = CreateAdvisor(fixture, authorized: true);
+
+        var diagnosis = await advisor.DiagnoseAsync(AdviceRequest(fixture));
+        var scenario = await advisor.EvaluateAsync(new MpavScenarioRequest(AdviceRequest(fixture), 0));
+
+        Assert.NotNull(diagnosis);
+        Assert.Equal("VENCIMIENTO_PROXIMO", diagnosis!.Proximity);
+        Assert.Equal("REQUIRED_PACE", diagnosis.PressureCode);
+        Assert.Equal(21m, diagnosis.ReferencePace);
+        Assert.NotEmpty(diagnosis.PressureFactors);
+        Assert.NotNull(scenario);
+        Assert.Equal(0, scenario!.MonthsAfter);
+        Assert.Equal(21m, scenario.DaysRemaining);
+        Assert.Equal(21m, scenario.UncoveredBeforeExpiry);
+    }
+
+    [Theory]
+    [InlineData(2027, 10, 2.5, 2)]
+    [InlineData(2027, 2, 7.5, 7)]
+    public async Task Asesor_mpav_calcula_ritmo_por_vencimiento_y_simula_cantidades_validas(int year, int month, double expectedPace, int expectedDays)
+    {
+        await using var fixture = await Fixture.CreateAsync(employeeId: 7110 + month);
+        await fixture.AddPolicyAsync();
+        var ledger = await fixture.Db.LedgerFinales.SingleAsync();
+        ledger.PeriodEndDate = new DateOnly(2025, 12, 4);
+        ledger.MaxUseDate = new DateOnly(year, month, DateTime.DaysInMonth(year, month));
+        await fixture.Db.SaveChangesAsync();
+        fixture.Db.ChangeTracker.Clear();
+
+        var advice = await CreateAdvisor(fixture, true).RecommendMonthlyAsync(AdviceRequest(fixture));
+
+        Assert.NotNull(advice);
+        Assert.Equal((decimal)expectedPace, advice!.ReferencePace);
+        Assert.Equal(expectedDays, advice.SuggestedDays);
+        Assert.All(advice.ValidDistributions, distribution => Assert.Equal(advice.SuggestedDays, distribution.TotalDays));
+    }
+
+    [Fact]
+    public async Task Asesor_mpav_recomienda_veintiun_dias_en_ultimo_mes_y_marca_fecha_no_validada()
+    {
+        await using var fixture = await Fixture.CreateAsync(employeeId: 7111, recognized: 21m, pending: 21m);
+        await fixture.AddPolicyAsync();
+        var ledger = await fixture.Db.LedgerFinales.SingleAsync();
+        ledger.PeriodEndDate = new DateOnly(2025, 12, 4);
+        ledger.MaxUseDate = new DateOnly(2026, 11, 30);
+        await fixture.Db.SaveChangesAsync();
+        fixture.Db.ChangeTracker.Clear();
+
+        var advice = await CreateAdvisor(fixture, true).RecommendMonthlyAsync(AdviceRequest(fixture));
+
+        Assert.NotNull(advice);
+        Assert.Equal(21m, advice!.ReferencePace);
+        Assert.Equal(21, advice.SuggestedDays);
+        Assert.False(advice.DatesValidated);
+        Assert.Contains("potencialmente", string.Join(" ", advice.Limitations), StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task Asesor_mpav_marca_periodo_cubierto_y_vencido_sin_recomendar_dias()
+    {
+        await using var coveredFixture = await Fixture.CreateAsync(employeeId: 7112, recognized: 30m, pending: 0m);
+        await coveredFixture.AddPolicyAsync();
+        var coveredLedger = await coveredFixture.Db.LedgerFinales.SingleAsync();
+        coveredLedger.PeriodEndDate = new DateOnly(2025, 12, 4);
+        coveredLedger.MaxUseDate = new DateOnly(2027, 12, 4);
+        await coveredFixture.Db.SaveChangesAsync();
+        coveredFixture.Db.ChangeTracker.Clear();
+
+        var covered = await CreateAdvisor(coveredFixture, true).RecommendMonthlyAsync(AdviceRequest(coveredFixture));
+
+        Assert.NotNull(covered);
+        Assert.Equal("COBERTURA_COMPLETA", covered!.Diagnosis.Proximity);
+        Assert.Equal(0, covered.SuggestedDays);
+
+        await using var expiredFixture = await Fixture.CreateAsync(employeeId: 7113);
+        await expiredFixture.AddPolicyAsync();
+        var expiredLedger = await expiredFixture.Db.LedgerFinales.SingleAsync();
+        expiredLedger.PeriodEndDate = new DateOnly(2025, 12, 4);
+        expiredLedger.MaxUseDate = new DateOnly(2026, 10, 31);
+        await expiredFixture.Db.SaveChangesAsync();
+        expiredFixture.Db.ChangeTracker.Clear();
+
+        var expired = await CreateAdvisor(expiredFixture, true).RecommendMonthlyAsync(AdviceRequest(expiredFixture));
+
+        Assert.NotNull(expired);
+        Assert.Equal("VENCIDO", expired!.Diagnosis.Proximity);
+        Assert.Equal(0, expired.SuggestedDays);
+    }
+
+    [Fact]
+    public async Task Asesor_mpav_cubre_vencimiento_en_primer_dia_del_mes()
+    {
+        await using var fixture = await Fixture.CreateAsync(employeeId: 7114);
+        await fixture.AddPolicyAsync();
+        var ledger = await fixture.Db.LedgerFinales.SingleAsync();
+        ledger.PeriodEndDate = new DateOnly(2025, 12, 4);
+        ledger.MaxUseDate = new DateOnly(2026, 11, 1);
+        await fixture.Db.SaveChangesAsync();
+        fixture.Db.ChangeTracker.Clear();
+
+        var advice = await CreateAdvisor(fixture, true).RecommendMonthlyAsync(AdviceRequest(fixture));
+
+        Assert.NotNull(advice);
+        Assert.Equal(1, advice!.Diagnosis.UsefulMonthsRemaining);
+        Assert.True(advice.SuggestedDays > 0);
+    }
+
+    [Fact]
+    public async Task Asesor_mpav_mismo_vencimiento_muestra_presiones_distintas_por_saldo()
+    {
+        await using var low = await Fixture.CreateAsync(employeeId: 7115, recognized: 30m, pending: 2m);
+        await using var high = await Fixture.CreateAsync(employeeId: 7116, recognized: 30m, pending: 30m);
+        await low.AddPolicyAsync();
+        await high.AddPolicyAsync();
+        foreach (var fixture in new[] { low, high })
+        {
+            var ledger = await fixture.Db.LedgerFinales.SingleAsync();
+            ledger.PeriodEndDate = new DateOnly(2025, 12, 4);
+            ledger.MaxUseDate = new DateOnly(2026, 12, 31);
+            await fixture.Db.SaveChangesAsync();
+            fixture.Db.ChangeTracker.Clear();
+        }
+
+        var lowResult = await CreateAdvisor(low, true).DiagnoseAsync(AdviceRequest(low));
+        var highResult = await CreateAdvisor(high, true).DiagnoseAsync(AdviceRequest(high));
+
+        Assert.Equal(lowResult!.Proximity, highResult!.Proximity);
+        Assert.Equal("REQUIERE_ATENCION", lowResult.Proximity);
+        Assert.Equal(1m, lowResult.ReferencePace);
+        Assert.Equal(15m, highResult.ReferencePace);
+        Assert.Equal("REQUIRED_PACE", highResult.PressureCode);
+    }
+
+    [Fact]
+    public async Task Asesor_mpav_resuelve_identidad_por_periodo_y_vinculo()
+    {
+        await using var fixture = await Fixture.CreateAsync(employeeId: 7117);
+        await fixture.AddPolicyAsync();
+        var ledger = await fixture.Db.LedgerFinales.SingleAsync();
+        ledger.PeriodEndDate = new DateOnly(2025, 12, 4);
+        ledger.MaxUseDate = new DateOnly(2027, 12, 4);
+        await fixture.Db.SaveChangesAsync();
+        fixture.Db.ChangeTracker.Clear();
+        var advisor = CreateAdvisor(fixture, true);
+
+        var correct = await advisor.DiagnoseAsync(AdviceRequest(fixture));
+        var wrongPeriod = await advisor.DiagnoseAsync(AdviceRequest(fixture) with { EarningPeriodId = "2024-2025" });
+        var wrongLink = await advisor.DiagnoseAsync(AdviceRequest(fixture) with { VinculoLaboralId = "BUK:otro" });
+
+        Assert.NotNull(correct);
+        Assert.Null(wrongPeriod);
+        Assert.Null(wrongLink);
+        Assert.Equal("2025-2026", correct!.EarningPeriodId);
+        Assert.Equal($"BUK:{fixture.EmployeeId}:2020-01-01", correct.VinculoLaboralId);
+    }
+
+    [Fact]
+    public async Task Asesor_mpav_no_duplica_plan_con_solicitud_aprobada_ya_contabilizada()
+    {
+        await using var fixture = await Fixture.CreateAsync(employeeId: 7118, pending: 23m);
+        await fixture.AddPolicyAsync();
+        var ledger = await fixture.Db.LedgerFinales.SingleAsync();
+        ledger.PeriodEndDate = new DateOnly(2026, 10, 31);
+        ledger.MaxUseDate = new DateOnly(2027, 2, 28);
+        ledger.TakenDays = 7m;
+        var start = new DateOnly(2026, 10, 10);
+        var plan = fixture.Plan(7, start);
+        plan.Id = 88118;
+        plan.SolicitudId = 99118;
+        fixture.Db.VacationPlans.Add(plan);
+        fixture.Db.VacationRequests.Add(new VacationRequest
+        {
+            VacationId = 99118, EmployeeId = fixture.EmployeeId,
+            StartDate = start, EndDate = start.AddDays(6), CalendarDays = 7,
+            WorkingDays = 5, Status = "approved", ApprovedAt = Now.UtcDateTime
+        });
+        var movement = new VacationMovement
+        {
+            EmployeeId = fixture.EmployeeId, Type = VacationMovementType.Goce,
+            Bag = VacationMovementBag.Legales, Period = "2025-2026",
+            EarningPeriodId = "2025-2026", VinculoLaboralId = $"BUK:{fixture.EmployeeId}:2020-01-01",
+            Date = start, Days = -7m, ReferenceType = VacationMovementReference.Solicitud,
+            ReferenceId = 99118, PostingKey = "advisor:approved-request:99118",
+            State = VacationMovementState.Vigente, CreatedAt = Now.UtcDateTime
+        };
+        fixture.Db.VacationMovements.AddRange(
+            new VacationMovement
+            {
+                EmployeeId = fixture.EmployeeId, Type = VacationMovementType.Devengo,
+                Bag = VacationMovementBag.Legales, Period = "2025-2026",
+                EarningPeriodId = "2025-2026", VinculoLaboralId = $"BUK:{fixture.EmployeeId}:2020-01-01",
+                Date = new DateOnly(2025, 12, 5), Days = 30m, PostingKey = "advisor:accrual:99118",
+                State = VacationMovementState.Vigente, CreatedAt = Now.UtcDateTime
+            }, movement);
+        await fixture.Db.SaveChangesAsync();
+        fixture.Db.VacationRequestAssignments.Add(new VacationRequestAssignment
+        {
+            VacationId = 99118, MovementId = movement.Id, Bag = VacationMovementBag.Legales,
+            Period = "2025-2026", EarningPeriodId = "2025-2026", Days = 7m,
+            VinculoLaboralId = $"BUK:{fixture.EmployeeId}:2020-01-01", CreatedAt = Now.UtcDateTime
+        });
+        await fixture.Db.SaveChangesAsync();
+        fixture.Db.ChangeTracker.Clear();
+
+        var diagnosis = await CreateAdvisor(fixture, true).DiagnoseAsync(AdviceRequest(fixture));
+
+        Assert.NotNull(diagnosis);
+        Assert.Equal(0m, diagnosis!.ExistingCommitments);
+        Assert.Equal(23m, diagnosis.DaysToCoverBeforeExpiry);
+        Assert.Equal(0m, diagnosis.Fixed7Remaining);
+    }
+
+    [Fact]
+    public async Task Asesor_mpav_recomienda_bloque_fijo_superior_al_ritmo_si_flexible_esta_agotado()
+    {
+        await using var fixture = await Fixture.CreateAsync(employeeId: 7120, recognized: 30m, pending: 15m);
+        await fixture.AddPolicyAsync();
+        var ledger = await fixture.Db.LedgerFinales.SingleAsync();
+        ledger.PeriodEndDate = new DateOnly(2025, 12, 4);
+        ledger.MaxUseDate = new DateOnly(2027, 1, 31); // 3 meses: 15 / 3 = 5
+        ledger.TakenDays = 15m;
+        await fixture.Db.SaveChangesAsync();
+        fixture.Db.ChangeTracker.Clear();
+
+        var advice = await CreateAdvisor(fixture, true).RecommendMonthlyAsync(AdviceRequest(fixture));
+
+        Assert.NotNull(advice);
+        Assert.Equal(5m, advice!.ReferencePace);
+        Assert.True(advice.SuggestedDays == 7,
+            $"suggested={advice.SuggestedDays}, pace={advice.ReferencePace}, policy={advice.Diagnosis.Policy}, " +
+            $"eligible={advice.Diagnosis.IsEligible}, availability={advice.Diagnosis.PlanningAvailability}, " +
+            $"fixed7={advice.Diagnosis.Fixed7Remaining}, fixed8={advice.Diagnosis.Fixed8Remaining}, flex={advice.Diagnosis.FlexibleRemaining}; " +
+            $"issues={string.Join(" | ", advice.Diagnosis.Incidents.Select(issue => issue.Detail))}; {advice.Rationale}");
+        Assert.Contains(advice.ValidDistributions, distribution => distribution.Legs.Any(leg => leg.Block == VacationFractionationBlock.Fixed7));
+    }
+
+    [Fact]
+    public async Task Asesor_mpav_devuelve_alternativas_flexible_y_fijos_para_quince_dias()
+    {
+        await using var fixture = await Fixture.CreateAsync(employeeId: 7121);
+        await fixture.AddPolicyAsync();
+        var ledger = await fixture.Db.LedgerFinales.SingleAsync();
+        ledger.PeriodEndDate = new DateOnly(2025, 12, 4);
+        ledger.MaxUseDate = new DateOnly(2026, 12, 31);
+        await fixture.Db.SaveChangesAsync();
+        fixture.Db.ChangeTracker.Clear();
+
+        var advice = await CreateAdvisor(fixture, true).RecommendMonthlyAsync(AdviceRequest(fixture));
+
+        Assert.NotNull(advice);
+        Assert.Equal(15, advice!.SuggestedDays);
+        Assert.Contains(advice.ValidDistributions, distribution => distribution.Legs.Count == 1 && distribution.Legs[0].Block == VacationFractionationBlock.Flexible);
+        Assert.Contains(advice.ValidDistributions, distribution => distribution.Legs.Any(leg => leg.Block == VacationFractionationBlock.Fixed7)
+            && distribution.Legs.Any(leg => leg.Block == VacationFractionationBlock.Fixed8));
+        var context = AdviceRequest(fixture);
+        var flexible = advice.ValidDistributions.Single(distribution => distribution.Legs.Count == 1
+            && distribution.Legs[0].Block == VacationFractionationBlock.Flexible);
+        var fixedPair = advice.ValidDistributions.Single(distribution => distribution.Legs.Any(leg => leg.Block == VacationFractionationBlock.Fixed7)
+            && distribution.Legs.Any(leg => leg.Block == VacationFractionationBlock.Fixed8));
+        var flexibleScenario = await CreateAdvisor(fixture, true).EvaluateAsync(new MpavScenarioRequest(
+            context, 15, SelectedAllocation: flexible.Legs));
+        var fixedScenario = await CreateAdvisor(fixture, true).EvaluateAsync(new MpavScenarioRequest(
+            context, 15, SelectedAllocation: fixedPair.Legs));
+        Assert.Single(flexibleScenario!.Alternatives);
+        Assert.Single(fixedScenario!.Alternatives);
+        Assert.Equal(0m, flexibleScenario.FlexibleRemaining);
+        Assert.Equal(15m, fixedScenario.FlexibleRemaining);
+    }
+
+    [Theory]
+    [InlineData(VacationFractionationPolicy.LegacyFlexible, 30)]
+    [InlineData(VacationFractionationPolicy.CustomEntitlement, 20)]
+    public async Task Asesor_mpav_respeta_politicas_flexible_legacy_y_derecho_especial(VacationFractionationPolicy policy, decimal entitlement)
+    {
+        await using var fixture = await Fixture.CreateAsync(employeeId: 7130 + (int)policy, recognized: entitlement, pending: entitlement);
+        await fixture.AddPolicyAsync(policy: policy, specialEntitlement: policy == VacationFractionationPolicy.CustomEntitlement ? entitlement : null);
+        var ledger = await fixture.Db.LedgerFinales.SingleAsync();
+        ledger.PeriodEndDate = new DateOnly(2025, 12, 4);
+        ledger.MaxUseDate = new DateOnly(2027, 2, 28);
+        await fixture.Db.SaveChangesAsync();
+        fixture.Db.ChangeTracker.Clear();
+
+        var advice = await CreateAdvisor(fixture, true).RecommendMonthlyAsync(AdviceRequest(fixture));
+
+        Assert.NotNull(advice);
+        Assert.All(advice!.ValidDistributions, distribution => Assert.Equal(policy, distribution.Policy));
+        Assert.DoesNotContain(advice.ValidDistributions.SelectMany(distribution => distribution.Legs), leg => leg.Block is VacationFractionationBlock.Fixed7 or VacationFractionationBlock.Fixed8);
+    }
+
+    [Fact]
+    public async Task Asesor_mpav_evalua_cero_menos_mas_y_excluye_el_plan_editado_sin_escribir()
+    {
+        await using var fixture = await Fixture.CreateAsync(employeeId: 7140);
+        await fixture.AddPolicyAsync();
+        var ledger = await fixture.Db.LedgerFinales.SingleAsync();
+        ledger.PeriodEndDate = new DateOnly(2026, 10, 31);
+        ledger.MaxUseDate = new DateOnly(2027, 2, 28);
+        var ownPlan = fixture.Plan(7, new DateOnly(2026, 10, 10));
+        ownPlan.Id = 88140;
+        fixture.Db.VacationPlans.Add(ownPlan);
+        await fixture.Db.SaveChangesAsync();
+        fixture.Db.ChangeTracker.Clear();
+        var advisor = CreateAdvisor(fixture, true);
+        var context = AdviceRequest(fixture) with { ExcludePlanId = ownPlan.Id };
+        var beforeCount = await fixture.Db.VacationPlans.CountAsync();
+        var beforeRequests = await fixture.Db.VacationRequests.CountAsync();
+        var beforeMovements = await fixture.Db.VacationMovements.CountAsync();
+        var beforeAttributions = await fixture.Db.VacationFractionationAttributions.CountAsync();
+
+        var zero = await advisor.EvaluateAsync(new MpavScenarioRequest(context, 0));
+        var less = await advisor.EvaluateAsync(new MpavScenarioRequest(context, 3));
+        var more = await advisor.EvaluateAsync(new MpavScenarioRequest(context, 15));
+        var beforeExclusion = await advisor.DiagnoseAsync(context with { ExcludePlanId = null });
+        var exact = await advisor.EvaluateAsync(new MpavScenarioRequest(context, 7));
+        var dated = await advisor.EvaluateAsync(new MpavScenarioRequest(context, 7,
+            new DateOnly(2026, 11, 10), new DateOnly(2026, 11, 16)));
+
+        Assert.Equal(30m, zero!.DaysRemaining);
+        Assert.Equal(27m, less!.DaysRemaining);
+        Assert.Equal(15m, more!.DaysRemaining);
+        Assert.True(less.DistributionValid);
+        Assert.True(more.DistributionValid);
+        Assert.Equal(7m, beforeExclusion!.ExistingCommitments);
+        Assert.Equal(30m, zero.Before.DaysToCoverBeforeExpiry); // exclusión del plan editado
+        Assert.True(exact!.DistributionValid);
+        Assert.True(dated!.DistributionValid);
+        Assert.True(dated.DatesValidated);
+        Assert.Equal(beforeCount, await fixture.Db.VacationPlans.CountAsync());
+        Assert.Equal(beforeRequests, await fixture.Db.VacationRequests.CountAsync());
+        Assert.Equal(beforeMovements, await fixture.Db.VacationMovements.CountAsync());
+        Assert.Equal(beforeAttributions, await fixture.Db.VacationFractionationAttributions.CountAsync());
+    }
+
+    [Fact]
+    public async Task Asesor_mpav_excluye_derechos_congelados_de_la_disponibilidad()
+    {
+        await using var fixture = await Fixture.CreateAsync(employeeId: 7119);
+        await fixture.AddPolicyAsync();
+        var ledger = await fixture.Db.LedgerFinales.SingleAsync();
+        ledger.PeriodEndDate = new DateOnly(2025, 12, 4);
+        ledger.MaxUseDate = new DateOnly(2027, 12, 4);
+        ledger.ExpiredDays = 5m;
+        await fixture.Db.SaveChangesAsync();
+        fixture.Db.ChangeTracker.Clear();
+
+        var diagnosis = await CreateAdvisor(fixture, true, freezeExpired: true)
+            .DiagnoseAsync(AdviceRequest(fixture));
+
+        Assert.NotNull(diagnosis);
+        Assert.Equal(25m, diagnosis!.PlanningAvailability);
+        Assert.Equal(25m, diagnosis.DaysToCoverBeforeExpiry);
+    }
+
+    private static MpavAdvisorService CreateAdvisor(Fixture fixture, bool authorized, bool freezeExpired = false)
+    {
+        var team = DispatchProxy.Create<IVacationTeamService, AdvisorTeamProxy>();
+        ((AdvisorTeamProxy)(object)team).Authorized = authorized;
+        var fractionation = freezeExpired
+            ? new VacationFractionationService(fixture.Factory, new FixedClock(Now), new FreezeExpiredPolicy())
+            : fixture.Fractionation;
+        return new MpavAdvisorService(fixture.Factory, fractionation,
+            new VacationPlanningAvailabilityService(fractionation), team);
+    }
+
+    private static MpavAdviceRequest AdviceRequest(Fixture fixture) =>
+        new(9001, fixture.EmployeeId, "2025-2026", AsOf, VinculoLaboralId: $"BUK:{fixture.EmployeeId}:2020-01-01");
+
+    public class AdvisorTeamProxy : DispatchProxy
+    {
+        public bool Authorized { get; set; }
+
+        protected override object? Invoke(System.Reflection.MethodInfo? targetMethod, object?[]? args)
+        {
+            if (targetMethod?.Name == nameof(IVacationTeamService.IsInScopeAsync))
+                return Task.FromResult(Authorized);
+            throw new NotSupportedException($"Método inesperado en prueba: {targetMethod?.Name}");
+        }
+    }
+
+    private sealed class FreezeExpiredPolicy : IExpiredDaysPolicyService
+    {
+        public ExpiredDaysPolicy GetForMonth(YearMonth month) => ExpiredDaysPolicy.Freeze;
+        public void Invalidate() { }
+    }
 
     [Fact]
     public async Task Disponibilidad_de_15_dias_expone_dos_alternativas_y_impacto_sin_escritura()
@@ -49,6 +485,92 @@ public sealed class VacationFractionationServiceTests
     }
 
     [Fact]
+    public async Task Alternativas_de_15_dias_se_persisten_exactamente_y_rechazan_bloques_fijos_discontinuos()
+    {
+        await using var fixture = await Fixture.CreateAsync(employeeId: 6793);
+        await fixture.AddPolicyAsync();
+        var availability = await new VacationPlanningAvailabilityService(fixture.Fractionation).SimulateAsync(
+            fixture.EmployeeId, new DateOnly(2026, 12, 10), new DateOnly(2026, 12, 24),
+            new DateOnly(2026, 12, 8));
+        var flexible = Assert.Single(availability.Alternatives, alternative =>
+            alternative.Legs.Count == 1 && alternative.Legs[0].Block == VacationFractionationBlock.Flexible);
+        var fixedBlocks = Assert.Single(availability.Alternatives, alternative =>
+            alternative.Legs.Sum(leg => leg.Days) == 15 && alternative.Legs.Any(leg => leg.Block == VacationFractionationBlock.Fixed7));
+        Assert.Equal(15, flexible.Legs.Sum(leg => leg.Days));
+        Assert.Equal(new[] { VacationFractionationBlock.Fixed7, VacationFractionationBlock.Fixed8 },
+            fixedBlocks.Legs.OrderBy(leg => leg.StartDate).Select(leg => leg.Block).ToArray());
+
+        var clock = new FixedClock(Now);
+        var writer = new VacationFractionationAttributionService(fixture.Factory, new AllowAllWriteGuard(), clock, fixture.Fractionation);
+        var planFlexible = fixture.Plan(15, new DateOnly(2026, 12, 10));
+        Assert.Equal(planFlexible.DiasPropuestos, flexible.Legs.Sum(leg => leg.Days));
+        Assert.All(flexible.Legs, leg => Assert.True(
+            leg.StartDate >= planFlexible.FechaInicioPropuesta && leg.EndDate <= planFlexible.FechaFinPropuesta
+            && leg.EndDate.DayNumber - leg.StartDate.DayNumber + 1 == leg.Days
+            && !string.IsNullOrWhiteSpace(leg.VinculoLaboralId)
+            && !string.IsNullOrWhiteSpace(leg.EarningPeriodId),
+            $"Flexible: {leg.StartDate:yyyy-MM-dd}..{leg.EndDate:yyyy-MM-dd}/{leg.Days}; vínculo='{leg.VinculoLaboralId}', earning='{leg.EarningPeriodId}'"));
+        await PersistAsync(fixture, writer, planFlexible, flexible.Legs);
+        var planFixed = fixture.Plan(15, new DateOnly(2026, 12, 10));
+        Assert.All(fixedBlocks.Legs, leg => Assert.True(
+            leg.StartDate >= planFixed.FechaInicioPropuesta && leg.EndDate <= planFixed.FechaFinPropuesta
+            && leg.EndDate.DayNumber - leg.StartDate.DayNumber + 1 == leg.Days
+            && !string.IsNullOrWhiteSpace(leg.VinculoLaboralId)
+            && !string.IsNullOrWhiteSpace(leg.EarningPeriodId),
+            $"{leg.Block}: {leg.StartDate:yyyy-MM-dd}..{leg.EndDate:yyyy-MM-dd}/{leg.Days}; vínculo='{leg.VinculoLaboralId}', earning='{leg.EarningPeriodId}'; plan {planFixed.FechaInicioPropuesta:yyyy-MM-dd}..{planFixed.FechaFinPropuesta:yyyy-MM-dd}"));
+        await PersistAsync(fixture, writer, planFixed, fixedBlocks.Legs);
+
+        var rows = await fixture.Db.VacationFractionationAttributions.AsNoTracking()
+            .Where(row => row.OriginType == VacationFractionationOriginType.Plan)
+            .OrderBy(row => row.OriginId).ThenBy(row => row.Block).ToListAsync();
+        Assert.Collection(rows,
+            row => { Assert.Equal(planFlexible.Id, row.OriginId); Assert.Equal("Flexible", row.Block); Assert.Equal(15m, row.Days); },
+            row => { Assert.Equal(planFixed.Id, row.OriginId); Assert.Equal("Fijo7", row.Block); Assert.Equal(7m, row.Days); },
+            row => { Assert.Equal(planFixed.Id, row.OriginId); Assert.Equal("Fijo8", row.Block); Assert.Equal(8m, row.Days); });
+        Assert.Contains(fixedBlocks.Legs[0].StartDate.ToString("yyyy-MM-dd"), rows[1].EvidenceJson);
+
+        var discontinuousPlan = fixture.Plan(7, new DateOnly(2027, 2, 1));
+        var discontinuous = new[]
+        {
+            fixedBlocks.Legs[0] with { Days = 3, StartDate = discontinuousPlan.FechaInicioPropuesta, EndDate = discontinuousPlan.FechaInicioPropuesta.AddDays(2) },
+            fixedBlocks.Legs[0] with { Days = 4, StartDate = discontinuousPlan.FechaInicioPropuesta.AddDays(4), EndDate = discontinuousPlan.FechaFinPropuesta }
+        };
+        await using (var tx = await fixture.Db.Database.BeginTransactionAsync())
+        {
+            fixture.Db.VacationPlans.Add(discontinuousPlan);
+            await fixture.Db.SaveChangesAsync();
+            await Assert.ThrowsAsync<InvalidOperationException>(() => writer.ReplacePlanDistributionAsync(
+                fixture.Db, discontinuousPlan, discontinuous, 9001, "auditor@ibr.test"));
+            await tx.RollbackAsync();
+        }
+        Assert.False(await fixture.Db.VacationPlans.AnyAsync(plan => plan.Id == discontinuousPlan.Id));
+        Assert.False(await fixture.Db.VacationFractionationAttributions.AnyAsync(row => row.OriginId == discontinuousPlan.Id));
+    }
+
+    private static async Task PersistAsync(
+        Fixture fixture,
+        VacationFractionationAttributionService writer,
+        VacationPlan plan,
+        IReadOnlyList<VacationPlanningAllocationLeg> legs)
+    {
+        await using var tx = await fixture.Db.Database.BeginTransactionAsync();
+        fixture.Db.VacationPlans.Add(plan);
+        await fixture.Db.SaveChangesAsync();
+        try
+        {
+            await writer.ReplacePlanDistributionAsync(fixture.Db, plan, legs, 9001, "auditor@ibr.test");
+        }
+        catch (Exception exception)
+        {
+            throw new InvalidOperationException(
+                $"Plan {plan.Id} {plan.FechaInicioPropuesta:yyyy-MM-dd}..{plan.FechaFinPropuesta:yyyy-MM-dd}/{plan.DiasPropuestos}; "
+                + string.Join("; ", legs.Select(leg => $"{leg.Block}:{leg.StartDate:yyyy-MM-dd}..{leg.EndDate:yyyy-MM-dd}/{leg.Days} link='{leg.VinculoLaboralId}' earning='{leg.EarningPeriodId}'")),
+                exception);
+        }
+        await tx.CommitAsync();
+    }
+
+    [Fact]
     public async Task Disponibilidad_insuficiente_retorna_dos_dias_y_rechaza_tres()
     {
         await using var fixture = await Fixture.CreateAsync(recognized: 2m, pending: 2m, employeeId: 6787);
@@ -79,6 +601,164 @@ public sealed class VacationFractionationServiceTests
         Assert.Equal(2, result.AvailableDays);
         Assert.Equal("El colaborador únicamente dispone de 2 días de vacaciones para planificar.", result.RejectionReason);
         Assert.Empty(result.Alternatives);
+    }
+
+    [Fact]
+    public async Task Atribucion_de_plan_25_dias_se_guarda_y_se_proyecta_en_dos_periodos()
+    {
+        await using var fixture = await Fixture.CreateAsync(employeeId: 6791);
+        const string link = "BUK:6791:2020-01-01";
+        var oldLedger = await fixture.Db.LedgerFinales.SingleAsync();
+        oldLedger.TakenDays = 10m;
+        oldLedger.PendingBalance = 20m;
+        oldLedger.MaxUseDate = new DateOnly(2026, 12, 4);
+        fixture.Db.LedgerFinales.Add(new VacationLedgerFinal
+        {
+            EmployeeId = fixture.EmployeeId,
+            Period = "2026-2027",
+            PeriodStartDate = new DateOnly(2025, 12, 5),
+            PeriodEndDate = new DateOnly(2026, 12, 4),
+            MaxUseDate = new DateOnly(2027, 12, 4),
+            BagType = VacationLedgerCategory.Legales,
+            EarnedDays = 30m,
+            TakenDays = 0m,
+            PendingBalance = 30m,
+            IsCurrent = true,
+            VinculoLaboralId = link,
+            EarningPeriodId = "2026-2027",
+            CalculatedAt = Now.UtcDateTime,
+        });
+        await fixture.AddPolicyAsync("2025-2026");
+        await fixture.AddPolicyAsync("2026-2027");
+
+        fixture.Db.VacationMovements.Add(new VacationMovement
+        {
+            EmployeeId = fixture.EmployeeId, Type = VacationMovementType.Devengo,
+            Bag = VacationMovementBag.Legales, Period = "2025-2026",
+            EarningPeriodId = "2025-2026", VinculoLaboralId = link,
+            Date = new DateOnly(2025, 12, 5), Days = 30m,
+            PostingKey = "Fractionation:6791:right-old", State = VacationMovementState.Vigente,
+            CreatedAt = Now.UtcDateTime,
+        });
+        await fixture.Db.SaveChangesAsync();
+
+        var historical = new[]
+        {
+            (Id: 67911, Start: new DateOnly(2026, 1, 5), Days: 8),
+            (Id: 67912, Start: new DateOnly(2026, 2, 5), Days: 1),
+            (Id: 67913, Start: new DateOnly(2026, 3, 5), Days: 1),
+        };
+        foreach (var row in historical)
+        {
+            fixture.Db.VacationRequests.Add(new VacationRequest
+            {
+                VacationId = row.Id, EmployeeId = fixture.EmployeeId,
+                StartDate = row.Start, EndDate = row.Start.AddDays(row.Days - 1),
+                CalendarDays = row.Days, WorkingDays = row.Days, Status = "approved",
+                CreatedAt = Now.UtcDateTime,
+            });
+        }
+        await fixture.Db.SaveChangesAsync();
+        foreach (var row in historical)
+        {
+            var movement = new VacationMovement
+            {
+                EmployeeId = fixture.EmployeeId, Type = VacationMovementType.Goce,
+                Bag = VacationMovementBag.Legales, Period = "2025-2026",
+                EarningPeriodId = "2025-2026", VinculoLaboralId = link,
+                Date = row.Start, Days = -row.Days,
+                PostingKey = $"Fractionation:6791:historic:{row.Id}",
+                State = VacationMovementState.Vigente, CreatedAt = Now.UtcDateTime,
+                ReferenceType = VacationMovementReference.Solicitud, ReferenceId = row.Id,
+            };
+            fixture.Db.VacationMovements.Add(movement);
+            await fixture.Db.SaveChangesAsync();
+            fixture.Db.VacationRequestAssignments.Add(new VacationRequestAssignment
+            {
+                VacationId = row.Id, MovementId = movement.Id, Bag = VacationMovementBag.Legales,
+                Period = "2025-2026", EarningPeriodId = "2025-2026", Days = row.Days,
+                VinculoLaboralId = link, CreatedAt = Now.UtcDateTime,
+            });
+        }
+        await fixture.Db.SaveChangesAsync();
+        fixture.Db.ChangeTracker.Clear();
+
+        var asOf = new DateOnly(2026, 12, 20);
+        var start = new DateOnly(2026, 11, 25);
+        var end = new DateOnly(2026, 12, 19);
+        var availability = await new VacationPlanningAvailabilityService(fixture.Fractionation)
+            .SimulateAsync(fixture.EmployeeId, start, end, asOf);
+        Assert.True(availability.IsCovered, availability.RejectionReason);
+        var selected = Assert.Single(availability.Alternatives, alternative => alternative.Legs.Sum(leg => leg.Days) == 25);
+        Assert.True(selected.Legs.Any(leg => leg.EarningPeriodId == "2025-2026"
+            && leg.Block == VacationFractionationBlock.Fixed7 && leg.Days == 7),
+            string.Join(" | ", availability.Periods.Select(row => $"{row.Period}/{row.EarningPeriodId}: right={row.RecognizedEntitlement} pending={row.AccountingPendingBalance}; {row.FunctionalState} {row.IsAvailableForPlanning} {row.PlanifiableBalance} {row.Fixed7.Pending}/{row.Fixed8.Pending}/{row.Flexible.Pending} {string.Join(';', row.Issues.Select(issue => $"{issue.Type}:{issue.Detail}"))}")));
+        Assert.Contains(selected.Legs, leg => leg.EarningPeriodId == "2025-2026"
+            && leg.Block == VacationFractionationBlock.Flexible && leg.Days == 13);
+        Assert.Contains(selected.Legs, leg => leg.EarningPeriodId == "2026-2027"
+            && leg.Block == VacationFractionationBlock.Flexible && leg.Days == 5);
+
+        var plan = fixture.Plan(25, start, end);
+        var writeClock = new FixedClock(new DateTimeOffset(2026, 12, 20, 12, 0, 0, TimeSpan.Zero));
+        var writeFractionation = new VacationFractionationService(fixture.Factory, writeClock,
+            null, fixture.Policy, fixture.Reader);
+        var attributionWriter = new VacationFractionationAttributionService(
+            fixture.Factory, new AllowAllWriteGuard(), writeClock, writeFractionation);
+        await using (var transaction = await fixture.Db.Database.BeginTransactionAsync())
+        {
+            fixture.Db.VacationPlans.Add(plan);
+            await fixture.Db.SaveChangesAsync();
+            await attributionWriter.ReplacePlanDistributionAsync(
+                fixture.Db, plan, selected.Legs, 9001, "auditor@ibr.test");
+            await transaction.CommitAsync();
+        }
+        Assert.Equal(3, await fixture.Db.VacationFractionationAttributions.CountAsync());
+
+        await using (var transaction = await fixture.Db.Database.BeginTransactionAsync())
+        {
+            await attributionWriter.ReplacePlanDistributionAsync(
+                fixture.Db, plan, selected.Legs, 9001, "auditor@ibr.test");
+            await transaction.CommitAsync();
+        }
+        Assert.Equal(3, await fixture.Db.VacationFractionationAttributions.CountAsync());
+
+        var projected = await writeFractionation.BuildAsync([fixture.EmployeeId], asOf);
+        var oldPeriod = Assert.Single(projected, row => row.EarningPeriodId == "2025-2026");
+        var newPeriod = Assert.Single(projected, row => row.EarningPeriodId == "2026-2027");
+        Assert.True(oldPeriod.Fixed7.Planned == 7m,
+            string.Join(" | ", await fixture.Db.VacationFractionationAttributions.Select(row => row.EvidenceJson).ToListAsync()));
+        Assert.Equal(13m, oldPeriod.Flexible.Planned);
+        Assert.Equal(5m, newPeriod.Flexible.Planned);
+        Assert.Equal(25m, oldPeriod.Fixed7.Planned + oldPeriod.Flexible.Planned + newPeriod.Flexible.Planned);
+    }
+
+    [Fact]
+    public async Task Distribucion_invalida_revierte_el_plan_y_todas_sus_atribuciones()
+    {
+        await using var fixture = await Fixture.CreateAsync(employeeId: 6792);
+        await fixture.AddPolicyAsync();
+        var plan = fixture.Plan(6, new DateOnly(2026, 11, 10));
+        var writeClock = new FixedClock(Now);
+        var fractionation = new VacationFractionationService(fixture.Factory, writeClock,
+            null, fixture.Policy, fixture.Reader);
+        var writer = new VacationFractionationAttributionService(
+            fixture.Factory, new AllowAllWriteGuard(), writeClock, fractionation);
+        var invalid = new VacationPlanningAllocationLeg(
+            "2025-2026", $"BUK:{fixture.EmployeeId}:2020-01-01", "2025-2026",
+            VacationFractionationPolicy.FixedFlexible7815, VacationFractionationBlock.Fixed7,
+            6, plan.FechaInicioPropuesta, plan.FechaFinPropuesta);
+
+        await using (var transaction = await fixture.Db.Database.BeginTransactionAsync())
+        {
+            fixture.Db.VacationPlans.Add(plan);
+            await fixture.Db.SaveChangesAsync();
+            await Assert.ThrowsAsync<InvalidOperationException>(() => writer.ReplacePlanDistributionAsync(
+                fixture.Db, plan, [invalid], 9001, "auditor@ibr.test"));
+            await transaction.RollbackAsync();
+        }
+
+        Assert.Equal(0, await fixture.Db.VacationPlans.CountAsync());
+        Assert.Equal(0, await fixture.Db.VacationFractionationAttributions.CountAsync());
     }
 
     [Theory]
@@ -536,15 +1216,18 @@ public sealed class VacationFractionationServiceTests
         public VacationFractionationService Fractionation { get; }
         public int EmployeeId { get; }
 
-        public async Task AddPolicyAsync()
+        public async Task AddPolicyAsync(string earningPeriodId = "2025-2026",
+            VacationFractionationPolicy policy = VacationFractionationPolicy.FixedFlexible7815,
+            decimal? specialEntitlement = null)
         {
             Db.VacationFractionationPolicies.Add(new VacationFractionationPolicyRecord
             {
                 EmployeeId = EmployeeId,
                 VinculoLaboralId = $"BUK:{EmployeeId}:2020-01-01",
-                EarningPeriodId = "2025-2026",
-                Policy = nameof(VacationFractionationPolicy.FixedFlexible7815),
+                EarningPeriodId = earningPeriodId,
+                Policy = policy.ToString(),
                 PolicyVersion = "test-v1",
+                SpecialEntitlement = specialEntitlement,
                 AdoptedAt = Now.UtcDateTime,
                 Reason = "Política de prueba",
                 Origin = VacationFractionationPolicyOrigin.Confirmed,

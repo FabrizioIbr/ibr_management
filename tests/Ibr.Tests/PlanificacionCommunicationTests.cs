@@ -1,6 +1,7 @@
 ﻿using Ibr.Application.Mail;
 using Ibr.Application.Vacations;
 using Ibr.Application.Vacations.Communication;
+using Ibr.Application.Vacations.Fractionation;
 using Ibr.Domain.Entities;
 using Ibr.Infrastructure.Persistence;
 using Ibr.Infrastructure.Vacations;
@@ -153,6 +154,63 @@ public sealed class PlanificacionCommunicationTests : IAsyncLifetime
         Assert.Equal(D(12, 5), stored.FechaFinPropuesta);
         var item = Assert.Single(page!.Items);
         Assert.Equal(PlanificacionConciliacionClasificacion.Coincide, item.Clasificacion);
+    }
+
+    [Fact]
+    public async Task Conciliacion_transfiere_evidencia_a_solicitud_sin_doble_consumo()
+    {
+        var start = D(12, 1);
+        var end = D(12, 5);
+        var planId = await AddPlan(10, start, end);
+        await AddRequest(5011, 10, start, end, "approved");
+        var ledger = await _db.LedgerFinales.SingleAsync(row => row.EmployeeId == 10);
+        ledger.VinculoLaboralId = "BUK:10:2020-01-01";
+        ledger.EarningPeriodId = "2026-2027";
+        _db.VacationFractionationPolicies.Add(new VacationFractionationPolicyRecord
+        {
+            EmployeeId = 10,
+            VinculoLaboralId = "BUK:10:2020-01-01",
+            EarningPeriodId = "2026-2027",
+            Policy = nameof(VacationFractionationPolicy.FixedFlexible7815),
+            PolicyVersion = "test-v1",
+            AdoptedAt = Now.UtcDateTime,
+            Reason = "Política de prueba",
+            Origin = VacationFractionationPolicyOrigin.Confirmed,
+            ResponsibleEmployeeId = 1,
+            ResponsibleEmail = "jefa@ibr.com.pe",
+            CreatedAt = Now.UtcDateTime,
+        });
+        await _db.SaveChangesAsync();
+        _db.VacationFractionationAttributions.Add(new VacationFractionationAttributionRecord
+        {
+            EmployeeId = 10,
+            VinculoLaboralId = "BUK:10:2020-01-01",
+            EarningPeriodId = "2026-2027",
+            OriginType = VacationFractionationOriginType.Plan,
+            OriginId = planId,
+            Block = "Flexible",
+            Days = 5m,
+            Attribution = "Confirmada",
+            EvidenceJson = $$"""[{"Period":"2026-2027","StartDate":"{{start:yyyy-MM-dd}}","EndDate":"{{end:yyyy-MM-dd}}","Days":5,"Policy":0,"Block":2}]""",
+            CreatedAt = Now.UtcDateTime,
+            CreatedByEmployeeId = 1,
+            CreatedByEmail = "jefa@ibr.com.pe",
+        });
+        await _db.SaveChangesAsync();
+
+        await VacationPlanReconciler.ReconcileAsync(_db, [10], new FixedClock(Now));
+        _db.ChangeTracker.Clear();
+        var linkedPlan = await _db.VacationPlans.SingleAsync(row => row.Id == planId);
+        Assert.Equal(5011, linkedPlan.SolicitudId);
+        Assert.Equal(2, await _db.VacationFractionationAttributions.CountAsync());
+        Assert.Contains(await _db.VacationFractionationAttributions.ToListAsync(), row =>
+            row.OriginType == VacationFractionationOriginType.Plan && row.OriginId == planId);
+        Assert.Contains(await _db.VacationFractionationAttributions.ToListAsync(), row =>
+            row.OriginType == VacationFractionationOriginType.Request && row.OriginId == 5011);
+
+        var fractionation = new VacationFractionationService(new TestFactory(_options), new FixedClock(Now));
+        var diagnostic = Assert.Single(await fractionation.BuildAsync([10], DateOnly.FromDateTime(Now.DateTime)));
+        Assert.Equal(5m, diagnostic.Flexible.Reserved);
     }
 
     [Fact]
@@ -337,6 +395,61 @@ public sealed class PlanificacionCommunicationTests : IAsyncLifetime
         Assert.Contains("Planificacion_Vacaciones_", preview.NombreAdjunto);
         Assert.True(preview.AdjuntoExcel.Length > 1000);
         Assert.Equal(preview.TotalDias, preview.Planes.Sum(row => row.Days));
+    }
+
+    [Fact]
+    public async Task Vista_previa_y_envio_conservan_las_atribuciones_de_fraccionamiento()
+    {
+        var start = D(12, 15);
+        var end = D(12, 18);
+        var planId = await AddPlan(10, start, end);
+        _db.VacationFractionationPolicies.Add(new VacationFractionationPolicyRecord
+        {
+            EmployeeId = 10,
+            VinculoLaboralId = "BUK:10:2020-01-01",
+            EarningPeriodId = "2026-2027",
+            Policy = nameof(VacationFractionationPolicy.FixedFlexible7815),
+            PolicyVersion = "test-v1",
+            AdoptedAt = Now.UtcDateTime,
+            Reason = "Política de prueba",
+            Origin = VacationFractionationPolicyOrigin.Confirmed,
+            ResponsibleEmployeeId = 1,
+            ResponsibleEmail = "jefa@ibr.com.pe",
+            CreatedAt = Now.UtcDateTime,
+        });
+        await _db.SaveChangesAsync();
+        _db.VacationFractionationAttributions.Add(new VacationFractionationAttributionRecord
+        {
+            EmployeeId = 10,
+            VinculoLaboralId = "BUK:10:2020-01-01",
+            EarningPeriodId = "2026-2027",
+            OriginType = VacationFractionationOriginType.Plan,
+            OriginId = planId,
+            Block = "Flexible",
+            Days = 4m,
+            Attribution = "Confirmada",
+            EvidenceJson = $$"""[{"Period":"2026-2027","StartDate":"{{start:yyyy-MM-dd}}","EndDate":"{{end:yyyy-MM-dd}}","Days":4,"Policy":0,"Block":2}]""",
+            CreatedAt = Now.UtcDateTime,
+            CreatedByEmployeeId = 1,
+            CreatedByEmail = "jefa@ibr.com.pe",
+        });
+        await _db.SaveChangesAsync();
+
+        var preview = await _envio.PrepareAsync(1, 10, false, [planId]);
+        var snapshot = Assert.Single(preview.Planes);
+        var attribution = Assert.Single(snapshot.AtribucionesFraccionamiento!);
+        Assert.Equal("Flexible", attribution.Bloque);
+        Assert.Equal(4m, attribution.Dias);
+
+        var result = await _envio.SendAsync(new PlanificacionEnvioSendRequest(
+            1, 10, false, [planId], preview.ClaveIdempotencia, preview.HuellaPlanes,
+            "colaborador@ibr.com.pe"));
+        Assert.True(result.Succeeded, result.Error);
+        _db.ChangeTracker.Clear();
+        var persistedSnapshot = await _db.PlanificacionEnvioDetalles
+            .Select(detail => detail.SnapshotJson).SingleAsync();
+        Assert.Contains("atribucionesFraccionamiento", persistedSnapshot);
+        Assert.Contains("Flexible", persistedSnapshot);
     }
 
     [Fact]

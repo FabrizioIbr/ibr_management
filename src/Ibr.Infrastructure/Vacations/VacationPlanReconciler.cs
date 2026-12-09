@@ -147,6 +147,9 @@ internal static class VacationPlanReconciler
             if (exactPlanCount == 1 && exactRequestCount == 1)
             {
                 var plan = exactPlans![0];
+                if (!await VacationFractionationAttributionLifecycle.CopyPlanToRequestAsync(
+                        db, plan, request, clock.UtcStamp(), cancellationToken))
+                    continue;
                 var changed = false;
 
                 if (plan.SolicitudId != request.VacationId)

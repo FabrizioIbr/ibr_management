@@ -796,6 +796,10 @@ public interface IVacationTeamService
         string? employee = null,
         CancellationToken cancellationToken = default);
 
+    /// <summary>Solicitudes Buk pendientes y su relación informativa con planes, en una consulta de lectura por lote.</summary>
+    Task<IReadOnlyList<VacationPendingPlanningRequestDto>> GetPendingPlanningRequestsAsync(
+        int bossEmployeeId, bool unrestricted, CancellationToken cancellationToken = default);
+
     /// <summary>FIFO de un colaborador. Devuelve null si está fuera del alcance del jefe.</summary>
     Task<EmployeeVacationDto?> GetMemberPeriodsAsync(int bossEmployeeId, int targetEmployeeId, bool unrestricted, CancellationToken cancellationToken = default);
 
@@ -812,13 +816,13 @@ public interface IVacationTeamService
     /// Registra un plan del jefe en Planificacion_Vacaciones (estado "Pendiente") para un colaborador del equipo.
     /// Pasa a "Confirmado" cuando Buk trae una solicitud del colaborador con las mismas fechas.
     /// </summary>
-    Task<VacationPlanResult> PlanificarAsync(int bossEmployeeId, int targetEmployeeId, DateOnly start, DateOnly end, bool unrestricted, string? observaciones = null, string? createdByEmail = null, CancellationToken cancellationToken = default);
+    Task<VacationPlanResult> PlanificarAsync(int bossEmployeeId, int targetEmployeeId, DateOnly start, DateOnly end, bool unrestricted, string? observaciones = null, string? createdByEmail = null, CancellationToken cancellationToken = default, IReadOnlyList<VacationPlanningAllocationLeg>? allocation = null);
 
     /// <summary>Registra un Plan de Pares: crea dos tramos con el mismo Connect_Id en una sola transacción.</summary>
     Task<VacationPlanResult> PlanificarConjuntoAsync(int bossEmployeeId, int targetEmployeeId, DateOnly start1, DateOnly end1, DateOnly start2, DateOnly end2, bool unrestricted, string? observaciones = null, string? createdByEmail = null, CancellationToken cancellationToken = default);
 
     /// <summary>Actualiza las fechas y observaciones de un plan "Pendiente" del equipo; los confirmados no se editan.</summary>
-    Task<VacationPlanResult> ActualizarPlanAsync(int bossEmployeeId, int planId, DateOnly start, DateOnly end, bool unrestricted, string? observaciones = null, CancellationToken cancellationToken = default);
+    Task<VacationPlanResult> ActualizarPlanAsync(int bossEmployeeId, int planId, DateOnly start, DateOnly end, bool unrestricted, string? observaciones = null, CancellationToken cancellationToken = default, IReadOnlyList<VacationPlanningAllocationLeg>? allocation = null);
 
     /// <summary>Actualiza los dos tramos de un Plan de Pares en una sola transacción.</summary>
     Task<VacationPlanResult> ActualizarConjuntoAsync(int bossEmployeeId, int planId, DateOnly start1, DateOnly end1, DateOnly start2, DateOnly end2, bool unrestricted, string? observaciones = null, CancellationToken cancellationToken = default);
