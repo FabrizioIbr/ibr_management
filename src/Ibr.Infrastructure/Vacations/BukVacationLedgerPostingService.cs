@@ -47,8 +47,6 @@ public sealed class BukVacationLedgerPostingService(
         var proposalCache = new Dictionary<(int EmployeeId, int? Exclude), VacationFifoProposalDto?>();
         var employeeCache = new Dictionary<int, EmployeeContext?>();
         var existingGoce = await LoadExistingGoceAsync(db, requests, cancellationToken);
-        var blockedEmployees = await VacationOpeningReviewPolicy.GetBlockedEmployeeIdsAsync(
-            db, requests.Select(request => request.EmployeeId).Distinct().ToArray(), cancellationToken);
         var openingCutoffs = await LoadOpeningCutoffsAsync(
             db, requests.Select(request => request.EmployeeId).Distinct().ToArray(), cancellationToken);
 
@@ -56,7 +54,7 @@ public sealed class BukVacationLedgerPostingService(
         {
             cancellationToken.ThrowIfCancellationRequested();
             var item = await EvaluateAsync(
-                request, today, existingGoce, proposalCache, employeeCache, blockedEmployees,
+                request, today, existingGoce, proposalCache, employeeCache,
                 openingCutoffs, cancellationToken);
             items.Add(item);
         }
@@ -80,7 +78,6 @@ public sealed class BukVacationLedgerPostingService(
         IReadOnlyDictionary<int, VacationMovement> existingGoce,
         Dictionary<(int EmployeeId, int? Exclude), VacationFifoProposalDto?> proposalCache,
         Dictionary<int, EmployeeContext?> employeeCache,
-        IReadOnlySet<int> blockedEmployees,
         IReadOnlyDictionary<int, DateOnly> openingCutoffs,
         CancellationToken cancellationToken)
     {
@@ -88,12 +85,6 @@ public sealed class BukVacationLedgerPostingService(
         var effectiveDays = EffectiveDays(request, today);
         var reservedDays = Math.Max(0m, request.CalendarDays - effectiveDays);
         var approved = string.Equals(request.Status, "approved", StringComparison.OrdinalIgnoreCase);
-
-        if (blockedEmployees.Contains(request.EmployeeId))
-        {
-            return Item(request, null, VacationBukPostingAction.Review, effectiveDays, null, [],
-                "La apertura del empleado está pendiente de revisión de Remuneraciones; no se publica en Buk V2.");
-        }
 
         if (!approved)
         {
@@ -175,6 +166,12 @@ public sealed class BukVacationLedgerPostingService(
             return Item(request, link.VinculoLaboralId, VacationBukPostingAction.Review, effectiveDays, null, [],
                 "No se pudo resolver el período laboral.");
 
+        // Solo una incidencia concreta del período/vínculo bloquea. Una clasificación histórica Baja
+        // en otro período no impide publicar una solicitud aprobada válida.
+        if (await HasPendingReviewAsync(request.EmployeeId, link.VinculoLaboralId, period.Label, cancellationToken))
+            return Item(request, link.VinculoLaboralId, VacationBukPostingAction.Review, effectiveDays,
+                period.Label, [], "El período tiene un asiento pendiente de revisión.");
+
         if (effectiveDays <= 0m)
         {
             if (currentGoce is not null)
@@ -194,6 +191,16 @@ public sealed class BukVacationLedgerPostingService(
         {
             return Item(request, link.VinculoLaboralId, VacationBukPostingAction.Skipped, effectiveDays,
                 period.Label, [], "El goce ya está al día.");
+        }
+
+        // Una reasignación/regularización manual válida de Remuneraciones no se reemplaza por FIFO
+        // automático mientras los días efectivos no cambien. La sincronización conserva la decisión.
+        if (currentGoce is not null
+            && currentGoce.PreviousMovementId is not null
+            && Math.Abs(Math.Abs(currentGoce.Days) - effectiveDays) <= 0.01m)
+        {
+            return Item(request, link.VinculoLaboralId, VacationBukPostingAction.Skipped, effectiveDays,
+                period.Label, [], "Se conserva la asignación manual vigente de Remuneraciones.");
         }
 
         if (options.Value.DryRun)
@@ -308,6 +315,17 @@ public sealed class BukVacationLedgerPostingService(
 
         return Item(request, currentGoce.VinculoLaboralId, VacationBukPostingAction.Reversed,
             Math.Abs(currentGoce.Days), currentGoce.Period, [], detail);
+    }
+
+    private async Task<bool> HasPendingReviewAsync(
+        int employeeId,
+        string vinculoLaboralId,
+        string earningPeriodId,
+        CancellationToken cancellationToken)
+    {
+        await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
+        return await VacationOpeningReviewPolicy.HasPendingReviewAsync(
+            db, employeeId, vinculoLaboralId, earningPeriodId, cancellationToken);
     }
 
     private async Task<VacationMovement?> FindReversalAsync(int movementId, CancellationToken cancellationToken)

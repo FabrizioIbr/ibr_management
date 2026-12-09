@@ -1,6 +1,7 @@
-﻿using System.Globalization;
+using System.Globalization;
 using Ibr.Application.Time;
 using Ibr.Application.Vacations;
+using Ibr.Application.Vacations.Fractionation;
 using Ibr.Domain.Entities;
 using Ibr.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
@@ -24,6 +25,11 @@ public sealed class VacationFifoProposalService(
     private static readonly string[] LegalesFirst =
         [VacationMovementBag.Legales, VacationMovementBag.LegalesVencidas, VacationMovementBag.Truncas];
 
+    // Freeze: las vencidas/acumuladas congeladas no participan del consumo ordinario y las truncas
+    // actuales se tratan como devengo (base de adelanto), no como bolsa directa.
+    private static readonly string[] FreezeOrder =
+        [VacationMovementBag.Legales];
+
     public async Task<VacationFifoProposalDto> ProposeAsync(
         int employeeId,
         CancellationToken cancellationToken = default,
@@ -37,27 +43,6 @@ public sealed class VacationFifoProposalService(
                                          && item.CompanyId == 2
                                          && item.Status == "activo", cancellationToken)
             ?? throw new InvalidOperationException($"El empleado {employeeId} no existe o no está activo.");
-
-        if (await VacationOpeningReviewPolicy.IsBlockedAsync(db, employeeId, cancellationToken))
-        {
-            var (blockedPriorizar, _) = ReadOrderSwitch();
-            return new VacationFifoProposalDto(
-                employeeId,
-                clock.PeruToday(),
-                blockedPriorizar ? VacationOrderMode.LegalesPrimero : VacationOrderMode.VencidasPrimero,
-                AperturaCutoff: null,
-                Bolsas: [],
-                Solicitudes: [],
-                Casos:
-                [
-                    new VacationProposalCaseDto(
-                        null,
-                        VacationProposalCaseKind.ConfianzaBaja,
-                        "La apertura del empleado está pendiente de revisión de Remuneraciones; " +
-                        "no se proponen asignaciones ni adelantos.",
-                        null)
-                ]);
-        }
 
         var employeePeriods = await db.EmployeePeriods
             .AsNoTracking()
@@ -87,6 +72,8 @@ public sealed class VacationFifoProposalService(
 
         var asOf = clock.PeruToday();
         var (priorizarLegales, activadoEl) = ReadOrderSwitch();
+        var expiredPolicy = await VacationFractionationConcurrencyLocks.GetExpiredPolicyAsync(
+            db, asOf, cancellationToken);
 
         // Un reverso vigente neutraliza su original: ambos se excluyen del cálculo FIFO.
         var reversedIds = movements
@@ -119,6 +106,17 @@ public sealed class VacationFifoProposalService(
 
         foreach (var request in requests)
         {
+            var requestPeriod = PeriodLabel(request.StartDate, anchor);
+            if (requestPeriod is not null
+                && await VacationOpeningReviewPolicy.HasPendingReviewAsync(
+                    db, employeeId, null, requestPeriod, cancellationToken))
+            {
+                cases.Add(Case(request.VacationId, VacationProposalCaseKind.ConfianzaBaja,
+                    $"El período {requestPeriod} tiene un asiento pendiente de revisión; la incidencia se acota a ese período.",
+                    request.CalendarDays));
+                continue;
+            }
+
             if (IsHistorical(employee, employeePeriods, request))
             {
                 cases.Add(Case(request.VacationId, VacationProposalCaseKind.SolicitudHistorica,
@@ -170,7 +168,11 @@ public sealed class VacationFifoProposalService(
         foreach (var request in eligible.Where(request => !overlapping.Contains(request.VacationId)))
         {
             var mode = ModeFor(request, priorizarLegales, activadoEl);
-            var order = mode == VacationOrderMode.LegalesPrimero ? LegalesFirst : VencidasFirst;
+            // Carry consume primero las vencidas elegibles. Freeze las preserva: no participan del
+            // consumo ordinario y la intervención queda para una regularización autorizada.
+            var order = expiredPolicy == VacationExpiredPolicy.Freeze
+                ? FreezeOrder
+                : mode == VacationOrderMode.LegalesPrimero ? LegalesFirst : VencidasFirst;
 
             var allocations = Allocate(request, order, lots, out var shortfall);
             var status = shortfall == 0m ? VacationProposalStatus.Completa : VacationProposalStatus.Parcial;
@@ -178,9 +180,18 @@ public sealed class VacationFifoProposalService(
             if (shortfall > 0m)
             {
                 var periodLabel = PeriodLabel(request.StartDate, anchor);
-                if (SuggestsAdelanto(null)
-                    && IsFirstPeriod(request.StartDate, anchor)
-                    && periodLabel is not null)
+                // En Freeze las truncas actuales representan el devengo del período y no se
+                // consumen como bolsa directa. Cuando la regla vigente lo permite, el faltante se
+                // cubre con un adelanto contra ese devengo (bolsa Adelantada). El goce sigue siendo
+                // uno solo: no se descuenta dos veces ni se envía automáticamente a Remuneraciones.
+                var truncasDelDevengo = lots
+                    .Where(lot => lot.Bag == VacationMovementBag.Truncas && lot.Remaining > 0m)
+                    .Sum(lot => lot.Remaining);
+                var puedeAdelantar = expiredPolicy == VacationExpiredPolicy.Freeze
+                                     && IsFirstPeriod(request.StartDate, anchor)
+                                     && periodLabel is not null
+                                     && truncasDelDevengo + 0.00005m >= shortfall;
+                if (puedeAdelantar)
                 {
                     allocations.Add(new VacationProposalAllocationDto(
                         VacationMovementBag.Adelantada,
@@ -190,8 +201,11 @@ public sealed class VacationFifoProposalService(
                         shortfall,
                         EsAdelantada: true));
                     cases.Add(Case(request.VacationId, VacationProposalCaseKind.AdelantoSugerido,
-                        $"Faltan {shortfall:0.##} días; el TIPO sugiere adelanto en el primer periodo laboral {periodLabel}.",
+                        $"Adelanto de {shortfall:0.##} días contra el devengo del período {periodLabel}; " +
+                        $"la disponibilidad neta del devengo queda en {truncasDelDevengo - shortfall:0.####} días.",
                         shortfall));
+                    shortfall = 0m;
+                    status = VacationProposalStatus.Completa;
                 }
                 else
                 {
@@ -409,14 +423,6 @@ public sealed class VacationFifoProposalService(
 
     private static string? PeriodLabel(DateOnly date, DateOnly? anchor) =>
         anchor is { } start ? VacationPeriodResolver.Resolve(date, start)?.Label : null;
-
-    private static bool SuggestsAdelanto(string? tipo)
-    {
-        var text = tipo?.ToUpperInvariant() ?? string.Empty;
-        return text.Contains("ADELANT", StringComparison.Ordinal)
-               || text.Contains("TRUNCA", StringComparison.Ordinal)
-               || text.Contains("PROPORCIONAL", StringComparison.Ordinal);
-    }
 
     private static bool IsOpening(VacationMovement movement) =>
         string.Equals(movement.ReferenceType, "Apertura", StringComparison.OrdinalIgnoreCase);

@@ -208,11 +208,7 @@ public sealed class OfficialV2PlanningLedgerReader(TimeProvider clock) : IPlanni
                     if (periodEntries.Select(entry => entry.EarningPeriodId?.Trim() ?? string.Empty)
                         .Distinct(StringComparer.OrdinalIgnoreCase).Count() > 1)
                         blockedEmployees.Add(employeeId);
-                    var hasTruncasEvidence = periodEntries.Any(entry =>
-                        entry.IsActive
-                        && (string.Equals(entry.Type, VacationMovementType.Truncas, StringComparison.Ordinal)
-                            || (string.Equals(entry.ReferenceType, VacationMovementReference.Apertura, StringComparison.Ordinal)
-                                && string.Equals(entry.SourceRecordKey, VacationOpeningComponent.Truncas, StringComparison.OrdinalIgnoreCase))));
+                    var hasTruncasEvidence = periodEntries.Any(VacationTruncasRecognition.IsRecognizedTrunca);
                     var truncas = row.Truncas != 0m || hasTruncasEvidence
                         ? row.Truncas
                         : ledgerRow?.TruncatedDays ?? 0m;

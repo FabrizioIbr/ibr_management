@@ -196,6 +196,12 @@ public sealed class PlanningCenterPresenter(
     IConfiguration? configuration = null)
 {
     private bool DiagnosticoMpav => configuration?.GetValue<bool>("DiagnosticoMpav") == true;
+    private bool MpavRecommendationsEnabled => configuration?.GetValue<bool>("PlanificacionControl:MpavRecommendationsEnabled") == true;
+    private bool MpavEnforceMinimum => configuration?.GetValue<bool>("PlanificacionControl:MpavEnforceMinimum") == true;
+    private DateOnly PlanningControlStart => DateOnly.TryParse(
+        configuration?["PlanificacionControl:FechaInicioControlPlanificacion"], out var configuredStart)
+        ? configuredStart
+        : PlanificacionControlOptions.DefaultStart;
 
     public static string? MinimumGuardMessage(MesPlanVm? month, decimal requested, decimal piso)
     {
@@ -284,32 +290,35 @@ public sealed class PlanningCenterPresenter(
 
         try
         {
-            RitmoPeriodInput? periodInput = activePeriod is null
-                ? null
-                : new RitmoPeriodInput(
-                    activePeriod.Label,
-                    activePeriod.Start,
-                    activePeriod.Limit,
-                    activePeriod.Days,
-                    activePeriod.Faltante,
-                    activePeriod.EsProporcional);
-            ritmoResponse = await facade.GetRitmoAsync(
-                new RitmoRequest(bossEmployeeId, employeeId, unrestricted, 12, today, periodInput), cancellationToken);
+            if (MpavRecommendationsEnabled || MpavEnforceMinimum)
+            {
+                RitmoPeriodInput? periodInput = activePeriod is null
+                    ? null
+                    : new RitmoPeriodInput(
+                        activePeriod.Label,
+                        activePeriod.Start,
+                        activePeriod.Limit,
+                        activePeriod.Days,
+                        activePeriod.Faltante,
+                        activePeriod.EsProporcional);
+                ritmoResponse = await facade.GetRitmoAsync(
+                    new RitmoRequest(bossEmployeeId, employeeId, unrestricted, 12, today, periodInput), cancellationToken);
+            }
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
             dataWarning ??= "No se pudo calcular el ritmo. Se muestra el escenario actual.";
         }
 
-        var ritmo = ritmoResponse?.Resultado ?? MotorRitmoForma.Calcular(new EntradaRitmo(
+        var ritmo = ritmoResponse?.Resultado ?? ((MpavRecommendationsEnabled || MpavEnforceMinimum) ? MotorRitmoForma.Calcular(new EntradaRitmo(
             today,
             row.LimitExpiration ?? row.NextExpiration ?? today.AddMonths(6),
             row.DiasEnRiesgo,
             row.SaldoDevengado,
             Nivel: "operativo",
-            TasaDevengoMensual: new AccrualPolicy().DaysPerMonth));
+            TasaDevengoMensual: new AccrualPolicy().DaysPerMonth)) : null);
 
-        if (DiagnosticoMpav)
+        if (DiagnosticoMpav && ritmo is not null)
         {
             logger?.LogInformation(
                 "[DIAG-MPAV] Presenter ritmo: modo={Modo} s={S} m={M} piso={Piso} eleccion={Eleccion}",
@@ -319,9 +328,13 @@ public sealed class PlanningCenterPresenter(
                 ritmo.PisoActual,
                 ritmo.EleccionActual);
         }
-        var scenarios = BuildScenarios(ritmoResponse, today);
+        var scenarios = MpavRecommendationsEnabled
+            ? BuildScenarios(ritmoResponse, today)
+            : Array.Empty<EscenarioVm>();
         var baseScenario = scenarios.FirstOrDefault(scenario => scenario.IsCurrent) ?? scenarios.FirstOrDefault();
-        var months = BuildMonths(matriz, row, scenarios, ritmo, today, ritmoResponse?.ConExistentes);
+        var months = BuildMonths(matriz, row, scenarios, ritmo, today, ritmoResponse?.ConExistentes,
+            showRecommendations: MpavRecommendationsEnabled, enforceMinimum: MpavEnforceMinimum,
+            currentMonthEnabled: today >= PlanningControlStart);
         if (DiagnosticoMpav)
         {
             foreach (var month in months)
@@ -411,12 +424,15 @@ public sealed class PlanningCenterPresenter(
         VacationMatrizDto matriz,
         VacationMatrizRowDto row,
         IReadOnlyList<EscenarioVm> scenarios,
-        ResultadoRitmo ritmo,
+        ResultadoRitmo? ritmo,
         DateOnly today,
-        ImpactoPlan? conExistentes = null)
+        ImpactoPlan? conExistentes = null,
+        bool showRecommendations = true,
+        bool enforceMinimum = true,
+        bool currentMonthEnabled = true)
     {
         var currentMonth = new DateOnly(today.Year, today.Month, 1);
-        var lastCurveMonth = ritmo.CurvaPiso.LastOrDefault()?.Mes;
+        var lastCurveMonth = ritmo?.CurvaPiso.LastOrDefault()?.Mes;
         var trackedMonths = matriz.Months
             .Select(month => new DateOnly(month.Year, month.Month, 1))
             .Where(month => month >= currentMonth
@@ -429,7 +445,7 @@ public sealed class PlanningCenterPresenter(
             month => month,
             month =>
             {
-                var point = ritmo.CurvaPiso.FirstOrDefault(item => item.Mes == month);
+                var point = ritmo?.CurvaPiso.FirstOrDefault(item => item.Mes == month);
                 var conMonth = conExistentes?.Meses.FirstOrDefault(item => item.Mes == month);
                 var risk = row.MonthlyRisks.FirstOrDefault(candidate =>
                     candidate.Year == month.Year && candidate.Month == month.Month);
@@ -448,7 +464,7 @@ public sealed class PlanningCenterPresenter(
             var risk = row.MonthlyRisks.FirstOrDefault(candidate =>
                 candidate.Year == month.Year && candidate.Month == month.Month);
             var scenario = scenarios.FirstOrDefault(candidate => candidate.Label.StartsWith(month.Label, StringComparison.OrdinalIgnoreCase));
-            var punto = ritmo.CurvaPiso.FirstOrDefault(candidate =>
+            var punto = ritmo?.CurvaPiso.FirstOrDefault(candidate =>
                 candidate.Mes.Year == month.Year && candidate.Mes.Month == month.Month);
             var conMonth = conExistentes?.Meses.FirstOrDefault(candidate =>
                 candidate.Mes.Year == month.Year && candidate.Mes.Month == month.Month);
@@ -459,7 +475,7 @@ public sealed class PlanningCenterPresenter(
                 ? coveredMonth
                 : (IsCovered: false, PlannedDays: 0m);
             var isCovered = conMonth?.Zona == MotorRitmoForma.ModoCubierto;
-            var zona = isCovered
+            var zona = !showRecommendations && !enforceMinimum ? null : isCovered
                 ? MotorRitmoForma.ModoCubierto
                 : conMonth?.Zona ?? punto?.Zona;
 
@@ -489,14 +505,15 @@ public sealed class PlanningCenterPresenter(
                 coveredDays,
                 zona,
                 punto?.HolguraMeses ?? 0m,
-                ritmo.FechaLimite,
+                ritmo?.FechaLimite,
                 zona,
                 null,
                 minimoEsteMes,
                 minimoSiguiente,
-                monthStart > currentMonth || punto is not null || conMonth is not null,
-                ritmo.S,
-                punto?.Recomendado ?? 0m));
+                monthStart > currentMonth || (monthStart == currentMonth && currentMonthEnabled)
+                    || punto is not null || conMonth is not null,
+                ritmo?.S ?? 0m,
+                showRecommendations ? punto?.Recomendado ?? 0m : 0m));
         }
 
         return months;

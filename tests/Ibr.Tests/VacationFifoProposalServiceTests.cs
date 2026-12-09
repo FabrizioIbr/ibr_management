@@ -1,3 +1,4 @@
+using Ibr.Application.Time;
 using Ibr.Application.Vacations;
 using Ibr.Domain.Entities;
 using Ibr.Infrastructure.Persistence;
@@ -9,7 +10,7 @@ using Microsoft.Extensions.Configuration;
 namespace Ibr.Tests;
 
 /// <summary>
-/// Propuesta FIFO de solo lectura: switch por fecha de activación, corte de apertura, reasignadas
+/// Propuesta FIFO de solo lectura: switch por fecha de activaciÃ³n, corte de apertura, reasignadas
 /// excluidas, y casos Solapada / DiasInconsistentes. No escribe en BD.
 /// </summary>
 public sealed class VacationFifoProposalServiceTests : IAsyncLifetime
@@ -302,6 +303,212 @@ public sealed class VacationFifoProposalServiceTests : IAsyncLifetime
 
         Assert.Equal("2026-2027", allocation.Period);
         Assert.Equal(1m, allocation.Days);
+    }
+
+    [Fact]
+    public async Task Carry_consume_primero_las_vencidas_disponibles()
+    {
+        _db.IndicatorPolicies.Add(new IndicatorPolicyMonth
+        {
+            EffectiveFrom = D(2026, 1, 1), Policy = IndicatorPolicyCode.Carry, CreatedAt = Now.UtcDateTime,
+        });
+        _db.VacationMovements.AddRange(
+            Movement(ErickId, VacationMovementType.Devengo, VacationMovementBag.LegalesVencidas,
+                "2024-2025", 10m, D(2025, 1, 1)),
+            Movement(ErickId, VacationMovementType.Devengo, VacationMovementBag.Legales,
+                "2025-2026", 30m, D(2026, 1, 1)));
+        _db.VacationRequests.Add(Request(200, ErickId, D(2026, 12, 4), 3m, D(2026, 12, 6)));
+        await _db.SaveChangesAsync();
+        _db.ChangeTracker.Clear();
+
+        var result = await CreateProposal().ProposeAsync(ErickId);
+
+        var allocation = result.Solicitudes.Single(item => item.VacationId == 200).Assignments.Single();
+        Assert.Equal(VacationMovementBag.LegalesVencidas, allocation.Bag);
+        Assert.Equal(3m, allocation.Days);
+    }
+
+    [Fact]
+    public async Task Freeze_preserva_las_vencidas_congeladas_y_consume_ganadas()
+    {
+        _db.IndicatorPolicies.Add(new IndicatorPolicyMonth
+        {
+            EffectiveFrom = D(2026, 1, 1), Policy = IndicatorPolicyCode.Freeze, CreatedAt = Now.UtcDateTime,
+        });
+        _db.VacationMovements.AddRange(
+            Movement(ErickId, VacationMovementType.Devengo, VacationMovementBag.LegalesVencidas,
+                "2024-2025", 20m, D(2025, 1, 1)),
+            Movement(ErickId, VacationMovementType.Devengo, VacationMovementBag.Legales,
+                "2025-2026", 30m, D(2026, 1, 1)));
+        _db.VacationRequests.Add(Request(201, ErickId, D(2026, 12, 7), 7m, D(2026, 12, 13)));
+        await _db.SaveChangesAsync();
+        _db.ChangeTracker.Clear();
+
+        var result = await CreateProposal().ProposeAsync(ErickId);
+
+        var allocation = result.Solicitudes.Single(item => item.VacationId == 201).Assignments.Single();
+        Assert.Equal(VacationMovementBag.Legales, allocation.Bag);
+        Assert.Equal(7m, allocation.Days);
+        Assert.Equal(20m, result.Bolsas.Single(bag => bag.Bag == VacationMovementBag.LegalesVencidas).Days);
+    }
+
+    [Fact]
+    public async Task Confianza_historica_de_otro_periodo_no_bloquea_la_solicitud_actual()
+    {
+        _db.IndicatorPolicies.Add(new IndicatorPolicyMonth
+        {
+            EffectiveFrom = D(2026, 1, 1), Policy = IndicatorPolicyCode.Carry, CreatedAt = Now.UtcDateTime,
+        });
+        _db.LedgerFinales.Add(new VacationLedgerFinal
+        {
+            EmployeeId = ErickId, Period = "2024-2025", BagType = VacationLedgerCategory.Legales,
+            EarnedDays = 30m, PendingBalance = 30m, IsCurrent = true,
+            Confidence = VacationOpeningReviewPolicy.LowConfidence, CalculatedAt = Now.UtcDateTime,
+        });
+        _db.VacationMovements.Add(
+            Movement(ErickId, VacationMovementType.Devengo, VacationMovementBag.Legales,
+                "2025-2026", 30m, D(2026, 1, 1)));
+        _db.VacationRequests.Add(Request(202, ErickId, D(2026, 12, 4), 3m, D(2026, 12, 6)));
+        await _db.SaveChangesAsync();
+        _db.ChangeTracker.Clear();
+
+        var result = await CreateProposal().ProposeAsync(ErickId);
+
+        Assert.Contains(result.Solicitudes, item => item.VacationId == 202);
+        Assert.DoesNotContain(result.Casos, item => item.Kind == VacationProposalCaseKind.ConfianzaBaja);
+    }
+
+    [Fact]
+    public async Task Incidencia_concreta_en_otro_periodo_no_congela_el_expediente_completo()
+    {
+        _db.IndicatorPolicies.Add(new IndicatorPolicyMonth
+        {
+            EffectiveFrom = D(2026, 1, 1), Policy = IndicatorPolicyCode.Carry, CreatedAt = Now.UtcDateTime,
+        });
+        var review = Movement(ErickId, VacationMovementType.Ajuste, VacationMovementBag.Legales,
+            "2024-2025", 1m, D(2025, 1, 1));
+        review.ReviewState = VacationOpeningReviewPolicy.ReviewState;
+        _db.VacationMovements.AddRange(
+            review,
+            Movement(ErickId, VacationMovementType.Devengo, VacationMovementBag.Legales,
+                "2025-2026", 30m, D(2026, 1, 1)));
+        _db.VacationRequests.Add(Request(203, ErickId, D(2026, 12, 4), 3m, D(2026, 12, 6)));
+        await _db.SaveChangesAsync();
+        _db.ChangeTracker.Clear();
+
+        var result = await CreateProposal().ProposeAsync(ErickId);
+
+        Assert.Contains(result.Solicitudes, item => item.VacationId == 203);
+    }
+
+    [Fact]
+    public async Task Freeze_usa_adelanto_sobre_el_devengo_sin_doble_descuento()
+    {
+        const int employeeId = 20;
+        var hireDate = D(2026, 1, 1);
+        var vinculo = $"BUK:{employeeId}:{hireDate:yyyy-MM-dd}";
+        _db.Employees.Add(Employee(employeeId, "Adelanto Freeze", "30000020", hireDate));
+        _db.IndicatorPolicies.Add(new IndicatorPolicyMonth
+        {
+            EffectiveFrom = D(2026, 1, 1), Policy = IndicatorPolicyCode.Freeze, CreatedAt = Now.UtcDateTime,
+        });
+        var congeladas = Movement(employeeId, VacationMovementType.Devengo, VacationMovementBag.LegalesVencidas,
+            "2025-2026", 20m, D(2025, 1, 1));
+        congeladas.VinculoLaboralId = vinculo;
+        congeladas.EarningPeriodId = "2025-2026";
+        var truncas = Movement(employeeId, VacationMovementType.Truncas, VacationMovementBag.Truncas,
+            "2026-2027", 5m, D(2026, 7, 1));
+        truncas.VinculoLaboralId = vinculo;
+        truncas.EarningPeriodId = "2026-2027";
+        _db.VacationMovements.AddRange(congeladas, truncas);
+        _db.VacationRequests.Add(Request(300, employeeId, D(2026, 12, 4), 3m, D(2026, 12, 6)));
+        await _db.SaveChangesAsync();
+        _db.ChangeTracker.Clear();
+
+        var result = await CreateProposal().ProposeAsync(employeeId);
+        var proposal = result.Solicitudes.Single(item => item.VacationId == 300);
+        var adelanto = Assert.Single(proposal.Assignments);
+        Assert.Equal(VacationMovementBag.Adelantada, adelanto.Bag);
+        Assert.Equal(3m, adelanto.Days);
+        Assert.Equal(VacationProposalStatus.Completa, proposal.Status);
+        Assert.Equal(5m, result.Bolsas.Single(bag => bag.Bag == VacationMovementBag.Truncas).Days);
+        Assert.Equal(20m, result.Bolsas.Single(bag => bag.Bag == VacationMovementBag.LegalesVencidas).Days);
+        Assert.Contains(result.Casos, item => item.VacationId == 300
+                                              && item.Kind == VacationProposalCaseKind.AdelantoSugerido);
+
+        // Persistencia real del goce con la asignaciÃ³n de adelanto y reproyecciÃ³n oficial.
+        var clock = new FixedClock(Now);
+        var movementService = new VacationMovementService(
+            new TestDbContextFactory(_options), new AllowAllWriteGuard(), clock);
+        await movementService.RegistrarGoceAsignadoAsync(new VacationAssignedGoceInput(
+            employeeId, 300, D(2026, 12, 4), vinculo, "2026-2027", "Buk:Adelanto:300", 3m,
+            [new VacationAssignedGoceAllocation(VacationMovementBag.Adelantada, "2026-2027", 3m)]));
+        _db.ChangeTracker.Clear();
+
+        await using (var projectDb = new IbrDbContext(_options))
+        {
+            await VacationOfficialLedgerProjection.SynchronizeAsync(
+                projectDb, [employeeId], clock.PeruToday(), clock);
+        }
+
+        _db.ChangeTracker.Clear();
+        var legales = await _db.LedgerFinales.AsNoTracking().SingleAsync(row =>
+            row.EmployeeId == employeeId && row.IsCurrent && row.Period == "2026-2027"
+            && row.BagType == VacationLedgerCategory.Legales);
+        Assert.Equal(5m, legales.TruncatedDays);
+        Assert.Equal(3m, legales.AdvancedDays);
+        Assert.Equal(2m, decimal.Round(legales.PendingBalance, 4));
+        var vencidas = await _db.LedgerFinales.AsNoTracking().SingleAsync(row =>
+            row.EmployeeId == employeeId && row.IsCurrent && row.Period == "2025-2026"
+            && row.BagType == VacationLedgerCategory.LegalesVencidas);
+        Assert.Equal(20m, decimal.Round(vencidas.PendingBalance, 4));
+    }
+
+    [Fact]
+    public async Task Revision_heredada_de_apertura_por_confianza_Baja_no_bloquea_la_operacion()
+    {
+        _db.IndicatorPolicies.Add(new IndicatorPolicyMonth
+        {
+            EffectiveFrom = D(2026, 1, 1), Policy = IndicatorPolicyCode.Carry, CreatedAt = Now.UtcDateTime,
+        });
+        var inherited = Movement(ErickId, VacationMovementType.Ajuste, VacationMovementBag.Legales,
+            "2026-2027", 30m, D(2026, 1, 1));
+        inherited.ReferenceType = VacationMovementReference.Apertura;
+        inherited.SourceSystem = VacationMovementSource.Opening;
+        inherited.Confidence = VacationOpeningReviewPolicy.LowConfidence;
+        inherited.ReviewState = VacationOpeningReviewPolicy.ReviewState;
+        _db.VacationMovements.Add(inherited);
+        _db.VacationRequests.Add(Request(204, ErickId, D(2026, 12, 4), 3m, D(2026, 12, 6)));
+        await _db.SaveChangesAsync();
+        _db.ChangeTracker.Clear();
+
+        var result = await CreateProposal().ProposeAsync(ErickId);
+
+        Assert.Contains(result.Solicitudes, item => item.VacationId == 204);
+        Assert.DoesNotContain(result.Casos, item => item.Kind == VacationProposalCaseKind.ConfianzaBaja);
+    }
+
+    [Fact]
+    public async Task Revision_concreta_no_heredada_si_bloquea_el_periodo()
+    {
+        _db.IndicatorPolicies.Add(new IndicatorPolicyMonth
+        {
+            EffectiveFrom = D(2026, 1, 1), Policy = IndicatorPolicyCode.Carry, CreatedAt = Now.UtcDateTime,
+        });
+        var concrete = Movement(ErickId, VacationMovementType.Ajuste, VacationMovementBag.Legales,
+            "2026-2027", 30m, D(2026, 1, 1));
+        concrete.SourceSystem = VacationMovementSource.Ibr;
+        concrete.ReviewState = VacationOpeningReviewPolicy.ReviewState;
+        _db.VacationMovements.Add(concrete);
+        _db.VacationRequests.Add(Request(205, ErickId, D(2026, 12, 4), 3m, D(2026, 12, 6)));
+        await _db.SaveChangesAsync();
+        _db.ChangeTracker.Clear();
+
+        var result = await CreateProposal().ProposeAsync(ErickId);
+
+        Assert.DoesNotContain(result.Solicitudes, item => item.VacationId == 205);
+        Assert.Contains(result.Casos, item => item.VacationId == 205
+                                              && item.Kind == VacationProposalCaseKind.ConfianzaBaja);
     }
 
     private VacationFifoProposalService CreateProposal(

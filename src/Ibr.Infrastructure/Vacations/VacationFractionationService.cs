@@ -29,7 +29,8 @@ public sealed class VacationFractionationService(
         bool includePersistedMetadata = true,
         CancellationToken cancellationToken = default,
         int? excludeVacationId = null,
-        int? excludePurchaseId = null)
+        int? excludePurchaseId = null,
+        IReadOnlyCollection<int>? excludePlanIds = null)
     {
         var ids = employeeIds.Where(id => id > 0).Distinct().ToArray();
         if (ids.Length == 0) return [];
@@ -37,7 +38,7 @@ public sealed class VacationFractionationService(
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
         return await BuildAsync(
             db, ids, asOf, transitionCutoff, excludePlanId, includePersistedMetadata,
-            cancellationToken, excludeVacationId, excludePurchaseId);
+            cancellationToken, excludeVacationId, excludePurchaseId, excludePlanIds: excludePlanIds);
     }
 
     internal async Task<IReadOnlyList<VacationFractionationDiagnostic>> BuildAsync(
@@ -50,7 +51,8 @@ public sealed class VacationFractionationService(
         CancellationToken cancellationToken = default,
         int? excludeVacationId = null,
         int? excludePurchaseId = null,
-        VacationExpiredPolicy? expiredPolicyOverride = null)
+        VacationExpiredPolicy? expiredPolicyOverride = null,
+        IReadOnlyCollection<int>? excludePlanIds = null)
     {
         var ids = employeeIds.Where(id => id > 0).Distinct().ToArray();
         if (ids.Length == 0) return [];
@@ -132,7 +134,8 @@ public sealed class VacationFractionationService(
             .AsNoTracking()
             .Where(plan => ids.Contains(plan.EmployeeId)
                            && plan.DeletedAt == null
-                           && (excludePlanId == null || plan.Id != excludePlanId.Value))
+                           && (excludePlanId == null || plan.Id != excludePlanId.Value)
+                           && (excludePlanIds == null || !excludePlanIds.Contains(plan.Id)))
             .ToListAsync(cancellationToken);
 
         // Una solicitud aprobada ya está representada por su reserva/consumo. Un plan vinculado a
@@ -340,7 +343,8 @@ public sealed class VacationFractionationService(
         DateOnly endDate,
         DateOnly asOf,
         int? excludePlanId = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        IReadOnlyCollection<int>? excludePlanIds = null)
     {
         if (employeeId <= 0 || endDate < startDate) return null;
 
@@ -350,7 +354,8 @@ public sealed class VacationFractionationService(
             transitionCutoff: null,
             excludePlanId: excludePlanId,
             includePersistedMetadata: true,
-            cancellationToken: cancellationToken);
+            cancellationToken: cancellationToken,
+            excludePlanIds: excludePlanIds);
 
         var diagnostic = diagnostics.FirstOrDefault(row =>
                              row.PeriodStart is { } periodStart
@@ -366,6 +371,36 @@ public sealed class VacationFractionationService(
         if (diagnostic is null) return null;
         var days = endDate.DayNumber - startDate.DayNumber + 1;
         return VacationFractionationEngine.Simulate(diagnostic, days);
+    }
+
+    public async Task<IReadOnlyList<VacationFractionationSimulationResult>> SimulatePlansAsync(
+        int employeeId,
+        IReadOnlyList<(DateOnly Start, DateOnly End)> ranges,
+        DateOnly asOf,
+        IReadOnlyCollection<int>? excludePlanIds = null,
+        CancellationToken cancellationToken = default)
+    {
+        if (employeeId <= 0 || ranges.Count == 0 || ranges.Any(range => range.End < range.Start)) return [];
+        var perRange = new List<((DateOnly Start, DateOnly End) Range, VacationFractionationSimulationResult? Result)>();
+        foreach (var range in ranges)
+        {
+            var result = await SimulatePlanAsync(employeeId, range.Start, range.End, asOf,
+                excludePlanIds?.FirstOrDefault(), cancellationToken, excludePlanIds);
+            perRange.Add((range, result));
+        }
+        var results = new List<VacationFractionationSimulationResult>();
+        foreach (var group in perRange.Where(item => item.Result is not null)
+                     .GroupBy(item => item.Result!.Diagnostic.Period))
+        {
+            var first = group.First();
+            var days = group.Sum(item => item.Range.End.DayNumber - item.Range.Start.DayNumber + 1);
+            var start = first.Range.Start;
+            var syntheticEnd = start.AddDays(days - 1);
+            var simulation = await SimulatePlanAsync(employeeId, start, syntheticEnd, asOf,
+                excludePlanIds?.FirstOrDefault(), cancellationToken, excludePlanIds);
+            if (simulation is not null) results.Add(simulation);
+        }
+        return results;
     }
 
     private static void ApplyPersistedAttributions(

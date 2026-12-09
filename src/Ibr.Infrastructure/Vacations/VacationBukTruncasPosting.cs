@@ -32,9 +32,9 @@ internal static class VacationBukTruncasPosting
         if (employee?.HireDate is not { } hireDate || hireDate > today)
             return VacationBukTruncasResult.Empty;
 
-        if (await VacationOpeningReviewPolicy.IsBlockedAsync(db, employeeId, cancellationToken))
-            return VacationBukTruncasResult.Empty;
-
+        // La trunca actual es evidencia C3 vigente: una revisión histórica de confianza no debe
+        // congelar el devengo actual. La ambigüedad del período actual la valida el llamador
+        // (HasAmbiguousCurrentTruncasAsync). Las protecciones de reducción/consolidado siguen.
         var employeePeriods = await db.EmployeePeriods
             .AsNoTracking()
             .Where(period => period.EmployeeId == employeeId)
@@ -67,8 +67,9 @@ internal static class VacationBukTruncasPosting
 
         var expected = Round(proportional.Sum(item => item.EarnedDays));
         var vinculo = CesesClaves.VinculoLaboralId(employeeId, hireDate);
-        var recognized = await RecognizedTruncasAsync(
-            db, employeeId, vinculo, current.Label, cancellationToken);
+        var truncas = await ComputeDeltaAsync(
+            db, employeeId, vinculo, current.Label, expected, includeNullVinculo: false, cancellationToken);
+        var recognized = truncas.Recognized;
 
         // Si Buk ya publicó el derecho consolidado del período, la transición Truncas→Legales
         // pertenece al cierre por aniversario. Postear aquí el recorte a cero borraría las truncas
@@ -100,7 +101,7 @@ internal static class VacationBukTruncasPosting
             }
         }
 
-        var delta = Round(expected - recognized);
+        var delta = truncas.Delta;
         if (Math.Abs(delta) <= Tolerance)
             return new VacationBukTruncasResult(false, expected, recognized, 0m, current.Label);
 
@@ -123,11 +124,39 @@ internal static class VacationBukTruncasPosting
         return new VacationBukTruncasResult(true, expected, recognized, delta, current.Label);
     }
 
-    private static async Task<decimal> RecognizedTruncasAsync(
+    /// <summary>
+    /// Reconocimiento y diferencia de truncas contra la evidencia C3/Buk. Es la regla compartida
+    /// que usan la sincronización, la regularización y las pruebas de equivalencia. El llamador
+    /// decide cómo y dónde persistir el delta; aquí no se escribe.
+    /// </summary>
+    internal static VacationTruncasDelta Compute(
+        IEnumerable<VacationMovement> movements,
+        string? vinculo,
+        string period,
+        decimal expected,
+        bool includeNullVinculo)
+    {
+        ArgumentNullException.ThrowIfNull(movements);
+        var recognized = Round(movements
+            .Where(movement => string.Equals(movement.Period, period, StringComparison.OrdinalIgnoreCase)
+                               || string.Equals(movement.EarningPeriodId, period, StringComparison.OrdinalIgnoreCase))
+            .Where(movement => includeNullVinculo
+                ? string.IsNullOrWhiteSpace(movement.VinculoLaboralId)
+                  || string.Equals(movement.VinculoLaboralId.Trim(), vinculo, StringComparison.OrdinalIgnoreCase)
+                : string.Equals(movement.VinculoLaboralId?.Trim(), vinculo, StringComparison.OrdinalIgnoreCase))
+            .Where(VacationTruncasRecognition.IsRecognizedTrunca)
+            .Sum(movement => movement.Days));
+
+        return new VacationTruncasDelta(Round(expected), recognized, Round(expected - recognized));
+    }
+
+    internal static async Task<VacationTruncasDelta> ComputeDeltaAsync(
         IbrDbContext db,
         int employeeId,
-        string vinculo,
+        string? vinculo,
         string period,
+        decimal expected,
+        bool includeNullVinculo,
         CancellationToken cancellationToken)
     {
         var movements = await db.VacationMovements
@@ -137,21 +166,53 @@ internal static class VacationBukTruncasPosting
                                && (movement.Period == period || movement.EarningPeriodId == period))
             .ToListAsync(cancellationToken);
 
-        return Round(movements
-            .Where(movement => string.Equals(movement.VinculoLaboralId?.Trim(), vinculo,
-                                 StringComparison.OrdinalIgnoreCase)
-                               && string.Equals(movement.Bag, VacationMovementBag.Truncas, StringComparison.Ordinal)
-                               && movement.Type is VacationMovementType.Truncas
-                                   or VacationMovementType.Ajuste
-                                   or VacationMovementType.Devengo)
-            .Sum(movement => movement.Days));
+        return Compute(movements, vinculo, period, expected, includeNullVinculo);
     }
+
+    /// <summary>
+    /// Construye el asiento de actualización de truncas con la misma forma que usa la
+    /// regularización: la diferencia es una actualización del derecho informado por Buk, no un
+    /// nuevo cálculo de devengo. No guarda; el llamador controla la transacción y la idempotencia.
+    /// </summary>
+    internal static VacationMovement BuildAdjustment(
+        int employeeId,
+        string? vinculo,
+        string period,
+        decimal days,
+        DateOnly date,
+        DateTime createdAt,
+        string actor,
+        string reason,
+        string postingKey,
+        string sourceSystem,
+        string sourceRecordKey) =>
+        new()
+        {
+            EmployeeId = employeeId,
+            Type = VacationMovementType.Truncas,
+            Bag = VacationMovementBag.Truncas,
+            Period = period,
+            Date = date,
+            Days = days,
+            ReferenceType = VacationMovementReference.Manual,
+            Reason = reason,
+            State = VacationMovementState.Vigente,
+            CreatedBy = actor,
+            CreatedAt = createdAt,
+            VinculoLaboralId = vinculo,
+            EarningPeriodId = period,
+            PostingKey = postingKey,
+            SourceSystem = sourceSystem,
+            SourceRecordKey = sourceRecordKey,
+        };
 
     private static string Label(DateOnly start) => $"{start.Year}-{start.Year + 1}";
 
     private static decimal Round(decimal value) =>
         decimal.Round(value, 4, MidpointRounding.AwayFromZero);
 }
+
+internal sealed record VacationTruncasDelta(decimal Expected, decimal Recognized, decimal Delta);
 
 internal sealed record VacationBukTruncasResult(
     bool Posted,

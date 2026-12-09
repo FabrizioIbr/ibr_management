@@ -48,4 +48,67 @@ public static class VacationOpeningReviewPolicy
         int employeeId,
         CancellationToken cancellationToken = default) =>
         (await GetBlockedEmployeeIdsAsync(db, [employeeId], cancellationToken)).Count > 0;
+
+    /// <summary>
+    /// Revisión heredada de la apertura histórica: el movimiento quedó en <c>Revision</c> únicamente
+    /// porque su evidencia tenía clasificación <c>Baja</c>. Es información histórica de auditoría,
+    /// no una incidencia operativa. Las revisiones por causas concretas conservan su bloqueo.
+    /// </summary>
+    public static bool IsInheritedOpeningReview(VacationMovement movement)
+    {
+        ArgumentNullException.ThrowIfNull(movement);
+        return string.Equals(movement.ReviewState, ReviewState, StringComparison.Ordinal)
+               && string.Equals(movement.SourceSystem, VacationMovementSource.Opening, StringComparison.Ordinal)
+               && string.Equals(movement.Confidence, LowConfidence, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// Incidencia concreta que impide operar: un asiento vigente marcado para revisión, excluyendo
+    /// las revisiones heredadas por clasificación de confianza de la apertura histórica. A
+    /// diferencia de <see cref="IsBlockedAsync"/>, NO usa la clasificación Alta/Media/Baja como
+    /// bloqueo. La operación se acota opcionalmente a un vínculo y período.
+    /// </summary>
+    public static async Task<bool> HasPendingReviewAsync(
+        IbrDbContext db,
+        int employeeId,
+        string? vinculoLaboralId = null,
+        string? earningPeriodId = null,
+        CancellationToken cancellationToken = default)
+    {
+        var vinculo = string.IsNullOrWhiteSpace(vinculoLaboralId) ? null : vinculoLaboralId.Trim();
+        var period = string.IsNullOrWhiteSpace(earningPeriodId) ? null : earningPeriodId.Trim();
+
+        return await db.VacationMovements
+            .AsNoTracking()
+            .AnyAsync(movement => movement.EmployeeId == employeeId
+                                  && movement.State == VacationMovementState.Vigente
+                                  && movement.ReviewState == ReviewState
+                                  // Una revisión heredada por confianza Baja no bloquea operaciones.
+                                  && !(movement.SourceSystem == VacationMovementSource.Opening
+                                       && movement.Confidence == LowConfidence)
+                                  && (period == null
+                                      || movement.Period == period
+                                      || movement.EarningPeriodId == period)
+                                  && (vinculo == null
+                                      || movement.VinculoLaboralId == null
+                                      || movement.VinculoLaboralId == vinculo),
+                cancellationToken);
+    }
+
+    /// <summary>
+    /// Bloqueo acotado a un período/vínculo: una revisión histórica de OTRO período no congela
+    /// el devengo actual. Solo bloquea si hay un movimiento vigente de ese período/vínculo en
+    /// revisión (incidencia concreta); la clasificación histórica de confianza no bloquea.
+    /// </summary>
+    public static async Task<bool> IsBlockedForPeriodAsync(
+        IbrDbContext db,
+        int employeeId,
+        string? vinculoLaboralId,
+        string earningPeriodId,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(earningPeriodId)) return await IsBlockedAsync(db, employeeId, cancellationToken);
+
+        return await HasPendingReviewAsync(db, employeeId, vinculoLaboralId, earningPeriodId, cancellationToken);
+    }
 }

@@ -303,5 +303,8 @@ public sealed class PlanificacionControlOptions
 
     public DateOnly FechaInicioControlPlanificacion { get; set; } = DefaultStart;
     public string TimeZoneId { get; set; } = "America/Lima";
+    public bool MpavRecommendationsEnabled { get; set; }
+    public bool MpavEnforceMinimum { get; set; }
+    public bool JointPlanningEnabled { get; set; }
 
 }

@@ -251,6 +251,10 @@ public static class DependencyInjection
         services.AddScoped<VacationPeriodRecoveryService>();
         services.AddScoped<VacationLedgerRegularizationSimulationService>();
         services.AddScoped<VacationLedgerRegularizationApplyService>();
+        services.AddScoped(provider => new VacationLedgerRegularizationService(
+            provider.GetRequiredService<IDbContextFactory<IbrDbContext>>(),
+            provider.GetRequiredService<TimeProvider>(),
+            provider.GetService<IImpersonationWriteGuard>()));
         services.AddScoped<VacationFractionationPolicyService>();
         services.AddScoped<VacationFractionationAttributionReader>();
         services.AddScoped<VacationFractionationAttributionService>();

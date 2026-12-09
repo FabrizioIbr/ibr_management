@@ -6,6 +6,7 @@ using Ibr.Infrastructure.Persistence;
 using Ibr.Infrastructure.Vacations;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
+using System.Text.RegularExpressions;
 using Xunit;
 
 namespace Ibr.Tests;
@@ -45,7 +46,7 @@ public sealed class VacationLedgerSqlServerConcurrencyTests
 
             await using (var db = new IbrDbContext(options))
             {
-                await db.Database.EnsureCreatedAsync();
+                await CreateSchemaAsync(db);
                 await SeedAsync(db);
             }
 
@@ -138,6 +139,33 @@ public sealed class VacationLedgerSqlServerConcurrencyTests
             });
 
         await db.SaveChangesAsync();
+    }
+
+    private static async Task CreateSchemaAsync(IbrDbContext db)
+    {
+        // EnsureCreated no puede crear la FK histórica Roles.RoleID (int) ->
+        // Portals.RoleID (nvarchar). Esta prueba solo necesita el esquema EF de prueba.
+        var script = db.Database.GenerateCreateScript();
+        var withoutIncompatibleForeignKey = Regex.Replace(
+            script,
+            @",\s*CONSTRAINT \[FK_Portals_Roles_RoleID\][\s\S]*?\)\r?\n",
+            "\r\n",
+            RegexOptions.IgnoreCase);
+        var tablesOnly = Regex.Replace(
+            withoutIncompatibleForeignKey,
+            @"ALTER TABLE[\s\S]*?;",
+            string.Empty,
+            RegexOptions.IgnoreCase);
+        var connection = db.Database.GetDbConnection();
+        await connection.OpenAsync();
+        foreach (var batch in Regex.Split(
+                     tablesOnly, @"^\s*GO\s*$", RegexOptions.Multiline | RegexOptions.IgnoreCase))
+        {
+            if (string.IsNullOrWhiteSpace(batch)) continue;
+            await using var command = connection.CreateCommand();
+            command.CommandText = batch;
+            await command.ExecuteNonQueryAsync();
+        }
     }
 
     private static async Task ExecuteAsync(string connectionString, string command)

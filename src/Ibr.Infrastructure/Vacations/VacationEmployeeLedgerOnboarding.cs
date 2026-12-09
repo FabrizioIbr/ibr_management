@@ -38,8 +38,8 @@ internal static class VacationEmployeeLedgerOnboarding
         if (hireDate > today)
             return VacationEmployeeLedgerOnboardingResult.Skipped("Ingreso futuro");
 
-        if (await VacationOpeningReviewPolicy.IsBlockedAsync(db, employeeId, cancellationToken))
-            return VacationEmployeeLedgerOnboardingResult.Skipped("Baja confianza/Revisión");
+        if (await VacationOpeningReviewPolicy.HasPendingReviewAsync(db, employeeId, cancellationToken: cancellationToken))
+            return VacationEmployeeLedgerOnboardingResult.Skipped("Incidencia contable concreta en revisión");
 
         var vinculo = CesesClaves.VinculoLaboralId(employeeId, hireDate);
         var movements = await db.VacationMovements
@@ -143,7 +143,7 @@ internal static class VacationEmployeeLedgerOnboarding
             }
         }
 
-        await EnsurePeriodRowsAsync(db, employeeId, periodsToCreate, hireDate, now, cancellationToken);
+        await EnsurePeriodRowsAsync(db, employeeId, periodsToCreate, hireDate, now, vinculo, cancellationToken);
 
         return new VacationEmployeeLedgerOnboardingResult(
             Onboarded: true,
@@ -200,6 +200,7 @@ internal static class VacationEmployeeLedgerOnboarding
         IReadOnlySet<string> periods,
         DateOnly hireDate,
         DateTime now,
+        string vinculoLaboralId,
         CancellationToken cancellationToken)
     {
         var existing = await db.LedgerFinales
@@ -225,13 +226,13 @@ internal static class VacationEmployeeLedgerOnboarding
             if (!existingKeys.Contains((label, VacationLedgerCategory.Legales))
                 && !pending.Contains((label, VacationLedgerCategory.Legales)))
             {
-                db.LedgerFinales.Add(NewPeriodRow(employeeId, period, VacationLedgerCategory.Legales, now));
+                db.LedgerFinales.Add(NewPeriodRow(employeeId, period, VacationLedgerCategory.Legales, now, vinculoLaboralId));
             }
 
             if (!existingKeys.Contains((label, VacationLedgerCategory.LegalesVencidas))
                 && !pending.Contains((label, VacationLedgerCategory.LegalesVencidas)))
             {
-                db.LedgerFinales.Add(NewPeriodRow(employeeId, period, VacationLedgerCategory.LegalesVencidas, now));
+                db.LedgerFinales.Add(NewPeriodRow(employeeId, period, VacationLedgerCategory.LegalesVencidas, now, vinculoLaboralId));
             }
         }
 
@@ -242,10 +243,13 @@ internal static class VacationEmployeeLedgerOnboarding
         int employeeId,
         VacationLaborPeriod period,
         string bagType,
-        DateTime now) =>
+        DateTime now,
+        string vinculoLaboralId) =>
         new()
         {
             EmployeeId = employeeId,
+            VinculoLaboralId = vinculoLaboralId,
+            EarningPeriodId = period.Label,
             Period = period.Label,
             PeriodStartDate = period.Start,
             PeriodEndDate = period.End,

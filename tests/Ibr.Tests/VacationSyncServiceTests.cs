@@ -2550,6 +2550,7 @@ public sealed class VacationSyncServiceTests : IAsyncLifetime
                 PostingKey = $"Opening:{employeeId}:Derechos",
                 SourceSystem = VacationMovementSource.Opening,
                 SourceRecordKey = VacationOpeningComponent.Derechos,
+                ReviewState = blocked ? VacationOpeningReviewPolicy.ReviewState : null,
             },
             new VacationMovement
             {

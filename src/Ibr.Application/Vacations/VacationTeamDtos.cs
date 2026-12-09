@@ -805,6 +805,9 @@ public interface IVacationTeamService
     /// <summary>Filas de Vacaciones_LedgerFinal con saldo pendiente distinto de cero (selector de periodos).</summary>
     Task<IReadOnlyList<VacationLedgerRowDto>> GetLedgerSaldoPeriodosAsync(int bossEmployeeId, int targetEmployeeId, bool unrestricted, CancellationToken cancellationToken = default);
 
+    /// <summary>Diagnóstico C4/fraccionamiento y alternativas sin persistencia, limitado al colaborador autorizado.</summary>
+    Task<VacationPlanningAvailabilityDto?> SimularDisponibilidadAsync(int bossEmployeeId, int targetEmployeeId, DateOnly start, DateOnly end, bool unrestricted, int? excludePlanId = null, CancellationToken cancellationToken = default);
+
     /// <summary>
     /// Registra un plan del jefe en Planificacion_Vacaciones (estado "Pendiente") para un colaborador del equipo.
     /// Pasa a "Confirmado" cuando Buk trae una solicitud del colaborador con las mismas fechas.

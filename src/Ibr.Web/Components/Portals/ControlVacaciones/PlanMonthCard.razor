@@ -28,11 +28,11 @@
     {
         <span class="pmc__status pmc__status--advance"><RadzenIcon Icon="schedule" /> Adelanto</span>
     }
-    else if (Month.IsMonthCovered)
+    else if (MostrarRecomendaciones && Month.IsMonthCovered)
     {
         <span class="pmc__status pmc__status--complete"><RadzenIcon Icon="check_circle" /> Completo</span>
     }
-    else if (Month.Zona is not null)
+    else if ((MostrarRecomendaciones || ExigirMinimo) && Month.Zona is not null)
     {
         <span class="pmc__zone pmc__zone--@PlanningVisibility.Tono(Month.Zona)">
             <RadzenIcon Icon="@PlanningVisibility.Icono(Month.Zona)" />
@@ -40,12 +40,12 @@
         </span>
     }
 
-    @if (!EsAdelantoPeriodo && Visibilidad.MostrarAviso)
+    @if (MostrarRecomendaciones && !EsAdelantoPeriodo && Visibilidad.MostrarAviso)
     {
         <span class="pmc__notice">@Visibilidad.Aviso</span>
     }
 
-    @if (!EsAdelantoPeriodo && Visibilidad.MostrarVencimiento)
+    @if (MostrarRecomendaciones && !EsAdelantoPeriodo && Visibilidad.MostrarVencimiento)
     {
         <span class="pmc__limit">@Visibilidad.Vencimiento</span>
     }
@@ -55,11 +55,11 @@
         {
             <span>Periodo en generación</span>
         }
-        else if (Month.IsMonthCovered)
+        else if (MostrarRecomendaciones && Month.IsMonthCovered)
         {
             <span><strong>@VacationUi.Days(Month.CoveredDays) d</strong> planificados</span>
         }
-        else if (Month.Zona == "Obligatoria")
+        else if (ExigirMinimo && Month.Zona == "Obligatoria")
         {
             <span>Mínimo obligatorio <strong>@VacationUi.Days(Month.ObjetivoRecomendado) d</strong></span>
             @if (Month.CoveredDays > 0m)
@@ -67,7 +67,7 @@
                 <span>Ya planificados <strong>@VacationUi.Days(Month.CoveredDays) d</strong></span>
             }
         }
-        else if (Month.ObjetivoRecomendado > 0m)
+        else if (MostrarRecomendaciones && Month.ObjetivoRecomendado > 0m)
         {
             <span>Objetivo recomendado <strong>@VacationUi.Days(Month.ObjetivoRecomendado) d</strong></span>
             @if (Month.CoveredDays > 0m && Month.DiasPendientesObjetivo > 0m)
@@ -75,13 +75,13 @@
                 <span>Ya planificados <strong>@VacationUi.Days(Month.CoveredDays) d</strong> · faltan <strong>@VacationUi.Days(Month.DiasPendientesObjetivo) d</strong></span>
             }
         }
-        else if (Month.Zona is "Libre" or "UltimoMesLibre" or "Reduccion" or "Inviable")
+        else if (MostrarRecomendaciones && (Month.Zona is "Libre" or "UltimoMesLibre" or "Reduccion" or "Inviable"))
         {
             <span>Puedes planificar menos</span>
         }
     </div>
 
-    @if (!EsAdelantoPeriodo && (Month.IsMonthCovered || Month.Zona == MotorRitmoForma.ModoObligatoria))
+    @if (!EsAdelantoPeriodo && ((MostrarRecomendaciones && Month.IsMonthCovered) || (ExigirMinimo && Month.Zona == MotorRitmoForma.ModoObligatoria)))
     {
         <div class="pmc__progress" aria-hidden="true">
             <span style="width:@ProgressPercent%"></span>
@@ -133,6 +133,8 @@
     [Parameter] public VisibilidadMesVm Visibilidad { get; set; } = new(TipoVisibilidadMes.Normal);
     [Parameter] public bool PuedePlanificar { get; set; } = true;
     [Parameter] public bool EsAdelantoPeriodo { get; set; }
+    [Parameter] public bool MostrarRecomendaciones { get; set; } = true;
+    [Parameter] public bool ExigirMinimo { get; set; } = true;
     private bool PuedeSeleccionar => EsAdelantoPeriodo ? PuedePlanificar : Month.Habilitado;
     [Parameter] public bool IsSelected { get; set; }
     [Parameter] public EventCallback<MesPlanVm> OnSelect { get; set; }

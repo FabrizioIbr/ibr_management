@@ -169,8 +169,7 @@ else if (model is not null)
                                 }
                             </div>
                         }
-                        @if (SmartDistribution.Count > 0)
-                        @if (SmartDistribution.Count > 0 || SmartDistributionWarning is not null)
+                        @if (MpavRecommendationsEnabled && (SmartDistribution.Count > 0 || SmartDistributionWarning is not null))
                         {
                             <section class="pcol-smart" aria-label="Distribución sugerida">
                                 <div class="pcol-smart__head">
@@ -197,6 +196,8 @@ else if (model is not null)
                             </section>
                         }
 
+                        @if (MpavRecommendationsEnabled || EsPeriodoAdelanto)
+                        {
                         <div class="pcol-legend" aria-label="Zonas de planificación">
                             @if (EsPeriodoAdelanto)
                             {
@@ -210,12 +211,15 @@ else if (model is not null)
                                 }
                             }
                         </div>
+                        }
 
                         <div class="pcol-month-grid">
                             @foreach (var month in PeriodMonths)
                             {
                                 <PlanMonthCard Month="@month" Blocks="@BlocksFor(month)"
                                                Visibilidad="@VisibilityFor(month)"
+                                               MostrarRecomendaciones="@MpavRecommendationsEnabled"
+                                               ExigirMinimo="@MpavEnforceMinimum"
                                                PuedePlanificar="@(!PeriodoSinSaldo)" EsAdelantoPeriodo="@EsPeriodoAdelanto"
                                                IsSelected="@IsSelectedMonth(month)" OnSelect="SelectMonth"
                                                OnSelectBlock="OpenBlockDetail" />
@@ -317,7 +321,7 @@ else if (model is not null)
                                 </div>
 
                                 <div class="pcol-panel__actions">
-                                    @if (CanEditBlock(block))
+                                    @if (CanEditBlock(block) && CanEditJointBlock(block))
                                     {
                                         <button type="button" class="pcol-primary-action" disabled="@planningSyncLocked" @onclick="() => StartEditPlan(block)">Editar</button>
                                         <button type="button" class="pcol-danger-action" disabled="@planningSyncLocked" @onclick="() => DeleteFromPanelAsync(block)">Eliminar</button>
@@ -334,6 +338,8 @@ else if (model is not null)
                                         <div><span>@(EsPeriodoAdelanto ? "Consolidación" : "Vencimiento")</span><strong>@VacationUi.Date(EsPeriodoAdelanto ? selectedPeriod.Limit : selectedPeriod.VenceEl)</strong></div>
                                     </div>
 
+                                    @if (EsPeriodoAdelanto || MpavRecommendationsEnabled || MpavEnforceMinimum)
+                                    {
                                     <section class="pdrawer-condition pdrawer-condition--@(EsPeriodoAdelanto ? "advance" : SelectedZone?.CssClass ?? "neutral")">
                                         <span class="pdrawer-condition__label">@CondicionLabel</span>
                                         @if (CondicionDias > 0m)
@@ -345,6 +351,7 @@ else if (model is not null)
                                         }
                                         <p>@CondicionTexto</p>
                                     </section>
+                                    }
 
                                     <section class="pdrawer-section">
                                         <h3>Selección</h3>
@@ -372,7 +379,7 @@ else if (model is not null)
                                         </div>
 
                                         <div class="pdrawer-quick">
-                                            @if (!EsPeriodoAdelanto && !PeriodoSinSaldo && SuggestedAdditional > 0m && QuickDays < SuggestedAdditional)
+                                            @if (MpavRecommendationsEnabled && !EsPeriodoAdelanto && !PeriodoSinSaldo && SuggestedAdditional > 0m && QuickDays < SuggestedAdditional)
                                             {
                                                 <button type="button" class="pcol-chip pcol-chip--fill" @onclick="ApplySuggestedMinimum">@SuggestedActionLabel</button>
                                             }
@@ -386,7 +393,7 @@ else if (model is not null)
                                             }
                                         </div>
 
-                                        @if (!EsPeriodoAdelanto && SelectedCalendarMonth is { } objectiveMonth && objectiveMonth.ObjetivoRecomendado > 0m && objectiveMonth.CoveredDays > 0m)
+                                        @if (MpavRecommendationsEnabled && !EsPeriodoAdelanto && SelectedCalendarMonth is { } objectiveMonth && objectiveMonth.ObjetivoRecomendado > 0m && objectiveMonth.CoveredDays > 0m)
                                         {
                                             <div class="pdrawer-recommendation">
                                                 <div><span>@(objectiveMonth.Zona == MotorRitmoForma.ModoObligatoria ? "Mínimo exigible" : "Objetivo recomendado")</span><strong>@VacationUi.Days(objectiveMonth.ObjetivoRecomendado) d</strong></div>
@@ -459,7 +466,7 @@ else if (model is not null)
                                         {
                                             <div class="pdrawer-coverage">@VacationUi.Days(ResumenCubiertosDespues) de @VacationUi.Days(model.EnRiesgo) días cubiertos después de guardar.</div>
                                         }
-                                        @if (ResumenMinimo is { Length: > 0 })
+                                        @if (MpavRecommendationsEnabled && ResumenMinimo is { Length: > 0 })
                                         {
                                             <div class="pdrawer-minimum">@ResumenMinimo</div>
                                         }
@@ -641,6 +648,9 @@ else if (model is not null)
     private DateOnly Today => Clock.PeruToday();
 
     private bool DiagnosticoMpav => Configuration.GetValue<bool>("DiagnosticoMpav");
+    private bool MpavRecommendationsEnabled => Configuration.GetValue<bool>("PlanificacionControl:MpavRecommendationsEnabled");
+    private bool MpavEnforceMinimum => Configuration.GetValue<bool>("PlanificacionControl:MpavEnforceMinimum");
+    private bool JointPlanningEnabled => Configuration.GetValue<bool>("PlanificacionControl:JointPlanningEnabled");
 
     private void LogDiagnostico(string momento)
     {
@@ -712,13 +722,15 @@ else if (model is not null)
             .ToList();
 
     private string? SmartDistributionWarning => SuggestedDistribution.Warning;
-    private VisibilidadMesVm? SelectedVisibilidad => SelectedCalendarMonth is { } month && model is not null
+    private VisibilidadMesVm? SelectedVisibilidad => SelectedCalendarMonth is { } month && model is not null && MpavRecommendationsEnabled
         ? PlanningVisibility.Para(model.Months, month, BlocksFor(month).Count > 0)
         : null;
 
     private VisibilidadMesVm VisibilityFor(MesPlanVm month) => model is null
         ? new VisibilidadMesVm(TipoVisibilidadMes.Normal)
-        : PlanningVisibility.Para(model.Months, month, BlocksFor(month).Count > 0);
+        : MpavRecommendationsEnabled
+            ? PlanningVisibility.Para(model.Months, month, BlocksFor(month).Count > 0)
+            : new VisibilidadMesVm(TipoVisibilidadMes.Normal);
 
     private string? PanelMinimosTexto
     {
@@ -819,7 +831,7 @@ else if (model is not null)
             : string.Empty;
     private bool ResumenBloqueado =>
         ValidationMessage is not null
-        || (!EsPeriodoAdelanto
+        || (MpavEnforceMinimum && !EsPeriodoAdelanto
             && EffectiveZone == MotorRitmoForma.ModoObligatoria
             && ResumenDias > 0m
             && ResumenDias < CondicionDias);
@@ -950,10 +962,10 @@ else if (model is not null)
         : SelectedCoveredDays > 0m
             ? $"Completar objetivo: {VacationUi.Days(SuggestedAdditional)} d"
             : $"Usar recomendado: {VacationUi.Days(SuggestedAdditional)} d";
-    private bool PuedeDividir => tipoPlan == "Conjunto"
+    private bool PuedeDividir => JointPlanningEnabled && (tipoPlan == "Conjunto"
         || (!EsPeriodoAdelanto
             && !IsSelectedMonthCovered
-            && EffectiveZone == MotorRitmoForma.ModoObligatoria);
+            && EffectiveZone == MotorRitmoForma.ModoObligatoria));
     private string SuggestedMonthLabel => panelMonth?.Label ?? "este mes";
 
     private MesPlanVm? SelectedCalendarMonth
@@ -990,7 +1002,7 @@ else if (model is not null)
     private bool IsSelectedMonthCovered => SelectedCalendarMonth?.IsMonthCovered == true;
 
     private decimal SelectedCoveredDays => SelectedCalendarMonth?.CoveredDays ?? 0m;
-    private string? MinimumGuardMessage =>
+    private string? MinimumGuardMessage => !MpavEnforceMinimum ? null :
         PlanningCenterPresenter.MinimumGuardMessage(
             SelectedCalendarMonth,
             tipoPlan == "Conjunto" ? QuickDays + QuickDays2 : QuickDays,
@@ -1438,7 +1450,7 @@ else if (model is not null)
     private async Task StartEditPlan(BloquePlanVm block)
     {
         if (planningSyncLocked) return;
-        if (!CanEditBlock(block)) return;
+        if (!CanEditBlock(block) || !CanEditJointBlock(block)) return;
 
         var group = GroupBlocks(block);
         panelBlock = group.Count == 2 ? group[0] : block;
@@ -1500,6 +1512,9 @@ else if (model is not null)
 
     private bool CanEditBlock(BloquePlanVm block) =>
         model?.CanEdit == true && block.Kind == "plan" && block.PlanId is not null;
+
+    private bool CanEditJointBlock(BloquePlanVm block) =>
+        JointPlanningEnabled || string.IsNullOrWhiteSpace(block.ConnectId);
 
     private async Task SavePanelAsync()
     {
@@ -1685,6 +1700,12 @@ else if (model is not null)
 
     private async Task SaveConjuntoAsync(int? planId, DateOnly start1, DateOnly end1, DateOnly start2, DateOnly end2, bool isEdit)
     {
+        if (!JointPlanningEnabled)
+        {
+            NotificationService.Notify(NotificationSeverity.Warning, "Plan conjunto deshabilitado",
+                "La planificación conjunta no está habilitada en esta versión.");
+            return;
+        }
         saving = true;
         try
         {

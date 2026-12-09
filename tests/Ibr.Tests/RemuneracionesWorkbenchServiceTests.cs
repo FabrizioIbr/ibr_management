@@ -489,6 +489,22 @@ public sealed class RemuneracionesWorkbenchServiceTests : IAsyncLifetime
     [Fact]
     public async Task Saving_a_convenio_updates_the_ledger_that_the_workbench_reads()
     {
+        // La reproyección exige identidad laboral/período inequívoca en las filas C4.
+        await using (var seed = await _factory.CreateDbContextAsync())
+        {
+            var employee = await seed.Employees.SingleAsync(row => row.EmployeeId == 10);
+            employee.HireDate = new DateOnly(2024, 1, 1);
+            foreach (var row in await seed.LedgerFinales.Where(item => item.EmployeeId == 10).ToListAsync())
+            {
+                row.VinculoLaboralId = "BUK:10:2024-01-01";
+                row.EarningPeriodId = row.Period;
+                row.PeriodStartDate ??= row.Period == "2024-2025"
+                    ? new DateOnly(2024, 1, 1) : new DateOnly(2025, 1, 1);
+                row.PeriodEndDate ??= row.PeriodStartDate.Value.AddYears(1).AddDays(-1);
+            }
+            await seed.SaveChangesAsync();
+        }
+
         var remuneration = new RemuneracionesService(_factory, new AllowAllWriteGuard(), new FixedClock(Now));
 
         var saved = await remuneration.SaveConvenioAsync(new ConvenioAcumulacionInput(

@@ -1,4 +1,5 @@
 using Ibr.Application.Auth;
+using Ibr.Application.Ceses;
 using Ibr.Application.Vacations;
 using Ibr.Domain.Entities;
 using Ibr.Infrastructure.Persistence;
@@ -25,9 +26,6 @@ internal static class VacationPeriodCloseV2
         CancellationToken cancellationToken = default,
         IReadOnlySet<string>? targetEarningPeriodIds = null)
     {
-        if (await VacationOpeningReviewPolicy.IsBlockedAsync(db, employeeId, cancellationToken))
-            return VacationPeriodCloseV2Result.Empty with { SkippedByConfidence = 1 };
-
         var employee = await db.Employees
             .AsNoTracking()
             .FirstOrDefaultAsync(item => item.EmployeeId == employeeId, cancellationToken);
@@ -44,6 +42,12 @@ internal static class VacationPeriodCloseV2
         var periods = VacationPeriodResolver.Generate(anchor.Value, today, extraFuture: 0);
         var current = periods.LastOrDefault();
         if (current is null) return VacationPeriodCloseV2Result.Empty;
+
+        // Revisión acotada al período que se cierra: una baja histórica de otro período no impide
+        // cerrar/regularizar el período actual con evidencia válida.
+        if (await VacationOpeningReviewPolicy.IsBlockedForPeriodAsync(
+                db, employeeId, null, current.Label, cancellationToken))
+            return VacationPeriodCloseV2Result.Empty with { SkippedByConfidence = 1 };
 
         var completed = periods.Where(period => period.Index < current.Index).ToList();
         if (completed.Count == 0) return VacationPeriodCloseV2Result.Empty;
@@ -185,12 +189,7 @@ internal static class VacationPeriodCloseV2
     }
 
     private static decimal RecognizedTruncas(IEnumerable<VacationMovement> movements) =>
-        Round(Math.Max(0m, movements
-            .Where(movement => string.Equals(movement.Bag, VacationMovementBag.Truncas, StringComparison.Ordinal)
-                               && (movement.Type == VacationMovementType.Truncas
-                                   || (movement.ReferenceType == VacationMovementReference.Apertura
-                                       && IsComponent(movement.SourceRecordKey, VacationOpeningComponent.Truncas))))
-            .Sum(movement => movement.Days)));
+        Round(Math.Max(0m, VacationTruncasRecognition.SumRecognized(movements)));
 
     internal static async Task<decimal> TargetRightAsync(
         IbrDbContext db,
@@ -332,6 +331,22 @@ internal static class VacationPeriodCloseV2
 
         var bags = existing.Concat(pending).ToHashSet(StringComparer.OrdinalIgnoreCase);
 
+        // La fila de período debe nacer con identidad contable (vínculo + período de devengo);
+        // de lo contrario quedan placeholders sin identidad que luego bloquean la proyección.
+        var vinculoLaboralId = await db.LedgerFinales
+            .AsNoTracking()
+            .Where(row => row.EmployeeId == employeeId && row.IsCurrent && row.VinculoLaboralId != null)
+            .Select(row => row.VinculoLaboralId)
+            .FirstOrDefaultAsync(cancellationToken);
+        if (string.IsNullOrWhiteSpace(vinculoLaboralId))
+        {
+            var employee = await db.Employees
+                .AsNoTracking()
+                .FirstOrDefaultAsync(item => item.EmployeeId == employeeId, cancellationToken);
+            if (employee?.HireDate is { } hireDate)
+                vinculoLaboralId = CesesClaves.VinculoLaboralId(employeeId, hireDate);
+        }
+
         if (!bags.Contains(VacationLedgerCategory.Legales))
         {
             db.LedgerFinales.Add(new VacationLedgerFinal
@@ -344,6 +359,8 @@ internal static class VacationPeriodCloseV2
                 BagType = VacationLedgerCategory.Legales,
                 IsCurrent = true,
                 CalculatedAt = now,
+                VinculoLaboralId = vinculoLaboralId,
+                EarningPeriodId = current.Label,
             });
         }
 
@@ -359,6 +376,8 @@ internal static class VacationPeriodCloseV2
                 BagType = VacationLedgerCategory.LegalesVencidas,
                 IsCurrent = true,
                 CalculatedAt = now,
+                VinculoLaboralId = vinculoLaboralId,
+                EarningPeriodId = current.Label,
             });
         }
 

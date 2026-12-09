@@ -305,7 +305,7 @@ public static class VacationLedgerProjector
             // El ajuste conserva su signo: positivo suma derecho, negativo lo reduce.
             if (isOpening)
             {
-                if (IsComponent(sourceRecordKey, VacationOpeningComponent.Truncas))
+                if (VacationTruncasRecognition.IsTruncaComponent(sourceRecordKey))
                     cell.Truncas += days;
                 else if (IsComponent(sourceRecordKey, VacationOpeningComponent.Goce)
                          || IsComponent(sourceRecordKey, VacationOpeningComponent.GoceMacro)

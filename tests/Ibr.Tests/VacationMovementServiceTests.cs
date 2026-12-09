@@ -139,14 +139,25 @@ public sealed class VacationMovementServiceTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Compensacion_sobre_Legales_Vencidas_se_rechaza()
+    public async Task Compensacion_sobre_Legales_Vencidas_reduce_el_saldo_de_esa_bolsa()
     {
-        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            _service.RegistrarCompensacionAsync(new VacationCompensationInput(
-                ErickId, 5m, VacationMovementBag.LegalesVencidas, D(2026, 6, 1))));
+        await _service.RegistrarDevengoAsync(new VacationAccrualInput(
+            ErickId, 8m, VacationMovementBag.LegalesVencidas, "2025-2026", D(2026, 1, 1),
+            VinculoLaboralId: "V", EarningPeriodId: "2025-2026", PostingKey: "Dev:venc:1"));
 
-        Assert.Contains("Legales", exception.Message);
-        Assert.Equal(0, await _db.VacationMovements.CountAsync());
+        var movement = await _service.RegistrarCompensacionAsync(new VacationCompensationInput(
+            ErickId, 5m, VacationMovementBag.LegalesVencidas, D(2026, 6, 1), "2025-2026",
+            VinculoLaboralId: "V", EarningPeriodId: "2025-2026", PostingKey: "Comp:venc:1"));
+
+        Assert.Equal(VacationMovementBag.LegalesVencidas, movement.Bag);
+        Assert.Equal(-5m, movement.Days);
+
+        _db.ChangeTracker.Clear();
+        Assert.Equal(-5m, await _db.VacationMovements
+            .Where(row => row.EmployeeId == ErickId
+                          && row.Type == VacationMovementType.Compensacion
+                          && row.Bag == VacationMovementBag.LegalesVencidas)
+            .SumAsync(row => row.Days));
     }
 
     [Fact]
@@ -411,6 +422,52 @@ public sealed class VacationMovementServiceTests : IAsyncLifetime
                 "Apertura",
                 "tester",
                 [new VacationOpeningLineInput(VacationMovementBag.Legales, "2025-2026", 30m)])));
+    }
+
+    [Fact]
+    public async Task Reverso_de_revision_heredada_por_confianza_Baja_no_se_bloquea()
+    {
+        var movement = new VacationMovement
+        {
+            EmployeeId = ErickId, Type = VacationMovementType.Goce, Bag = VacationMovementBag.Legales,
+            Period = "2025-2026", EarningPeriodId = "2025-2026", Date = D(2026, 1, 5), Days = -2m,
+            ReferenceType = VacationMovementReference.Apertura, State = VacationMovementState.Vigente,
+            CreatedBy = "test", CreatedAt = Now.UtcDateTime,
+            SourceSystem = VacationMovementSource.Opening,
+            Confidence = VacationOpeningReviewPolicy.LowConfidence,
+            ReviewState = VacationOpeningReviewPolicy.ReviewState,
+            PostingKey = "Opening:test:goce:1",
+        };
+        _db.VacationMovements.Add(movement);
+        await _db.SaveChangesAsync();
+        _db.ChangeTracker.Clear();
+
+        var reversal = await _service.RegistrarReversoAsync(new VacationReversalInput(
+            movement.Id, "Reverso de prueba", "tester", D(2026, 6, 1), "Rev:test:1"));
+
+        Assert.Equal(2m, reversal.Days);
+        Assert.Equal(movement.Id, reversal.ReversalOfMovementId);
+    }
+
+    [Fact]
+    public async Task Reverso_de_revision_concreta_si_se_bloquea()
+    {
+        var movement = new VacationMovement
+        {
+            EmployeeId = ErickId, Type = VacationMovementType.Goce, Bag = VacationMovementBag.Legales,
+            Period = "2025-2026", EarningPeriodId = "2025-2026", Date = D(2026, 1, 5), Days = -2m,
+            ReferenceType = VacationMovementReference.Apertura, State = VacationMovementState.Vigente,
+            CreatedBy = "test", CreatedAt = Now.UtcDateTime,
+            SourceSystem = VacationMovementSource.Ibr,
+            ReviewState = VacationOpeningReviewPolicy.ReviewState,
+            PostingKey = "Opening:test:goce:2",
+        };
+        _db.VacationMovements.Add(movement);
+        await _db.SaveChangesAsync();
+        _db.ChangeTracker.Clear();
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => _service.RegistrarReversoAsync(
+            new VacationReversalInput(movement.Id, "Reverso de prueba", "tester", D(2026, 6, 1), "Rev:test:2")));
     }
 
     private static DateOnly D(int year, int month, int day) => new(year, month, day);

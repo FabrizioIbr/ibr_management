@@ -1,7 +1,9 @@
 using Azure.Core;
 using Azure.Identity;
 using Ibr.Application.Buk;
+using Ibr.Application.Auth;
 using Ibr.Application.Integrations;
+using Ibr.Application.Portals;
 using Ibr.Application.Remuneraciones;
 using Ibr.Application.Time;
 using Ibr.Application.Vacations;
@@ -9,6 +11,7 @@ using Ibr.Domain.Entities;
 using Ibr.Infrastructure.Buk;
 using Ibr.Infrastructure.Integrations;
 using Ibr.Infrastructure.Persistence;
+using Ibr.Infrastructure.Portals;
 using Ibr.Infrastructure.Remuneraciones;
 using Ibr.Infrastructure.Vacations;
 using Microsoft.Data.SqlClient;
@@ -16,12 +19,16 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Caching.Memory;
+using Microsoft.AspNetCore.Authorization;
 using System.Collections.Concurrent;
 using Microsoft.Extensions.Options;
 using System.Data.Common;
 using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
 using System.Text.RegularExpressions;
+using System.Security.Claims;
 
 namespace Ibr.Tests;
 
@@ -908,6 +915,354 @@ public sealed class VacationLedgerV2SqlServerTests
     };
 
     [SqlServerFact]
+    public async Task Rafael_SQL_regulariza_delta_FIFO_y_persiste_C4_8_67()
+    {
+        var baseConnection = Environment.GetEnvironmentVariable("IBR_SQLSERVER_TEST_CONNECTION")!;
+        var databaseName = $"ibr_rafael_fifo_it_{Guid.NewGuid():N}";
+        var master = new SqlConnectionStringBuilder(baseConnection) { InitialCatalog = "master" };
+        var isolated = new SqlConnectionStringBuilder(baseConnection) { InitialCatalog = databaseName };
+        await ExecuteAsync(master.ConnectionString, $"CREATE DATABASE [{databaseName}];");
+        try
+        {
+            var options = new DbContextOptionsBuilder<IbrDbContext>().UseSqlServer(isolated.ConnectionString).Options;
+            var factory = new TestDbContextFactory(options);
+            var clock = new FixedClock(Now);
+            const int employeeId = 9910;
+            const int vacationId = 99101;
+            const string link = "BUK:9910:2025-09-01";
+            await using (var db = new IbrDbContext(options))
+            {
+                await CreateSchemaAsync(db);
+                db.Companies.Add(new Company { CompanyId = 2, Name = "IBR test", IsActive = true });
+                db.Employees.Add(new Employee { EmployeeId = employeeId, CompanyId = 2, FullName = "Rafael SQL",
+                    Email = "rafael-sql@example.test", HireDate = new DateOnly(2025, 9, 1), Status = "activo" });
+                db.PeriodosApiBuk.AddRange(
+                    new VacationApiBuk { EmployeeId = employeeId, VacationDefinitionId = 8,
+                        PeriodStartDate = new DateOnly(2025, 9, 1), PeriodEndDate = new DateOnly(2026, 8, 31),
+                        EarnedDays = 29.75m, SyncedAt = Now.UtcDateTime },
+                    new VacationApiBuk { EmployeeId = employeeId, VacationDefinitionId = 8,
+                        PeriodStartDate = new DateOnly(2026, 9, 1), PeriodEndDate = new DateOnly(2027, 8, 31),
+                        EarnedDays = 7.92m, IsProportional = true, SyncedAt = Now.UtcDateTime });
+                db.VacationMovements.AddRange(
+                    SqlOpeningMovement(employeeId, link, "2025-2026", new DateOnly(2025, 9, 1), VacationMovementBag.Legales, 29.75m, VacationOpeningComponent.Derechos, "rafael-rights"),
+                    SqlOpeningMovement(employeeId, link, "2026-2027", new DateOnly(2026, 9, 1), VacationMovementBag.Truncas, 7.25m, VacationOpeningComponent.Truncas, "rafael-opening-truncas"),
+                    new VacationMovement { EmployeeId = employeeId, Type = VacationMovementType.Goce,
+                        Bag = VacationMovementBag.Legales, Period = null, Date = new DateOnly(2026, 11, 2), Days = -29m,
+                        ReferenceType = VacationMovementReference.Solicitud, ReferenceId = vacationId,
+                        State = VacationMovementState.Vigente, CreatedBy = "fixture", CreatedAt = Now.UtcDateTime,
+                        VinculoLaboralId = link, EarningPeriodId = "2026-2027", PostingKey = "Rafael:original" });
+                db.LedgerFinales.Add(new VacationLedgerFinal { EmployeeId = employeeId, Period = "2025-2026",
+                    BagType = VacationLedgerCategory.Legales, EarnedDays = 29.75m, PendingBalance = 0.75m,
+                    IsCurrent = true, CalculatedAt = Now.UtcDateTime, Confidence = "Baja",
+                    VinculoLaboralId = link, EarningPeriodId = "2025-2026" });
+                db.VacationRequests.Add(new VacationRequest { VacationId = vacationId, EmployeeId = employeeId,
+                    StartDate = new DateOnly(2026, 11, 2), EndDate = new DateOnly(2026, 11, 30), CalendarDays = 29m,
+                    WorkingDays = 21m, Status = "approved", EstadoMapeo = VacationRequestMapeoEstado.Mapeada });
+                await db.SaveChangesAsync();
+                var originalGoce = await db.VacationMovements.SingleAsync(row => row.PostingKey == "Rafael:original");
+                db.VacationRequestAssignments.Add(new VacationRequestAssignment { VacationId = vacationId,
+                    MovementId = originalGoce.Id, Bag = VacationMovementBag.Legales, Period = "2026-2027", Days = 29m,
+                    CreatedAt = Now.UtcDateTime, VinculoLaboralId = link, EarningPeriodId = "2026-2027" });
+                await db.SaveChangesAsync();
+            }
+
+            var plan = Assert.Single((await new VacationLedgerRegularizationService(factory, clock,
+                new AllowAllWriteGuard()).RunAsync([employeeId], apply: true)).Employees);
+            Assert.Equal(7.25m, plan.ReconocidasMovimientos);
+            Assert.Equal(7.92m, plan.TruncasC3);
+            Assert.Equal(0.67m, plan.TruncasDelta);
+            Assert.Equal(1, plan.FifoReassignments);
+            await using var verify = new IbrDbContext(options);
+            var movements = await verify.VacationMovements.AsNoTracking().Where(row => row.EmployeeId == employeeId).ToListAsync();
+            var assignments = await verify.VacationRequestAssignments.AsNoTracking().Where(row => row.VacationId == vacationId).ToListAsync();
+            var c4 = await verify.LedgerFinales.AsNoTracking().Where(row => row.EmployeeId == employeeId && row.IsCurrent).ToListAsync();
+            Assert.Contains(movements, row => row.Type == VacationMovementType.Truncas && row.Days == 0.67m && row.State == VacationMovementState.Vigente);
+            Assert.Contains(assignments, row => row.Period == "2025-2026" && row.Days == 29m);
+            var fifoBalance = c4.Where(row => row.BagType == VacationLedgerCategory.Legales && row.Period == "2025-2026")
+                .Sum(row => row.PendingBalance);
+            var c4Truncas = c4.Where(row => row.BagType == VacationLedgerCategory.Legales).Max(row => row.TruncatedDays);
+            Assert.True(8.67m == decimal.Round(fifoBalance + c4Truncas, 2),
+                string.Join(";", c4.Select(row => $"{row.Period}:{row.BagType}:pending={row.PendingBalance}:truncas={row.TruncatedDays}:taken={row.TakenDays}")));
+        }
+        finally { await DropDatabaseAsync(master.ConnectionString, databaseName); }
+    }
+
+    [SqlServerFact]
+    public async Task Freeze_SQL_congela_vencidas_y_persiste_adelanto_con_disponibilidad_2()
+    {
+        var baseConnection = Environment.GetEnvironmentVariable("IBR_SQLSERVER_TEST_CONNECTION")!;
+        var databaseName = $"ibr_freeze_advance_it_{Guid.NewGuid():N}";
+        var master = new SqlConnectionStringBuilder(baseConnection) { InitialCatalog = "master" };
+        var isolated = new SqlConnectionStringBuilder(baseConnection) { InitialCatalog = databaseName };
+        await ExecuteAsync(master.ConnectionString, $"CREATE DATABASE [{databaseName}];");
+        try
+        {
+            var options = new DbContextOptionsBuilder<IbrDbContext>().UseSqlServer(isolated.ConnectionString).Options;
+            var factory = new TestDbContextFactory(options);
+            var clock = new FixedClock(Now);
+            const int employeeId = 9911;
+            const int vacationId = 99111;
+            const string link = "BUK:9911:2026-01-01";
+            await using (var db = new IbrDbContext(options))
+            {
+                await CreateSchemaAsync(db);
+                db.Companies.Add(new Company { CompanyId = 2, Name = "IBR test", IsActive = true });
+                db.Employees.Add(new Employee { EmployeeId = employeeId, CompanyId = 2, FullName = "Freeze SQL",
+                    Email = "freeze-sql@example.test", HireDate = new DateOnly(2026, 1, 1), Status = "activo" });
+                db.IndicatorPolicies.Add(new IndicatorPolicyMonth { EffectiveFrom = new DateOnly(2026, 1, 1),
+                    Policy = IndicatorPolicyCode.Freeze, CreatedAt = Now.UtcDateTime });
+                db.VacationMovements.AddRange(
+                    SqlOpeningMovement(employeeId, link, "2025-2026", new DateOnly(2025, 1, 1), VacationMovementBag.LegalesVencidas, 20m, VacationOpeningComponent.Derechos, "freeze-expired"),
+                    SqlOpeningMovement(employeeId, link, "2026-2027", new DateOnly(2026, 7, 1), VacationMovementBag.Truncas, 5m, VacationOpeningComponent.Truncas, "freeze-truncas"));
+                db.VacationRequests.Add(new VacationRequest { VacationId = vacationId, EmployeeId = employeeId,
+                    StartDate = new DateOnly(2026, 12, 4), EndDate = new DateOnly(2026, 12, 6), CalendarDays = 3m,
+                    WorkingDays = 3m, Status = "approved", EstadoMapeo = VacationRequestMapeoEstado.Mapeada });
+                await db.SaveChangesAsync();
+            }
+            var proposalService = new VacationFifoProposalService(factory,
+                new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>()).Build(), clock);
+            var proposal = (await proposalService.ProposeAsync(employeeId)).Solicitudes.Single(row => row.VacationId == vacationId);
+            var allocation = Assert.Single(proposal.Assignments);
+            Assert.Equal(VacationMovementBag.Adelantada, allocation.Bag);
+            var movementsService = new VacationMovementService(factory, new AllowAllWriteGuard(), clock);
+            await movementsService.RegistrarGoceAsignadoAsync(new VacationAssignedGoceInput(employeeId, vacationId,
+                new DateOnly(2026, 12, 4), link, "2026-2027", "Freeze:Advance:99111", 3m,
+                [new VacationAssignedGoceAllocation(VacationMovementBag.Adelantada, "2026-2027", 3m)]));
+            await using (var project = new IbrDbContext(options))
+                await VacationOfficialLedgerProjection.SynchronizeAsync(project, [employeeId], clock.PeruToday(), clock);
+            await using var verify = new IbrDbContext(options);
+            var goce = await verify.VacationMovements.AsNoTracking().SingleAsync(row => row.EmployeeId == employeeId && row.Type == VacationMovementType.Goce);
+            var assignment = await verify.VacationRequestAssignments.AsNoTracking().SingleAsync(row => row.VacationId == vacationId);
+            var current = await verify.LedgerFinales.AsNoTracking().SingleAsync(row => row.EmployeeId == employeeId && row.IsCurrent
+                && row.Period == "2026-2027" && row.BagType == VacationLedgerCategory.Legales);
+            var expired = await verify.LedgerFinales.AsNoTracking().SingleAsync(row => row.EmployeeId == employeeId && row.IsCurrent
+                && row.Period == "2025-2026" && row.BagType == VacationLedgerCategory.LegalesVencidas);
+            Assert.Equal(-3m, goce.Days);
+            Assert.Equal(VacationMovementBag.Adelantada, assignment.Bag);
+            Assert.Equal(3m, assignment.Days);
+            Assert.Equal(5m, current.TruncatedDays);
+            Assert.Equal(3m, current.AdvancedDays);
+            Assert.Equal(2m, decimal.Round(current.PendingBalance, 2));
+            Assert.Equal(20m, decimal.Round(expired.PendingBalance, 2));
+        }
+        finally { await DropDatabaseAsync(master.ConnectionString, databaseName); }
+    }
+
+    [SqlServerFact]
+    public async Task Solicitud_futura_SQL_reserva_y_transiciona_a_goce_sin_doble_descuento()
+    {
+        var baseConnection = Environment.GetEnvironmentVariable("IBR_SQLSERVER_TEST_CONNECTION")!;
+        var databaseName = $"ibr_future_reservation_it_{Guid.NewGuid():N}";
+        var master = new SqlConnectionStringBuilder(baseConnection) { InitialCatalog = "master" };
+        var isolated = new SqlConnectionStringBuilder(baseConnection) { InitialCatalog = databaseName };
+        await ExecuteAsync(master.ConnectionString, $"CREATE DATABASE [{databaseName}];");
+        try
+        {
+            var options = new DbContextOptionsBuilder<IbrDbContext>().UseSqlServer(isolated.ConnectionString).Options;
+            var factory = new TestDbContextFactory(options);
+            var clock = new MutableTestClock(Now);
+            const int employeeId = 9912;
+            const int vacationId = 99121;
+            const string link = "BUK:9912:2026-08-01";
+            await using (var db = new IbrDbContext(options))
+            {
+                await CreateSchemaAsync(db);
+                db.Companies.Add(new Company { CompanyId = 2, Name = "IBR test", IsActive = true });
+                db.Employees.Add(new Employee { EmployeeId = employeeId, CompanyId = 2, FullName = "Future SQL",
+                    Email = "future-sql@example.test", HireDate = new DateOnly(2026, 8, 1), Status = "activo" });
+                db.VacationMovements.Add(SqlOpeningMovement(employeeId, link, "2026-2027", new DateOnly(2026, 8, 1),
+                    VacationMovementBag.Legales, 10m, VacationOpeningComponent.Derechos, "future-rights"));
+                db.VacationRequests.Add(new VacationRequest { VacationId = vacationId, EmployeeId = employeeId,
+                    StartDate = new DateOnly(2026, 12, 4), EndDate = new DateOnly(2026, 12, 6), CalendarDays = 3m,
+                    WorkingDays = 3m, Status = "approved", EstadoMapeo = VacationRequestMapeoEstado.Mapeada,
+                    RequestedAt = Now.UtcDateTime });
+                await db.SaveChangesAsync();
+            }
+            var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+                { ["Vacations:PriorizarLegales"] = "true" }).Build();
+            var movementService = new VacationMovementService(factory, new AllowAllWriteGuard(), clock);
+            var posting = new BukVacationLedgerPostingService(factory, new VacationFifoProposalService(factory, config, clock),
+                movementService, clock, Options.Create(new VacationBukLedgerOptions { Enabled = true, DryRun = false, MaxRequests = 20 }));
+            var reservedResult = await posting.ProcessAsync(employeeId);
+            Assert.Equal(1, reservedResult.Reserved);
+            IReadOnlyList<VacationReservationDay> reservation;
+            await using (var verifyReserve = new IbrDbContext(options))
+            {
+                reservation = await VacationReservationBuilder.BuildAsync(verifyReserve, [employeeId], clock.PeruToday());
+                Assert.Equal(3m, reservation.Sum(row => row.Days));
+                Assert.Equal(0, await verifyReserve.VacationMovements.CountAsync(row => row.EmployeeId == employeeId && row.Type == VacationMovementType.Goce));
+            }
+            clock.Set(new DateTimeOffset(2026, 12, 7, 17, 0, 0, TimeSpan.Zero));
+            var posted = await posting.ProcessAsync(employeeId);
+            Assert.Equal(1, posted.Posted);
+            await using (var project = new IbrDbContext(options))
+                await VacationOfficialLedgerProjection.SynchronizeAsync(project, [employeeId], clock.PeruToday(), clock);
+            await using var verify = new IbrDbContext(options);
+            var goce = await verify.VacationMovements.AsNoTracking().SingleAsync(row => row.EmployeeId == employeeId && row.Type == VacationMovementType.Goce);
+            var assignments = await verify.VacationRequestAssignments.AsNoTracking().Where(row => row.VacationId == vacationId
+                && row.MovementId == goce.Id).ToListAsync();
+            reservation = await VacationReservationBuilder.BuildAsync(verify, [employeeId], clock.PeruToday());
+            var c4 = await verify.LedgerFinales.AsNoTracking().SingleAsync(row => row.EmployeeId == employeeId && row.IsCurrent
+                && row.Period == "2026-2027" && row.BagType == VacationLedgerCategory.Legales);
+            Assert.Equal(-3m, goce.Days);
+            Assert.Equal(3m, assignments.Sum(row => row.Days));
+            Assert.Empty(reservation);
+            Assert.Equal(3m, c4.TakenDays);
+            Assert.Equal(7m, c4.PendingBalance);
+            Assert.Equal(1, await verify.VacationMovements.CountAsync(row => row.EmployeeId == employeeId && row.Type == VacationMovementType.Goce));
+        }
+        finally { await DropDatabaseAsync(master.ConnectionString, databaseName); }
+    }
+
+    [SqlServerFact]
+    public async Task Reasignacion_manual_a_vencidas_SQL_permanece_tras_reproceso()
+    {
+        var baseConnection = Environment.GetEnvironmentVariable("IBR_SQLSERVER_TEST_CONNECTION")!;
+        var databaseName = $"ibr_manual_reassign_it_{Guid.NewGuid():N}";
+        var master = new SqlConnectionStringBuilder(baseConnection) { InitialCatalog = "master" };
+        var isolated = new SqlConnectionStringBuilder(baseConnection) { InitialCatalog = databaseName };
+        await ExecuteAsync(master.ConnectionString, $"CREATE DATABASE [{databaseName}];");
+        try
+        {
+            var options = new DbContextOptionsBuilder<IbrDbContext>().UseSqlServer(isolated.ConnectionString).Options;
+            var factory = new TestDbContextFactory(options);
+            var clock = new FixedClock(Now);
+            const int employeeId = 9913;
+            const int vacationId = 99131;
+            const string link = "BUK:9913:2026-01-01";
+            await using (var db = new IbrDbContext(options))
+            {
+                await CreateSchemaAsync(db);
+                db.Companies.Add(new Company { CompanyId = 2, Name = "IBR test", IsActive = true });
+                db.Employees.Add(new Employee { EmployeeId = employeeId, CompanyId = 2, FullName = "Reassign SQL",
+                    Email = "reassign-sql@example.test", HireDate = new DateOnly(2026, 1, 1), Status = "activo" });
+                db.VacationMovements.AddRange(
+                    SqlOpeningMovement(employeeId, link, "2026-2027", new DateOnly(2026, 1, 1), VacationMovementBag.Legales, 10m, VacationOpeningComponent.Derechos, "reassign-legal"),
+                    SqlOpeningMovement(employeeId, link, "2025-2026", new DateOnly(2025, 1, 1), VacationMovementBag.LegalesVencidas, 10m, VacationOpeningComponent.Derechos, "reassign-expired"));
+                db.VacationRequests.Add(new VacationRequest { VacationId = vacationId, EmployeeId = employeeId,
+                    StartDate = new DateOnly(2026, 10, 1), EndDate = new DateOnly(2026, 10, 5), CalendarDays = 5m,
+                    WorkingDays = 5m, Status = "approved", EstadoMapeo = VacationRequestMapeoEstado.Mapeada,
+                    RequestedAt = Now.UtcDateTime });
+                await db.SaveChangesAsync();
+            }
+            var movementService = new VacationMovementService(factory, new AllowAllWriteGuard(), clock);
+            var posting = new BukVacationLedgerPostingService(factory,
+                new VacationFifoProposalService(factory, new ConfigurationBuilder().Build(), clock), movementService,
+                clock, Options.Create(new VacationBukLedgerOptions { Enabled = true, DryRun = false, MaxRequests = 20 }));
+            Assert.Equal(1, (await posting.ProcessAsync(employeeId)).Posted);
+            await movementService.ReasignarGoceAsync(vacationId, new VacationReassignmentInput("Certificación Remuneraciones",
+                "remuneraciones@example.test", clock.PeruToday(), [new VacationReassignmentAllocationInput(
+                    VacationMovementBag.LegalesVencidas, "2025-2026", 5m)]));
+            Assert.Equal(VacationBukPostingAction.Skipped, Assert.Single((await posting.ProcessAsync(employeeId)).Items).Action);
+            await using var verify = new IbrDbContext(options);
+            var goce = await verify.VacationMovements.AsNoTracking().SingleAsync(row => row.EmployeeId == employeeId
+                && row.Type == VacationMovementType.Goce && row.State == VacationMovementState.Vigente && row.ReversalOfMovementId == null);
+            var assignment = await verify.VacationRequestAssignments.AsNoTracking().SingleAsync(row => row.VacationId == vacationId
+                && row.MovementId == goce.Id);
+            Assert.Equal(VacationMovementBag.LegalesVencidas, assignment.Bag);
+            Assert.Equal("2025-2026", assignment.Period);
+            Assert.Equal(5m, assignment.Days);
+            Assert.Equal(1, await verify.VacationMovements.CountAsync(row => row.EmployeeId == employeeId && row.Type == VacationMovementType.Goce
+                && row.State == VacationMovementState.Vigente && row.ReversalOfMovementId == null));
+            Assert.Equal(-5m, goce.Days);
+        }
+        finally { await DropDatabaseAsync(master.ConnectionString, databaseName); }
+    }
+
+    [SqlServerFact]
+    public async Task Remuneraciones_SQL_solo_usuario_con_portal_puede_reasignar()
+    {
+        var baseConnection = Environment.GetEnvironmentVariable("IBR_SQLSERVER_TEST_CONNECTION")!;
+        var databaseName = $"ibr_remuneraciones_auth_it_{Guid.NewGuid():N}";
+        var master = new SqlConnectionStringBuilder(baseConnection) { InitialCatalog = "master" };
+        var isolated = new SqlConnectionStringBuilder(baseConnection) { InitialCatalog = databaseName };
+        await ExecuteAsync(master.ConnectionString, $"CREATE DATABASE [{databaseName}];");
+        try
+        {
+            var options = new DbContextOptionsBuilder<IbrDbContext>().UseSqlServer(isolated.ConnectionString).Options;
+            var factory = new TestDbContextFactory(options);
+            var clock = new FixedClock(Now);
+            const int employee = 9711;
+            const int vacationId = 97111;
+            const string link = "BUK:9711:2026-01-01";
+            int authorizedUser;
+            int unauthorizedUser;
+            await using (var db = new IbrDbContext(options))
+            {
+                await CreateSchemaAsync(db);
+                db.Companies.Add(new Company { CompanyId = 2, Name = "IBR test", IsActive = true });
+                db.Employees.AddRange(
+                    new Employee { EmployeeId = employee, CompanyId = 2, FullName = "Auth employee", Email = "auth-employee@example.test", HireDate = new DateOnly(2026, 1, 1), Status = "activo" },
+                    new Employee { EmployeeId = 9712, CompanyId = 2, FullName = "Authorized user", Email = "auth-user@example.test", Status = "activo" },
+                    new Employee { EmployeeId = 9713, CompanyId = 2, FullName = "Unauthorized user", Email = "no-auth-user@example.test", Status = "activo" });
+                var authorizedAppUser = new AppUser { EmployeeId = 9712, EmailCorporativo = "auth-user@example.test", IsActive = true };
+                var unauthorizedAppUser = new AppUser { EmployeeId = 9713, EmailCorporativo = "no-auth-user@example.test", IsActive = true };
+                db.AppUsers.AddRange(authorizedAppUser, unauthorizedAppUser);
+                var remunerationPortal = new Portal { Name = "Remuneraciones", Code = PortalCodes.Remuneraciones,
+                    ColorHex = "#123456", Status = PortalStatus.Available, IsActive = true,
+                    Sections = [new PortalSection { Title = "Vacaciones", Route = "/remuneraciones/vacaciones",
+                        Status = PortalStatus.SectionActive, IsActive = true, DisplayOrder = 1 }] };
+                db.Portals.Add(remunerationPortal);
+                await db.SaveChangesAsync();
+                authorizedUser = authorizedAppUser.UserId;
+                unauthorizedUser = unauthorizedAppUser.UserId;
+                db.Set<Dictionary<string, object>>("UserPortal").Add(new Dictionary<string, object>
+                    { ["UserId"] = authorizedUser, ["PortalId"] = remunerationPortal.PortalId, ["AssignedAt"] = Now.UtcDateTime });
+                db.VacationRequests.Add(new VacationRequest { VacationId = vacationId, EmployeeId = employee,
+                    StartDate = new DateOnly(2026, 10, 1), EndDate = new DateOnly(2026, 10, 5), CalendarDays = 5m,
+                    WorkingDays = 5m, Status = "approved", RequestedAt = Now.UtcDateTime });
+                db.VacationMovements.AddRange(
+                    new VacationMovement { EmployeeId = employee, Type = VacationMovementType.Goce, Bag = VacationMovementBag.Legales,
+                        Date = new DateOnly(2026, 10, 1), Days = -5m, ReferenceType = VacationMovementReference.Solicitud,
+                        ReferenceId = vacationId, State = VacationMovementState.Vigente, CreatedBy = "test", CreatedAt = Now.UtcDateTime,
+                        VinculoLaboralId = link, EarningPeriodId = "2026-2027", PostingKey = "Auth:goce" },
+                    SqlOpeningMovement(employee, link, "2025-2026", new DateOnly(2025, 1, 1), VacationMovementBag.LegalesVencidas,
+                        10m, VacationOpeningComponent.Derechos, "auth-expired"));
+                await db.SaveChangesAsync();
+                var goce = await db.VacationMovements.SingleAsync(row => row.PostingKey == "Auth:goce");
+                db.VacationRequestAssignments.Add(new VacationRequestAssignment { VacationId = vacationId,
+                    MovementId = goce.Id, Bag = VacationMovementBag.Legales, Period = "2026-2027", Days = 5m,
+                    CreatedAt = Now.UtcDateTime, VinculoLaboralId = link, EarningPeriodId = "2026-2027" });
+                await db.SaveChangesAsync();
+            }
+
+            var services = new ServiceCollection();
+            services.AddLogging();
+            services.AddMemoryCache();
+            services.AddSingleton<IDbContextFactory<IbrDbContext>>(factory);
+            services.AddSingleton<IPortalService>(provider => new PortalService(factory,
+                provider.GetRequiredService<IMemoryCache>(), NullLogger<PortalService>.Instance));
+            services.AddSingleton<IPortalAccessService, PortalAccessService>();
+            services.AddSingleton<ICurrentUserAccessor, SqlTestCurrentUserAccessor>();
+            services.AddAuthorization(config => config.AddPolicy(PortalPolicies.RemuneracionesWrite, policy =>
+                policy.AddRequirements(new Ibr.Web.Auth.PortalAccessRequirement(PortalArea.Remuneraciones))));
+            services.AddSingleton<IAuthorizationHandler, Ibr.Web.Auth.PortalAccessHandler>();
+            await using var provider = services.BuildServiceProvider();
+            var authorization = provider.GetRequiredService<IAuthorizationService>();
+            var authorizedPrincipal = new ClaimsPrincipal(new ClaimsIdentity([new Claim("user_id", authorizedUser.ToString())], "SQLTest"));
+            var unauthorizedPrincipal = new ClaimsPrincipal(new ClaimsIdentity([new Claim("user_id", unauthorizedUser.ToString())], "SQLTest"));
+            Assert.True((await authorization.AuthorizeAsync(authorizedPrincipal, null, PortalPolicies.RemuneracionesWrite)).Succeeded);
+            Assert.False((await authorization.AuthorizeAsync(unauthorizedPrincipal, null, PortalPolicies.RemuneracionesWrite)).Succeeded);
+
+            var movementService = new VacationMovementService(factory, new AllowAllWriteGuard(), clock);
+            await movementService.ReasignarGoceAsync(vacationId, new VacationReassignmentInput("Ajuste autorizado por Remuneraciones",
+                "auth-user@example.test", clock.PeruToday(), [new VacationReassignmentAllocationInput(
+                    VacationMovementBag.LegalesVencidas, "2025-2026", 5m)]));
+            await using var verify = new IbrDbContext(options);
+            var currentGoce = await verify.VacationMovements.AsNoTracking().SingleAsync(row => row.EmployeeId == employee
+                && row.Type == VacationMovementType.Goce && row.State == VacationMovementState.Vigente);
+            var assignment = await verify.VacationRequestAssignments.AsNoTracking().SingleAsync(row => row.VacationId == vacationId
+                && row.MovementId == currentGoce.Id);
+            Assert.Equal(VacationMovementBag.LegalesVencidas, assignment.Bag);
+            Assert.Equal("2025-2026", assignment.Period);
+            Assert.Equal(5m, assignment.Days);
+            Assert.Equal(1, await verify.VacationMovements.CountAsync(row => row.EmployeeId == employee
+                && row.Type == VacationMovementType.Goce && row.State == VacationMovementState.Vigente));
+        }
+        finally { await DropDatabaseAsync(master.ConnectionString, databaseName); }
+    }
+
+    [SqlServerFact]
     public async Task ConsolidationRunner_recupera_interrupcion_convalida_y_registra_cambio_sin_republicar()
     {
         var baseConnection = Environment.GetEnvironmentVariable("IBR_SQLSERVER_TEST_CONNECTION")!;
@@ -943,6 +1298,7 @@ public sealed class VacationLedgerV2SqlServerTests
             Assert.Equal(0, await CountClosuresAsync(factory, [recoveredEmployee, normalEmployee]));
             Assert.Equal(2, await CountTrackingsAsync(factory, [recoveredEmployee, normalEmployee],
                 VacationConsolidationTrackingStatus.PendingEvidence));
+            Assert.Equal(2, await CountEvidenceRowsAsync(factory, [recoveredEmployee, normalEmployee]));
 
             feed.Set(recoveredEmployee, [Earned(periodStart, 30m)]);
             feed.Set(normalEmployee, [Earned(periodStart, 30m)]);
@@ -955,6 +1311,7 @@ public sealed class VacationLedgerV2SqlServerTests
                 var tracking = await db.VacationConsolidationTrackings.SingleAsync(row => row.EmployeeId == recoveredEmployee);
                 Assert.True(await pipeline.Sync.FetchAndPersistConsolidationFeedAsync(
                     db, connectionId, recoveredEmployee, null, new HashSet<long> { tracking.Id }, default));
+                Assert.Equal(3, await CountEvidenceRowsAsync(factory, [recoveredEmployee, normalEmployee]));
                 var close = await VacationPeriodCloseV2.ApplyAsync(db, pipeline.MovementService,
                     recoveredEmployee, clock.PeruToday(), clock.UtcStamp());
                 Assert.Equal(1, close.Closed);
@@ -973,6 +1330,10 @@ public sealed class VacationLedgerV2SqlServerTests
                 await ReadTrackingStatusAsync(factory, recoveredEmployee));
             Assert.Equal(VacationConsolidationTrackingStatus.PendingConvalidation,
                 await ReadTrackingStatusAsync(factory, normalEmployee));
+            // El runner vuelve a observar el feed de Recuperado al mismo instante y con
+            // resultado/huella idénticos al FetchAndPersist anterior. La clave idempotente
+            // reutiliza esa evidencia; el feed de Normal sí agrega su primera fila de 30 días.
+            Assert.Equal(4, await CountEvidenceRowsAsync(factory, [recoveredEmployee, normalEmployee]));
 
             var movementsBeforeConvalidation = await CountMovementsAsync(factory, [recoveredEmployee, normalEmployee]);
             clock.Advance(TimeSpan.FromDays(1));
@@ -989,7 +1350,7 @@ public sealed class VacationLedgerV2SqlServerTests
             Assert.Equal(30m, await ReadLedgerEarnedAsync(factory, recoveredEmployee, period));
             Assert.Equal(30m, await ReadLedgerEarnedAsync(factory, normalEmployee, period));
             Assert.Equal(2, await CountClosuresAsync(factory, [recoveredEmployee, normalEmployee]));
-            Assert.Equal(7, await CountEvidenceRowsAsync(factory, [recoveredEmployee, normalEmployee]));
+            Assert.Equal(6, await CountEvidenceRowsAsync(factory, [recoveredEmployee, normalEmployee]));
         }
         catch (Exception exception) { failure = exception; }
         finally
@@ -2187,6 +2548,24 @@ public sealed class VacationLedgerV2SqlServerTests
         SqlConnection.ClearAllPools();
         await ExecuteAsync(masterConnection,
             $"ALTER DATABASE [{databaseName}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [{databaseName}];");
+    }
+
+    private sealed class MutableTestClock(DateTimeOffset utcNow) : TimeProvider
+    {
+        private DateTimeOffset _utcNow = utcNow;
+        public override DateTimeOffset GetUtcNow() => _utcNow;
+        public void Set(DateTimeOffset value) => _utcNow = value;
+    }
+
+    private sealed class SqlTestCurrentUserAccessor : ICurrentUserAccessor
+    {
+        public Task<EffectiveUserContext> ResolveAsync(ClaimsPrincipal principal, CancellationToken cancellationToken = default)
+        {
+            var value = principal.FindFirstValue("user_id");
+            return Task.FromResult(int.TryParse(value, out var userId)
+                ? new EffectiveUserContext(userId, null, $"SQL user {userId}", [], null, false)
+                : EffectiveUserContext.Empty());
+        }
     }
 }
 

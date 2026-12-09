@@ -17,6 +17,70 @@ public sealed class VacationFractionationServiceTests
     private static readonly DateTimeOffset Now = new(2026, 11, 1, 15, 0, 0, TimeSpan.Zero);
     private static readonly DateOnly AsOf = new(2026, 11, 1);
 
+    [Fact]
+    public async Task Disponibilidad_de_15_dias_expone_dos_alternativas_y_impacto_sin_escritura()
+    {
+        await using var fixture = await Fixture.CreateAsync(employeeId: 6788);
+        await fixture.AddPolicyAsync();
+        var service = new VacationPlanningAvailabilityService(fixture.Fractionation);
+
+        var result = await service.SimulateAsync(
+            fixture.EmployeeId, new DateOnly(2026, 12, 10), new DateOnly(2026, 12, 24),
+            new DateOnly(2026, 12, 8));
+
+        Assert.True(result.IsCovered, result.RejectionReason);
+        Assert.Equal(30, result.AvailableDays);
+        Assert.True(result.Alternatives.Count == 2,
+            string.Join(" | ", result.Periods.Select(period => $"{period.EarningPeriodId}:{period.Policy}:{period.Fixed7.Pending}/{period.Fixed8.Pending}/{period.Flexible.Pending}"))
+            + " alternatives=" + string.Join(";", result.Alternatives.Select(alternative => alternative.Rationale)));
+        Assert.Contains(result.Alternatives, alternative =>
+            alternative.Legs.Sum(leg => leg.Days) == 15
+            && alternative.Legs.Any(leg => leg.Block == VacationFractionationBlock.Fixed7 && leg.Days == 7)
+            && alternative.Legs.Any(leg => leg.Block == VacationFractionationBlock.Fixed8 && leg.Days == 8));
+        Assert.Contains(result.Alternatives, alternative =>
+            alternative.Legs.Count == 1 && alternative.Legs[0].Block == VacationFractionationBlock.Flexible
+            && alternative.Legs[0].Days == 15);
+        var flexibleAlternative = Assert.Single(result.Alternatives,
+            alternative => alternative.Legs.All(leg => leg.Block == VacationFractionationBlock.Flexible));
+        var after = Assert.Single(flexibleAlternative.PeriodsAfter);
+        Assert.Equal(0m, after.Flexible.Pending);
+        Assert.Equal(15m, after.Fixed7.Pending + after.Fixed8.Pending);
+        Assert.Equal(0, await fixture.Db.VacationPlans.CountAsync());
+    }
+
+    [Fact]
+    public async Task Disponibilidad_insuficiente_retorna_dos_dias_y_rechaza_tres()
+    {
+        await using var fixture = await Fixture.CreateAsync(recognized: 2m, pending: 2m, employeeId: 6787);
+        fixture.Db.VacationFractionationPolicies.Add(new VacationFractionationPolicyRecord
+        {
+            EmployeeId = fixture.EmployeeId,
+            VinculoLaboralId = $"BUK:{fixture.EmployeeId}:2020-01-01",
+            EarningPeriodId = "2025-2026",
+            Policy = nameof(VacationFractionationPolicy.CustomEntitlement),
+            PolicyVersion = "test-v1",
+            SpecialEntitlement = 2m,
+            AdoptedAt = Now.UtcDateTime,
+            Reason = "Derecho especial de prueba",
+            Origin = VacationFractionationPolicyOrigin.Confirmed,
+            ResponsibleEmployeeId = 9001,
+            ResponsibleEmail = "auditor@ibr.test",
+            CreatedAt = Now.UtcDateTime,
+        });
+        await fixture.Db.SaveChangesAsync();
+        fixture.Db.ChangeTracker.Clear();
+        var service = new VacationPlanningAvailabilityService(fixture.Fractionation);
+
+        var result = await service.SimulateAsync(
+            fixture.EmployeeId, new DateOnly(2026, 12, 10), new DateOnly(2026, 12, 12),
+            new DateOnly(2026, 12, 8));
+
+        Assert.False(result.IsCovered);
+        Assert.Equal(2, result.AvailableDays);
+        Assert.Equal("El colaborador únicamente dispone de 2 días de vacaciones para planificar.", result.RejectionReason);
+        Assert.Empty(result.Alternatives);
+    }
+
     [Theory]
     [InlineData(30, 15, 10)]
     [InlineData(29.4167, 14.4167, 9.4167)]

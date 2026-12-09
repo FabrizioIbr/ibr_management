@@ -8,6 +8,7 @@ using System.Threading.Tasks;
 using Ibr.Application.Auth;
 using Ibr.Application.Time;
 using Ibr.Application.Vacations;
+using Ibr.Application.Vacations.Fractionation;
 using Ibr.Application.Vacations.Indicators;
 using Ibr.Application.Vacations.Planning;
 using Ibr.Application.Vacations.Planning.Contratos;
@@ -24,6 +25,8 @@ namespace Ibr.Infrastructure.Vacations;
 public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContextFactory, IVacationSettingsService settings, IVacationAdminService adminService, TimeProvider clock, IMemoryCache cache, IServiceScopeFactory scopeFactory, ILogger<VacationTeamService> logger, bool enableRegularizacion = true, IImpersonationWriteGuard? writeGuard = null, IOptions<PlanificacionControlOptions>? controlOptions = null, IExpiredDaysPolicyService? policyService = null, IPlanningLedgerReader? planningLedgerReader = null, bool openingPlanningValidation = false, IVacationPlanningGate? vacationPlanningGate = null, VacationFractionationService? fractionationService = null) : IVacationTeamService
 {
 	private readonly DateOnly planningControlStart = controlOptions?.Value.FechaInicioControlPlanificacion ?? PlanificacionControlOptions.DefaultStart;
+	private bool MpavEnforceMinimum => controlOptions?.Value.MpavEnforceMinimum == true;
+	private bool JointPlanningEnabled => controlOptions?.Value.JointPlanningEnabled == true;
 
 	/// <summary>La política de la base manda; el flag anterior solo queda como respaldo.</summary>
 	private bool CarryEnabled => EffectiveExpiredDaysPolicy == ExpiredDaysPolicy.Carry;
@@ -732,6 +735,30 @@ public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContex
 				row.CompensatedDays)).ToListAsync(cancellationToken);
 	}
 
+	public async Task<VacationPlanningAvailabilityDto?> SimularDisponibilidadAsync(
+		int bossEmployeeId,
+		int targetEmployeeId,
+		DateOnly start,
+		DateOnly end,
+		bool unrestricted,
+		int? excludePlanId = null,
+		CancellationToken cancellationToken = default)
+	{
+		if (targetEmployeeId <= 0 || fractionationService is null) return null;
+		await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
+		if (!unrestricted && !(await GetTeamEmployeeIdsAsync(db, bossEmployeeId, cancellationToken)).Contains(targetEmployeeId))
+			return null;
+
+		var availability = new VacationPlanningAvailabilityService(fractionationService);
+		return await availability.SimulateAsync(
+			targetEmployeeId,
+			start,
+			end,
+			clock.PeruToday(),
+			excludePlanId is { } id ? [id] : [],
+			cancellationToken);
+	}
+
 	private async Task<IReadOnlyList<VacationLedgerRowDto>> GetLedgerAuditRowsAsync(IbrDbContext db, int employeeId, CancellationToken cancellationToken)
 	{
 		if (planningLedgerReader is OfficialV2PlanningLedgerReader)
@@ -908,20 +935,42 @@ public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContex
 		int? excludePlanId,
 		CancellationToken cancellationToken)
 	{
+		return await ValidarFraccionamientoAsync(employeeId, [(start, end)],
+			excludePlanId is { } id ? [id] : [], cancellationToken);
+	}
+
+	private async Task<string?> ValidarFraccionamientoAsync(
+		int employeeId,
+		IReadOnlyList<(DateOnly Start, DateOnly End)> ranges,
+		IReadOnlyCollection<int> excludePlanIds,
+		CancellationToken cancellationToken)
+	{
 		if (fractionationService is null) return null;
-
-		var simulation = await fractionationService.SimulatePlanAsync(
-			employeeId, start, end, clock.PeruToday(), excludePlanId, cancellationToken);
-		if (simulation is null || !simulation.Diagnostic.IsPolicyPersisted)
+		var availabilityService = new VacationPlanningAvailabilityService(fractionationService);
+		foreach (var range in ranges)
 		{
-			// Sin política adoptada se conserva la validación histórica del planificador.
-			return null;
+			var simulation = await availabilityService.SimulateAsync(
+				employeeId, range.Start, range.End, clock.PeruToday(), excludePlanIds, cancellationToken);
+			if (!simulation.IsCovered) return simulation.RejectionReason;
+			if (!simulation.Alternatives.Any(IsReproducibleByCurrentPlanModel))
+				return "La cobertura requiere una asignación por período o bloque que el plan actual no puede conservar y reproducir durante el envío y la conciliación.";
 		}
+		return null;
+	}
 
-		return simulation.HasValidDistribution
-			? null
-			: simulation.RejectionReason
-			  ?? "La planificación no cumple las reglas de fraccionamiento vigentes.";
+	private static bool IsReproducibleByCurrentPlanModel(VacationPlanningAllocationAlternative alternative)
+	{
+		if (alternative.Legs.Count == 0
+			|| alternative.Legs.Select(leg => (leg.VinculoLaboralId, leg.EarningPeriodId)).Distinct().Count() != 1)
+			return false;
+
+		var days = alternative.Legs.Sum(leg => leg.Days);
+		var policy = alternative.Legs[0].Policy;
+		if (policy == VacationFractionationPolicy.FixedFlexible7815 && days == 7)
+			return alternative.Legs.Count == 1 && alternative.Legs[0].Block == VacationFractionationBlock.Fixed7;
+		if (policy == VacationFractionationPolicy.FixedFlexible7815 && days == 8)
+			return alternative.Legs.Count == 1 && alternative.Legs[0].Block == VacationFractionationBlock.Fixed8;
+		return alternative.Legs.All(leg => leg.Block == VacationFractionationBlock.Flexible);
 	}
 
 	public async Task<VacationPlanResult> ActualizarPlanAsync(int bossEmployeeId, int planId, DateOnly start, DateOnly end, bool unrestricted, string? observaciones = null, CancellationToken cancellationToken = default(CancellationToken))
@@ -941,6 +990,10 @@ public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContex
 			if (plan == null)
 			{
 				result = new VacationPlanResult(false, null, "El plan ya no existe.");
+			}
+			else if (!string.IsNullOrWhiteSpace(plan.ConnectId))
+			{
+				result = new VacationPlanResult(false, null, "Los planes conjuntos no se pueden editar individualmente.");
 			}
 			else if (!unrestricted && !(await GetTeamEmployeeIdsAsync(db, bossEmployeeId, cancellationToken)).Contains(plan.EmployeeId))
 			{
@@ -1040,6 +1093,8 @@ public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContex
 		bool unrestricted, string? observaciones = null, string? createdByEmail = null,
 		CancellationToken cancellationToken = default)
 	{
+		if (!JointPlanningEnabled)
+			return new VacationPlanResult(false, null, "La planificación conjunta está deshabilitada.");
 		if (PlanningWriteBlocked() is { } blocked) return blocked;
 		await using var planningWrite = vacationPlanningGate is null
 			? NoopAsyncDisposable.Instance
@@ -1074,6 +1129,9 @@ public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContex
 		var nuevos = new[] { new BloqueSimulacion(start1, end1), new BloqueSimulacion(start2, end2) };
 		string? pisoError = await ValidarPisoAsync(db, bossEmployeeId, targetEmployeeId, unrestricted, today, nuevos, Array.Empty<int>(), cancellationToken);
 		if (pisoError is not null) return new VacationPlanResult(false, null, pisoError);
+		string? fraccionError = await ValidarFraccionamientoAsync(targetEmployeeId,
+			[(start1, end1), (start2, end2)], Array.Empty<int>(), cancellationToken);
+		if (fraccionError is not null) return new VacationPlanResult(false, null, fraccionError);
 
 		await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
 		string connectId = Guid.NewGuid().ToString("N");
@@ -1113,6 +1171,8 @@ public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContex
 		bool unrestricted, string? observaciones = null,
 		CancellationToken cancellationToken = default)
 	{
+		if (!JointPlanningEnabled)
+			return new VacationPlanResult(false, null, "La planificación conjunta está deshabilitada.");
 		if (PlanningWriteBlocked() is { } blocked) return blocked;
 		if (writeGuard != null) await writeGuard.EnsureCanWriteAsync(cancellationToken);
 		await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
@@ -1146,6 +1206,9 @@ public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContex
 		var nuevos = new[] { new BloqueSimulacion(start1, end1), new BloqueSimulacion(start2, end2) };
 		string? pisoError = await ValidarPisoAsync(db, bossEmployeeId, plan.EmployeeId, unrestricted, today, nuevos, groupIds, cancellationToken);
 		if (pisoError is not null) return new VacationPlanResult(false, null, pisoError);
+		string? fraccionError = await ValidarFraccionamientoAsync(plan.EmployeeId,
+			[(start1, end1), (start2, end2)], groupIds, cancellationToken);
+		if (fraccionError is not null) return new VacationPlanResult(false, null, fraccionError);
 
 		await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
 		var ranges = new[] { (start1, end1), (start2, end2) };
@@ -1261,7 +1324,7 @@ public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContex
 		IReadOnlyCollection<int> excludePlanIds,
 		CancellationToken cancellationToken)
 	{
-		if (nuevos.Count == 0) return null;
+		if (!MpavEnforceMinimum || nuevos.Count == 0) return null;
 
 		var matriz = await GetMatrizAsync(bossEmployeeId, unrestricted, 24, cancellationToken);
 		var row = matriz.Rows.FirstOrDefault(candidate => candidate.EmployeeId == employeeId);

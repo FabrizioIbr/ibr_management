@@ -14,6 +14,8 @@ public sealed class ImpersonationWriteArchitectureTests
         "Buk/BukSyncService.cs",
         "Buk/CompanySyncService.cs",
         "Integrations/IntegrationRunner.cs",
+        "Integrations/IntegrationFlowRunner.cs",
+        "Remuneraciones/VacationHistoricalIncorporationWriter.cs",
         "Vacations/Indicators/IndicatorSnapshotService.cs",
         "Maestros/CatalogDefinition.cs",
         "Persistence/IbrDbContext.cs",
