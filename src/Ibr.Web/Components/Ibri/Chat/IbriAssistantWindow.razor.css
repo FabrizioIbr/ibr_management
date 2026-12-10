@@ -1,0 +1,364 @@
+﻿.ibri-window {
+    /* La ventana es no modal: recupera interacción explícita aunque el contenedor flotante
+       desactive los eventos del área vacía. */
+    pointer-events: auto;
+
+    /* Ritmo vertical reutilizable por todas las vistas internas de Ibri. */
+    --ibri-gap-category: 14px;
+    --ibri-gap-section: 16px;
+    --ibri-gap-card: 10px;
+    --ibri-gap-title: 4px;
+    --ibri-pad-panel: 14px;
+    --ibri-pad-card: 10px 12px;
+    --ibri-icon-size: 30px;
+    --ibri-icon-font: 1rem;
+
+    display: flex;
+    flex-direction: column;
+    width: min(390px, calc(100vw - 2rem));
+    max-height: min(640px, calc(100vh - 7rem));
+    background: var(--ibr-surface);
+    border: 1px solid var(--ibr-border);
+    border-radius: 18px;
+    box-shadow: var(--ibr-shadow-pop);
+    overflow: hidden;
+    color: var(--ibr-text);
+    outline: none;
+    animation: ibri-window-in .18s ease-out;
+}
+
+@keyframes ibri-window-in {
+    from { opacity: 0; transform: translateY(8px) scale(.98); }
+    to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+.ibri-window__header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: .75rem;
+    padding: .7rem .8rem .7rem .95rem;
+    background:
+        radial-gradient(120% 140% at 8% 0%, rgba(0, 20, 255, .10), transparent 58%),
+        radial-gradient(90% 120% at 100% 0%, rgba(255, 77, 141, .10), transparent 60%),
+        var(--ibr-surface);
+    border-bottom: 1px solid var(--ibr-border);
+}
+
+.ibri-window__identity {
+    display: flex;
+    align-items: center;
+    gap: .55rem;
+    min-width: 0;
+}
+
+.ibri-window__titles {
+    display: grid;
+    gap: .05rem;
+    min-width: 0;
+    flex: 1 1 auto;
+}
+
+.ibri-window__name {
+    font-size: 1rem;
+    font-weight: 800;
+    letter-spacing: -.02em;
+    line-height: 1.1;
+}
+
+.ibri-window__portal {
+    font-size: .74rem;
+    font-weight: 600;
+    line-height: 1.25;
+    color: var(--ibr-text-muted);
+    white-space: normal;
+    overflow: visible;
+    text-overflow: clip;
+}
+
+.ibri-window__controls {
+    display: flex;
+    align-items: center;
+    gap: .2rem;
+    flex: 0 0 auto;
+}
+
+.ibri-window__control {
+    display: grid;
+    place-items: center;
+    width: 1.9rem;
+    height: 1.9rem;
+    padding: 0;
+    border: 0;
+    border-radius: 9px;
+    background: transparent;
+    color: var(--ibr-text-muted);
+    cursor: pointer;
+}
+
+.ibri-window__control:hover,
+.ibri-window__control:focus-visible {
+    background: var(--ibr-surface-2);
+    color: var(--ibr-text);
+    outline: none;
+}
+
+.ibri-window__body {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    padding: var(--ibri-pad-panel);
+}
+
+/* Durante una guia, el titulo permanece visible y el desplazamiento queda dentro del paso. */
+.ibri-window__body--tutorial {
+    display: flex;
+    overflow: hidden;
+    padding: 0;
+}
+
+.ibri-capability-panel--tutorial {
+    display: grid;
+    grid-template-rows: auto minmax(0, 1fr);
+    flex: 1 1 auto;
+    min-width: 0;
+    min-height: 0;
+    gap: 0;
+}
+
+.ibri-capability-panel--tutorial > .ibri-capability-panel__head {
+    padding: 12px var(--ibri-pad-panel) 10px;
+    margin: 0;
+}
+
+.ibri-window__welcome {
+    margin-bottom: var(--ibri-gap-category);
+}
+
+.ibri-window__greeting {
+    margin: 0;
+    font-size: .9rem;
+    font-weight: 650;
+    line-height: 1.35;
+}
+
+.ibri-window__route {
+    margin: .2rem 0 0;
+    font-size: .72rem;
+    color: var(--ibr-text-subtle);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.ibri-window__footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: .6rem;
+    padding: .6rem .95rem;
+    border-top: 1px solid var(--ibr-border);
+    background: var(--ibr-surface-2);
+    font-size: .72rem;
+    color: var(--ibr-text-muted);
+}
+
+.ibri-window__hint,
+.ibri-window__context {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.ibri-window__context {
+    font-weight: 700;
+    color: var(--ibr-text-strong);
+    max-width: 45%;
+}
+
+.ibri-window__back {
+    display: inline-flex;
+    align-items: center;
+    gap: .3rem;
+    padding: .2rem .45rem;
+    margin-left: -.45rem;
+    border: 0;
+    border-radius: 7px;
+    background: transparent;
+    color: var(--ibr-blue-strong);
+    font-size: .75rem;
+    font-weight: 700;
+    cursor: pointer;
+}
+
+.ibri-window__back:hover,
+.ibri-window__back:focus-visible {
+    background: var(--ibr-blue-soft);
+    outline: none;
+}
+
+.ibri-empty {
+    display: grid;
+    justify-items: center;
+    gap: .3rem;
+    padding: 1.4rem .6rem;
+    text-align: center;
+    color: var(--ibr-text-muted);
+    font-size: .8rem;
+}
+
+.ibri-empty ::deep .rz-icon {
+    font-size: 1.8rem;
+    color: var(--ibr-text-subtle);
+}
+
+.ibri-capability-panel {
+    display: grid;
+    gap: var(--ibri-gap-section);
+}
+
+.ibri-capability-panel__head {
+    display: flex;
+    gap: .7rem;
+    align-items: flex-start;
+}
+
+/* Encabezado de categoría: se distingue de las tarjetas internas y marca el inicio del grupo. */
+.ibri-category-head {
+    align-items: center;
+    padding-bottom: 12px;
+    margin-bottom: var(--ibri-gap-section);
+    border-bottom: 1px solid var(--ibr-border);
+}
+
+.ibri-category-head .ibri-capability-panel__title {
+    margin: 0 0 var(--ibri-gap-title);
+}
+
+.ibri-category-head .ibri-capability-panel__description {
+    line-height: 1.35;
+}
+
+.ibri-capability-panel__icon {
+    display: grid;
+    place-items: center;
+    flex: 0 0 auto;
+    width: 2.5rem;
+    height: 2.5rem;
+    border-radius: 11px;
+    background: var(--ibr-blue-soft);
+    color: var(--ibr-blue);
+    font-size: 1.25rem;
+}
+
+.ibri-capability-panel__title {
+    margin: .35rem 0 .15rem;
+    font-size: 1rem;
+    font-weight: 800;
+    letter-spacing: -.02em;
+}
+
+.ibri-capability-panel__description {
+    margin: 0;
+    font-size: .8rem;
+    line-height: 1.45;
+    color: var(--ibr-text-muted);
+}
+
+.ibri-capability-panel__notice {
+    display: flex;
+    align-items: flex-start;
+    gap: .5rem;
+    padding: .75rem .8rem;
+    border-radius: 10px;
+    background: var(--ibr-warning-soft);
+    border: 1px solid var(--ibr-warning-border);
+    color: var(--ibr-text-strong);
+    font-size: .78rem;
+    line-height: 1.4;
+}
+
+.ibri-capability-panel__notice ::deep .rz-icon {
+    color: var(--ibr-warning);
+    font-size: 1.1rem;
+}
+
+@media (max-width: 480px) {
+    .ibri-window {
+        width: calc(100vw - 1.25rem);
+        max-height: calc(100vh - 5.5rem);
+        border-radius: 16px;
+    }
+}
+
+.ibri-tool-error-actions {
+    display: flex;
+    gap: .4rem;
+    flex-wrap: wrap;
+    margin-top: .5rem;
+}
+
+.ibri-window__subgreeting {
+    margin: var(--ibri-gap-title) 0 0;
+    font-size: .76rem;
+    color: var(--ibr-text-muted);
+}
+
+.ibri-groups {
+    display: grid;
+    gap: var(--ibri-gap-category);
+}
+
+.ibri-group {
+    display: flex;
+    align-items: center;
+    gap: .6rem;
+    width: 100%;
+    padding: var(--ibri-pad-card);
+    border: 1px solid var(--ibr-border);
+    border-radius: 12px;
+    background: linear-gradient(180deg, rgba(0, 20, 255, .025), transparent), var(--ibr-surface);
+    color: var(--ibr-text);
+    text-align: left;
+    cursor: pointer;
+    transition: border-color .15s ease, box-shadow .15s ease, background .15s ease;
+}
+
+.ibri-group:hover,
+.ibri-group:focus-visible {
+    border-color: var(--ibr-blue-border);
+    background: linear-gradient(180deg, rgba(0, 20, 255, .035), transparent);
+    box-shadow: var(--ibr-shadow-hover);
+    outline: none;
+}
+
+.ibri-group__icon {
+    display: grid;
+    place-items: center;
+    flex: 0 0 auto;
+    width: 2.2rem;
+    height: 2.2rem;
+    border-radius: 10px;
+    background: var(--ibr-blue-soft);
+    color: var(--ibr-blue);
+    font-size: 1.15rem;
+}
+
+.ibri-group__body {
+    display: grid;
+    gap: var(--ibri-gap-title);
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.ibri-group__body strong { font-size: .86rem; line-height: 1.2; }
+.ibri-group__body span { font-size: .72rem; color: var(--ibr-text-muted); line-height: 1.35; }
+
+.ibri-group__count {
+    font-size: .68rem;
+    font-weight: 700;
+    color: var(--ibr-text-subtle);
+    background: var(--ibr-surface-2);
+    border-radius: 999px;
+    padding: .1rem .4rem;
+}

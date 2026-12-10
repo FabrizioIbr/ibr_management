@@ -1,0 +1,109 @@
+﻿.ibri-capability-group {
+    display: grid;
+    gap: var(--ibri-gap-section, 16px);
+    margin-bottom: 0;
+}
+
+.ibri-capability-group__title {
+    margin: 0 0 var(--ibri-gap-title, 4px);
+    font-size: .68rem;
+    font-weight: 750;
+    letter-spacing: .06em;
+    text-transform: uppercase;
+    color: var(--ibr-text-subtle);
+}
+
+.ibri-capabilities {
+    display: grid;
+    gap: var(--ibri-gap-card, 10px);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.ibri-capability {
+    display: flex;
+    align-items: center;
+    gap: .6rem;
+    width: 100%;
+    padding: var(--ibri-pad-card, 10px 12px);
+    border: 1px solid var(--ibr-border);
+    border-radius: 11px;
+    background: var(--ibr-surface);
+    color: var(--ibr-text);
+    text-align: left;
+    cursor: pointer;
+    transition: border-color .15s ease, box-shadow .15s ease, background .15s ease;
+}
+
+.ibri-capability:hover,
+.ibri-capability:focus-visible {
+    border-color: var(--ibr-blue-border);
+    background: linear-gradient(180deg, rgba(0, 20, 255, .035), transparent);
+    box-shadow: var(--ibr-shadow-hover);
+    outline: none;
+}
+
+.ibri-capability--soon {
+    cursor: default;
+    background: var(--ibr-surface-2);
+    opacity: .82;
+}
+
+.ibri-capability--soon:hover,
+.ibri-capability--soon:focus-visible {
+    border-color: var(--ibr-border);
+    background: var(--ibr-surface-2);
+    box-shadow: none;
+}
+
+.ibri-capability__icon {
+    display: grid;
+    place-items: center;
+    flex: 0 0 auto;
+    width: var(--ibri-icon-size, 30px);
+    height: var(--ibri-icon-size, 30px);
+    border-radius: 9px;
+    background: var(--ibr-blue-soft);
+    color: var(--ibr-blue);
+    font-size: var(--ibri-icon-font, 1rem);
+}
+
+.ibri-capability__body {
+    display: grid;
+    gap: var(--ibri-gap-title, 4px);
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.ibri-capability__name {
+    font-size: .82rem;
+    font-weight: 750;
+    line-height: 1.2;
+}
+
+.ibri-capability__description {
+    font-size: .73rem;
+    line-height: 1.35;
+    color: var(--ibr-text-muted);
+}
+
+.ibri-capability__meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: .35rem;
+    margin-top: .15rem;
+}
+
+.ibri-capability__soon {
+    font-size: .68rem;
+    font-weight: 700;
+    color: var(--ibr-text-subtle);
+}
+
+.ibri-capability ::deep > .rz-icon {
+    align-self: center;
+    color: var(--ibr-text-subtle);
+    font-size: 1.05rem;
+}

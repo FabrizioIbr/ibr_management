@@ -1,0 +1,256 @@
+@* Ventana del asistente Ibri. Presenta el contexto autorizado, el menu de capacidades y el area
+   de contenido dinamico. No incluye entrada de texto libre: la experiencia es guiada por acciones. *@
+@using Ibr.Application.Ibri.Contracts
+
+<section class="ibri-window" role="dialog" aria-modal="false" aria-label="Ibri — Tu asistente de iBr Perú"
+         tabindex="-1" @onkeydown="HandleKeyDown">
+    <header class="ibri-window__header">
+        <div class="ibri-window__identity">
+            <IbriMascot State="@Session.Mascot" Size="44" Alt="Ibri" />
+            <div class="ibri-window__titles">
+                <span class="ibri-window__name">Ibri</span>
+                <span class="ibri-window__portal">Tu asistente de iBr Perú</span>
+            </div>
+        </div>
+        <div class="ibri-window__controls">
+            <button type="button" class="ibri-window__control" title="Minimizar" aria-label="Minimizar Ibri"
+                    @onclick="() => Session.Minimize()">
+                <RadzenIcon Icon="remove" />
+            </button>
+            <button type="button" class="ibri-window__control" title="Cerrar" aria-label="Cerrar Ibri"
+                    @onclick="() => Session.Close()">
+                <RadzenIcon Icon="close" />
+            </button>
+        </div>
+    </header>
+
+    <div class="ibri-window__body @(IsTutorial ? "ibri-window__body--tutorial" : null)">
+        @if (Session.View == IbriAssistantView.Menu)
+        {
+            <div class="ibri-window__welcome">
+                <div>
+                    <p class="ibri-window__greeting">@Greeting</p>
+                    @if (Capabilities.Count > 0)
+                    {
+                        <p class="ibri-window__subgreeting">¿Qué te gustaría revisar hoy? Elige una categoría y lo vemos paso a paso.</p>
+                    }
+                </div>
+            </div>
+
+            @if (Capabilities.Count == 0)
+            {
+                <div class="ibri-empty">
+                    <RadzenIcon Icon="explore_off" />
+                    <strong>Aún no hay guías para esta pantalla</strong>
+                    <span>Podemos volver al menú y revisar otra sección.</span>
+                </div>
+            }
+            else if (Groups.Count > 0)
+            {
+                <div class="ibri-groups">
+                    @foreach (var group in Groups)
+                    {
+                        <button type="button" class="ibri-group" @onclick="() => Session.ShowGroup(group.Key)">
+                            <span class="ibri-group__icon"><RadzenIcon Icon="@GroupIcon(group.Key)" /></span>
+                            <span class="ibri-group__body">
+                                <strong>@group.Key</strong>
+                                <span>@GroupHint(group.Key)</span>
+                            </span>
+                            <span class="ibri-group__count">@group.Items.Count</span>
+                            <RadzenIcon Icon="chevron_right" />
+                        </button>
+                    }
+                </div>
+            }
+            else
+            {
+                @* Sin categorías declaradas se muestran las capacidades directamente;
+                   "General" nunca se presenta como una categoría. *@
+                <IbriCapabilityList Capabilities="Capabilities" Session="Session" ShowGroupTitles="false" />
+            }
+        }
+        else if (Session.View == IbriAssistantView.Group)
+        {
+            <div class="ibri-capability-panel__head ibri-category-head">
+                <span class="ibri-capability-panel__icon"><RadzenIcon Icon="@GroupIcon(Session.SelectedGroup)" /></span>
+                <div>
+                    <h2 class="ibri-capability-panel__title">@Session.SelectedGroup</h2>
+                    <p class="ibri-capability-panel__description">@GroupHint(Session.SelectedGroup)</p>
+                </div>
+            </div>
+
+            <IbriCapabilityList Capabilities="GroupCapabilities" Session="Session" ShowGroupTitles="false" />
+        }
+        else if (ActiveCapability is { } capability)
+        {
+            <div class="ibri-capability-panel @(IsTutorial ? "ibri-capability-panel--tutorial" : null)">
+                <div class="ibri-capability-panel__head">
+                    <span class="ibri-capability-panel__icon"><IconView Icon="@capability.Icon" /></span>
+                    <div>
+                        <h2 class="ibri-capability-panel__title">@capability.Name</h2>
+                        <p class="ibri-capability-panel__description">@capability.Description</p>
+                    </div>
+                </div>
+
+                @if (!capability.IsAvailable)
+                {
+                    <div class="ibri-capability-panel__notice">
+                        <RadzenIcon Icon="schedule" />
+                        <span>@(capability.UnavailableReason ?? "Esta capacidad estará disponible en una próxima fase.")</span>
+                    </div>
+                }
+                else if (capability.Component is not null)
+                {
+                    @* Una herramienta no puede tumbar el circuito ni bloquear la ventana: el error
+                       se contiene aquí y la cabecera (minimizar/cerrar) sigue operativa. *@
+                    <ErrorBoundary @ref="toolError">
+                        <ChildContent>
+                            <CascadingValue Value="Session">
+                                <DynamicComponent Type="@capability.Component" Parameters="@ToolParameters(capability)" />
+                            </CascadingValue>
+                        </ChildContent>
+                        <ErrorContent Context="exception">
+                            <div class="ibri-capability-panel__notice">
+                                <RadzenIcon Icon="error_outline" />
+                                <span>No pude abrir esta guía ahora. Probemos de nuevo o volvamos a las categorías.</span>
+                            </div>
+                            <div class="ibri-tool-error-actions">
+                                <button type="button" class="ibri-window__back" @onclick="RecoverTool">
+                                    <RadzenIcon Icon="refresh" />
+                                    <span>Reintentar</span>
+                                </button>
+                                <button type="button" class="ibri-window__back" @onclick="() => Session.ShowMenu()">
+                                    <RadzenIcon Icon="arrow_back" />
+                                    <span>Volver a las categorías</span>
+                                </button>
+                            </div>
+                        </ErrorContent>
+                    </ErrorBoundary>
+                }
+                else
+                {
+                    <div class="ibri-capability-panel__notice">
+                        <RadzenIcon Icon="construction" />
+                        <span>Esta guía todavía está en preparación. Mientras tanto, podemos revisar otra categoría.</span>
+                    </div>
+                }
+            </div>
+        }
+        else
+        {
+            <div class="ibri-empty">
+                <RadzenIcon Icon="help_outline" />
+                <strong>Esta guía ya no está disponible</strong>
+                <span>Volvamos a las categorías y elijamos otra opción.</span>
+            </div>
+        }
+    </div>
+
+    <footer class="ibri-window__footer">
+        @if (Session.View == IbriAssistantView.Capability)
+        {
+            <button type="button" class="ibri-window__back" @onclick="() => Session.BackToGroup()">
+                <RadzenIcon Icon="arrow_back" />
+                <span>Volver a la categoría</span>
+            </button>
+        }
+        else if (Session.View == IbriAssistantView.Group)
+        {
+            <button type="button" class="ibri-window__back" @onclick="() => Session.ShowMenu()">
+                <RadzenIcon Icon="arrow_back" />
+                <span>Volver a categorías</span>
+            </button>
+        }
+        else
+        {
+            <span class="ibri-window__hint">Elige una categoría para comenzar.</span>
+        }
+        <span class="ibri-window__context" title="@Context.PortalLabel">@Context.PortalLabel</span>
+    </footer>
+</section>
+
+@code {
+    [Parameter, EditorRequired] public IbriContext Context { get; set; } = IbriContext.Empty("/");
+    [Parameter, EditorRequired] public IReadOnlyList<IbriCapability> Capabilities { get; set; } = [];
+    [Parameter, EditorRequired] public IbriAssistantState Session { get; set; } = default!;
+
+    private ErrorBoundary? toolError;
+
+    private void RecoverTool() => toolError?.Recover();
+
+    private IbriCapability? ActiveCapability =>
+        Capabilities.FirstOrDefault(capability =>
+            string.Equals(capability.Id, Session.ActiveCapabilityId, StringComparison.OrdinalIgnoreCase));
+
+    private bool IsTutorial => Session.View == IbriAssistantView.Capability
+        && ActiveCapability?.Kind == IbriCapabilityKind.Tutorial;
+
+    private IReadOnlyList<(string Key, IReadOnlyList<IbriCapability> Items)> Groups =>
+        Capabilities
+            .GroupBy(capability => string.IsNullOrWhiteSpace(capability.Group) ? IbriCapabilityGroups.General : capability.Group)
+            .Where(group => !string.Equals(group.Key, IbriCapabilityGroups.General, StringComparison.OrdinalIgnoreCase))
+            .OrderBy(group => IbriCapabilityGroups.OrderOf(group.Key))
+            .Select(group => (group.Key, (IReadOnlyList<IbriCapability>)group.ToList()))
+            .ToList();
+
+    private IReadOnlyList<IbriCapability> GroupCapabilities =>
+        Groups
+            .Where(group => string.Equals(group.Key, Session.SelectedGroup, StringComparison.OrdinalIgnoreCase))
+            .Select(group => group.Items)
+            .FirstOrDefault() ?? [];
+
+    private static string GroupIcon(string? group) => group switch
+    {
+        IbriCapabilityGroups.Learn => "menu_book",
+        IbriCapabilityGroups.Answers => "help_center",
+        _ => "apps"
+    };
+
+    private static string GroupHint(string? group) => group switch
+    {
+        IbriCapabilityGroups.Learn => "Te muestro cómo recorrer las tareas habituales.",
+        IbriCapabilityGroups.Answers => "Revisemos juntos tus saldos, períodos y actualizaciones.",
+        _ => "Herramientas disponibles."
+    };
+
+    private string Greeting
+    {
+        get
+        {
+            var name = FirstName(Context.DisplayName);
+            return string.IsNullOrWhiteSpace(name)
+                ? $"Hola. Estoy aquí para ayudarte en {Context.PortalLabel}."
+                : $"Hola, {name}. Estoy aquí para ayudarte en {Context.PortalLabel}.";
+        }
+    }
+
+    private static string? FirstName(string? displayName)
+    {
+        if (string.IsNullOrWhiteSpace(displayName)) return null;
+        return displayName.Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries).FirstOrDefault();
+    }
+
+    private Dictionary<string, object?> ToolParameters(IbriCapability capability) => new()
+    {
+        ["Capability"] = capability,
+        [nameof(Context)] = Context
+    };
+
+    private void HandleKeyDown(KeyboardEventArgs args)
+    {
+        if (!string.Equals(args.Key, "Escape", StringComparison.OrdinalIgnoreCase)) return;
+
+        if (Session.View == IbriAssistantView.Capability)
+        {
+            Session.BackToGroup();
+        }
+        else if (Session.View == IbriAssistantView.Group)
+        {
+            Session.ShowMenu();
+        }
+        else
+        {
+            Session.Close();
+        }
+    }
+}

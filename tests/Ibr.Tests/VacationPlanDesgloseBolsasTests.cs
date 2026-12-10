@@ -237,6 +237,28 @@ public sealed class VacationPlanDesgloseBolsasTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Guardado_diferido_devuelve_el_plan_confirmado_para_actualizar_la_vista_sin_recargar()
+    {
+        var desde = new DateOnly(2026, 12, 1);
+        var hasta = new DateOnly(2026, 12, 2);
+
+        var result = await _service.PlanificarAsync(
+            1, 11, desde, hasta, unrestricted: false, deferIndicatorSnapshots: true);
+
+        Assert.True(result.Succeeded, result.Error);
+        var persisted = Assert.Single(result.Plans!);
+        Assert.Equal(result.PlanId, persisted.PlanId);
+        Assert.Equal(desde, persisted.StartDate);
+        Assert.Equal(hasta, persisted.EndDate);
+        Assert.Equal("Pendiente", persisted.Estado);
+
+        // El commit ya ocurrió: la fila existe con el mismo id antes de cualquier recarga derivada.
+        var stored = await _db.VacationPlans.AsNoTracking().SingleAsync(item => item.Id == persisted.PlanId);
+        Assert.Equal(desde, stored.FechaInicioPropuesta);
+        Assert.Equal(hasta, stored.FechaFinPropuesta);
+    }
+
+    [Fact]
     public async Task Las_cuatro_operaciones_guardan_sobreasignaciones_como_SinSaldo()
     {
         _service = CreateService(false, false, jointPlanningEnabled: true);
@@ -596,6 +618,8 @@ public sealed class VacationPlanDesgloseBolsasTests : IAsyncLifetime
             model.Months.Where(month => new DateOnly(month.Year, month.Month, 1) > new DateOnly(2027, 4, 1)),
             month => Assert.Null(month.Zona));
         Assert.NotEmpty(model.Periodos);
+        Assert.All(model.Periodos.Where(period => period.Days > 0m), period =>
+            Assert.Equal(period.Days, period.PlanCovered + period.BukCovered + period.Faltante));
         Assert.NotEmpty(model.Bags);
     }
 
@@ -637,7 +661,7 @@ public sealed class VacationPlanDesgloseBolsasTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Zona_Libre_permite_bajo_piso_y_Obligatoria_lo_bloquea_al_crear_y_editar()
+    public async Task Plan_individual_no_exige_minimo_MPAV_al_crear_ni_editar_en_V1()
     {
         _service = CreateService(enforceMinimum: true);
         _db.Employees.AddRange(Employee(41, "Libre Bajo Piso"), Employee(42, "Obligatoria Bajo Piso"));
@@ -663,16 +687,10 @@ public sealed class VacationPlanDesgloseBolsasTests : IAsyncLifetime
 
         var obligatoriaStart = new DateOnly(2026, 12, 1);
         var obligatoria = await _service.PlanificarAsync(1, 42, obligatoriaStart, obligatoriaStart, unrestricted: false);
-        Assert.False(obligatoria.Succeeded);
-        Assert.Contains("piso", obligatoria.Error, StringComparison.OrdinalIgnoreCase);
-
-        var planObligatorio = Plan(42, obligatoriaStart, obligatoriaStart, 1m);
-        _db.VacationPlans.Add(planObligatorio);
-        await _db.SaveChangesAsync();
+        Assert.True(obligatoria.Succeeded, obligatoria.Error);
         var obligatoriaEdit = await _service.ActualizarPlanAsync(
-            1, planObligatorio.Id, obligatoriaStart, obligatoriaStart, unrestricted: false);
-        Assert.False(obligatoriaEdit.Succeeded);
-        Assert.Contains("piso", obligatoriaEdit.Error, StringComparison.OrdinalIgnoreCase);
+            1, obligatoria.PlanId!.Value, obligatoriaStart, obligatoriaStart, unrestricted: false);
+        Assert.True(obligatoriaEdit.Succeeded, obligatoriaEdit.Error);
     }
 
     [Fact]
@@ -839,12 +857,12 @@ public sealed class VacationPlanDesgloseBolsasTests : IAsyncLifetime
     }
 
     [Theory]
-    [InlineData(false, false, true)]
-    [InlineData(true, false, true)]
-    [InlineData(false, true, false)]
-    [InlineData(true, true, false)]
-    public async Task Backend_aplica_el_piso_independientemente_de_las_recomendaciones(
-        bool recommendationsEnabled, bool enforceMinimum, bool expectedSuccess)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task Backend_plan_individual_no_aplica_minimo_mensual_para_cualquier_combinacion_MPAV(
+        bool recommendationsEnabled, bool enforceMinimum)
     {
         _db.Employees.Add(Employee(42, "Obligatoria Bajo Piso"));
         var ledger = Ledger(42, "2026-2027", VacationLedgerCategory.Legales, ganadas: 27m, pending: 27m);
@@ -859,11 +877,7 @@ public sealed class VacationPlanDesgloseBolsasTests : IAsyncLifetime
         var date = new DateOnly(2026, 12, 1);
         var result = await _service.PlanificarAsync(1, 42, date, date, unrestricted: false);
 
-        Assert.Equal(expectedSuccess, result.Succeeded);
-        if (enforceMinimum)
-        {
-            Assert.Contains("piso", result.Error, StringComparison.OrdinalIgnoreCase);
-        }
+        Assert.True(result.Succeeded, result.Error);
     }
 
     [Fact]

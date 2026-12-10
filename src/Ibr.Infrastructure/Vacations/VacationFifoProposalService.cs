@@ -93,6 +93,13 @@ public sealed class VacationFifoProposalService(
             .ThenBy(request => request.VacationId)
             .ToListAsync(cancellationToken);
 
+        // Las revisiones concretas se cargan una sola vez por empleado y se reutilizan para cada
+        // solicitud. No se sustituye la validación por período por un bloqueo general: la
+        // comprobación sigue siendo por período (y vínculo si se indicara).
+        var pendingReviews = requests.Count == 0
+            ? Array.Empty<VacationOpeningReviewPolicy.PendingReviewScope>()
+            : await VacationOpeningReviewPolicy.GetPendingReviewScopesAsync(db, employeeId, cancellationToken);
+
         var expiredPolicy = await VacationFractionationConcurrencyLocks.GetExpiredPolicyAsync(
             db, asOf, cancellationToken);
 
@@ -129,8 +136,8 @@ public sealed class VacationFifoProposalService(
         {
             var requestPeriod = PeriodLabel(request.StartDate, anchor);
             if (requestPeriod is not null
-                && await VacationOpeningReviewPolicy.HasPendingReviewAsync(
-                    db, employeeId, null, requestPeriod, cancellationToken))
+                && VacationOpeningReviewPolicy.MatchesPendingReviewScope(
+                    pendingReviews, vinculoLaboralId: null, earningPeriodId: requestPeriod))
             {
                 cases.Add(Case(request.VacationId, VacationProposalCaseKind.ConfianzaBaja,
                     $"El período {requestPeriod} tiene un asiento pendiente de revisión; la incidencia se acota a ese período.",

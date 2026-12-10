@@ -303,7 +303,7 @@ button.ibr-matrix__risk:focus-visible { outline: 2px solid var(--ibr-blue); outl
 
 .ibr-matrix__toggle ::deep .rz-label { color: var(--ibr-text); font-size: .82rem; font-weight: 600; cursor: pointer; }
 
-/* BotÃ³n "Planificar" de cada celda: aparece al pasar por la celda o con foco de teclado */
+/* Botón "Planificar" de cada celda: aparece al pasar por la celda o con foco de teclado */
 .ibr-matrix__add { display: inline-flex; align-items: center; gap: .2rem; margin-top: .25rem; padding: .15rem .5rem; border: 1px dashed var(--ibr-border); border-radius: 8px; background: transparent; color: var(--ibr-text-subtle); font: inherit; font-size: .7rem; font-weight: 650; cursor: pointer; opacity: 0; transition: opacity .15s ease, color .15s ease, border-color .15s ease, background-color .15s ease; }
 .ibr-matrix__add ::deep .rz-icon { font-size: .9rem; }
 .ibr-matrix td:hover .ibr-matrix__add, .ibr-matrix__add:focus-visible { opacity: 1; }

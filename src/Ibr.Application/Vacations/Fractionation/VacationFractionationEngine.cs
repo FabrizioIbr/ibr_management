@@ -173,7 +173,11 @@ public sealed record VacationFractionationDiagnostic(
     decimal ProjectedFixed7Pending = 0m,
     decimal ProjectedFixed8Pending = 0m,
     decimal ProjectedFlexiblePending = 0m,
-    int ExecutableDaysAvailable = 0);
+    int ExecutableDaysAvailable = 0,
+    DateOnly? ExpirationDate = null,
+    decimal AdvancedDays = 0m,
+    IReadOnlyList<VacationFractionationReservation>? Reservations = null,
+    IReadOnlyList<VacationFractionationPlanned>? Planned = null);
 
 public sealed record VacationFractionationDistributionLeg(
     VacationFractionationBlock Block,

@@ -337,12 +337,16 @@ public sealed class VacationMatrizRiskTests : IAsyncLifetime
     [Fact]
     public async Task Contexto_del_modal_expone_las_cinco_bolsas_con_su_vencimiento()
     {
-        var contexto = await _service.GetPlanContextAsync(1, 13, unrestricted: false);
+        var contexto = await _service.GetPlanContextAsync(1, 13, unrestricted: false, horizonMonths: 12);
 
         Assert.NotNull(contexto);
         Assert.Equal(14m, contexto!.TotalBalance);
         Assert.Equal(6m, contexto.DaysInRisk);
         Assert.Equal(new DateOnly(2027, 1, 15), contexto.CriticalDate);
+        Assert.NotNull(contexto.PlanningMatrix);
+        Assert.Collection(contexto.PlanningMatrix!.Rows,
+            row => Assert.Equal(13, row.EmployeeId));
+        Assert.Equal(12, contexto.PlanningMatrix.Months.Count);
 
         var bolsas = contexto.Buckets.ToDictionary(bucket => bucket.Kind);
         Assert.Equal(6m, bolsas["por_vencer"].AvailableDays);

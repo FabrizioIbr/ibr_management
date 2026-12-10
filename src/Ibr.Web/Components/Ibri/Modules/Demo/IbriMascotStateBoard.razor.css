@@ -1,0 +1,43 @@
+.ibri-state-board {
+    display: grid;
+    gap: .55rem;
+}
+
+.ibri-state-board__hint {
+    margin: 0;
+    font-size: .74rem;
+    color: var(--ibr-text-muted);
+}
+
+.ibri-state-board__grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: .4rem;
+}
+
+.ibri-state-board__item {
+    display: grid;
+    justify-items: center;
+    gap: .2rem;
+    padding: .35rem .2rem;
+    border: 1px solid var(--ibr-border);
+    border-radius: 10px;
+    background: var(--ibr-surface);
+    color: var(--ibr-text-muted);
+    font-size: .63rem;
+    font-weight: 700;
+    cursor: pointer;
+}
+
+.ibri-state-board__item:hover,
+.ibri-state-board__item:focus-visible,
+.ibri-state-board__item--active {
+    border-color: var(--ibr-blue-border);
+    background: var(--ibr-blue-soft);
+    color: var(--ibr-text);
+    outline: none;
+}
+
+@media (max-width: 480px) {
+    .ibri-state-board__grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}

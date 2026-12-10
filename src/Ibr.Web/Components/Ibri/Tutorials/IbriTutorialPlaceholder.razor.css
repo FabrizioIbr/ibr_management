@@ -1,0 +1,139 @@
+.ibri-tutorial {
+    display: grid;
+    gap: .9rem;
+}
+
+.ibri-tutorial__hero {
+    display: flex;
+    align-items: center;
+    gap: .75rem;
+}
+
+.ibri-tutorial__eyebrow {
+    margin: 0;
+    font-size: .64rem;
+    font-weight: 800;
+    letter-spacing: .12em;
+    text-transform: uppercase;
+    color: var(--ibr-pink-strong);
+}
+
+.ibri-tutorial__title {
+    margin: .15rem 0;
+    font-size: .95rem;
+    font-weight: 800;
+    letter-spacing: -.02em;
+}
+
+.ibri-tutorial__subtitle {
+    margin: 0;
+    font-size: .78rem;
+    line-height: 1.4;
+    color: var(--ibr-text-muted);
+}
+
+.ibri-tutorial__steps {
+    display: grid;
+    gap: .4rem;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.ibri-tutorial__step {
+    display: flex;
+    align-items: flex-start;
+    gap: .55rem;
+    padding: .5rem .6rem;
+    border: 1px solid var(--ibr-border);
+    border-radius: 10px;
+    background: var(--ibr-surface-2);
+    font-size: .78rem;
+    line-height: 1.35;
+    color: var(--ibr-text-muted);
+}
+
+.ibri-tutorial__step--active {
+    border-color: var(--ibr-blue-border);
+    background: var(--ibr-blue-soft);
+    color: var(--ibr-text);
+}
+
+.ibri-tutorial__step--done {
+    color: var(--ibr-text-strong);
+}
+
+.ibri-tutorial__number {
+    display: grid;
+    place-items: center;
+    flex: 0 0 auto;
+    width: 1.35rem;
+    height: 1.35rem;
+    border-radius: 50%;
+    background: var(--ibr-surface);
+    border: 1px solid var(--ibr-border-strong);
+    font-size: .68rem;
+    font-weight: 800;
+}
+
+.ibri-tutorial__step--active .ibri-tutorial__number {
+    background: var(--ibr-blue);
+    border-color: var(--ibr-blue);
+    color: #fff;
+}
+
+.ibri-tutorial__step--done .ibri-tutorial__number {
+    background: var(--ibr-success-soft);
+    border-color: var(--ibr-success-border);
+    color: var(--ibr-success);
+}
+
+.ibri-tutorial__success {
+    display: flex;
+    align-items: center;
+    gap: .4rem;
+    padding: .55rem .65rem;
+    border-radius: 9px;
+    background: var(--ibr-success-soft);
+    border: 1px solid var(--ibr-success-border);
+    color: var(--ibr-success);
+    font-size: .78rem;
+    font-weight: 700;
+}
+
+.ibri-tutorial__actions {
+    display: flex;
+    justify-content: space-between;
+    gap: .5rem;
+}
+
+.ibri-tutorial__button {
+    display: inline-flex;
+    align-items: center;
+    gap: .3rem;
+    padding: .4rem .7rem;
+    border: 1px solid var(--ibr-border);
+    border-radius: 9px;
+    background: var(--ibr-surface);
+    color: var(--ibr-text-strong);
+    font-size: .76rem;
+    font-weight: 700;
+    cursor: pointer;
+}
+
+.ibri-tutorial__button:disabled {
+    opacity: .45;
+    cursor: default;
+}
+
+.ibri-tutorial__button--primary {
+    background: var(--ibr-blue);
+    border-color: var(--ibr-blue);
+    color: #fff;
+}
+
+.ibri-tutorial__button:hover:not(:disabled),
+.ibri-tutorial__button:focus-visible {
+    box-shadow: var(--ibr-shadow-hover);
+    outline: none;
+}

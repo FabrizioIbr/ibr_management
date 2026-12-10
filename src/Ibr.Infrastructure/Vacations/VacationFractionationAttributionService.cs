@@ -12,8 +12,8 @@ using Microsoft.EntityFrameworkCore;
 namespace Ibr.Infrastructure.Vacations;
 
 /// <summary>
-/// Escritura explÃ­cita de atribuciones. No se llama desde consultas ni simulaciones. Serializa
-/// por la clave de polÃ­tica y valida capacidades agregadas antes de insertar o modificar.
+/// Escritura explícita de atribuciones. No se llama desde consultas ni simulaciones. Serializa
+/// por la clave de política y valida capacidades agregadas antes de insertar o modificar.
 /// </summary>
 public sealed class VacationFractionationAttributionService(
     IDbContextFactory<IbrDbContext> dbContextFactory,
@@ -184,13 +184,13 @@ public sealed class VacationFractionationAttributionService(
                                             && row.EarningPeriodId == earning,
                     cancellationToken)
                 ?? throw new InvalidOperationException(
-                    "No existe una polÃ­tica adoptada para el vÃ­nculo y perÃ­odo; no se puede atribuir.");
+                    "No existe una política adoptada para el vínculo y período; no se puede atribuir.");
 
             var effectiveOrigin = await IsEffectiveOriginAsync(
                 db, request.EmployeeId, vinculo, earning, request.OriginType, request.OriginId,
                 request.Attribution, cancellationToken);
             if (!effectiveOrigin)
-                throw new InvalidOperationException("El origen de la atribuciÃ³n no estÃ¡ vigente o no tiene evidencia suficiente.");
+                throw new InvalidOperationException("El origen de la atribución no está vigente o no tiene evidencia suficiente.");
 
             var existing = await db.VacationFractionationAttributions
                 .FirstOrDefaultAsync(row => row.EmployeeId == request.EmployeeId
@@ -263,29 +263,29 @@ public sealed class VacationFractionationAttributionService(
             throw new ArgumentException("EmployeeID es obligatorio.", nameof(request));
         if (string.IsNullOrWhiteSpace(request.VinculoLaboralId)
             || string.IsNullOrWhiteSpace(request.EarningPeriodId))
-            throw new ArgumentException("La identidad laboral y el perÃ­odo son obligatorios.", nameof(request));
+            throw new ArgumentException("La identidad laboral y el período son obligatorios.", nameof(request));
         if (!VacationFractionationOriginType.IsValid(request.OriginType?.Trim()))
-            throw new ArgumentException("OrigenTipo invÃ¡lido.", nameof(request));
+            throw new ArgumentException("OrigenTipo inválido.", nameof(request));
         if (request.OriginId <= 0)
             throw new ArgumentException("OrigenID debe ser mayor que cero.", nameof(request));
         if (request.Days <= 0m)
             throw new ArgumentException("Dias debe ser mayor que cero.", nameof(request));
         if (request.Block == VacationFractionationBlock.Fixed7 && request.Days != 7m)
-            throw new ArgumentException("Fijo7 exige exactamente 7 dÃ­as.", nameof(request));
+            throw new ArgumentException("Fijo7 exige exactamente 7 días.", nameof(request));
         if (request.Block == VacationFractionationBlock.Fixed8 && request.Days != 8m)
-            throw new ArgumentException("Fijo8 exige exactamente 8 dÃ­as.", nameof(request));
+            throw new ArgumentException("Fijo8 exige exactamente 8 días.", nameof(request));
         if (request.Block == VacationFractionationBlock.Unclassified
             != (request.Attribution == VacationFractionationAttribution.Unresolved))
-            throw new ArgumentException("NoResuelta debe usarse juntos para bloque y atribuciÃ³n.", nameof(request));
+            throw new ArgumentException("NoResuelta debe usarse juntos para bloque y atribución.", nameof(request));
         if (string.Equals(request.OriginType?.Trim(), VacationFractionationOriginType.Purchase, StringComparison.Ordinal)
             && request.Block is not (VacationFractionationBlock.Flexible or VacationFractionationBlock.Unclassified))
             throw new ArgumentException("Una compra solo puede atribuirse a Flexible o NoResuelta.", nameof(request));
         if (request.Attribution == VacationFractionationAttribution.Confirmed
             && request.ActorEmployeeId is null
             && string.IsNullOrWhiteSpace(request.ActorEmail))
-            throw new ArgumentException("Una atribuciÃ³n Confirmada exige actor.", nameof(request));
+            throw new ArgumentException("Una atribución Confirmada exige actor.", nameof(request));
         if (request.EvidenceJson is { Length: > 0 } json && !IsValidJson(json))
-            throw new ArgumentException("EvidenciaJson no es JSON vÃ¡lido.", nameof(request));
+            throw new ArgumentException("EvidenciaJson no es JSON válido.", nameof(request));
     }
 
     private async Task ValidateCapacityAsync(
@@ -324,7 +324,7 @@ public sealed class VacationFractionationAttributionService(
                     or VacationFractionationIssueType.InsufficientEvidence
                     or VacationFractionationIssueType.PersistedPolicyConflict
                     or VacationFractionationIssueType.SpecialEntitlement))
-                throw new InvalidOperationException("No se puede validar la atribuciÃ³n con el diagnÃ³stico actual; requiere revisiÃ³n.");
+                throw new InvalidOperationException("No se puede validar la atribución con el diagnóstico actual; requiere revisión.");
 
             var pending = block switch
             {

@@ -16,7 +16,7 @@
     background: #FFFFFF;
     border-bottom: 1px solid #E2E8F0;
 }
-.nf-topbar img { width: 104px; height: auto; display: block; }
+.nf-topbar img { width: 190px; max-height: 52px; height: auto; object-fit: contain; display: block; }
 .nf-topbar__link { color: var(--ibr-blue); font-size: .84rem; font-weight: 650; text-decoration: none; }
 .nf-topbar__link:hover { text-decoration: underline; }
 

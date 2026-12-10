@@ -1,0 +1,90 @@
+.ibri-mascot {
+    --ibri-mascot-size: 96px;
+    position: relative;
+    display: inline-grid;
+    place-items: center;
+    width: var(--ibri-mascot-size);
+    height: var(--ibri-mascot-size);
+    flex: 0 0 auto;
+    pointer-events: none;
+    isolation: isolate;
+}
+
+.ibri-mascot__img {
+    position: relative;
+    z-index: 1;
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    user-select: none;
+    -webkit-user-drag: none;
+    transform-origin: 50% 88%;
+    filter: drop-shadow(0 10px 14px rgba(15, 23, 42, .18));
+}
+
+.ibri-mascot__glow {
+    position: absolute;
+    z-index: 0;
+    inset: 12% 8% 6%;
+    border-radius: 50%;
+    background: radial-gradient(circle, rgba(0, 20, 255, .14), rgba(255, 77, 141, .10) 55%, transparent 72%);
+    opacity: 0;
+    transition: opacity .3s ease;
+}
+
+.ibri-mascot--speaking .ibri-mascot__glow,
+.ibri-mascot--analyzing .ibri-mascot__glow,
+.ibri-mascot--thinking .ibri-mascot__glow { opacity: 1; }
+
+.ibri-mascot--idle .ibri-mascot__img { animation: ibri-float 5s ease-in-out infinite; }
+.ibri-mascot--happy .ibri-mascot__img { animation: ibri-pop .6s ease-out; }
+.ibri-mascot--speaking .ibri-mascot__img { animation: ibri-bob 1.1s ease-in-out infinite; }
+.ibri-mascot--thinking .ibri-mascot__img { animation: ibri-tilt 3.2s ease-in-out infinite; }
+.ibri-mascot--guiding .ibri-mascot__img { animation: ibri-guide 2.8s ease-in-out infinite; }
+.ibri-mascot--analyzing .ibri-mascot__img { animation: ibri-pulse 2.4s ease-in-out infinite; }
+.ibri-mascot--success .ibri-mascot__img { animation: ibri-celebrate .8s ease-out; }
+
+@keyframes ibri-float {
+    0%, 100% { transform: translateY(0); }
+    50% { transform: translateY(-4%); }
+}
+
+@keyframes ibri-pop {
+    0% { transform: scale(.9); }
+    55% { transform: scale(1.06); }
+    100% { transform: scale(1); }
+}
+
+@keyframes ibri-bob {
+    0%, 100% { transform: translateY(0); }
+    50% { transform: translateY(-2.5%); }
+}
+
+@keyframes ibri-tilt {
+    0%, 100% { transform: rotate(-2deg); }
+    50% { transform: rotate(2deg); }
+}
+
+@keyframes ibri-guide {
+    0%, 100% { transform: translateY(0) rotate(-1.5deg); }
+    50% { transform: translateY(-3%) rotate(1.5deg); }
+}
+
+@keyframes ibri-pulse {
+    0%, 100% { transform: scale(1); }
+    50% { transform: scale(1.03); }
+}
+
+@keyframes ibri-celebrate {
+    0% { transform: scale(.92) rotate(-3deg); }
+    55% { transform: scale(1.08) rotate(3deg); }
+    100% { transform: scale(1) rotate(0); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .ibri-mascot__img,
+    .ibri-mascot__glow {
+        animation: none !important;
+        transition: none !important;
+    }
+}

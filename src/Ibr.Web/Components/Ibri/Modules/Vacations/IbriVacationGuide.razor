@@ -1,0 +1,34 @@
+@* Entrada comun de las guias de Vacaciones. Cada capacidad tiene una vista compacta que consulta
+   solo los servicios reales necesarios al abrirse. *@
+@using Ibr.Application.Ibri.Contracts
+
+@switch (Capability.Id)
+{
+    case "vacations.balances-guide":
+        <IbriBalancesGuide Context="Context" />
+        break;
+    case "vacations.indicators-guide":
+        <IbriIndicatorsGuide Context="Context" />
+        break;
+    case "vacations.periods-guide":
+        <IbriPeriodsGuide Context="Context" />
+        break;
+    case "vacations.policies-guide":
+        <IbriPoliciesGuide />
+        break;
+    case "vacations.buk-update-guide":
+        <IbriSyncGuide />
+        break;
+    default:
+        <div class="ibri-empty">
+            <RadzenIcon Icon="lightbulb" />
+            <strong>Guía no disponible</strong>
+            <span>Vuelve al menú para elegir otra opción.</span>
+        </div>
+        break;
+}
+
+@code {
+    [Parameter, EditorRequired] public IbriCapability Capability { get; set; } = default!;
+    [Parameter] public IbriContext Context { get; set; } = IbriContext.Empty("/");
+}

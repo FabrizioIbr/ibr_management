@@ -13,7 +13,9 @@ namespace Ibr.Web.Auth;
 public sealed class ImpersonationWriteGuard(
     AuthenticationStateProvider authenticationState,
     IHttpContextAccessor httpContextAccessor,
-    IImpersonationService impersonation) : IImpersonationWriteGuard
+    IImpersonationService impersonation,
+    IHostEnvironment? environment = null,
+    IConfiguration? configuration = null) : IImpersonationWriteGuard
 {
     public async Task<bool> CanWriteAsync(CancellationToken cancellationToken = default)
     {
@@ -31,8 +33,14 @@ public sealed class ImpersonationWriteGuard(
         if (actorId is not null && logId is not null && employeeId is not null)
         {
             // La decisión no depende del claim: se confirma contra la fila del log.
-            _ = await impersonation.ValidateSessionAsync(
+            var session = await impersonation.ValidateSessionAsync(
                 actorId.Value, logId.Value, employeeId.Value, cancellationToken);
+            if (environment?.IsDevelopment() == true
+                && configuration?.GetValue<bool>("Auth:AllowImpersonationWritesForDevelopment") == true
+                && session.IsActive)
+            {
+                return true;
+            }
         }
 
         // Con claims de suplantación presentes la escritura se deniega aunque el log ya haya

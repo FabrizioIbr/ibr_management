@@ -1,16 +1,13 @@
-﻿@inject IVacationConciliationService ConciliationService
+@using Microsoft.Extensions.Logging
+@inject IVacationConciliationService ConciliationService
 @inject IImpersonationWriteGuard WriteGuard
 @inject DialogService DialogService
 @inject NotificationService NotificationService
 @inject TimeProvider Clock
+@inject ILogger<ConciliacionPlanificacionTab> Logger
 
-<section class="pcon">
-    <header class="pcon-head">
-        <div>
-            <h2>Conciliación de solicitudes</h2>
-            <p>Compara la planificación local con la solicitud de BUK; las decisiones no modifican BUK.</p>
-        </div>
-    </header>
+<section id="ibri-conciliacion-root" class="pcon">
+    <PlanningSectionHeader Title="Conciliación de solicitudes" Description="Compara la planificación local con la solicitud de BUK; las decisiones no modifican BUK." />
 
     @if (readOnly || Locked)
     {
@@ -432,21 +429,26 @@
 
     private async Task LoadAsync()
     {
+        var loadTimer = System.Diagnostics.Stopwatch.StartNew();
         loading = true;
         error = null;
         try
         {
+            var requestTimer = System.Diagnostics.Stopwatch.StartNew();
             readOnly = !await WriteGuard.CanWriteAsync();
             data = await ConciliationService.GetAsync(BossEmployeeId, EmployeeId, false);
+            Logger.LogInformation("[Planificación UI] conciliation_data_ms={ElapsedMs} employee={EmployeeId}", requestTimer.ElapsedMilliseconds, EmployeeId);
             if (data is null) error = "No se pudo cargar la conciliación del colaborador.";
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
+            Logger.LogError(exception, "No se pudo cargar el tab de conciliación del empleado {EmployeeId}.", EmployeeId);
             error = "No se pudo cargar la conciliación. Intenta nuevamente.";
         }
         finally
         {
             loading = false;
+            Logger.LogInformation("[Planificación UI] conciliation_tab_total_ms={ElapsedMs} employee={EmployeeId}", loadTimer.ElapsedMilliseconds, EmployeeId);
         }
     }
 

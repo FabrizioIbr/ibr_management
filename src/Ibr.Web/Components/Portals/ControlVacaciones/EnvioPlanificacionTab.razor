@@ -1,21 +1,19 @@
-﻿@using System.Globalization
+@using System.Globalization
+@using Microsoft.Extensions.Logging
 @inject IPlanificacionEnvioService EnvioService
 @inject DialogService DialogService
 @inject NotificationService NotificationService
+@inject ILogger<EnvioPlanificacionTab> Logger
 
-<section class="pex-envio">
-    <header class="pex-head">
-        <div>
-            <h2>Envío de planificación</h2>
-            <p>Comunica las fechas que tu colaborador debe solicitar en BUK.</p>
-        </div>
+<section id="ibri-envio-root" class="pex-envio">
+    <PlanningSectionHeader Title="Envío de planificación" Description="Comunica las fechas que tu colaborador debe solicitar en BUK.">
         @if (envio is not null)
         {
             <div class="pex-sync">
                 @SyncText(envio.Sync)
             </div>
         }
-    </header>
+    </PlanningSectionHeader>
 
     @if (loading)
     {
@@ -213,21 +211,26 @@
 
     private async Task LoadAsync()
     {
+        var loadTimer = System.Diagnostics.Stopwatch.StartNew();
         loading = true;
         error = null;
         try
         {
+            var requestTimer = System.Diagnostics.Stopwatch.StartNew();
             envio = await EnvioService.GetAsync(BossEmployeeId, EmployeeId, false);
+            Logger.LogInformation("[Planificación UI] requests_data_ms={ElapsedMs} employee={EmployeeId}", requestTimer.ElapsedMilliseconds, EmployeeId);
             if (envio is null) error = "No se pudo cargar la planificación del colaborador.";
             selected.RemoveWhere(id => envio?.Planes.Any(item => item.PlanId == id && item.CanSelect) != true);
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
+            Logger.LogError(exception, "No se pudo cargar el tab de envío del empleado {EmployeeId}.", EmployeeId);
             error = "No se pudo cargar la pantalla de envío. Intenta nuevamente.";
         }
         finally
         {
             loading = false;
+            Logger.LogInformation("[Planificación UI] requests_tab_total_ms={ElapsedMs} employee={EmployeeId}", loadTimer.ElapsedMilliseconds, EmployeeId);
         }
     }
 

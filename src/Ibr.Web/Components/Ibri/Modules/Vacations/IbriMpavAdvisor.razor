@@ -1,0 +1,10 @@
+@* Asesor MPAV de Ibri. Selecciona colaborador y periodo autorizados, recomienda dias y permite
+   orientar la presentacion segun la preferencia de descanso. *@
+@using Ibr.Application.Ibri.Contracts
+
+<IbriMpavWorkspace Capability="Capability" Context="Context" SimulationMode="false" />
+
+@code {
+    [Parameter, EditorRequired] public IbriCapability Capability { get; set; } = default!;
+    [Parameter] public IbriContext Context { get; set; } = IbriContext.Empty("/");
+}

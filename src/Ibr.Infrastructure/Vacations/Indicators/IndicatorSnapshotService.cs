@@ -20,7 +20,8 @@ internal sealed class IndicatorSnapshotService(
     TimeProvider clock,
     IVacationSettingsService settings,
     IExpiredDaysPolicyService? policyService = null,
-    IPlanningLedgerReader? planningLedgerReader = null) : IIndicatorSnapshotService
+    IPlanningLedgerReader? planningLedgerReader = null,
+    IVacationDefinitionCache? definitionCache = null) : IIndicatorSnapshotService
 {
     /// <summary>Empresa cuyos colaboradores entran al indicador.</summary>
     private const int CompanyId = 2;
@@ -65,9 +66,11 @@ internal sealed class IndicatorSnapshotService(
             .LoadAsync(db, employeeIds, today, cancellationToken);
         var ledger = planningLedger.Rows;
 
-        var definitions = await db.VacationDefinitions
-            .AsNoTracking()
-            .ToDictionaryAsync(definition => definition.DefinitionId, cancellationToken);
+        var definitions = definitionCache is not null
+            ? await definitionCache.GetAsync(cancellationToken)
+            : await db.VacationDefinitions
+                .AsNoTracking()
+                .ToDictionaryAsync(definition => definition.DefinitionId, cancellationToken);
 
         // El snapshot NO reconcilia planes: el sync de Buk ya dejó Planificacion_Vacaciones alineada.
         // Leer y calcular sin escribir en la tabla de planes evita bloquear la Matriz cuando el
@@ -208,14 +211,27 @@ internal sealed class IndicatorSnapshotService(
             .FirstOrDefaultAsync(cancellationToken);
         if (employee is null) return false;
 
+        // Se evalúa el estado del snapshot antes de cargar ledger, reservas, FIFO, definiciones,
+        // planes y solicitudes. Un mes cerrado no se reescribe en el refresco operativo; solo un
+        // recálculo histórico explícito (overwriteClosed) continúa.
+        var snapshot = await db.IndicatorSnapshots
+            .FirstOrDefaultAsync(candidate => candidate.Anio == (short)anio
+                && candidate.Mes == (byte)mes && candidate.EmployeeId == employeeId, cancellationToken);
+
+        // El refresco operativo (guardar/editar/cancelar plan, sync BUK) nunca reescribe un mes
+        // cerrado. Solo un recálculo histórico autorizado puede hacerlo.
+        if (snapshot is { Cerrado: true } && !overwriteClosed) return false;
+
         var planningLedger = await (planningLedgerReader ?? new OfficialV2PlanningLedgerReader(clock))
             .LoadAsync(db, [employeeId], today, cancellationToken);
         if (planningLedger.BlockedEmployees.Contains(employeeId)) return false;
         var ledger = planningLedger.Rows;
 
-        var definitions = await db.VacationDefinitions
-            .AsNoTracking()
-            .ToDictionaryAsync(definition => definition.DefinitionId, cancellationToken);
+        var definitions = definitionCache is not null
+            ? await definitionCache.GetAsync(cancellationToken)
+            : await db.VacationDefinitions
+                .AsNoTracking()
+                .ToDictionaryAsync(definition => definition.DefinitionId, cancellationToken);
 
         // Sin reconciliación: el plan que dispara este recálculo ya lo guardó VacationTeamService.
         var plans = await db.VacationPlans
@@ -230,14 +246,6 @@ internal sealed class IndicatorSnapshotService(
 
         var cutoff = await VacationMasterCutoff.GetAsync(db, cancellationToken);
         var hasMasterLedger = false; // Vacaciones_MasterState eliminada (reset 4 capas)
-
-        var snapshot = await db.IndicatorSnapshots
-            .FirstOrDefaultAsync(candidate => candidate.Anio == (short)anio
-                && candidate.Mes == (byte)mes && candidate.EmployeeId == employeeId, cancellationToken);
-
-        // El refresco operativo (guardar/editar/cancelar plan, sync BUK) nunca reescribe un mes
-        // cerrado. Solo un recálculo histórico autorizado puede hacerlo.
-        if (snapshot is { Cerrado: true } && !overwriteClosed) return false;
 
         var isNew = snapshot is null;
         if (snapshot is null)

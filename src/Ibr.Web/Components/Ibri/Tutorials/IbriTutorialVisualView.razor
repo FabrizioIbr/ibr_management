@@ -1,0 +1,169 @@
+@* Render compacto y declarativo de los recursos visuales de un tutorial. Compartido por la
+   ventana de Ibri y el modo contextual. *@
+@if (Visual is { } visual)
+{
+    <div class="ibri-visual ibri-visual--@ToneClass(visual.Kind)">
+        @switch (visual.Kind)
+        {
+            case IbriTutorialVisualKind.DayBlocks:
+                <div class="ibri-visual__blocks">
+                    @foreach (var item in visual.Items)
+                    {
+                        <div class="ibri-visual__block ibri-visual__block--@item.Tone" style="@($"--ibri-days:{Math.Max(1, item.Days)}")">
+                            <span class="ibri-visual__block-days">@item.Days</span>
+                            <span class="ibri-visual__block-label">@item.Label</span>
+                        </div>
+                    }
+                </div>
+                break;
+
+            case IbriTutorialVisualKind.Sequence:
+                <div class="ibri-visual__sequence">
+                    @foreach (var item in visual.Items)
+                    {
+                        <div class="ibri-visual__sequence-block ibri-visual__block--@item.Tone">
+                            <strong>@item.Days</strong>
+                            <span>@item.Label</span>
+                            @if (!string.IsNullOrWhiteSpace(item.Note)) { <small>@item.Note</small> }
+                        </div>
+                    }
+                </div>
+                break;
+
+            case IbriTutorialVisualKind.FlexibleSplit:
+                <div class="ibri-visual__flex">
+                    @foreach (var item in visual.Items)
+                    {
+                        <div class="ibri-visual__flex-item ibri-visual__block--@item.Tone" style="@($"--ibri-days:{Math.Max(1, item.Days)}")">
+                            <strong>@item.Days d</strong>
+                            <span>@item.Label</span>
+                        </div>
+                    }
+                </div>
+                break;
+
+            case IbriTutorialVisualKind.Alternatives:
+                <ul class="ibri-visual__alternatives">
+                    @foreach (var item in visual.Items)
+                    {
+                        <li class="ibri-visual__alternative ibri-visual__block--@item.Tone">
+                            <span class="ibri-visual__alternative-days">@item.Days d</span>
+                            <span class="ibri-visual__alternative-label">@item.Label</span>
+                            @if (!string.IsNullOrWhiteSpace(item.Note)) { <small>@item.Note</small> }
+                        </li>
+                    }
+                </ul>
+                break;
+
+            case IbriTutorialVisualKind.Flow:
+                <div class="ibri-visual__flow">
+                    @for (var index = 0; index < visual.Items.Count; index++)
+                    {
+                        var item = visual.Items[index];
+                        <div class="ibri-visual__flow-item">
+                            <span class="ibri-visual__flow-dot ibri-visual__block--@item.Tone">@(index + 1)</span>
+                            <span class="ibri-visual__flow-label">@item.Label</span>
+                            @if (index < visual.Items.Count - 1) { <RadzenIcon Icon="arrow_forward" /> }
+                        </div>
+                    }
+                </div>
+                break;
+
+            case IbriTutorialVisualKind.Comparison:
+                <div class="ibri-visual__comparison">
+                    @foreach (var item in visual.Items)
+                    {
+                        <div class="ibri-visual__comparison-row ibri-visual__block--@item.Tone">
+                            <span>@item.Label</span>
+                        </div>
+                    }
+                </div>
+                break;
+
+            case IbriTutorialVisualKind.Timeline:
+                <ol class="ibri-visual__timeline">
+                    @foreach (var item in visual.Items)
+                    {
+                        <li class="ibri-visual__timeline-item ibri-visual__block--@item.Tone">
+                            <span class="ibri-visual__timeline-dot" aria-hidden="true"></span>
+                            <span>@item.Label</span>
+                        </li>
+                    }
+                </ol>
+                break;
+
+            case IbriTutorialVisualKind.PriorityOrder:
+                <ol class="ibri-visual__priority">
+                    @foreach (var item in visual.Items)
+                    {
+                        <li class="ibri-visual__priority-item ibri-visual__block--@item.Tone">
+                            <span>@item.Label</span>
+                            @if (!string.IsNullOrWhiteSpace(item.Note)) { <small>@item.Note</small> }
+                        </li>
+                    }
+                </ol>
+                break;
+
+            case IbriTutorialVisualKind.ProgressBars:
+                <div class="ibri-visual__bars">
+                    @foreach (var item in visual.Items)
+                    {
+                        <div class="ibri-visual__bar">
+                            <span>@item.Label</span>
+                            <div class="ibri-visual__bar-track">
+                                <div class="ibri-visual__bar-fill ibri-visual__block--@item.Tone" style="@($"width:{Math.Clamp(item.Days, 0, 100)}%")"></div>
+                            </div>
+                            @if (!string.IsNullOrWhiteSpace(item.Note)) { <small>@item.Note</small> }
+                        </div>
+                    }
+                </div>
+                break;
+
+            case IbriTutorialVisualKind.IndicatorGrid:
+                <div class="ibri-visual__indicators">
+                    @foreach (var item in visual.Items)
+                    {
+                        <div class="ibri-visual__indicator ibri-visual__block--@item.Tone">
+                            <span>@item.Label</span>
+                            @if (!string.IsNullOrWhiteSpace(item.Note)) { <strong>@item.Note</strong> }
+                        </div>
+                    }
+                </div>
+                break;
+
+            case IbriTutorialVisualKind.Chips:
+                <div class="ibri-visual__chips">
+                    @foreach (var item in visual.Items)
+                    {
+                        <span class="ibri-visual__chip ibri-visual__block--@item.Tone">@item.Label</span>
+                    }
+                </div>
+                break;
+        }
+
+        @if (!string.IsNullOrWhiteSpace(visual.Caption))
+        {
+            <p class="ibri-visual__caption">@visual.Caption</p>
+        }
+    </div>
+}
+
+@code {
+    [Parameter] public IbriTutorialVisual? Visual { get; set; }
+
+    private static string ToneClass(IbriTutorialVisualKind kind) => kind switch
+    {
+        IbriTutorialVisualKind.DayBlocks => "days",
+        IbriTutorialVisualKind.Sequence => "sequence",
+        IbriTutorialVisualKind.FlexibleSplit => "flex",
+        IbriTutorialVisualKind.Alternatives => "alternatives",
+        IbriTutorialVisualKind.Flow => "flow",
+        IbriTutorialVisualKind.Comparison => "comparison",
+        IbriTutorialVisualKind.Timeline => "timeline",
+        IbriTutorialVisualKind.PriorityOrder => "priority",
+        IbriTutorialVisualKind.ProgressBars => "bars",
+        IbriTutorialVisualKind.IndicatorGrid => "indicators",
+        IbriTutorialVisualKind.Chips => "chips",
+        _ => "none"
+    };
+}

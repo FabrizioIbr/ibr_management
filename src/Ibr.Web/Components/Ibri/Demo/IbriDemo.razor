@@ -1,0 +1,178 @@
+@* Demostracion aislada de Ibri Core. No consulta datos reales ni modifica la navegacion global.
+   Acceso restringido por la politica existente de staff efectivo. *@
+@page "/ibri/demo"
+@layout HubLayout
+@attribute [Authorize(Policy = PortalPolicies.EffectiveStaff)]
+@using Ibr.Application.Auth
+@using Ibr.Application.Ibri.Contracts
+@using Ibr.Application.Ibri.Context
+@using Ibr.Application.Portals
+@using Ibr.Application.Ibri.Capabilities
+@using Ibr.Web.Components.Ibri.Core
+@using Ibr.Web.Components.Ibri.Mascot
+@using Ibr.Web.Components.Ibri.Modules.Demo
+
+<PageTitle>Demostración de Ibri</PageTitle>
+
+<PageHeader Eyebrow="Demostración aislada" Title="Ibri Core"
+            Subtitle="Valida apertura, minimizado, estados de la mascota, contexto y capacidades registradas." />
+
+<div class="ibr-card ibri-demo__notice">
+    <RadzenIcon Icon="science" />
+    <span>
+        Contenido de demostración. No usa datos de colaboradores, no ejecuta consultas de negocio y
+        no está integrado en el layout global.
+    </span>
+</div>
+
+<div class="ibri-demo">
+    <section class="ibr-card">
+        <h2 class="ibri-demo__title">Contexto simulado</h2>
+        <p class="ibri-demo__text">El portal y los roles se resuelven en el servidor; aquí se simulan para la prueba.</p>
+        <div class="ibri-demo__actions">
+            <RadzenButton Text="Sin portal" ButtonStyle="@(portalKey is null ? ButtonStyle.Primary : ButtonStyle.Light)" Click="() => SetPortal(null)" />
+            <RadzenButton Text="Control Vacaciones" ButtonStyle="@(portalKey == PortalCodes.ControlVacaciones ? ButtonStyle.Primary : ButtonStyle.Light)" Click="() => SetPortal(PortalCodes.ControlVacaciones)" />
+            <RadzenButton Text="Remuneraciones" ButtonStyle="@(portalKey == PortalCodes.Remuneraciones ? ButtonStyle.Primary : ButtonStyle.Light)" Click="() => SetPortal(PortalCodes.Remuneraciones)" />
+            <RadzenButton Text="@($"Rol System_Admin: {(adminRole ? "sí" : "no")}")" ButtonStyle="ButtonStyle.Light" Click="ToggleAdminRole" />
+            <RadzenButton Text="@($"Colaborador seleccionado: {(selectedEmployee ? "sí" : "no")}")" ButtonStyle="ButtonStyle.Light" Click="ToggleSelectedEmployee" />
+        </div>
+        <dl class="ibri-demo__facts">
+            <div><dt>Portal</dt><dd>@(demoContext.PortalName ?? "Sin portal")</dd></div>
+            <div><dt>Ruta</dt><dd>@demoContext.Route</dd></div>
+            <div><dt>Identidad</dt><dd>@(demoContext.DisplayName ?? "Sin identidad")</dd></div>
+            <div><dt>Roles</dt><dd>@(demoContext.Roles.Count == 0 ? "Ninguno" : string.Join(", ", demoContext.Roles))</dd></div>
+        </dl>
+    </section>
+
+    <section class="ibr-card">
+        <h2 class="ibri-demo__title">Controles del asistente</h2>
+        <p class="ibri-demo__text">El botón flotante aparece en la esquina inferior derecha.</p>
+        <div class="ibri-demo__actions">
+            <RadzenButton Text="Abrir" Icon="open_in_new" ButtonStyle="ButtonStyle.Primary" Click="OpenAssistant" />
+            <RadzenButton Text="Minimizar" Icon="remove" ButtonStyle="ButtonStyle.Light" Click="MinimizeAssistant" />
+            <RadzenButton Text="Restaurar" Icon="open_in_full" ButtonStyle="ButtonStyle.Light" Click="RestoreAssistant" />
+            <RadzenButton Text="Cerrar" Icon="close" ButtonStyle="ButtonStyle.Light" Click="CloseAssistant" />
+            <RadzenButton Text="Menú principal" Icon="home" ButtonStyle="ButtonStyle.Light" Click="ShowMenu" />
+        </div>
+    </section>
+
+    <section class="ibr-card">
+        <h2 class="ibri-demo__title">Estados de la mascota</h2>
+        <p class="ibri-demo__text">Cada botón cambia la expresión de la ventana y del botón flotante.</p>
+        <div class="ibri-demo__actions">
+            @foreach (var state in Enum.GetValues<IbriMascotState>())
+            {
+                <RadzenButton Text="@state.Label()" ButtonStyle="ButtonStyle.Light"
+                              Click="() => PreviewMascot(state)" />
+            }
+        </div>
+    </section>
+
+    <section class="ibr-card">
+        <h2 class="ibri-demo__title">Capacidades registradas</h2>
+        <p class="ibri-demo__text">El registro filtra por portal y por los roles del contexto simulado.</p>
+        @if (capabilities.Count == 0)
+        {
+            <div class="ibr-empty">
+                <RadzenIcon Icon="explore_off" />
+                <strong>No hay capacidades para este contexto</strong>
+                <span>Cambia el portal o el rol simulado.</span>
+            </div>
+        }
+        else
+        {
+            <ul class="ibri-demo__capabilities">
+                @foreach (var capability in capabilities)
+                {
+                    <li class="ibri-demo__capability">
+                        <span class="ibri-demo__capability-icon"><IconView Icon="@capability.Icon" /></span>
+                        <span class="ibri-demo__capability-body">
+                            <strong>@capability.Name</strong>
+                            <span>@capability.Description</span>
+                            <span class="ibri-demo__capability-meta">
+                                @IbriCapabilityUi.KindLabel(capability.Kind)
+                                @if (!capability.IsAvailable)
+                                {
+                                    <em>@(capability.UnavailableReason ?? "No disponible")</em>
+                                }
+                            </span>
+                        </span>
+                    </li>
+                }
+            </ul>
+        }
+    </section>
+</div>
+
+<IbriAssistant @ref="assistant" ContextOverride="demoContext" SelectedEmployeeId="@(selectedEmployee ? 999 : null)" />
+
+@code {
+    private readonly EffectiveUserContext demoUser = new(
+        9001, 9001, "Colaborador de demostración", ["System_Admin", "RRHH"], null, false);
+
+    private readonly IbriCapabilityRegistry demoRegistry = new();
+
+    private IbriAssistant? assistant;
+    private string? portalKey;
+    private bool adminRole = true;
+    private bool selectedEmployee;
+    private IbriContext demoContext = IbriContext.Empty("/ibri/demo");
+    private IReadOnlyList<IbriCapability> capabilities = [];
+
+    protected override void OnInitialized()
+    {
+        // La demo valida el nucleo con capacidades aisladas; no monta herramientas reales.
+        demoRegistry.Register(new IbriDemoModule());
+        Rebuild();
+    }
+
+    private void SetPortal(string? code)
+    {
+        portalKey = code;
+        Rebuild();
+    }
+
+    private void ToggleAdminRole()
+    {
+        adminRole = !adminRole;
+        Rebuild();
+    }
+
+    private void ToggleSelectedEmployee()
+    {
+        selectedEmployee = !selectedEmployee;
+        Rebuild();
+    }
+
+    private void Rebuild()
+    {
+        var portal = DemoPortal();
+        var user = demoUser with
+        {
+            Roles = adminRole ? ["System_Admin", "RRHH"] : ["RRHH"]
+        };
+
+        demoContext = IbriContextFactory.Create("/ibri/demo", portal, user, selectedEmployee ? 9001 : null);
+        capabilities = demoRegistry.ForContext(demoContext);
+    }
+
+    private PortalDto? DemoPortal() => portalKey switch
+    {
+        PortalCodes.ControlVacaciones => new PortalDto(
+            1, "Control de Vacaciones", PortalCodes.ControlVacaciones,
+            "Demostración del portal de vacaciones.", "#0014FF", "beach_access",
+            PortalStatus.Available, true, false, true, []),
+        PortalCodes.Remuneraciones => new PortalDto(
+            2, "Remuneraciones", PortalCodes.Remuneraciones,
+            "Demostración del portal de remuneraciones.", "#FF4D8D", "payments",
+            PortalStatus.Available, true, false, true, []),
+        _ => null
+    };
+
+    private void OpenAssistant() => assistant?.OpenAssistant();
+    private void MinimizeAssistant() => assistant?.MinimizeAssistant();
+    private void RestoreAssistant() => assistant?.RestoreAssistant();
+    private void CloseAssistant() => assistant?.CloseAssistant();
+    private void ShowMenu() => assistant?.ShowMenu();
+    private void PreviewMascot(IbriMascotState state) => assistant?.PreviewMascot(state);
+}

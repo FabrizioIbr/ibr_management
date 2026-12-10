@@ -1,4 +1,4 @@
-.pcon { display: grid; gap: 10px; }
+.pcon { display: grid; gap: 12px; }
 .pcon-head h2 { margin: 0; color: #0f172a; font-size: 1rem; }
 .pcon-head p { margin: 2px 0 0; color: #64748b; font-size: .76rem; }
 .pcon-skeleton { min-height: 240px; border-radius: 10px; background: linear-gradient(90deg, #eef2f7, #f8fafc, #eef2f7); background-size: 200% 100%; animation: pcon-sk 1.2s ease-in-out infinite; }

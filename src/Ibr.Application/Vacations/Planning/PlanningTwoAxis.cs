@@ -1,5 +1,4 @@
 ﻿using Ibr.Application.Vacations.Planning.Contratos;
-
 namespace Ibr.Application.Vacations.Planning;
 
 /// <summary>
@@ -31,7 +30,7 @@ public static class MotorRitmoForma
 
     public static ResultadoRitmo Calcular(EntradaRitmo entrada) => CalcularInterno(entrada, null, null);
 
-    /// <summary>Ãšnica entrada de simulación: bloques nuevos y existentes, contabilidad mes a mes.</summary>
+    /// <summary>Única entrada de simulación: bloques nuevos y existentes, contabilidad mes a mes.</summary>
     public static ImpactoPlan SimularPlan(EntradaSimulacion simulacion)
     {
         var baseRitmo = Calcular(simulacion.Base);

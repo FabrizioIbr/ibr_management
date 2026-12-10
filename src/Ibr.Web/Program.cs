@@ -11,6 +11,7 @@ using Ibr.Web.External.Ceses;
 using Microsoft.AspNetCore.RateLimiting;
 using System.Threading.RateLimiting;
 using Ibr.Web.Components;
+using Ibr.Web.Components.Ibri.Core;
 using Ibr.Web.Services;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authentication.OpenIdConnect;
@@ -69,6 +70,7 @@ builder.Services
     .AddInteractiveServerComponents();
 
 builder.Services.AddApplication();
+builder.Services.AddIbri(builder.Environment.IsDevelopment());
 var useAzureCliAccessToken = builder.Configuration.GetValue(
     "Database:UseAzureCliAccessToken",
     builder.Environment.IsDevelopment());

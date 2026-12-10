@@ -71,6 +71,8 @@ public static class DependencyInjection
         services.Configure<DatabaseOptions>(configuration.GetSection(DatabaseOptions.SectionName));
         // PortalService y Maestros comparten la misma caché en memoria del proceso.
         services.AddMemoryCache();
+        // Catálogo pequeño y estable: se cachea con invalidación explícita tras el sync de Buk.
+        services.AddSingleton<IVacationDefinitionCache, VacationDefinitionCache>();
         var sqlConnection = new Microsoft.Data.SqlClient.SqlConnectionStringBuilder(connectionString)
         {
             MultipleActiveResultSets = database.MultipleActiveResultSets,
@@ -325,7 +327,8 @@ public static class DependencyInjection
                 provider.GetRequiredService<IOptions<VacationOpeningPlanningOptions>>().Value.Enabled,
                 provider.GetRequiredService<IVacationPlanningGate>(),
                 provider.GetRequiredService<VacationFractionationService>(),
-                provider.GetRequiredService<VacationFractionationAttributionService>());
+                provider.GetRequiredService<VacationFractionationAttributionService>(),
+                provider.GetService<IVacationDefinitionCache>());
         });
 
         // Motor MPAV: planificación adaptativa con bloques, secuencia y auditoría.
@@ -357,6 +360,8 @@ public static class DependencyInjection
                 provider.GetRequiredService<TimeProvider>(),
                 provider.GetService<IImpersonationWriteGuard>()));
         services.AddScoped<IMpavAdvisorService, MpavAdvisorService>();
+        services.AddScoped<Ibr.Application.Ibri.Contracts.IIbriVacationStatusService,
+            Ibr.Infrastructure.Vacations.Ibri.IbriVacationStatusService>();
         return services;
     }
 }

@@ -1,0 +1,25 @@
+@* Herramienta de demostracion: valida los ocho recursos de la mascota y sus animaciones. *@
+@using Ibr.Application.Ibri.Contracts
+@using Ibr.Web.Components.Ibri.Mascot
+
+<div class="ibri-state-board">
+    <p class="ibri-state-board__hint">Expresiones oficiales de Ibri. Demostración sin datos de negocio.</p>
+    <div class="ibri-state-board__grid">
+        @foreach (var state in Enum.GetValues<IbriMascotState>())
+        {
+            <button type="button"
+                    class="ibri-state-board__item @(selected == state ? "ibri-state-board__item--active" : null)"
+                    @onclick="() => selected = state">
+                <IbriMascot State="@state" Size="52" Alt="@($"Ibri {state.Label()}")" Animate="false" />
+                <span>@state.Label()</span>
+            </button>
+        }
+    </div>
+</div>
+
+@code {
+    [Parameter, EditorRequired] public IbriCapability Capability { get; set; } = default!;
+    [Parameter] public IbriContext Context { get; set; } = IbriContext.Empty("/");
+
+    private IbriMascotState selected = IbriMascotState.Idle;
+}

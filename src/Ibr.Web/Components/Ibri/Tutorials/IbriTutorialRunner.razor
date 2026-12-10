@@ -1,0 +1,119 @@
+﻿@* Presenta una guia de Ibri con contenido desplazable y navegacion siempre disponible. *@
+@using Ibr.Application.Ibri.Contracts
+@using Ibr.Web.Components.Ibri.Core
+@using Ibr.Web.Components.Ibri.Mascot
+
+@if (closed)
+{
+    <div class="ibri-tutorial ibri-tutorial--closed">
+        <IbriMascot State="IbriMascotState.Happy" Size="56" Alt="Ibri" />
+        <p>La gu&#237;a est&#225; cerrada. Podemos retomarla cuando quieras.</p>
+        <RadzenButton class="ibri-tutorial__button ibri-tutorial__button--primary" Text="Reabrir guía" Icon="replay" Click="Reopen" />
+    </div>
+}
+else
+{
+    <div class="ibri-tutorial">
+        <div class="ibri-tutorial__progress-wrap">
+            <div class="ibri-tutorial__progress" role="progressbar"
+                 aria-valuemin="1" aria-valuemax="@Session.TotalSteps" aria-valuenow="@(Session.IsFinished ? Session.TotalSteps : Session.StepNumber)"
+                 aria-label="Progreso de la gu&#237;a">
+                @for (var index = 0; index < Session.TotalSteps; index++)
+                {
+                    <span class="ibri-tutorial__segment @(Session.IsFinished || index < Session.StepNumber ? "ibri-tutorial__segment--complete" : null)" aria-hidden="true"></span>
+                }
+            </div>
+            <span class="ibri-tutorial__progress-label">@(Session.IsFinished ? "Gu\u00EDa completada" : $"Paso {Session.StepNumber} de {Session.TotalSteps}")</span>
+        </div>
+
+        <div class="ibri-tutorial__content">
+            @if (Session.IsFinished)
+            {
+                <div class="ibri-tutorial__success">
+                    <IbriMascot State="IbriMascotState.Success" Size="44" Alt="Ibri" />
+                    <div>
+                        <strong>Listo, ya recorrimos la gu&#237;a.</strong>
+                        <span>Cuando quieras, podemos volver a revisar estos pasos.</span>
+                    </div>
+                </div>
+            }
+            else
+            {
+                <article class="ibri-tutorial__step" aria-live="polite">
+                    <div class="ibri-tutorial__step-head">
+                        <span class="ibri-tutorial__step-icon"><RadzenIcon Icon="@Session.Current.Icon" /></span>
+                        <h4>@Session.Current.Title</h4>
+                    </div>
+                    <p class="ibri-tutorial__text">@Session.Current.Text</p>
+
+                    <IbriTutorialVisualView Visual="Session.Current.Visual" />
+
+                    @if (!string.IsNullOrWhiteSpace(Session.Current.Example))
+                    {
+                        <div class="ibri-tutorial__example">
+                            <strong>Ejemplo</strong>
+                            <p>@Session.Current.Example</p>
+                        </div>
+                    }
+
+                    @if (Definition.SupportsContextual && !string.IsNullOrWhiteSpace(Session.Current.TargetElementId))
+                    {
+                        <RadzenButton class="ibri-tutorial__where" Text="Muéstrame dónde" Icon="my_location" ButtonStyle="ButtonStyle.Base" Variant="Variant.Outlined" Click="StartContextual" />
+                    }
+                </article>
+            }
+        </div>
+
+        <footer class="ibri-tutorial__footer">
+            <RadzenButton class="ibri-tutorial__exit" Text="Salir de la guía" ButtonStyle="ButtonStyle.Base" Variant="Variant.Text" Click="Close" />
+            <nav class="ibri-tutorial__navigation" aria-label="Navegaci&#243;n de la gu&#237;a">
+                <RadzenButton class="ibri-tutorial__button" Text="Anterior" Icon="arrow_back" ButtonStyle="ButtonStyle.Base" Variant="Variant.Outlined" Disabled="@(!Session.CanGoPrevious && !Session.IsFinished)" Click="Previous" />
+                @if (Session.IsFinished)
+                {
+                    <RadzenButton class="ibri-tutorial__button ibri-tutorial__button--primary" Text="Repetir guía" Icon="replay" Click="Restart" />
+                }
+                else
+                {
+                    <RadzenButton class="ibri-tutorial__button ibri-tutorial__button--primary" Text="@Session.NextLabel" Icon="arrow_forward" Click="Next" />
+                }
+            </nav>
+        </footer>
+    </div>
+}
+
+@code {
+    [Parameter, EditorRequired] public IbriTutorialDefinition Definition { get; set; } = default!;
+    [Parameter] public IbriContext Context { get; set; } = IbriContext.Empty("/");
+    [CascadingParameter] private IbriAssistantState? AssistantState { get; set; }
+    [Inject] private IbriContextualTutorialCoordinator Contextual { get; set; } = default!;
+
+    private IbriTutorialSession Session = default!;
+    private bool closed;
+
+    protected override void OnParametersSet()
+    {
+        if (Session is null || !string.Equals(Session.Definition.Id, Definition.Id, StringComparison.OrdinalIgnoreCase))
+        {
+            Session = new IbriTutorialSession(Definition);
+            closed = false;
+        }
+    }
+
+    private void Next() => Session.Next();
+    private void Previous() => Session.Previous();
+    private void Restart() => Session.Restart();
+
+    private void Close()
+    {
+        if (AssistantState is not null) AssistantState.ShowMenu();
+        else closed = true;
+    }
+
+    private void Reopen() => closed = false;
+
+    private async Task StartContextual()
+    {
+        await Contextual.StartAsync(Definition, Session.StepIndex);
+        if (AssistantState is not null) AssistantState.Minimize();
+    }
+}

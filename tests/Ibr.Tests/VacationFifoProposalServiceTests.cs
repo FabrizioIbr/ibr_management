@@ -5,7 +5,9 @@ using Ibr.Infrastructure.Persistence;
 using Ibr.Infrastructure.Vacations;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Configuration;
+using System.Data.Common;
 
 namespace Ibr.Tests;
 
@@ -26,6 +28,7 @@ public sealed class VacationFifoProposalServiceTests : IAsyncLifetime
     private SqliteConnection _connection = null!;
     private IbrDbContext _db = null!;
     private DbContextOptions<IbrDbContext> _options = null!;
+    private readonly CountingCommandInterceptor _interceptor = new();
 
     public async Task InitializeAsync()
     {
@@ -34,7 +37,10 @@ public sealed class VacationFifoProposalServiceTests : IAsyncLifetime
         _connection.CreateFunction("getdate", () => DateTime.UtcNow);
         _connection.CreateFunction("sysutcdatetime", () => DateTime.UtcNow);
 
-        _options = new DbContextOptionsBuilder<IbrDbContext>().UseSqlite(_connection).Options;
+        _options = new DbContextOptionsBuilder<IbrDbContext>()
+            .UseSqlite(_connection)
+            .AddInterceptors(_interceptor)
+            .Options;
         _db = new IbrDbContext(_options);
         await _db.Database.EnsureCreatedAsync();
 
@@ -509,6 +515,112 @@ public sealed class VacationFifoProposalServiceTests : IAsyncLifetime
         Assert.DoesNotContain(result.Solicitudes, item => item.VacationId == 205);
         Assert.Contains(result.Casos, item => item.VacationId == 205
                                               && item.Kind == VacationProposalCaseKind.ConfianzaBaja);
+    }
+
+    [Fact]
+    public async Task Revision_concreta_bloquea_solo_su_periodo_y_reutiliza_una_sola_consulta()
+    {
+        _db.IndicatorPolicies.Add(new IndicatorPolicyMonth
+        {
+            EffectiveFrom = D(2026, 1, 1), Policy = IndicatorPolicyCode.Carry, CreatedAt = Now.UtcDateTime,
+        });
+        var review = Movement(ErickId, VacationMovementType.Ajuste, VacationMovementBag.Legales,
+            "2026-2027", 30m, D(2026, 1, 1));
+        review.SourceSystem = VacationMovementSource.Ibr;
+        review.ReviewState = VacationOpeningReviewPolicy.ReviewState;
+        _db.VacationMovements.Add(review);
+        _db.VacationMovements.Add(Movement(ErickId, VacationMovementType.Devengo, VacationMovementBag.Legales,
+            "2025-2026", 30m, D(2025, 1, 1)));
+        _db.VacationRequests.AddRange(
+            Request(206, ErickId, D(2026, 12, 4), 3m, D(2026, 12, 6)),
+            Request(207, ErickId, D(2025, 6, 2), 3m, D(2025, 6, 4)));
+        await _db.SaveChangesAsync();
+        _db.ChangeTracker.Clear();
+
+        _interceptor.Reset();
+        var result = await CreateProposal().ProposeAsync(ErickId);
+
+        Assert.DoesNotContain(result.Solicitudes, item => item.VacationId == 206);
+        Assert.Contains(result.Casos, item => item.VacationId == 206
+                                              && item.Kind == VacationProposalCaseKind.ConfianzaBaja);
+        Assert.Contains(result.Solicitudes, item => item.VacationId == 207);
+        Assert.DoesNotContain(result.Casos, item => item.VacationId == 207
+                                                    && item.Kind == VacationProposalCaseKind.ConfianzaBaja);
+        // Dos solicitudes con período, una sola consulta de revisiones.
+        Assert.Equal(1, _interceptor.CountReviewScopeQueries());
+    }
+
+    [Fact]
+    public async Task Revision_agrupada_respeta_el_alcance_por_vinculo()
+    {
+        var review = Movement(ErickId, VacationMovementType.Ajuste, VacationMovementBag.Legales,
+            "2026-2027", 30m, D(2026, 1, 1));
+        review.SourceSystem = VacationMovementSource.Ibr;
+        review.ReviewState = VacationOpeningReviewPolicy.ReviewState;
+        review.VinculoLaboralId = "V1";
+        _db.VacationMovements.Add(review);
+        await _db.SaveChangesAsync();
+        _db.ChangeTracker.Clear();
+
+        await using var db = new IbrDbContext(_options);
+        var scopes = await VacationOpeningReviewPolicy.GetPendingReviewScopesAsync(db, ErickId);
+
+        Assert.True(VacationOpeningReviewPolicy.MatchesPendingReviewScope(scopes, "V1", "2026-2027"));
+        Assert.False(VacationOpeningReviewPolicy.MatchesPendingReviewScope(scopes, "V2", "2026-2027"));
+
+        // Equivalencia con la validación anterior por período/vínculo.
+        Assert.True(await VacationOpeningReviewPolicy.HasPendingReviewAsync(db, ErickId, "V1", "2026-2027"));
+        Assert.False(await VacationOpeningReviewPolicy.HasPendingReviewAsync(db, ErickId, "V2", "2026-2027"));
+    }
+
+    private sealed class CountingCommandInterceptor : DbCommandInterceptor
+    {
+        private readonly List<string> _commands = [];
+
+        public void Reset()
+        {
+            lock (_commands)
+            {
+                _commands.Clear();
+            }
+        }
+
+        public int CountReviewScopeQueries()
+        {
+            lock (_commands)
+            {
+                return _commands.Count(text =>
+                    text.Contains("\"EstadoRevision\" =", StringComparison.OrdinalIgnoreCase)
+                    || text.Contains("[EstadoRevision] =", StringComparison.OrdinalIgnoreCase));
+            }
+        }
+
+        public override InterceptionResult<DbDataReader> ReaderExecuting(
+            DbCommand command,
+            CommandEventData eventData,
+            InterceptionResult<DbDataReader> result)
+        {
+            Record(command);
+            return base.ReaderExecuting(command, eventData, result);
+        }
+
+        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+            DbCommand command,
+            CommandEventData eventData,
+            InterceptionResult<DbDataReader> result,
+            CancellationToken cancellationToken = default)
+        {
+            Record(command);
+            return base.ReaderExecutingAsync(command, eventData, result, cancellationToken);
+        }
+
+        private void Record(DbCommand command)
+        {
+            lock (_commands)
+            {
+                _commands.Add(command.CommandText);
+            }
+        }
     }
 
     private VacationFifoProposalService CreateProposal(

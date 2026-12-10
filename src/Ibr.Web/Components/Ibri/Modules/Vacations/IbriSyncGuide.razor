@@ -1,0 +1,125 @@
+﻿@* Muestra el estado real de las actualizaciones configuradas con Buk; Ibri no las ejecuta. *@
+@using Cronos
+@using Ibr.Application.Ibri.Contracts
+@using Ibr.Application.Time
+@implements IDisposable
+
+<div class="ibri-guide">
+    <p class="ibri-guide__lead">Aquí podemos revisar cuándo llegó la información desde Buk y cuándo se espera la siguiente actualización. Yo solo te muestro el estado; no inicio el proceso.</p>
+
+    @if (loading)
+    {
+        <div class="ibri-guide__skeleton"></div>
+    }
+    else if (!status.HasConfiguration)
+    {
+        <div class="ibri-guide__note ibri-guide__note--warn"><RadzenIcon Icon="schedule" /><span>No encontramos una programación configurada para mostrar.</span></div>
+    }
+    else
+    {
+        @if (status.AnyRunning)
+        {
+            <div class="ibri-guide__note"><RadzenIcon Icon="sync" /><span>Hay una actualización en curso. Algunos datos podrían cambiar pronto.</span></div>
+        }
+        @if (status.HasActiveFailure)
+        {
+            <div class="ibri-guide__note ibri-guide__note--warn"><RadzenIcon Icon="warning" /><span>El último intento tuvo un problema. Revisemos la hora de la última actualización correcta; la información podría no estar al día.</span></div>
+        }
+        else if (status.LastUpdatePartial)
+        {
+            <div class="ibri-guide__note ibri-guide__note--warn"><RadzenIcon Icon="report" /><span>La última actualización fue parcial: algunos registros se actualizaron y otros quedaron pendientes.</span></div>
+        }
+
+        @foreach (var process in status.Processes)
+        {
+            <section class="ibri-guide__section">
+                <h4><RadzenIcon Icon="@ProcessIcon(process.Code)" /> @process.Label</h4>
+                <div class="ibri-guide__rows">
+                    <div class="ibri-guide__row"><span>Última actualización correcta</span><strong>@(process.LastSuccessAtUtc is { } success ? ToLima(success).ToString("dd/MM/yyyy HH:mm") : "Aún no hay una actualización correcta registrada")</strong></div>
+                    <div class="ibri-guide__row"><span>Cada cuánto se actualiza</span><strong>@Frequency(process)</strong></div>
+                    <div class="ibri-guide__row"><span>Próxima fecha prevista</span><strong>@NextRun(process)</strong></div>
+                </div>
+            </section>
+        }
+
+        @if (status.LastUpdatePartial)
+        {
+            <p class="ibri-guide__note">Una actualización parcial no significa que todos los datos se hayan actualizado correctamente.</p>
+        }
+    }
+</div>
+
+@code {
+    [Inject] private IIbriVacationStatusService StatusService { get; set; } = default!;
+    [Inject] private TimeProvider Clock { get; set; } = default!;
+    private static readonly TimeZoneInfo Lima = ResolveLima();
+    private IbriBukStatusDto status = new([]);
+    private bool loading = true;
+    private CancellationTokenSource? cts;
+
+    protected override async Task OnInitializedAsync()
+    {
+        cts = new CancellationTokenSource();
+        try { status = await StatusService.GetBukStatusAsync(cts.Token); }
+        catch (OperationCanceledException) { }
+        catch (Exception) { status = new([]); }
+        finally { loading = false; }
+    }
+
+    private static string ProcessIcon(string code) => code switch
+    {
+        "employees" => "groups",
+        "vacation-ledger" => "account_balance_wallet",
+        "vacation-consolidation" => "event_available",
+        _ => "beach_access"
+    };
+
+    private static string Frequency(IbriBukProcessStatusDto process)
+    {
+        if (string.IsNullOrWhiteSpace(process.CronExpression)) return "Solo cuando se ejecuta manualmente";
+        var parts = process.CronExpression.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length < 5) return "Programación automática configurada";
+        var minute = parts[0]; var hour = parts[1]; var dayOfMonth = parts[2]; var month = parts[3]; var dayOfWeek = parts[4];
+        if (minute.StartsWith("*/", StringComparison.Ordinal)) return $"Cada {minute[2..]} minutos";
+        if (minute.StartsWith('*')) return "Cada hora";
+        if (dayOfMonth == "*" && month == "*" && dayOfWeek == "*") return hour == "*" ? "Cada hora" : "Una vez al día";
+        if (dayOfMonth == "*" && month == "*" && dayOfWeek is "1-5" or "MON-FRI") return hour == "*" ? "Cada hora en días laborables" : "Una vez al día, de lunes a viernes";
+        if (dayOfWeek == "*" && int.TryParse(dayOfMonth, out _)) return month == "*" ? "Una vez al mes" : "Una vez al año";
+        return "Programación automática configurada";
+    }
+
+    private string NextRun(IbriBukProcessStatusDto process)
+    {
+        if (string.IsNullOrWhiteSpace(process.CronExpression)) return "No hay una fecha automática prevista";
+        try
+        {
+            var cron = CronExpression.Parse(process.CronExpression.Trim());
+            var next = cron.GetNextOccurrence(Clock.GetUtcNow().UtcDateTime, Zone(process.TimeZoneId), inclusive: false);
+            return next is null ? "No se pudo calcular" : ToLima(next.Value).ToString("dd/MM/yyyy HH:mm");
+        }
+        catch (Exception exception) when (exception is CronFormatException or TimeZoneNotFoundException or InvalidTimeZoneException)
+        { return "No se pudo calcular"; }
+    }
+
+    private static TimeZoneInfo Zone(string id)
+    {
+        try { return TimeZoneInfo.FindSystemTimeZoneById(id); }
+        catch (TimeZoneNotFoundException) { return Lima; }
+        catch (InvalidTimeZoneException) { return Lima; }
+    }
+
+    private static DateTime ToLima(DateTime utc)
+    {
+        var value = utc.Kind == DateTimeKind.Utc ? utc : DateTime.SpecifyKind(utc, DateTimeKind.Utc);
+        return TimeZoneInfo.ConvertTimeFromUtc(value, Lima);
+    }
+
+    private static TimeZoneInfo ResolveLima()
+    {
+        try { return TimeZoneInfo.FindSystemTimeZoneById("America/Lima"); }
+        catch (TimeZoneNotFoundException) { return TimeZoneInfo.FindSystemTimeZoneById("SA Pacific Standard Time"); }
+        catch (InvalidTimeZoneException) { return TimeZoneInfo.Utc; }
+    }
+
+    public void Dispose() { cts?.Cancel(); cts?.Dispose(); }
+}

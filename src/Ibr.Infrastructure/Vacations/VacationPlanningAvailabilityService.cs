@@ -21,7 +21,8 @@ public sealed class VacationPlanningAvailabilityService(VacationFractionationSer
             [employeeId], asOf, cancellationToken: cancellationToken, excludePlanIds: excludePlanIds);
         var eligible = periods
             .Where(period => period.IsAvailableForPlanning && period.ExecutableDaysAvailable > 0)
-            .OrderBy(period => period.PeriodStart ?? DateOnly.MaxValue)
+            .OrderBy(period => period.ExpirationDate ?? DateOnly.MaxValue)
+            .ThenBy(period => period.PeriodStart ?? DateOnly.MaxValue)
             .ThenBy(period => period.PeriodEnd ?? DateOnly.MaxValue)
             .ThenBy(period => period.EarningPeriodId, StringComparer.OrdinalIgnoreCase)
             .ToList();
@@ -92,11 +93,29 @@ public sealed class VacationPlanningAvailabilityService(VacationFractionationSer
         }
 
         if (requestedDays == 0 || remaining > 0) alternatives = [];
+        var temporalAlternatives = alternatives.Select(alternative => alternative with
+        {
+            TemporalAssessment = VacationPlanningTemporalPriority.Evaluate(
+                asOf, startDate, endDate, periods, alternative.Legs)
+        }).ToList();
+        var blockedTemporal = temporalAlternatives.FirstOrDefault(alternative =>
+            !alternative.TemporalAssessment!.IsAllowed)?.TemporalAssessment;
+        alternatives = temporalAlternatives
+            .Where(alternative => alternative.TemporalAssessment!.IsAllowed)
+            .ToList();
         var rejection = requestedDays == 0
             ? "El rango de fechas solicitado no es válido."
             : remaining > 0
                 ? $"El colaborador únicamente dispone de {requestedDays - remaining} días de vacaciones para planificar."
-                : null;
+                : alternatives.Count == 0 ? blockedTemporal?.Message : null;
+        var temporalAssessment = alternatives.FirstOrDefault()?.TemporalAssessment ?? blockedTemporal
+            ?? VacationPlanningTemporalPriority.Evaluate(asOf, startDate, endDate, periods, null);
+        var projectedNames = temporalAssessment.ProjectedPeriods;
+        var projectedLimitation = projectedNames.Count > 0
+            ? $" Hay derechos proyectados en {string.Join(", ", projectedNames)}; su disponibilidad no puede comprometerse antes de su consolidacion."
+            : string.Empty;
+        if (requestedDays > 0 && remaining > 0 && projectedNames.Count > 0 && temporalAssessment.Message is null)
+            rejection += projectedLimitation;
 
         return new VacationPlanningAvailabilityDto(
             employeeId,
@@ -105,12 +124,12 @@ public sealed class VacationPlanningAvailabilityService(VacationFractionationSer
             endDate,
             requestedDays,
             availableDays,
-            remaining == 0 && requestedDays > 0,
+            remaining == 0 && requestedDays > 0 && alternatives.Count > 0,
             rejection,
             periods,
-            alternatives);
+            alternatives,
+            TemporalAssessment: temporalAssessment);
     }
-
     private static IReadOnlyList<VacationFractionationDiagnostic> ProjectAfter(
         IReadOnlyList<VacationFractionationDiagnostic> periods,
         IReadOnlyList<VacationPlanningAllocationLeg> legs) => periods.Select(period =>

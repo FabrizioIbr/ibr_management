@@ -1,0 +1,66 @@
+.ibri-assistant {
+    position: fixed;
+    right: clamp(1rem, 2.2vw, 1.75rem);
+    bottom: clamp(1rem, 2.2vw, 1.75rem);
+    z-index: 1030;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: .6rem;
+    pointer-events: none;
+}
+
+/* ::deep alcanza la raíz de componentes hijos: el selector directo con * no traspasa el
+   aislamiento CSS y dejaba la ventana de Ibri con pointer-events: none heredado. */
+.ibri-assistant ::deep > * {
+    pointer-events: auto;
+}
+
+.ibri-launcher {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    gap: .3rem;
+    padding: .35rem .55rem .35rem .35rem;
+    border: 1px solid var(--ibr-border);
+    border-radius: 999px;
+    background: var(--ibr-surface);
+    box-shadow: var(--ibr-shadow-pop);
+    cursor: pointer;
+    transition: transform .15s ease, box-shadow .15s ease, border-color .15s ease;
+}
+
+.ibri-launcher:hover,
+.ibri-launcher:focus-visible {
+    transform: translateY(-2px);
+    border-color: var(--ibr-blue-border);
+    box-shadow: 0 18px 40px -14px rgba(15, 23, 42, .35);
+    outline: none;
+}
+
+.ibri-launcher__label {
+    padding-right: .35rem;
+    font-size: .82rem;
+    font-weight: 800;
+    letter-spacing: -.02em;
+    color: var(--ibr-text);
+}
+
+.ibri-launcher__dot {
+    position: absolute;
+    top: 3px;
+    right: 6px;
+    width: 8px;
+    height: 8px;
+    border: 2px solid var(--ibr-surface);
+    border-radius: 50%;
+    background: var(--ibr-pink);
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .ibri-launcher,
+    .ibri-window {
+        transition: none;
+        animation: none;
+    }
+}

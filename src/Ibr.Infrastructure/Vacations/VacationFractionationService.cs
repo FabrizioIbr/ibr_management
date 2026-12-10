@@ -303,6 +303,13 @@ public sealed class VacationFractionationService(
                 PolicyAdoptedAt: persistedPolicy?.AdoptedAt);
 
             var diagnostic = VacationFractionationEngine.BuildDiagnostic(input);
+            diagnostic = diagnostic with
+            {
+                ExpirationDate = row.MaxUseDate,
+                AdvancedDays = row.AdvancedDays,
+                Reservations = periodReservations,
+                Planned = periodPlans
+            };
             result.Add(persistedPolicy is null
                 ? diagnostic
                 : diagnostic with { IsPolicyPersisted = true });

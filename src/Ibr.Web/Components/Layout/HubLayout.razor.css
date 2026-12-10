@@ -16,7 +16,7 @@
     backdrop-filter: blur(10px);
 }
 .hub-topbar__brand { display: inline-flex; align-items: center; }
-.hub-topbar__brand img { width: 104px; height: auto; display: block; }
+.hub-topbar__brand img { width: 190px; max-height: 52px; height: auto; object-fit: contain; display: block; }
 
 /* Contenido fluido: ocupa todo el ancho con padding lateral, sin espacio muerto. */
 .hub-content { flex: 1 1 auto; width: 100%; padding: 2rem clamp(1rem, 2.2vw, 2.5rem) 4rem; }

@@ -1,0 +1,35 @@
+﻿@* Explica periodos y adelantos con las fechas y disponibilidades que ya calcula el portal. *@
+@using Ibr.Application.Ibri.Contracts
+@using Ibr.Web.Components.Ibri.Tutorials
+
+<div class="ibri-guide">
+    <p class="ibri-guide__lead">Un periodo reúne los días ganados, su fecha límite y cómo se han usado. El calendario muestra los meses que corresponden al periodo elegido.</p>
+
+    <IbriTutorialVisualView Visual="Categories" />
+
+    <div class="ibri-guide__section">
+        <h4><RadzenIcon Icon="priority_high" /> ¿Por qué todavía no puedo planificar otro periodo?</h4>
+        <p>Puede que haya días próximos a vencer que debamos atender primero. Esto depende de la prioridad, la política y las reglas vigentes; no ocurre igual en todos los casos. Cuando el portal permita avanzar, podrás revisar otros derechos elegibles.</p>
+    </div>
+
+    <IbriTutorialVisualView Visual="Timeline" />
+
+    <div class="ibri-guide__section">
+        <h4><RadzenIcon Icon="event_repeat" /> ¿Qué significa pedir un adelanto?</h4>
+        <p>Un adelanto usa capacidad de un periodo que todavía se está formando. No crea días nuevos: cuando el derecho se consolida, se descuenta lo que ya se utilizó. El portal evalúa la disponibilidad según las reglas vigentes.</p>
+    </div>
+</div>
+
+@code {
+    [Parameter] public IbriContext Context { get; set; } = IbriContext.Empty("/");
+
+    private IbriTutorialVisual Categories => new(
+        IbriTutorialVisualKind.Chips,
+        [new("Anterior", Tone: "warn"), new("Actual", Tone: "brand"), new("Truncos", Tone: "soft")],
+        "Periodos anterior, actual y en formación");
+
+    private IbriTutorialVisual Timeline => new(
+        IbriTutorialVisualKind.Timeline,
+        [new("Hoy", Tone: "soft"), new("Consolidación del derecho", Tone: "accent"), new("Inicio del descanso", Tone: "brand")],
+        "Fechas de formación y descanso");
+}

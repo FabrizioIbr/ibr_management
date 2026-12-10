@@ -1,0 +1,206 @@
+@* Nucleo del asistente Ibri: boton flotante, apertura/cierre, minimizado, deteccion de portal y
+   navegacion, y montaje de la ventana. Se integra en el layout global en una fase posterior. *@
+@implements IDisposable
+@using Ibr.Application.Auth
+@using Ibr.Application.Ibri.Contracts
+@using Ibr.Application.Ibri.Context
+@using Ibr.Application.Portals
+@using Ibr.Web.Components.Ibri.Chat
+@using Ibr.Web.Components.Ibri.Mascot
+@using Ibr.Web.Components.Ibri.Tutorials
+
+@inject NavigationManager Navigation
+@inject ICurrentUserAccessor CurrentUserAccessor
+@inject AuthenticationStateProvider AuthenticationStateProvider
+@inject IIbriCapabilityRegistry Capabilities
+@inject IbriContextualTutorialCoordinator Contextual
+
+<div class="ibri-assistant">
+    @if (Session.IsOpen && !Session.IsMinimized)
+    {
+        <IbriAssistantWindow Context="context" Capabilities="capabilities" Session="Session" />
+    }
+
+    @if (!Session.IsOpen || Session.IsMinimized)
+    {
+        <button type="button" class="ibri-launcher" title="Abrir Ibri" aria-label="Abrir Ibri, tu asistente de iBr Perú"
+                @onclick="ToggleAssistant">
+            <IbriMascot State="@(Session.IsMinimized ? IbriMascotState.Happy : IbriMascotState.Idle)" Size="54" Alt="Ibri" />
+            <span class="ibri-launcher__label">Ibri</span>
+            <span class="ibri-launcher__dot" aria-hidden="true"></span>
+        </button>
+    }
+</div>
+
+@code {
+    [CascadingParameter] private PortalDto? Portal { get; set; }
+    /// <summary>Solo para la vista de demostracion; en portales reales el contexto se resuelve en el servidor.</summary>
+    [Parameter] public IbriContext? ContextOverride { get; set; }
+    /// <summary>Contexto de trabajo; no otorga permisos por si mismo.</summary>
+    [Parameter] public int? SelectedEmployeeId { get; set; }
+    [Parameter] public bool StartOpen { get; set; }
+
+    private readonly IbriAssistantState Session = new();
+    private EffectiveUserContext? effective;
+    private string route = "/";
+    private IbriContext context = IbriContext.Empty("/");
+    private IReadOnlyList<IbriCapability> capabilities = [];
+    private bool initialized;
+    private CancellationTokenSource? greetingCancellation;
+
+    protected override void OnInitialized()
+    {
+        route = CurrentRoute();
+        context = BuildContext();
+        capabilities = Capabilities.ForContext(context);
+        Session.Changed += OnSessionChanged;
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender) return;
+
+        Navigation.LocationChanged += OnLocationChanged;
+
+        if (ContextOverride is null && RendererInfo.IsInteractive)
+        {
+            await ResolveIdentityAsync();
+        }
+
+        initialized = true;
+        StateHasChanged();
+
+        if (StartOpen) OpenAssistant();
+    }
+
+    protected override void OnParametersSet()
+    {
+        if (initialized)
+        {
+            route = CurrentRoute();
+        }
+
+        if (ContextOverride is not null || effective is not null)
+        {
+            context = BuildContext();
+            capabilities = Capabilities.ForContext(context);
+        }
+    }
+
+    private async Task ResolveIdentityAsync()
+    {
+        try
+        {
+            var state = await AuthenticationStateProvider.GetAuthenticationStateAsync();
+            if (state.User.Identity?.IsAuthenticated == true)
+            {
+                effective = await CurrentUserAccessor.ResolveAsync(state.User);
+            }
+        }
+        catch (Exception)
+        {
+            effective = null;
+        }
+
+        context = BuildContext();
+        capabilities = Capabilities.ForContext(context);
+    }
+
+    private IbriContext BuildContext()
+    {
+        if (ContextOverride is not null)
+        {
+            return ContextOverride with { Route = IbriContextFactory.NormalizeRoute(route) };
+        }
+
+        return IbriContextFactory.Create(
+            route,
+            Portal,
+            effective ?? EffectiveUserContext.Empty(),
+            SelectedEmployeeId);
+    }
+
+    private string CurrentRoute() =>
+        "/" + Navigation.ToBaseRelativePath(Navigation.Uri);
+
+    private void OnLocationChanged(object? sender, LocationChangedEventArgs args)
+    {
+        _ = InvokeAsync(() =>
+        {
+            route = CurrentRoute();
+            context = BuildContext();
+            capabilities = Capabilities.ForContext(context);
+            Session.OnRouteChanged();
+            _ = Contextual.OnRouteChangedAsync();
+            StateHasChanged();
+        });
+    }
+
+    private void OnSessionChanged()
+    {
+        _ = InvokeAsync(StateHasChanged);
+    }
+
+    public void ToggleAssistant()
+    {
+        if (!Session.IsOpen)
+        {
+            OpenAssistant();
+        }
+        else if (Session.IsMinimized)
+        {
+            Session.Restore();
+        }
+        else
+        {
+            Session.Minimize();
+        }
+    }
+
+    public void OpenAssistant()
+    {
+        Session.Open();
+        _ = PlayGreetingAsync();
+    }
+
+    public void CloseAssistant() => Session.Close();
+
+    public void MinimizeAssistant() => Session.Minimize();
+
+    public void RestoreAssistant() => Session.Restore();
+
+    public void ShowMenu() => Session.ShowMenu();
+
+    public void PreviewMascot(IbriMascotState state) => Session.SetMascot(state);
+
+    private async Task PlayGreetingAsync()
+    {
+        greetingCancellation?.Cancel();
+        greetingCancellation?.Dispose();
+        greetingCancellation = new CancellationTokenSource();
+        var token = greetingCancellation.Token;
+
+        try
+        {
+            await Task.Delay(1400, token);
+            await InvokeAsync(() =>
+            {
+                if (Session.IsOpen && Session.Mascot == IbriMascotState.Happy)
+                {
+                    Session.SetMascot(IbriMascotState.Idle);
+                }
+            });
+        }
+        catch (OperationCanceledException)
+        {
+        }
+    }
+
+    public void Dispose()
+    {
+        Navigation.LocationChanged -= OnLocationChanged;
+        Session.Changed -= OnSessionChanged;
+        greetingCancellation?.Cancel();
+        greetingCancellation?.Dispose();
+    }
+}

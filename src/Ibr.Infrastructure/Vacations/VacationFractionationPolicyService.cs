@@ -12,8 +12,8 @@ using Microsoft.EntityFrameworkCore.Storage;
 namespace Ibr.Infrastructure.Vacations;
 
 /// <summary>
-/// Persistencia explÃ­cita de la polÃ­tica 7-8-15. La lectura nunca adopta una polÃ­tica y la
-/// escritura solo occurre mediante <see cref="AdoptAsync"/>, con guard, transacciÃ³n y bloqueo
+/// Persistencia explícita de la política 7-8-15. La lectura nunca adopta una política y la
+/// escritura solo occurre mediante <see cref="AdoptAsync"/>, con guard, transacción y bloqueo
 /// de la clave funcional.
 /// </summary>
 public sealed class VacationFractionationPolicyService(
@@ -205,7 +205,7 @@ public sealed class VacationFractionationPolicyService(
                 && string.Equals(row.EarningPeriodId, earning, StringComparison.OrdinalIgnoreCase));
             if (diagnostic is null)
                 throw new VacationFractionationAdoptionRejectedException(
-                    "No existe un diagnÃ³stico actual para la identidad laboral y perÃ­odo solicitados.");
+                    "No existe un diagnóstico actual para la identidad laboral y período solicitados.");
             if (!VacationFractionationAdoptionRules.CanAdopt(
                     diagnostic, request.Policy, request.SpecialEntitlement, out var rejection))
                 throw new VacationFractionationAdoptionRejectedException(rejection);
@@ -248,7 +248,7 @@ public sealed class VacationFractionationPolicyService(
         if (string.IsNullOrWhiteSpace(request.EarningPeriodId))
             throw new ArgumentException("EarningPeriodId es obligatorio.", nameof(request));
         if (request.Policy == VacationFractionationPolicy.ReviewRequired)
-            throw new ArgumentException("ReviewRequired no es una polÃ­tica persistible.", nameof(request));
+            throw new ArgumentException("ReviewRequired no es una política persistible.", nameof(request));
         if (request.Policy == VacationFractionationPolicy.CustomEntitlement
             && request.SpecialEntitlement is not > 0m)
             throw new ArgumentException("CustomEntitlement exige un derecho especial mayor que cero.", nameof(request));
@@ -260,7 +260,7 @@ public sealed class VacationFractionationPolicyService(
         if (string.IsNullOrWhiteSpace(request.Reason))
             throw new ArgumentException("Motivo es obligatorio.", nameof(request));
         if (!VacationFractionationPolicyOrigin.IsValid(request.Origin?.Trim()))
-            throw new ArgumentException("Origen de polÃ­tica invÃ¡lido.", nameof(request));
+            throw new ArgumentException("Origen de política inválido.", nameof(request));
         if (request.PolicyVersion.Trim().Length > 40)
             throw new ArgumentException("PoliticaVersion supera 40 caracteres.", nameof(request));
         if (request.Reason.Trim().Length > 1000)
@@ -320,7 +320,7 @@ public static class VacationFractionationAdoptionRules
     {
         if (diagnostic.FunctionalState == VacationFractionationFunctionalState.PendingConsolidation)
         {
-            reason = "El perÃ­odo continÃºa en devengo.";
+            reason = "El período continúa en devengo.";
             return false;
         }
         if (diagnostic.Issues.Any(issue => issue.Type is VacationFractionationIssueType.IdentityAmbiguous
@@ -330,7 +330,7 @@ public static class VacationFractionationAdoptionRules
             or VacationFractionationIssueType.InsufficientEvidence
             or VacationFractionationIssueType.PersistedPolicyConflict))
         {
-            reason = "El diagnÃ³stico vigente contiene un conflicto o evidencia incompleta.";
+            reason = "El diagnóstico vigente contiene un conflicto o evidencia incompleta.";
             return false;
         }
         if (policy == VacationFractionationPolicy.CustomEntitlement)
@@ -348,7 +348,7 @@ public static class VacationFractionationAdoptionRules
         }
         else if (policy != diagnostic.Policy || diagnostic.Policy == VacationFractionationPolicy.ReviewRequired)
         {
-            reason = "La polÃ­tica candidata no coincide con la polÃ­tica que propone el diagnÃ³stico actual.";
+            reason = "La política candidata no coincide con la política que propone el diagnóstico actual.";
             return false;
         }
         reason = string.Empty;

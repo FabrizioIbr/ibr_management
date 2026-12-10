@@ -1,0 +1,96 @@
+@* Tutorial generico de demostracion. Sirve de patron para los tutoriales por portal: pasos,
+   estado de guia de la mascota y cierre con confirmacion. No contiene reglas de negocio. *@
+@using Ibr.Application.Ibri.Contracts
+@using Ibr.Web.Components.Ibri.Mascot
+
+<div class="ibri-tutorial">
+    <div class="ibri-tutorial__hero">
+        <IbriMascot State="@(finished ? IbriMascotState.Success : IbriMascotState.Guiding)" Size="84" Alt="Ibri guiando el tutorial" />
+        <div>
+            <p class="ibri-tutorial__eyebrow">Demostración</p>
+            <h3 class="ibri-tutorial__title">@Capability.Name</h3>
+            <p class="ibri-tutorial__subtitle">@Capability.Description</p>
+        </div>
+    </div>
+
+    <ol class="ibri-tutorial__steps">
+        @for (var index = 0; index < steps.Length; index++)
+        {
+            <li class="ibri-tutorial__step @(index == step ? "ibri-tutorial__step--active" : null) @(index < step ? "ibri-tutorial__step--done" : null)">
+                <span class="ibri-tutorial__number">@(index + 1)</span>
+                <span>@steps[index]</span>
+            </li>
+        }
+    </ol>
+
+    @if (finished)
+    {
+        <div class="ibri-tutorial__success">
+            <RadzenIcon Icon="check_circle" />
+            <span>Tutorial de demostración completado.</span>
+        </div>
+    }
+
+    <div class="ibri-tutorial__actions">
+        <button type="button" class="ibri-tutorial__button" disabled="@(step == 0)" @onclick="Previous">
+            <RadzenIcon Icon="arrow_back" />
+            <span>Anterior</span>
+        </button>
+        @if (!finished)
+        {
+            <button type="button" class="ibri-tutorial__button ibri-tutorial__button--primary" @onclick="Next">
+                <span>Continuar</span>
+                <RadzenIcon Icon="arrow_forward" />
+            </button>
+        }
+        else
+        {
+            <button type="button" class="ibri-tutorial__button ibri-tutorial__button--primary" @onclick="Restart">
+                <span>Repetir</span>
+            </button>
+        }
+    </div>
+</div>
+
+@code {
+    [Parameter, EditorRequired] public IbriCapability Capability { get; set; } = default!;
+    [Parameter] public IbriContext Context { get; set; } = IbriContext.Empty("/");
+
+    private readonly string[] steps =
+    [
+        "Revisa el contexto que Ibri muestra en la cabecera.",
+        "Selecciona una capacidad disponible del menú principal.",
+        "Sigue las acciones guiadas sin escribir preguntas libres."
+    ];
+
+    private int step;
+    private bool finished;
+
+    private void Next()
+    {
+        if (step < steps.Length - 1)
+        {
+            step++;
+            return;
+        }
+
+        finished = true;
+    }
+
+    private void Previous()
+    {
+        if (finished)
+        {
+            finished = false;
+            return;
+        }
+
+        if (step > 0) step--;
+    }
+
+    private void Restart()
+    {
+        step = 0;
+        finished = false;
+    }
+}

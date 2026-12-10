@@ -1,0 +1,78 @@
+﻿@* Consulta la politica vigente y su historial desde el servicio de estado de Ibri. *@
+@using Ibr.Application.Ibri.Contracts
+@using Ibr.Application.Time
+@using Ibr.Web.Components.Ibri.Tutorials
+@implements IDisposable
+
+<div class="ibri-guide">
+    @if (loading)
+    {
+        <div class="ibri-guide__skeleton"></div>
+    }
+    else
+    {
+        <p class="ibri-guide__lead">Veamos qué regla está vigente. La fecha y la política que te muestro vienen del registro actual.</p>
+        <div class="ibri-guide__note ibri-guide__note--ok">
+            <RadzenIcon Icon="verified" />
+            <span>Hoy aplica <strong>@(Current is null ? "Sin política registrada" : PolicyName(Current.Code))</strong>@(Current is null ? string.Empty : $" desde {VacationUi.Date(Current.EffectiveFrom)}")</span>
+        </div>
+
+        <section class="ibri-guide__section">
+            <h4>¿Qué significa Prioridad de días vencidos?</h4>
+            <p>Cuando esta política está vigente, los días vencidos que son elegibles se atienden antes que otros días disponibles. Así priorizamos los que ya llegaron a su fecha límite de descanso.</p>
+            <IbriTutorialVisualView Visual="CarryOrder" />
+        </section>
+
+        <section class="ibri-guide__section">
+            <h4>¿Qué significa Protección de días vencidos?</h4>
+            <p>Los días protegidos no se consumen automáticamente. El sistema usa otros derechos elegibles según las reglas vigentes. Si una solicitud de Buk usa días acumulados protegidos, Remuneraciones puede revisar la asignación cuando corresponda.</p>
+            <IbriTutorialVisualView Visual="FreezeOrder" />
+        </section>
+
+        @if (History.Count > 1)
+        {
+            <section class="ibri-guide__section">
+                <h4>¿Cuándo cambió la política?</h4>
+                <div class="ibri-guide__rows">
+                    @foreach (var item in History.Reverse().Take(4))
+                    {
+                        <div class="ibri-guide__row"><span>@VacationUi.Date(item.EffectiveFrom)</span><strong>@PolicyName(item.Code)</strong></div>
+                    }
+                </div>
+            </section>
+        }
+    }
+</div>
+
+@code {
+    [Inject] private IIbriVacationStatusService StatusService { get; set; } = default!;
+    [Inject] private TimeProvider Clock { get; set; } = default!;
+
+    private IReadOnlyList<IbriPolicySnapshotDto> History = [];
+    private bool loading = true;
+    private CancellationTokenSource? cts;
+    private IbriPolicySnapshotDto? Current => History.LastOrDefault(item => item.EffectiveFrom <= Clock.PeruToday());
+
+    private static string PolicyName(string code) => string.Equals(code, "Freeze", StringComparison.OrdinalIgnoreCase)
+        ? "Protección de días vencidos"
+        : "Prioridad de días vencidos";
+
+    private IbriTutorialVisual CarryOrder => new(IbriTutorialVisualKind.PriorityOrder,
+        [new("Días vencidos elegibles", Tone: "warn", Note: "Primero"), new("Días próximos a vencer", Tone: "accent", Note: "Después"), new("Otros días elegibles", Tone: "brand", Note: "Luego")],
+        "Orden según la política vigente");
+
+    private IbriTutorialVisual FreezeOrder => new(IbriTutorialVisualKind.PriorityOrder,
+        [new("Días protegidos", Tone: "soft", Note: "No se usan automáticamente"), new("Otros días elegibles", Tone: "brand", Note: "Según las reglas"), new("Revisión de Remuneraciones", Tone: "accent", Note: "Si corresponde")],
+        "Uso cuando rige la protección");
+
+    protected override async Task OnInitializedAsync()
+    {
+        cts = new CancellationTokenSource();
+        try { History = await StatusService.GetPolicyHistoryAsync(cts.Token); }
+        catch (OperationCanceledException) { }
+        catch (Exception) { History = []; }
+        finally { loading = false; }
+    }
+
+    public void Dispose() { cts?.Cancel(); cts?.Dispose(); }
+}

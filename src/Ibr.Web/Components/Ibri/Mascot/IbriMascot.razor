@@ -1,0 +1,108 @@
+@* Mascota reusable de Ibri. Centraliza las rutas de los ocho estados oficiales y sus animaciones.
+   La usan el boton flotante, la cabecera del asistente, los tutoriales y la demostracion. *@
+@implements IDisposable
+@inject IJSRuntime JS
+
+<div class="ibri-mascot ibri-mascot--@DisplayState.ToCss() @Class"
+     style="@($"--ibri-mascot-size:{Size}px")"
+     role="img" aria-label="@Alt">
+    <img class="ibri-mascot__img"
+         src="@($"/img/ibri/states/{DisplayState.ToFile()}")"
+         alt="@Alt"
+         draggable="false" />
+    <span class="ibri-mascot__glow" aria-hidden="true"></span>
+</div>
+
+@code {
+    [Parameter] public IbriMascotState State { get; set; } = IbriMascotState.Idle;
+    [Parameter] public int Size { get; set; } = 96;
+    [Parameter] public string Alt { get; set; } = "Ibri, tu asistente de iBr Perú";
+    [Parameter] public bool Animate { get; set; } = true;
+    [Parameter] public string? Class { get; set; }
+
+    private Timer? blinkTimer;
+    private bool blinking;
+    private bool reducedMotion;
+    private bool motionChecked;
+    private bool disposed;
+
+    private IbriMascotState DisplayState =>
+        blinking && State == IbriMascotState.Idle ? IbriMascotState.Blink : State;
+
+    protected override void OnParametersSet()
+    {
+        if (blinking && State != IbriMascotState.Idle) blinking = false;
+        ScheduleBlink();
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender || motionChecked) return;
+        motionChecked = true;
+
+        try
+        {
+            reducedMotion = await JS.InvokeAsync<bool>(
+                "eval", "window.matchMedia('(prefers-reduced-motion: reduce)').matches");
+        }
+        catch (Exception)
+        {
+            // Sin interop (prerender o circuito caido) se mantiene el estado solicitado.
+        }
+
+        ScheduleBlink();
+        StateHasChanged();
+    }
+
+    private void ScheduleBlink()
+    {
+        blinkTimer?.Dispose();
+        blinkTimer = null;
+
+        if (disposed || !Animate || reducedMotion || State != IbriMascotState.Idle) return;
+
+        blinkTimer = new Timer(
+            _ => _ = BlinkAsync(),
+            null,
+            Random.Shared.Next(4000, 8000),
+            Timeout.Infinite);
+    }
+
+    private async Task BlinkAsync()
+    {
+        if (disposed || State != IbriMascotState.Idle) return;
+
+        try
+        {
+            await InvokeAsync(() =>
+            {
+                if (disposed) return;
+                blinking = true;
+                StateHasChanged();
+            });
+
+            await Task.Delay(150);
+
+            await InvokeAsync(() =>
+            {
+                if (disposed) return;
+                blinking = false;
+                StateHasChanged();
+                ScheduleBlink();
+            });
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+        catch (InvalidOperationException)
+        {
+        }
+    }
+
+    public void Dispose()
+    {
+        disposed = true;
+        blinkTimer?.Dispose();
+        blinkTimer = null;
+    }
+}

@@ -1,0 +1,64 @@
+@* Menu de capacidades del asistente. Agrupa por categoria funcional y solo presenta lo que el
+   registro autorizo para esta sesion. *@
+@using Ibr.Application.Ibri.Contracts
+
+@if (Capabilities.Count == 0)
+{
+    <div class="ibri-empty">
+        <RadzenIcon Icon="explore_off" />
+        <strong>Todavía no hay guías para esta pantalla</strong>
+        <span>Podemos volver al menú y revisar otra sección.</span>
+    </div>
+}
+else
+{
+    @foreach (var group in Groups)
+    {
+        <section class="ibri-capability-group">
+            @if (ShowGroupTitles)
+            {
+                <h3 class="ibri-capability-group__title">@group.Key</h3>
+            }
+            <ul class="ibri-capabilities" aria-label="@group.Key">
+                @foreach (var capability in group.Items)
+                {
+                    <li>
+                        <button type="button"
+                                class="ibri-capability @(capability.IsAvailable ? null : "ibri-capability--soon")"
+                                disabled="@(!capability.IsAvailable)"
+                                @onclick="() => Open(capability)">
+                            <span class="ibri-capability__icon"><IconView Icon="@capability.Icon" /></span>
+                            <span class="ibri-capability__body">
+                                <span class="ibri-capability__name">@capability.Name</span>
+                                <span class="ibri-capability__description">@capability.Description</span>
+                                @if (!capability.IsAvailable)
+                                {
+                                    <span class="ibri-capability__soon">@(capability.UnavailableReason ?? "En preparación")</span>
+                                }
+                            </span>
+                            <RadzenIcon Icon="@(capability.IsAvailable ? "chevron_right" : "lock")" />
+                        </button>
+                    </li>
+                }
+            </ul>
+        </section>
+    }
+}
+
+@code {
+    [Parameter, EditorRequired] public IReadOnlyList<IbriCapability> Capabilities { get; set; } = [];
+    [Parameter, EditorRequired] public IbriAssistantState Session { get; set; } = default!;
+    [Parameter] public bool ShowGroupTitles { get; set; } = true;
+
+    private IEnumerable<(string Key, IReadOnlyList<IbriCapability> Items)> Groups =>
+        Capabilities
+            .GroupBy(capability => string.IsNullOrWhiteSpace(capability.Group) ? IbriCapabilityGroups.General : capability.Group)
+            .OrderBy(group => IbriCapabilityGroups.OrderOf(group.Key))
+            .Select(group => (group.Key, (IReadOnlyList<IbriCapability>)group.ToList()));
+
+    private void Open(IbriCapability capability)
+    {
+        if (!capability.IsAvailable) return;
+        Session.OpenCapability(capability);
+    }
+}

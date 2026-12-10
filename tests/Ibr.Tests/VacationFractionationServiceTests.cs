@@ -402,6 +402,74 @@ public sealed class VacationFractionationServiceTests
     }
 
     [Fact]
+    public async Task Asesor_mpav_distingue_compatibilidad_potencial_de_prioridad_validada_por_fecha()
+    {
+        await using var fixture = await Fixture.CreateAsync(employeeId: 7141);
+        await fixture.AddPolicyAsync();
+        var ledger = await fixture.Db.LedgerFinales.SingleAsync();
+        ledger.PeriodEndDate = new DateOnly(2025, 10, 31);
+        ledger.MaxUseDate = new DateOnly(2026, 11, 30);
+        await fixture.Db.SaveChangesAsync();
+        fixture.Db.ChangeTracker.Clear();
+        var advisor = CreateAdvisor(fixture, true);
+        var context = AdviceRequest(fixture);
+
+        var potential = await advisor.EvaluateAsync(new MpavScenarioRequest(context, 7));
+        var dated = await advisor.EvaluateAsync(new MpavScenarioRequest(context, 7,
+            new DateOnly(2026, 12, 10), new DateOnly(2026, 12, 16)));
+
+        Assert.True(potential!.DistributionValid);
+        Assert.False(potential.DatesValidated);
+        Assert.False(dated!.DistributionValid);
+        Assert.False(dated.DatesValidated);
+        Assert.Contains(dated.Warnings, warning => warning.Contains("30 días"));
+    }
+
+    [Fact]
+    public async Task Solicitud_pendiente_sin_plan_local_no_cubre_derecho_proximo_a_vencer()
+    {
+        await using var fixture = await Fixture.CreateAsync(employeeId: 7142);
+        await fixture.AddPolicyAsync();
+        var ledger = await fixture.Db.LedgerFinales.SingleAsync();
+        ledger.PeriodEndDate = new DateOnly(2025, 10, 31);
+        ledger.MaxUseDate = new DateOnly(2026, 11, 30);
+        fixture.Db.VacationRequests.Add(new VacationRequest
+        {
+            VacationId = 88142,
+            EmployeeId = fixture.EmployeeId,
+            StartDate = new DateOnly(2026, 11, 10),
+            EndDate = new DateOnly(2026, 11, 16),
+            CalendarDays = 7m,
+            WorkingDays = 7m,
+            Status = "submitted"
+        });
+        await fixture.Db.SaveChangesAsync();
+        fixture.Db.ChangeTracker.Clear();
+
+        var simulation = await new VacationPlanningAvailabilityService(fixture.Fractionation).SimulateAsync(
+            fixture.EmployeeId, new DateOnly(2026, 12, 10), new DateOnly(2026, 12, 16), AsOf);
+
+        Assert.False(simulation.IsCovered);
+        Assert.Contains("30 días", simulation.RejectionReason);
+    }
+
+    [Fact]
+    public async Task Periodo_en_formacion_no_se_convierte_en_disponibilidad_y_expone_la_limitacion_proyectada()
+    {
+        await using var fixture = await Fixture.CreateAsync(employeeId: 7143);
+        await fixture.AddPolicyAsync();
+
+        var simulation = await new VacationPlanningAvailabilityService(fixture.Fractionation).SimulateAsync(
+            fixture.EmployeeId, new DateOnly(2026, 12, 10), new DateOnly(2026, 12, 16), AsOf);
+
+        Assert.False(simulation.IsCovered);
+        Assert.Equal(0, simulation.AvailableDays);
+        Assert.Contains("2025-2026", simulation.TemporalAssessment!.ProjectedPeriods);
+        Assert.Contains("proyectados", simulation.RejectionReason, StringComparison.OrdinalIgnoreCase);
+        Assert.Empty(simulation.Alternatives);
+    }
+
+    [Fact]
     public async Task Asesor_mpav_excluye_derechos_congelados_de_la_disponibilidad()
     {
         await using var fixture = await Fixture.CreateAsync(employeeId: 7119);

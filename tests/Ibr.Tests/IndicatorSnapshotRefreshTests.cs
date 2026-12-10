@@ -6,6 +6,8 @@ using Ibr.Infrastructure.Persistence;
 using Ibr.Infrastructure.Vacations.Indicators;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
+using System.Data.Common;
 using Xunit;
 
 namespace Ibr.Tests;
@@ -18,6 +20,7 @@ public sealed class IndicatorSnapshotRefreshTests : IAsyncLifetime
 {
     private SqliteConnection _connection = null!;
     private DbContextOptions<IbrDbContext> _options = null!;
+    private readonly CountingCommandInterceptor _interceptor = new();
 
     public async Task InitializeAsync()
     {
@@ -26,7 +29,10 @@ public sealed class IndicatorSnapshotRefreshTests : IAsyncLifetime
         _connection.CreateFunction("getdate", () => DateTime.UtcNow);
         _connection.CreateFunction("sysutcdatetime", () => DateTime.UtcNow);
 
-        _options = new DbContextOptionsBuilder<IbrDbContext>().UseSqlite(_connection).Options;
+        _options = new DbContextOptionsBuilder<IbrDbContext>()
+            .UseSqlite(_connection)
+            .AddInterceptors(_interceptor)
+            .Options;
         await using var db = new IbrDbContext(_options);
         await db.Database.EnsureCreatedAsync();
 
@@ -262,6 +268,101 @@ public sealed class IndicatorSnapshotRefreshTests : IAsyncLifetime
         var snapshot = await db.IndicatorSnapshots.AsNoTracking()
             .SingleAsync(item => item.EmployeeId == 50000 && item.Anio == 2026 && item.Mes == 10);
         Assert.Equal(99m, snapshot.DiasNecesarios);
+    }
+
+    [Fact]
+    public async Task Mes_cerrado_no_carga_ledger_ni_dependencias()
+    {
+        // Diciembre 2026 es el primer mes válido; con el reloj en enero 2027 queda cerrado.
+        await using (var seed = new IbrDbContext(_options))
+        {
+            seed.IndicatorSnapshots.Add(new IndicatorSnapshot
+            {
+                Anio = 2026,
+                Mes = 12,
+                EmployeeId = 50000,
+                DiasNecesarios = 99m,
+                Cerrado = true,
+                ActualizadoEn = new DateTime(2027, 1, 1, 0, 0, 0, DateTimeKind.Utc)
+            });
+            await seed.SaveChangesAsync();
+        }
+
+        _interceptor.Reset();
+        var service = new IndicatorSnapshotService(
+            new TestDbContextFactory(_options),
+            new FixedClock(new DateTimeOffset(2027, 1, 10, 12, 0, 0, TimeSpan.Zero)),
+            new FakeSettings());
+
+        var updated = await service.RecalcularEmpleadoAsync(
+            employeeId: 50000, anio: 2026, mes: 12, overwriteClosed: false);
+
+        Assert.False(updated);
+        Assert.Equal(0, _interceptor.CountContaining("Vacaciones_LedgerFinal"));
+        Assert.Equal(0, _interceptor.CountContaining("Vacaciones_Definitions"));
+        Assert.Equal(0, _interceptor.CountContaining("Planificacion_Vacaciones"));
+        Assert.Equal(0, _interceptor.CountContaining("Solicitudes_Vacaciones"));
+        // Solo la lectura del empleado y la del snapshot; ninguna dependencia pesada.
+        Assert.InRange(_interceptor.TotalCount, 1, 3);
+    }
+
+    private sealed class CountingCommandInterceptor : DbCommandInterceptor
+    {
+        private readonly List<string> _commands = [];
+
+        public int TotalCount
+        {
+            get
+            {
+                lock (_commands)
+                {
+                    return _commands.Count;
+                }
+            }
+        }
+
+        public void Reset()
+        {
+            lock (_commands)
+            {
+                _commands.Clear();
+            }
+        }
+
+        public int CountContaining(string token)
+        {
+            lock (_commands)
+            {
+                return _commands.Count(text => text.Contains(token, StringComparison.OrdinalIgnoreCase));
+            }
+        }
+
+        public override InterceptionResult<DbDataReader> ReaderExecuting(
+            DbCommand command,
+            CommandEventData eventData,
+            InterceptionResult<DbDataReader> result)
+        {
+            Record(command);
+            return base.ReaderExecuting(command, eventData, result);
+        }
+
+        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+            DbCommand command,
+            CommandEventData eventData,
+            InterceptionResult<DbDataReader> result,
+            CancellationToken cancellationToken = default)
+        {
+            Record(command);
+            return base.ReaderExecutingAsync(command, eventData, result, cancellationToken);
+        }
+
+        private void Record(DbCommand command)
+        {
+            lock (_commands)
+            {
+                _commands.Add(command.CommandText);
+            }
+        }
     }
 
     private sealed class FakePolicyService(ExpiredDaysPolicy policy) : IExpiredDaysPolicyService

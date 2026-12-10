@@ -1,0 +1,6 @@
+.planning-section-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; margin-top: 10px; }
+.planning-section-header__copy { min-width: 0; }
+.planning-section-header h2 { margin: 0; color: #0f172a; font-size: 1rem; font-weight: 700; line-height: 1.35; }
+.planning-section-header p { margin: 4px 0 0; color: #64748b; font-size: .76rem; line-height: 1.4; }
+.planning-section-header__actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; min-width: 0; }
+@media (max-width: 640px) { .planning-section-header { flex-wrap: wrap; } .planning-section-header__actions { width: 100%; justify-content: flex-start; } }

@@ -1,0 +1,76 @@
+using Ibr.Web.Components.Portals.ControlVacaciones;
+using System.Text.RegularExpressions;
+
+namespace Ibr.Tests;
+
+public sealed class PlanningSelectionStateTests
+{
+    [Fact]
+    public void Duracion_y_fechas_se_derivan_de_la_misma_seleccion()
+    {
+        var start = new DateOnly(2027, 4, 5);
+        var endFor15Days = PlanningSelectionState.EndForDuration(start, 15);
+
+        Assert.Equal(new DateOnly(2027, 4, 19), endFor15Days);
+        Assert.Equal(15, PlanningSelectionState.Duration(start, endFor15Days));
+        Assert.Equal(8, PlanningSelectionState.Duration(start, new DateOnly(2027, 4, 12)));
+        Assert.Equal(0, PlanningSelectionState.Duration(start, new DateOnly(2027, 4, 4)));
+    }
+
+    [Fact]
+    public void Una_respuesta_anterior_no_es_actual_despues_de_iniciar_otra_simulacion()
+    {
+        var gate = new PlanningSimulationRequestGate();
+        var first = gate.Begin();
+        var second = gate.Begin();
+
+        Assert.False(gate.IsCurrent(first));
+        Assert.True(gate.IsCurrent(second));
+    }
+
+    [Fact]
+    public void Navegacion_principal_muestra_exactamente_las_tres_pestanas_aprobadas()
+    {
+        var root = FindRepositoryRoot();
+        var markup = File.ReadAllText(Path.Combine(root,
+            "src", "Ibr.Web", "Components", "Portals", "ControlVacaciones", "VacationBalances.razor"));
+        var navigation = Regex.Match(markup,
+            "<div class=\"primary-tabs\".*?</div>", RegexOptions.Singleline).Value;
+        Assert.Collection(Regex.Matches(navigation, "<button\\b.*?</button>", RegexOptions.Singleline).Cast<Match>(),
+            button => Assert.Contains("Estado actual", button.Value),
+            button => Assert.Contains("Planificación", button.Value),
+            button => Assert.Contains("Solicitudes pendientes", button.Value));
+        Assert.Single(Regex.Matches(markup, "<RadzenTabsItem Text=\"Solicitudes pendientes\">").Cast<Match>());
+    }
+
+    [Fact]
+    public void Drawer_muestra_selector_compacto_y_un_solo_resumen_sin_accesos_rapidos()
+    {
+        var root = FindRepositoryRoot();
+        var markup = File.ReadAllText(Path.Combine(root,
+            "src", "Ibr.Web", "Components", "Portals", "ControlVacaciones", "PlanificacionColaborador.razor"));
+
+        Assert.Contains("¿Qué saldo deseas utilizar?", markup);
+        Assert.Contains("<RadzenNumeric TValue=\"int\"", markup);
+        Assert.Contains("DistributionOption(alternative)", markup);
+        Assert.Contains("DistributionIcon", markup);
+        Assert.Contains("fractionationPending", markup);
+        Assert.Contains("Verificando disponibilidad…", markup);
+        Assert.Contains("disabled=\"@(saving || ResumenBloqueado || planningSyncLocked)\"", markup);
+        Assert.Single(Regex.Matches(markup, "class=\"pdrawer-summary\"").Cast<Match>());
+        Assert.DoesNotContain("Capacidad de fraccionamiento", markup);
+        Assert.DoesNotContain("Usar todo el saldo", markup);
+        Assert.DoesNotContain("días seleccionados", markup);
+        Assert.DoesNotContain("SetQuickDaysAsync(7)", markup);
+        Assert.DoesNotContain("SetQuickDaysAsync(8)", markup);
+        Assert.DoesNotContain("SetQuickDaysAsync(15)", markup);
+    }
+
+    private static string FindRepositoryRoot()
+    {
+        for (var directory = new DirectoryInfo(AppContext.BaseDirectory); directory is not null; directory = directory.Parent)
+            if (File.Exists(Path.Combine(directory.FullName, "Ibr.Management.slnx"))) return directory.FullName;
+
+        throw new DirectoryNotFoundException("No se encontró la raíz del repositorio desde el directorio de pruebas.");
+    }
+}

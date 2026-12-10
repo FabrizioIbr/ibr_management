@@ -23,7 +23,8 @@ internal sealed class VacationSyncService(
     IOptions<VacationBukLedgerOptions>? bukLedger = null,
     IVacationBukLedgerPostingService? bukPosting = null,
     IVacationBukFeedCoordinator? feedCoordinator = null,
-    VacationConsolidationStateService? consolidationState = null) : IVacationSyncService
+    VacationConsolidationStateService? consolidationState = null,
+    IVacationDefinitionCache? definitionCache = null) : IVacationSyncService
 {
     /// <summary>Solicitudes por transacción para no bloquear <c>Solicitudes_Vacaciones</c> toda la corrida.</summary>
     private const int SaveBatchSize = 100;
@@ -1553,6 +1554,9 @@ internal sealed class VacationSyncService(
         }
 
         await db.SaveChangesAsync(cancellationToken);
+        // La escritura ya está confirmada: se invalida la caché para que la siguiente lectura
+        // cargue los valores nuevos. Es el único punto de escritura de definiciones.
+        definitionCache?.Invalidate();
         logger.LogInformation("Definiciones de vacaciones sincronizadas: {Count}.", changed);
         return changed;
     }

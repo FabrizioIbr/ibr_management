@@ -1,0 +1,223 @@
+.ibri-visual {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 12px;
+    border-radius: 14px;
+    background: #f6f8ff;
+    border: 1px solid #e2e8f8;
+}
+
+.ibri-visual__caption {
+    margin: 0;
+    font-size: .72rem;
+    color: #5b6478;
+}
+
+.ibri-visual__blocks,
+.ibri-visual__sequence,
+.ibri-visual__flex,
+.ibri-visual__indicators,
+.ibri-visual__chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.ibri-visual__block {
+    flex: var(--ibri-days) 1 0;
+    min-width: 74px;
+    padding: .5rem .6rem;
+    border-radius: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: .1rem;
+    color: #10204a;
+    background: #e8edff;
+}
+
+.ibri-visual__block-days {
+    font-weight: 800;
+    font-size: 1.15rem;
+    line-height: 1;
+}
+
+.ibri-visual__block-label {
+    font-size: .72rem;
+    font-weight: 600;
+}
+
+.ibri-visual__sequence-block {
+    flex: 1 1 96px;
+    padding: .55rem .7rem;
+    border-radius: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: .1rem;
+    background: #e8edff;
+}
+
+.ibri-visual__sequence-block strong { font-size: 1.2rem; }
+.ibri-visual__sequence-block span { font-size: .75rem; font-weight: 600; }
+.ibri-visual__sequence-block small { font-size: .68rem; color: #5b6478; }
+
+.ibri-visual__flex-item {
+    flex: var(--ibri-days) 1 0;
+    min-width: 80px;
+    display: flex;
+    flex-direction: column;
+    gap: .1rem;
+    padding: .55rem .65rem;
+    border-radius: 12px;
+    background: #eef2ff;
+}
+
+.ibri-visual__flex-item strong { font-size: 1rem; }
+.ibri-visual__flex-item span { font-size: .7rem; color: #475069; }
+
+.ibri-visual__alternatives {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    gap: .4rem;
+}
+
+.ibri-visual__alternative {
+    display: flex;
+    align-items: baseline;
+    gap: .5rem;
+    padding: .5rem .65rem;
+    border-radius: 10px;
+    background: #eef2ff;
+    font-size: .8rem;
+}
+
+.ibri-visual__alternative-days { font-weight: 800; min-width: 42px; color: #21306b; }
+.ibri-visual__alternative-label { font-weight: 600; }
+.ibri-visual__alternative small { margin-left: auto; color: #5b6478; }
+
+.ibri-visual__flow {
+    display: flex;
+    flex-wrap: wrap;
+    gap: .35rem;
+    align-items: center;
+}
+
+.ibri-visual__flow-item {
+    display: inline-flex;
+    align-items: center;
+    gap: .35rem;
+    font-size: .76rem;
+    font-weight: 600;
+}
+
+.ibri-visual__flow-dot {
+    width: 22px;
+    height: 22px;
+    border-radius: 50%;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: .7rem;
+    font-weight: 800;
+    background: #dbe3ff;
+    color: #1a2a68;
+}
+
+.ibri-visual__comparison,
+.ibri-visual__priority {
+    display: grid;
+    gap: .35rem;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.ibri-visual__comparison-row,
+.ibri-visual__priority-item {
+    display: flex;
+    justify-content: space-between;
+    gap: .5rem;
+    padding: .5rem .65rem;
+    border-radius: 10px;
+    background: #eef2ff;
+    font-size: .78rem;
+    font-weight: 600;
+}
+
+.ibri-visual__priority-item small { color: #5b6478; font-weight: 500; }
+
+.ibri-visual__timeline {
+    list-style: none;
+    margin: 0;
+    padding: 0 0 0 .1rem;
+    display: grid;
+    gap: 8px;
+}
+
+.ibri-visual__timeline-item {
+    position: relative;
+    padding-left: 1.35rem;
+    font-size: .78rem;
+    font-weight: 600;
+}
+
+.ibri-visual__timeline-dot {
+    position: absolute;
+    left: 0;
+    top: .25rem;
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    background: #2f4ad0;
+}
+
+.ibri-visual__bars { display: grid; gap: 8px; }
+.ibri-visual__bar { display: grid; gap: .2rem; font-size: .74rem; }
+.ibri-visual__bar-track { height: 8px; border-radius: 999px; background: #e2e8f8; overflow: hidden; }
+.ibri-visual__bar-fill { height: 100%; border-radius: 999px; background: #2f4ad0; }
+.ibri-visual__bar small { color: #5b6478; }
+
+.ibri-visual__indicator {
+    flex: 1 1 100px;
+    padding: .5rem .6rem;
+    border-radius: 10px;
+    background: #eef2ff;
+    display: flex;
+    flex-direction: column;
+    gap: .15rem;
+    font-size: .72rem;
+    font-weight: 600;
+}
+
+.ibri-visual__indicator strong { font-size: .95rem; color: #1a2a68; }
+
+.ibri-visual__chip {
+    padding: .32rem .7rem;
+    border-radius: 999px;
+    font-size: .74rem;
+    font-weight: 700;
+    background: #e8edff;
+}
+
+.ibri-visual__block--brand { background: #dbe3ff; color: #16265f; }
+.ibri-visual__block--accent { background: #d8f3ec; color: #135a45; }
+.ibri-visual__block--soft { background: #eef1f8; color: #3a4358; }
+.ibri-visual__block--warn { background: #ffe6d6; color: #8a3b0a; }
+.ibri-visual__block--ok { background: #dcf5e3; color: #155c2c; }
+
+@media (prefers-reduced-motion: no-preference) {
+    .ibri-visual__block,
+    .ibri-visual__sequence-block,
+    .ibri-visual__flex-item,
+    .ibri-visual__alternative,
+    .ibri-visual__indicator {
+        transition: transform .18s ease;
+    }
+
+    .ibri-visual__block:hover,
+    .ibri-visual__alternative:hover {
+        transform: translateY(-1px);
+    }
+}

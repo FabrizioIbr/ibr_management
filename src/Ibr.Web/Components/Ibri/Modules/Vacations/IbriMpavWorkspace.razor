@@ -1,0 +1,486 @@
+@* Espacio de trabajo MPAV de Ibri. Reutiliza IMpavAdvisorService y el diagnostico de
+   fraccionamiento existente. Todas las consultas son de solo lectura y se validan en backend. *@
+@using Ibr.Application.Ibri.Contracts
+@using Ibr.Application.Vacations
+@using Ibr.Application.Vacations.Fractionation
+@using Ibr.Application.Vacations.Mpav
+@using Ibr.Application.Time
+@using Ibr.Infrastructure.Vacations
+@implements IDisposable
+
+<div class="ibri-mpav">
+    @if (loadingTeam)
+    {
+        <div class="ibri-guide__skeleton"></div>
+    }
+    else if (teamError is not null)
+    {
+        <div class="ibri-guide__note ibri-guide__note--warn">
+            <RadzenIcon Icon="lock" />
+            <span>@teamError</span>
+        </div>
+    }
+    else
+    {
+        <div class="ibri-mpav__filters">
+            <label>
+                <span>Colaborador autorizado</span>
+                <select value="@selectedEmployeeId" @onchange="OnEmployeeChangedAsync" disabled="@analyzing">
+                    <option value="">Selecciona un colaborador</option>
+                    @foreach (var collaborator in collaborators)
+                    {
+                        <option value="@collaborator.EmployeeId">@collaborator.FullName</option>
+                    }
+                </select>
+            </label>
+
+            <label>
+                <span>Período vacacional</span>
+                <select value="@selectedPeriodKey" @onchange="OnPeriodChangedAsync" disabled="@(periods.Count == 0 || analyzing)">
+                    @if (periods.Count == 0)
+                    {
+                        <option value="">Sin períodos disponibles</option>
+                    }
+                    @foreach (var period in periods)
+                    {
+                        <option value="@Key(period)">@period.Period · @IbriMpavPresentation.PolicyLabel(period)</option>
+                    }
+                </select>
+            </label>
+
+            <label>
+                <span>Mes a evaluar</span>
+                <select value="@selectedMonth.ToString("yyyy-MM-dd")" @onchange="OnMonthChangedAsync" disabled="@analyzing">
+                    @foreach (var month in months)
+                    {
+                        <option value="@month.ToString("yyyy-MM-dd")">@IbriMpavPresentation.MonthLabel(month, Today)</option>
+                    }
+                </select>
+            </label>
+
+            <label>
+                <span>Preferencia de descanso</span>
+                <select value="@preference" @onchange="OnPreferenceChanged">
+                    @foreach (var option in Enum.GetValues<IbriMpavPreference>())
+                    {
+                        <option value="@option">@IbriMpavPresentation.Label(option)</option>
+                    }
+                </select>
+            </label>
+        </div>
+
+        @if (analyzing)
+        {
+            <div class="ibri-mpav__analyzing">
+                <IbriMascot State="IbriMascotState.Analyzing" Size="42" Alt="Ibri analizando" />
+                <span>Analizando al colaborador seleccionado…</span>
+            </div>
+        }
+        else if (error is not null)
+        {
+            <div class="ibri-guide__note ibri-guide__note--warn">
+                <RadzenIcon Icon="error_outline" />
+                <span>@error</span>
+                <button type="button" class="ibri-ctx__button" @onclick="AnalyzeAsync">Reintentar</button>
+            </div>
+        }
+        else if (selectedEmployeeId is null)
+        {
+            <p class="ibri-guide__lead">Selecciona un colaborador de tu alcance para consultar su recomendación.</p>
+        }
+        else if (advice is not null)
+        {
+            <section class="ibri-mpav__result">
+                <div class="ibri-mpav__metrics">
+                    <div><span>Días por cubrir</span><strong>@Days(advice.Diagnosis.DaysToCoverBeforeExpiry)</strong></div>
+                    <div><span>Vencimiento</span><strong>@(advice.Diagnosis.ExpiryDate is { } expiration ? VacationUi.Date(expiration) : "Sin fecha")</strong></div>
+                    <div><span>Tiempo restante</span><strong>@advice.Diagnosis.DaysToExpiry d</strong></div>
+                    <div><span>Cantidad recomendada</span><strong>@advice.SuggestedDays d</strong></div>
+                </div>
+
+                <div class="ibri-guide__note">
+                    <RadzenIcon Icon="info" />
+                    <span>@advice.Rationale</span>
+                </div>
+
+                @if (chosen is not null)
+                {
+                    var capacity = IbriMpavPresentation.CapacityAfter(advice.Diagnosis, chosen);
+                    <div class="ibri-mpav__chosen">
+                        <div class="ibri-mpav__chosen-head">
+                            <span class="ibri-mpav__badge">@IbriMpavPresentation.Label(preference)</span>
+                            <strong>@IbriMpavPresentation.DistributionText(chosen)</strong>
+                        </div>
+                        <div class="ibri-mpav__bars">
+                            <span>7 d: @Days(capacity.Fixed7)</span>
+                            <span>8 d: @Days(capacity.Fixed8)</span>
+                            <span>Flexible: @Days(capacity.Flexible)</span>
+                        </div>
+                        <p class="ibri-mpav__small">@chosen.Rationale</p>
+                    </div>
+                }
+                else
+                {
+                    <div class="ibri-guide__note ibri-guide__note--warn">
+                        <RadzenIcon Icon="rule" />
+                        <span>No hay una distribución válida para mostrar con la preferencia elegida.</span>
+                    </div>
+                }
+
+                @if (advice.ValidDistributions.Count > 0)
+                {
+                    <details class="ibri-mpav__alternatives">
+                        <summary>Alternativas disponibles (@advice.ValidDistributions.Count)</summary>
+                        <div class="ibri-guide__rows">
+                            @foreach (var alternative in advice.ValidDistributions.Take(6))
+                            {
+                                var alternativeCapacity = IbriMpavPresentation.CapacityAfter(advice.Diagnosis, alternative);
+                                <div class="ibri-guide__row">
+                                    <span>@IbriMpavPresentation.DistributionText(alternative)</span>
+                                    <strong>7: @Days(alternativeCapacity.Fixed7) · 8: @Days(alternativeCapacity.Fixed8) · F: @Days(alternativeCapacity.Flexible)</strong>
+                                </div>
+                            }
+                        </div>
+                    </details>
+                }
+
+                <div class="ibri-mpav__warnings">
+                    <span class="ibri-mpav__badge ibri-mpav__badge--soft">
+                        @(advice.DatesValidated ? "Fechas validadas" : "Potencialmente compatible · sin fechas específicas")
+                    </span>
+                    @foreach (var warning in advice.Limitations.Take(3))
+                    {
+                        <span>@warning</span>
+                    }
+                </div>
+
+                @if (SimulationMode)
+                {
+                    <section class="ibri-mpav__simulation">
+                        <h4><RadzenIcon Icon="science" /> Simulación de consecuencias</h4>
+                        <div class="ibri-mpav__scenarios">
+                            <button type="button" class="ibri-ctx__button" disabled="@scenarioLoading" @onclick="() => EvaluateAsync(0)">No planificar</button>
+                            <button type="button" class="ibri-ctx__button" disabled="@scenarioLoading" @onclick="() => EvaluateAsync(Math.Max(0, advice.SuggestedDays - 1))">Planificar menos</button>
+                            <button type="button" class="ibri-ctx__button" disabled="@scenarioLoading" @onclick="() => EvaluateAsync(advice.SuggestedDays + 1)">Planificar más</button>
+                            <button type="button" class="ibri-ctx__button ibri-ctx__button--primary" disabled="@(scenarioLoading || chosen is null)" @onclick="() => EvaluateAsync(chosen?.TotalDays ?? 0)">Usar distribución elegida</button>
+                        </div>
+
+                        @if (scenarioLoading)
+                        {
+                            <div class="ibri-guide__skeleton"></div>
+                        }
+                        else if (scenario is not null)
+                        {
+                            <div class="ibri-mpav__scenario">
+                                <div class="ibri-mpav__metrics">
+                                    <div><span>Días propuestos</span><strong>@Days(scenario.DaysProposed)</strong></div>
+                                    <div><span>Días restantes</span><strong>@Days(scenario.DaysRemaining)</strong></div>
+                                    <div><span>Ritmo posterior</span><strong>@scenario.SubsequentReferencePace.ToString("0.##") / mes</strong></div>
+                                    <div><span>Meses después</span><strong>@scenario.MonthsAfter</strong></div>
+                                </div>
+                                <IbriTutorialVisualView Visual="ScenarioBars(scenario)" />
+                                <p class="ibri-guide__lead">@scenario.Consequence</p>
+                                @if (scenario.Fixed7Remaining is { } fixed7)
+                                {
+                                    <div class="ibri-mpav__bars">
+                                        <span>7 d: @Days(fixed7)</span>
+                                        <span>8 d: @Days(scenario.Fixed8Remaining ?? 0m)</span>
+                                        <span>Flexible: @Days(scenario.FlexibleRemaining ?? 0m)</span>
+                                    </div>
+                                }
+                                <span class="ibri-mpav__badge ibri-mpav__badge--soft">
+                                    @(scenario.DatesValidated ? "Fechas validadas" : "Simulación sin fechas específicas")
+                                </span>
+                                @foreach (var warning in scenario.Warnings.Take(3))
+                                {
+                                    <p class="ibri-mpav__small">@warning</p>
+                                }
+                            </div>
+                        }
+                    </section>
+                }
+                else
+                {
+                    <button type="button" class="ibri-ctx__button ibri-ctx__button--primary" @onclick="() => EvaluateAsync(advice.SuggestedDays)">
+                        <RadzenIcon Icon="science" />
+                        <span>Simular consecuencias</span>
+                    </button>
+                    @if (scenario is not null)
+                    {
+                        <div class="ibri-guide__note ibri-guide__note--ok">
+                            <RadzenIcon Icon="insights" />
+                            <span>@scenario.Consequence</span>
+                        </div>
+                    }
+                }
+
+                <p class="ibri-mpav__small">Todas las consultas son de solo lectura. Ibri no guarda planificaciones ni registra solicitudes.</p>
+            </section>
+        }
+        else if (selectedEmployeeId is not null)
+        {
+            <p class="ibri-guide__lead">Elige un período con saldo pendiente para consultar la recomendación.</p>
+        }
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired] public IbriCapability Capability { get; set; } = default!;
+    [Parameter] public IbriContext Context { get; set; } = IbriContext.Empty("/");
+    [Parameter] public bool SimulationMode { get; set; }
+
+    [Inject] private IVacationTeamService TeamService { get; set; } = default!;
+    [Inject] private VacationFractionationService Fractionation { get; set; } = default!;
+    [Inject] private IMpavAdvisorService Advisor { get; set; } = default!;
+    [Inject] private TimeProvider Clock { get; set; } = default!;
+
+    private IReadOnlyList<VacationBalanceDto> collaborators = [];
+    private IReadOnlyList<VacationFractionationDiagnostic> periods = [];
+    private IReadOnlyList<DateOnly> months = [];
+    private int? selectedEmployeeId;
+    private string? selectedPeriodKey;
+    private DateOnly selectedMonth;
+    private IbriMpavPreference preference;
+    private MpavMonthlyAdvice? advice;
+    private VacationFractionationDistribution? chosen;
+    private MpavScenarioResult? scenario;
+    private bool loadingTeam = true;
+    private bool analyzing;
+    private bool scenarioLoading;
+    private string? teamError;
+    private string? error;
+    private CancellationTokenSource? cts;
+    private int generation;
+
+    private DateOnly Today => Clock.PeruToday();
+    private int BossEmployeeId => Context.EmployeeId ?? 0;
+
+    protected override async Task OnInitializedAsync()
+    {
+        selectedMonth = new DateOnly(Today.Year, Today.Month, 1);
+        months = IbriMpavPresentation.Months(Today, 12);
+        await LoadCollaboratorsAsync();
+    }
+
+    private async Task LoadCollaboratorsAsync()
+    {
+        if (BossEmployeeId <= 0)
+        {
+            loadingTeam = false;
+            teamError = "No se pudo resolver tu vínculo laboral efectivo. Inicia sesión con un usuario aprobador.";
+            return;
+        }
+
+        loadingTeam = true;
+        cts = new CancellationTokenSource();
+        try
+        {
+            collaborators = (await TeamService.GetBalancesAsync(BossEmployeeId, unrestricted: false, cts.Token))
+                .OrderBy(collaborator => collaborator.FullName, StringComparer.CurrentCultureIgnoreCase)
+                .ToList();
+
+            selectedEmployeeId = Context.SelectedEmployeeId is { } initial
+                && collaborators.Any(collaborator => collaborator.EmployeeId == initial)
+                    ? initial
+                    : null;
+
+            if (selectedEmployeeId is not null) await LoadPeriodsAsync();
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception)
+        {
+            teamError = "No se pudo consultar tu equipo autorizado en este momento.";
+        }
+        finally
+        {
+            loadingTeam = false;
+        }
+    }
+
+    private async Task OnEmployeeChangedAsync(ChangeEventArgs args)
+    {
+        selectedEmployeeId = int.TryParse(args.Value?.ToString(), out var value) && value > 0 ? value : null;
+        periods = [];
+        selectedPeriodKey = null;
+        advice = null;
+        chosen = null;
+        scenario = null;
+        error = null;
+        if (selectedEmployeeId is not null) await LoadPeriodsAsync();
+    }
+
+    private async Task LoadPeriodsAsync()
+    {
+        if (selectedEmployeeId is not { } employeeId) return;
+
+        cts?.Cancel();
+        cts?.Dispose();
+        cts = new CancellationTokenSource();
+        var token = cts.Token;
+        try
+        {
+            var diagnostics = await Fractionation.BuildAsync([employeeId], Today, cancellationToken: token);
+            if (token.IsCancellationRequested) return;
+
+            periods = diagnostics
+                .Where(diagnostic => diagnostic.IsAvailableForPlanning
+                    || diagnostic.Fixed7.Pending + diagnostic.Fixed8.Pending + diagnostic.Flexible.Pending > 0m
+                    || diagnostic.AccountingPendingBalance > 0m)
+                .OrderBy(diagnostic => diagnostic.ExpirationDate ?? DateOnly.MaxValue)
+                .ThenBy(diagnostic => diagnostic.Period)
+                .ToList();
+
+            selectedPeriodKey = periods
+                .FirstOrDefault(diagnostic => diagnostic.AccountingPendingBalance > 0m) is { } pending
+                    ? Key(pending)
+                    : periods.FirstOrDefault() is { } first ? Key(first) : null;
+
+            await AnalyzeAsync();
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception)
+        {
+            error = "No se pudieron consultar los períodos del colaborador.";
+        }
+    }
+
+    private async Task OnPeriodChangedAsync(ChangeEventArgs args)
+    {
+        selectedPeriodKey = args.Value?.ToString();
+        await AnalyzeAsync();
+    }
+
+    private async Task OnMonthChangedAsync(ChangeEventArgs args)
+    {
+        if (DateOnly.TryParseExact(args.Value?.ToString(), "yyyy-MM-dd",
+                System.Globalization.CultureInfo.InvariantCulture,
+                System.Globalization.DateTimeStyles.None, out var month))
+        {
+            selectedMonth = new DateOnly(month.Year, month.Month, 1);
+        }
+        await AnalyzeAsync();
+    }
+
+    private void OnPreferenceChanged(ChangeEventArgs args)
+    {
+        if (Enum.TryParse<IbriMpavPreference>(args.Value?.ToString(), out var value))
+        {
+            preference = value;
+        }
+        chosen = IbriMpavPresentation.Select(advice, preference);
+    }
+
+    private VacationFractionationDiagnostic? SelectedPeriod =>
+        periods.FirstOrDefault(period => string.Equals(Key(period), selectedPeriodKey, StringComparison.Ordinal));
+
+    private async Task AnalyzeAsync()
+    {
+        if (SelectedPeriod is not { } period || selectedEmployeeId is not { } employeeId)
+        {
+            advice = null;
+            chosen = null;
+            return;
+        }
+
+        cts?.Cancel();
+        cts?.Dispose();
+        cts = new CancellationTokenSource();
+        var token = cts.Token;
+        var current = ++generation;
+        analyzing = true;
+        error = null;
+        scenario = null;
+
+        try
+        {
+            var result = await Advisor.RecommendMonthlyAsync(
+                new MpavAdviceRequest(
+                    BossEmployeeId, employeeId, period.Period, Today,
+                    selectedMonth, period.VinculoLaboralId),
+                token);
+
+            if (current != generation || token.IsCancellationRequested) return;
+
+            advice = result;
+            chosen = IbriMpavPresentation.Select(result, preference);
+            if (result is null)
+            {
+                error = "No se pudo obtener una recomendación autorizada para este colaborador y período.";
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception)
+        {
+            if (current == generation) error = "El asesor no pudo completar la consulta. No se concluye imposibilidad.";
+        }
+        finally
+        {
+            if (current == generation) analyzing = false;
+        }
+    }
+
+    private async Task EvaluateAsync(int days)
+    {
+        if (advice is null || SelectedPeriod is not { } period || selectedEmployeeId is not { } employeeId) return;
+
+        cts?.Cancel();
+        cts?.Dispose();
+        cts = new CancellationTokenSource();
+        var token = cts.Token;
+        scenarioLoading = true;
+        try
+        {
+            var allocation = chosen is not null && chosen.TotalDays == days ? chosen.Legs : null;
+            scenario = await Advisor.EvaluateAsync(
+                new MpavScenarioRequest(
+                    new MpavAdviceRequest(BossEmployeeId, employeeId, period.Period, Today,
+                        selectedMonth, period.VinculoLaboralId),
+                    Math.Max(0, days),
+                    SelectedAllocation: allocation),
+                token);
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception)
+        {
+            scenario = null;
+        }
+        finally
+        {
+            scenarioLoading = false;
+        }
+    }
+
+    private IbriTutorialVisual ScenarioBars(MpavScenarioResult result) => new(
+        Ibr.Web.Components.Ibri.Tutorials.IbriTutorialVisualKind.ProgressBars,
+        [
+            new("Cobertura antes", 100 - Percent(result.Before.DaysToCoverBeforeExpiry, result.Before.DaysToCoverBeforeExpiry + result.DaysProposed), "brand"),
+            new("Cobertura después", 100 - Percent(result.DaysRemaining, result.Before.DaysToCoverBeforeExpiry + result.DaysProposed), "accent"),
+            new("Restante", Percent(result.DaysRemaining, result.Before.DaysToCoverBeforeExpiry + result.DaysProposed), "warn")
+        ],
+        "Cobertura simulada");
+
+    private static int Percent(decimal value, decimal total) =>
+        total <= 0m ? 0 : (int)Math.Round(Math.Clamp(value / total * 100m, 0m, 100m));
+
+    private static string Key(VacationFractionationDiagnostic period) =>
+        $"{period.VinculoLaboralId}|{period.EarningPeriodId}";
+
+    private static string Days(decimal value) =>
+        value.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture) + " d";
+
+    public void Dispose()
+    {
+        cts?.Cancel();
+        cts?.Dispose();
+    }
+}
+
+

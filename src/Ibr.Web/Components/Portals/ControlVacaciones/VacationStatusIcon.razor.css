@@ -1,0 +1,16 @@
+.vacation-status-icon {
+    display: block;
+    flex: 0 0 auto;
+    min-width: 18px;
+    align-self: center;
+    vertical-align: middle;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 2;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+}
+.vacation-status-icon.is-plan { color: #5b36c9; }
+.vacation-status-icon.is-buk { color: #a95708; }
+.vacation-status-icon.is-confirmado { color: #145ca0; }
+.vacation-status-icon.is-gozado { color: #087443; }

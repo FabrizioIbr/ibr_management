@@ -1,0 +1,80 @@
+﻿@* Explica los saldos con datos reales cuando hay una persona seleccionada y con un ejemplo si no la hay. *@
+@using Ibr.Application.Ibri.Contracts
+@using Ibr.Application.Vacations
+@using Ibr.Web.Components.Portals
+@implements IDisposable
+
+<div class="ibri-guide ibri-guide--balances">
+    <p class="ibri-guide__lead">Veamos qué nos cuenta cada cifra. Algunas describen días que puedes usar; otras señalan cuándo vencen o en qué estado están. Por eso no siempre se suman entre sí.</p>
+
+    @if (loading)
+    {
+        <div class="ibri-guide__skeleton"></div>
+    }
+    else
+    {
+        @if (resumen is not null)
+        {
+            <div class="ibri-guide__note ibri-guide__note--ok"><RadzenIcon Icon="person_check" /><span>Estamos viendo los datos de <strong>@resumen.Nombre</strong>, dentro de tu alcance.</span></div>
+        }
+        else if (Context.SelectedEmployeeId is not null)
+        {
+            <div class="ibri-guide__note ibri-guide__note--warn"><RadzenIcon Icon="info" /><span>No pudimos consultar a la persona seleccionada. Puede estar fuera de tu alcance.</span></div>
+        }
+
+        <div class="ibri-guide__cards">
+            <div class="ibri-guide__card"><span>Días disponibles</span><strong>@Days(DiasDisponibles)</strong><small>Los que pueden usarse según las reglas vigentes.</small></div>
+            <div class="ibri-guide__card"><span>Próximos a vencer</span><strong>@Days(DiasPorVencer)</strong><small>@VencimientoTexto</small></div>
+            <div class="ibri-guide__card"><span>Días vencidos</span><strong>@Days(DiasVencidos)</strong><small>Ya pasó su plazo de descanso.</small></div>
+            <div class="ibri-guide__card"><span>Días protegidos</span><strong>@Days(DiasProtegidos)</strong><small>No se usan automáticamente cuando aplica la protección.</small></div>
+            <div class="ibri-guide__card"><span>Días en formación</span><strong>@Days(DiasTruncas)</strong><small>Pertenecen a un período que todavía se está formando.</small></div>
+        </div>
+
+        @if (resumen is null)
+        {
+            <div class="ibri-guide__note"><RadzenIcon Icon="lightbulb" /><span>Estas cifras son un ejemplo para entender los conceptos. Para ver un saldo real, seleccionemos a una persona desde el portal.</span></div>
+        }
+
+        <section class="ibri-guide__section">
+            <h4>¿Por qué “próximos a vencer” no se suma siempre a “disponibles”?</h4>
+            <p>Porque “próximos a vencer” nos dice cuándo usar ciertos días; esos días también pueden estar incluidos entre los disponibles. Miremos cada indicador antes de sumar.</p>
+        </section>
+
+        <section class="ibri-guide__section">
+            <h4>¿Qué pasa con los días protegidos?</h4>
+            <p>Con la Protección de días vencidos, esos días no se consumen automáticamente. El sistema busca otros derechos elegibles según las reglas vigentes.</p>
+        </section>
+    }
+</div>
+
+@code {
+    [Parameter] public IbriContext Context { get; set; } = IbriContext.Empty("/");
+    [Inject] private IVacationTeamService TeamService { get; set; } = default!;
+
+    private VacationColaboradorResumenDto? resumen;
+    private bool loading;
+    private CancellationTokenSource? cts;
+
+    private decimal DiasDisponibles => resumen?.DiasDisponibles ?? 18m;
+    private decimal DiasPorVencer => resumen?.DiasProximosAVencer ?? 4m;
+    private decimal DiasVencidos => resumen?.DiasVencidos ?? 0m;
+    private decimal DiasProtegidos => resumen?.DiasPrioritarios ?? 2m;
+    private decimal DiasTruncas => resumen?.DiasTruncas ?? 1.5m;
+    private string VencimientoTexto => resumen?.FechaVencimientoProxima is { } date
+        ? $"Próximo vencimiento: {VacationUi.Date(date)}"
+        : "El plazo de descanso está próximo a terminar.";
+
+    protected override async Task OnInitializedAsync()
+    {
+        if (Context.SelectedEmployeeId is not { } employeeId || Context.EmployeeId is not { } bossId || bossId <= 0) return;
+        loading = true;
+        cts = new CancellationTokenSource();
+        try { resumen = await TeamService.GetColaboradorResumenAsync(bossId, employeeId, unrestricted: false, cts.Token, includeAudit: false); }
+        catch (OperationCanceledException) { }
+        catch (Exception) { resumen = null; }
+        finally { loading = false; }
+    }
+
+    private static string Days(decimal value) => value.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture) + " días";
+    public void Dispose() { cts?.Cancel(); cts?.Dispose(); }
+}

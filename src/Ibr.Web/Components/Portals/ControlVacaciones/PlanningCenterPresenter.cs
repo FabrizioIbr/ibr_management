@@ -5,11 +5,13 @@ using Microsoft.Extensions.Logging;
 using Ibr.Application.Vacations;
 using Ibr.Application.Vacations.Planning;
 using Ibr.Application.Vacations.Planning.Contratos;
+using Ibr.Application.Vacations.Fractionation;
+using Ibr.Infrastructure.Vacations;
 using Ibr.Web.Components.Portals;
 
 namespace Ibr.Web.Components.Portals.ControlVacaciones;
 
-/// <summary>Vista del Centro de PlanificaciÃƒÂ³n. Todo dato de negocio llega calculado.</summary>
+/// <summary>Vista del Centro de Planificación. Todo dato de negocio llega calculado.</summary>
 public sealed record CentroPlanificacionVm(
     int EmployeeId,
     string EmployeeName,
@@ -42,7 +44,18 @@ public sealed record CentroPlanificacionVm(
     decimal PendingPlanningDays = 0m,
     decimal LocalUnconciliatedDays = 0m,
     decimal ConciliatedBukDays = 0m,
-    int PendingConciliations = 0);
+    int PendingConciliations = 0,
+    IReadOnlyList<FraccionamientoPeriodoVm>? FractionationPeriods = null);
+
+public sealed record FraccionamientoPeriodoVm(
+    string Period,
+    DateOnly? ExpirationDate,
+    VacationFractionationPolicy Policy,
+    VacationFractionationFunctionalState State,
+    bool IsInAccrual,
+    VacationFractionationBlockState Fixed7,
+    VacationFractionationBlockState Fixed8,
+    VacationFractionationBlockState Flexible);
 
 public sealed record PeriodoVacacionalVm(
     string Label,
@@ -57,7 +70,9 @@ public sealed record PeriodoVacacionalVm(
     decimal Faltante,
     decimal PlanCovered,
     decimal BukCovered,
-    decimal AdelantoDays);
+    decimal AdelantoDays,
+    FraccionamientoPeriodoVm? Fractionation = null,
+    DateOnly? PeriodStart = null);
 
 public sealed record MesPlanVm(
     int Year,
@@ -193,7 +208,8 @@ public sealed class PlanningCenterPresenter(
     IVacationPlanningFacade facade,
     TimeProvider clock,
     ILogger<PlanningCenterPresenter>? logger = null,
-    IConfiguration? configuration = null)
+    IConfiguration? configuration = null,
+    VacationFractionationService? fractionationService = null)
 {
     private bool DiagnosticoMpav => configuration?.GetValue<bool>("DiagnosticoMpav") == true;
     private bool MpavRecommendationsEnabled => configuration?.GetValue<bool>("PlanificacionControl:MpavRecommendationsEnabled") == true;
@@ -254,40 +270,54 @@ public sealed class PlanningCenterPresenter(
         int bossEmployeeId,
         int employeeId,
         bool unrestricted,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        int horizonMonths = 12)
     {
-        var context = await team.GetPlanContextAsync(bossEmployeeId, employeeId, unrestricted, cancellationToken);
+        var contextTimer = System.Diagnostics.Stopwatch.StartNew();
+        var context = await team.GetPlanContextAsync(bossEmployeeId, employeeId, unrestricted, cancellationToken, horizonMonths);
         if (context is null) return null;
+        logger?.LogInformation("[Planificación] plan_context_ms={ElapsedMs} employee={EmployeeId}", contextTimer.ElapsedMilliseconds, employeeId);
 
         var today = clock.PeruToday();
-
-        var matriz = await team.GetMatrizAsync(bossEmployeeId, unrestricted, horizonMonths: 12, cancellationToken: cancellationToken);
+        var matrixHorizonMonths = Math.Clamp(horizonMonths, 12, 60);
+        var matriz = context.PlanningMatrix;
+        if (matriz is null)
+            throw new InvalidOperationException("El contexto individual de planificación no incluyó su matriz mensual.");
         var row = matriz.Rows.FirstOrDefault(candidate => candidate.EmployeeId == employeeId);
         if (row is null) return null;
+        var balanceBossName = row.BossName;
 
-        var balances = await team.GetBalancesAsync(bossEmployeeId, unrestricted, cancellationToken);
-        var balance = balances.FirstOrDefault(candidate => candidate.EmployeeId == employeeId);
+        RitmoResponse? ritmoResponse = null;
+        string? dataWarning = null;
+        IReadOnlyList<FraccionamientoPeriodoVm> fractionation = [];
+        if (fractionationService is not null)
+        {
+            var fractionationTimer = System.Diagnostics.Stopwatch.StartNew();
+            try
+            {
+                fractionation = (await fractionationService.BuildAsync([employeeId], today, includePersistedMetadata: true, cancellationToken: cancellationToken))
+                    .Select(item => new FraccionamientoPeriodoVm(item.Period, item.ExpirationDate ?? item.PeriodEnd, item.Policy,
+                        item.FunctionalState, item.IsInAccrual, item.Fixed7, item.Fixed8, item.Flexible))
+                    .ToArray();
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                logger?.LogWarning(exception, "No se pudo leer el progreso de fraccionamiento para {EmployeeId}", employeeId);
+                dataWarning = "No se pudo leer el progreso de los descansos vacacionales.";
+            }
+            logger?.LogInformation("[Planificación] fraccionamiento por periodo: {ElapsedMs} ms para empleado {EmployeeId}", fractionationTimer.ElapsedMilliseconds, employeeId);
+        }
 
-        var periodos = BuildPeriodos(row, today);
+        var periodContextTimer = System.Diagnostics.Stopwatch.StartNew();
+        var periodos = BuildPeriodiosWithFractionation(BuildPeriodos(row, today), fractionation);
         var activePeriod = periodos
             .Where(periodo => periodo.Limit >= today)
             .OrderBy(periodo => periodo.Limit)
             .FirstOrDefault()
             ?? periodos.OrderBy(periodo => periodo.Limit).FirstOrDefault();
+        var periodContextElapsedMs = periodContextTimer.ElapsedMilliseconds;
 
-        AvailabilityResponse? availability = null;
-        RitmoResponse? ritmoResponse = null;
-        string? dataWarning = null;
-        try
-        {
-            availability = await facade.GetAvailabilityAsync(
-                new AvailabilityRequest(bossEmployeeId, employeeId, unrestricted, today), cancellationToken);
-        }
-        catch (Exception exception) when (exception is not OperationCanceledException)
-        {
-            dataWarning = "No se pudo leer la disponibilidad C4. Se muestra el contexto local.";
-        }
-
+        var rhythmTimer = System.Diagnostics.Stopwatch.StartNew();
         try
         {
             if (MpavRecommendationsEnabled || MpavEnforceMinimum)
@@ -302,13 +332,15 @@ public sealed class PlanningCenterPresenter(
                         activePeriod.Faltante,
                         activePeriod.EsProporcional);
                 ritmoResponse = await facade.GetRitmoAsync(
-                    new RitmoRequest(bossEmployeeId, employeeId, unrestricted, 12, today, periodInput), cancellationToken);
+                    new RitmoRequest(bossEmployeeId, employeeId, unrestricted, matrixHorizonMonths, today, periodInput), cancellationToken);
             }
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
             dataWarning ??= "No se pudo calcular el ritmo. Se muestra el escenario actual.";
         }
+        if (MpavRecommendationsEnabled || MpavEnforceMinimum)
+            logger?.LogInformation("[Planificación] rhythm_load_ms={ElapsedMs} employee={EmployeeId}", rhythmTimer.ElapsedMilliseconds, employeeId);
 
         var ritmo = ritmoResponse?.Resultado ?? ((MpavRecommendationsEnabled || MpavEnforceMinimum) ? MotorRitmoForma.Calcular(new EntradaRitmo(
             today,
@@ -352,7 +384,10 @@ public sealed class PlanningCenterPresenter(
                     month.PermiteGuardarBajoPiso);
             }
         }
+        var historyTimer = System.Diagnostics.Stopwatch.StartNew();
         var blocks = BuildBlocks(row, context);
+        var bags = BuildBags(row, context);
+        logger?.LogInformation("[Planificación] period_context_ms={PeriodContextMs} history_blocks_bags_ms={HistoryMs} employee={EmployeeId}", periodContextElapsedMs, historyTimer.ElapsedMilliseconds, employeeId);
 
         // Perspectiva de planificación: local + conciliado. BUK no conciliado no entra aquí.
         var enRiesgo = row.DiasEnRiesgo;
@@ -364,7 +399,7 @@ public sealed class PlanningCenterPresenter(
         return new CentroPlanificacionVm(
             row.EmployeeId,
             row.FullName,
-            balance?.BossName ?? "Jefe directo",
+            balanceBossName ?? "Jefe directo",
             row.LimitExpiration is { } limit ? $"Vence {VacationUi.Date(limit)}" : "Periodo actual",
             "CARRY",
             ModeLabel(row),
@@ -380,7 +415,7 @@ public sealed class PlanningCenterPresenter(
             PlanAdelanto(row, context) > 0m,
             months,
             blocks,
-            BuildBags(row, context),
+            bags,
             periodos,
             scenarios,
             BuildWarnings(row, baseScenario, dataWarning),
@@ -393,7 +428,8 @@ public sealed class PlanningCenterPresenter(
             row.PendingPlanningDays,
             row.LocalUnconciliatedDays,
             row.ConciliatedBukDays,
-            row.PendingConciliations);
+            row.PendingConciliations,
+            fractionation);
     }
 
     private static IReadOnlyList<PeriodoVacacionalVm> BuildPeriodos(VacationMatrizRowDto row, DateOnly today)
@@ -410,15 +446,31 @@ public sealed class PlanningCenterPresenter(
                 periodo.EsTrunco,
                 periodo.Start > today ? periodo.Start : today,
                 periodo.Limit,
-                periodo.EsTrunco ? "Truncos / Adelanto" : "Con saldo",
+                periodo.EsTrunco ? "En formación" : "Con saldo",
                 periodo.IsCurrent,
-                periodo.EsTrunco ? "Adelanto" : "Vigente",
+                periodo.EsTrunco ? "EnFormacion" : "Vigente",
                 periodo.Faltante,
                 periodo.PlanCovered,
                 periodo.BukCovered,
-                periodo.EsTrunco ? Math.Max(0m, row.DiasTruncas) : 0m))
+                periodo.EsTrunco ? Math.Max(0m, row.DiasTruncas) : 0m,
+                PeriodStart: periodo.PeriodStart ?? periodo.Start))
             .ToList();
     }
+
+    private static IReadOnlyList<PeriodoVacacionalVm> BuildPeriodiosWithFractionation(
+        IReadOnlyList<PeriodoVacacionalVm> periods,
+        IReadOnlyList<FraccionamientoPeriodoVm> fractionation) => periods
+        .Select(period =>
+        {
+            var matches = fractionation.Where(item => item.ExpirationDate == period.Limit).ToArray();
+            if (matches.Length != 1) return period;
+            return period with
+            {
+                Fractionation = matches[0],
+                Modo = matches[0].IsInAccrual ? "EnFormacion" : "Vigente"
+            };
+        })
+        .ToArray();
 
     private static IReadOnlyList<MesPlanVm> BuildMonths(
         VacationMatrizDto matriz,
@@ -568,10 +620,10 @@ public sealed class PlanningCenterPresenter(
 
         var rows = new List<BolsaPlanVm>();
 
-        Add("vencidas", "Vencidas", 1, b => b.Kind == "vencidas", "Se consumen primero porque vencen antes.");
-        Add("acumuladas", "Acumuladas", 2, b => b.Kind == "acumuladas", "Se consumen despuÃƒÂ©s de las vencidas.");
+        Add("vencidas", "Prioridad de saldos vencidos", 1, b => b.Kind == "vencidas", "El tratamiento depende de la política vigente de vencimientos.");
+        Add("acumuladas", "Acumuladas", 2, b => b.Kind == "acumuladas", "Se consumen después de las vencidas.");
         Add("legales", "Legales", 3, b => b.Kind is "por_vencer" or "alto" or "disponibles", "Son el saldo legal normal.");
-        Add("truncas", "Truncas", 4, b => b.Kind == "truncas", "Si se usan, generan adelanto.");
+        Add("truncas", "En formación", 4, b => b.Kind == "truncas", "Estos derechos aún no están consolidados.");
 
         return rows;
 
@@ -814,7 +866,7 @@ public sealed class PlanningCenterPresenter(
             warnings.Add(new AdvertenciaVm(
                 row.Priority is "critico" or "regularizacion" ? "Justificar" : "Advertir",
                 "RIESGO_NO_CUBIERTO",
-                $"El plan no cubre {VacationUi.Days(row.FaltanteMeta)} d en riesgo. Puedes agregar un bloque antes del {VacationUi.Date(row.NextExpiration)} o justificar la decisiÃƒÂ³n.",
+                $"El plan no cubre {VacationUi.Days(row.FaltanteMeta)} d en riesgo. Puedes agregar un bloque antes del {VacationUi.Date(row.NextExpiration)} o justificar la decisión.",
                 row.Priority is "critico" or "regularizacion"));
         }
         if (row.EsAdelanto)
@@ -822,7 +874,7 @@ public sealed class PlanningCenterPresenter(
             warnings.Add(new AdvertenciaVm(
                 "Justificar",
                 "ADELANTO_POLITICA",
-                "Este bloque usa adelanto: estos dÃƒÂ­as se generan despuÃƒÂ©s de esta fecha. Puedes ajustar la fecha o justificar el adelanto.",
+                "Este bloque usa adelanto: estos días se generan después de esta fecha. Puedes ajustar la fecha o justificar el adelanto.",
                 true));
         }
         return warnings;
@@ -838,7 +890,7 @@ public sealed class PlanningCenterPresenter(
     private static string ModeLabel(VacationMatrizRowDto row) =>
         row.Priority switch
         {
-            "regularizacion" => "SalvaciÃƒÂ³n",
+            "regularizacion" => "Salvación",
             "critico" => "Vencimiento",
             "alto" => "Preventivo",
             _ => "Preventivo"
@@ -847,7 +899,7 @@ public sealed class PlanningCenterPresenter(
     private static string KindLabel(string kind) => kind switch
     {
         "buk" => "Pendiente en Buk",
-        "confirmado" => "Confirmado",
+        "confirmado" => "Aprobado",
         "gozado" => "Gozado",
         _ => "Planificado"
     };
@@ -859,7 +911,7 @@ public sealed class PlanningCenterPresenter(
         "por_vencer" => "Por vencer",
         "alto" => "Alto",
         "disponibles" => "Legal",
-        "truncas" => "Truncas",
+        "truncas" => "En formación",
         _ => kind
     };
 
@@ -871,7 +923,7 @@ public sealed class PlanningCenterPresenter(
     private static string Days(decimal cents) => $"{VacationUi.Days(PlanningCents.ToDays((int)cents))} d";
 
     private static string Delta(decimal cents) =>
-        cents == 0m ? "Ã¢â‚¬â€" : $"{(cents > 0m ? "+" : "Ã¢Ë†â€™")}{VacationUi.Days(PlanningCents.ToDays((int)Math.Abs(cents)))} d";
+        cents == 0m ? "—" : $"{(cents > 0m ? "+" : "−")}{VacationUi.Days(PlanningCents.ToDays((int)Math.Abs(cents)))} d";
 
     private static string Tono(decimal value) =>
         value > 0m ? "Costo" : value < 0m ? "Beneficio" : "Neutral";

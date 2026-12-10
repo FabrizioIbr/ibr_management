@@ -34,7 +34,7 @@
 }
 
 .ext-brand span { overflow-wrap: anywhere; }
-.ext-brand img { width: 64px; height: auto; }
+.ext-brand img { width: 72px; height: auto; object-fit: contain; }
 
 .ext-exit button {
     display: inline-flex;
@@ -59,7 +59,7 @@
 
 @media (max-width: 480px) {
     .ext-header { padding: .4rem .75rem; }
-    .ext-brand img { width: 52px; }
+    .ext-brand img { width: 60px; }
     .ext-brand { font-size: .76rem; gap: .35rem; }
     .ext-exit button { padding: .28rem .5rem; }
     .ext-main { padding: .8rem; }

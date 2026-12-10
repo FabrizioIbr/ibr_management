@@ -20,12 +20,17 @@ internal static class VacationFractionationSqlServerFixture
     {
         "Companies",
         "Empleados",
+        "Vacaciones_ApiBuk",
+        "Vacaciones_Definitions",
         "EmpleadoPeriodos",
         "Vacaciones_LedgerFinal",
         "Vacaciones_Movimientos",
         "Solicitud_Asignaciones",
         "Solicitudes_Vacaciones",
         "Planificacion_Vacaciones",
+        "Planificacion_Envios",
+        "Planificacion_Envios_Detalle",
+        "Usuarios",
         "Acuerdos_Compra",
         "Indicadores_PoliticaVencidos",
     };

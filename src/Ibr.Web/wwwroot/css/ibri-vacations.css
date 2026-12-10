@@ -1,0 +1,113 @@
+.ibri-guide {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+
+.ibri-guide__lead {
+    margin: 0;
+    font-size: .82rem;
+    line-height: 1.45;
+    color: #3a4358;
+}
+
+.ibri-guide__section {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 2px 0;
+}
+
+.ibri-guide__section h4 {
+    margin: 0;
+    font-size: .82rem;
+    color: #142048;
+    display: flex;
+    align-items: center;
+    gap: .35rem;
+}
+
+.ibri-guide__section p {
+    margin: 0;
+    font-size: .77rem;
+    line-height: 1.45;
+    color: #4a5470;
+}
+
+.ibri-guide__note {
+    display: flex;
+    gap: .4rem;
+    align-items: flex-start;
+    padding: .5rem .6rem;
+    border-radius: 10px;
+    background: #eef2ff;
+    color: #24367a;
+    font-size: .74rem;
+}
+
+.ibri-guide__note--warn { background: #fff4e8; color: #7a3c05; }
+.ibri-guide__note--ok { background: #e7f8ec; color: #155c2c; }
+
+.ibri-guide__cards {
+    display: grid;
+    gap: 10px;
+    grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+}
+
+.ibri-guide__card {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 10px 12px;
+    border-radius: 11px;
+    background: #f6f8ff;
+    border: 1px solid #e2e8f8;
+}
+
+.ibri-guide__card span { font-size: .7rem; color: #5b6478; }
+.ibri-guide__card strong { font-size: 1.02rem; color: #142048; }
+.ibri-guide__card small { font-size: .68rem; color: #6b768f; }
+
+.ibri-guide__spinner {
+    display: flex;
+    align-items: center;
+    gap: .45rem;
+    font-size: .75rem;
+    color: #5b6478;
+}
+
+.ibri-guide__skeleton {
+    height: 54px;
+    border-radius: 12px;
+    background: linear-gradient(90deg, #eef1f8, #f7f9ff, #eef1f8);
+    background-size: 200% 100%;
+    animation: ibri-skeleton 1.4s ease infinite;
+}
+
+.ibri-guide__rows { display: grid; gap: 6px; }
+
+.ibri-guide__section + .ibri-guide__section { margin-top: 4px; }
+
+.ibri-guide--balances .ibri-guide__cards { margin: 2px 0; }
+
+.ibri-guide__row {
+    display: flex;
+    justify-content: space-between;
+    gap: .5rem;
+    padding: .45rem .55rem;
+    border-radius: 9px;
+    background: #f6f8ff;
+    font-size: .74rem;
+    color: #3a4358;
+}
+
+.ibri-guide__row strong { color: #142048; }
+
+@keyframes ibri-skeleton {
+    0% { background-position: 200% 0; }
+    100% { background-position: -200% 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .ibri-guide__skeleton { animation: none; }
+}

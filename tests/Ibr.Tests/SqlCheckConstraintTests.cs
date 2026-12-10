@@ -47,8 +47,12 @@ public sealed class SqlCheckConstraintTests
 
     private static IReadOnlyList<(string Name, string Content)> SqlScripts()
     {
+        // Se ancla al repositorio, no al directorio de salida: el proyecto de pruebas copia
+        // únicamente la migración 89 a bin/.../db/migrations y la búsqueda hacia arriba la
+        // encontraría primero, ocultando el resto de scripts.
         var directory = new DirectoryInfo(AppContext.BaseDirectory);
-        while (directory is not null && !Directory.Exists(Path.Combine(directory.FullName, "db", "migrations")))
+        while (directory is not null
+               && !File.Exists(Path.Combine(directory.FullName, "Ibr.Management.slnx")))
         {
             directory = directory.Parent;
         }

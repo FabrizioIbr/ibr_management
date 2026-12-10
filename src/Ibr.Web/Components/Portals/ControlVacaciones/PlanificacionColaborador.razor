@@ -5,6 +5,7 @@
 @using Ibr.Application.Auth
 @using Ibr.Application.Time
 @using Ibr.Application.Vacations
+@using Ibr.Application.Vacations.Fractionation
 @using Ibr.Application.Vacations.Planning
 @using Ibr.Application.Vacations.Planning.Contratos
 @using Ibr.Web.Components.Portals
@@ -23,6 +24,22 @@
 
 <PageTitle>Planificación · @(model?.EmployeeName ?? "Colaborador")</PageTitle>
 <VacationPlanningSyncNotice StateChanged="OnPlanningSyncStateChanged" />
+
+@if (refreshingIndicators)
+{
+    <div class="pcol-refreshing" role="status" aria-live="polite">
+        <RadzenIcon Icon="autorenew" />
+        <span>Actualizando indicadores…</span>
+    </div>
+}
+else if (indicatorRefreshError is not null)
+{
+    <div class="pcol-refreshing pcol-refreshing--error" role="status">
+        <RadzenIcon Icon="error_outline" />
+        <span>@indicatorRefreshError</span>
+        <button type="button" class="pcol-refreshing__retry" @onclick="RetryIndicatorRefreshAsync">Reintentar</button>
+    </div>
+}
 
 @if (loading)
 {
@@ -45,7 +62,7 @@ else if (model is not null)
                 <strong>@(model.DiasPlanificadosLocal > 0m || model.Blocks.Count > 0 ? "Periodo planificado" : "No tienes vacaciones por vencer")</strong>
                 <span>@(model.DiasPlanificadosLocal > 0m || model.Blocks.Count > 0 ? "Puedes consultar o editar los planes existentes." : "No hay saldo pendiente de planificación en este periodo.")</span>
             </div>
-            @if (model.Periodos.Any(period => period.Modo == "Adelanto" && period.AdelantoDays > 0m))
+            @if (model.AdelantoDias > 0m)
             {
                 <span class="pcol-success__hint">Puedes gestionar adelantos desde el periodo correspondiente.</span>
             }
@@ -69,10 +86,46 @@ else if (model is not null)
             </div>
         </div>
 
+        @if (model.Periodos.Count > 0)
+        {
+            <div id="ibri-ps-period" class="pcol-period-context">
+                <label for="periodoVacacional">Período vacacional</label>
+                <select id="periodoVacacional" @onchange="OnPeriodChanged">
+                    @foreach (var period in model.Periodos)
+                    {
+                        <option value="@period.Label" selected="@(SelectedPeriod?.Label == period.Label)">
+                            @PlanningPeriodPresentation.Badge(period) · @PeriodRange(period)
+                        </option>
+                    }
+                </select>
+            </div>
+        }
+
         <div class="pcol-head__meta">
-            <span><RadzenIcon Icon="event" /> @VencimientoText</span>
-            <span><RadzenIcon Icon="pending_actions" /> @(model.AdelantoDias > 0 ? $"Adelanto: {VacationUi.Days(model.AdelantoDias)} d" : "Sin adelanto")</span>
-            <span><RadzenIcon Icon="shield" /> Riesgo @RiskLabel</span>
+            @if (SelectedPeriod is { } selectedMetaPeriod)
+            {
+                <span><RadzenIcon Icon="event" /> @PeriodDeadlineText(selectedMetaPeriod)</span>
+            }
+            else
+            {
+                <span><RadzenIcon Icon="event" /> Sin vencimiento próximo</span>
+            }
+            @if (SelectedPeriod?.Modo == "EnFormacion")
+            {
+                <span><RadzenIcon Icon="schedule" /> En formación · aún no consolidado</span>
+            }
+            else if (SelectedPeriod?.Fractionation?.State == VacationFractionationFunctionalState.ExpiredFreeze)
+            {
+                <span><RadzenIcon Icon="lock" /> Protección de saldos vencidos</span>
+            }
+            else if (SelectedPeriod?.Fractionation?.State == VacationFractionationFunctionalState.ExpiredCarry)
+            {
+                <span><RadzenIcon Icon="history" /> Prioridad de saldos vencidos</span>
+            }
+            @if (RiskLabel is { } riskLabel)
+            {
+                <span><RadzenIcon Icon="shield" /> Riesgo @riskLabel</span>
+            }
             @if (model.PendingConciliations > 0)
             {
                 <button type="button" class="pcol-conciliation" @onclick="OpenConciliationTab">
@@ -81,24 +134,32 @@ else if (model is not null)
             }
         </div>
 
-        <div class="pcol-indicators">
+        <div id="ibri-ps-indicators" class="pcol-indicators">
             <div class="pcol-ind">
-                <span class="pcol-ind__label">Por vencer</span>
-                <strong>@VacationUi.Days(model.EnRiesgo) d</strong>
+                <span class="pcol-ind__label">@(SelectedPeriodMetrics.IsExpired ? "Saldo vencido" : SelectedPeriodMetrics.IsInFormation ? "Días generados" : "Saldo del período")</span>
+                <strong>@VacationUi.Days(SelectedPeriodMetrics.BalanceDays) <small>días</small></strong>
             </div>
             <div class="pcol-ind">
-                <span class="pcol-ind__label">Planificados (local)</span>
-                <strong>@VacationUi.Days(model.DiasPlanificadosLocal) d</strong>
+                <span class="pcol-ind__label">Planificados</span>
+                <strong>@VacationUi.Days(SelectedPeriodMetrics.PlannedDays) <small>días</small></strong>
             </div>
             <div class="pcol-ind">
-                <span class="pcol-ind__label">Solicitados conciliados (BUK)</span>
-                <strong>@VacationUi.Days(model.DiasSolicitadosBuk) d</strong>
+                <span class="pcol-ind__label">Solicitados en Buk</span>
+                <strong>@VacationUi.Days(SelectedPeriodMetrics.BukRequestedDays) <small>días</small></strong>
             </div>
-            <div class="pcol-ind pcol-ind--action">
-                <span class="pcol-ind__label">Sin planificar</span>
-                @if (model.PorPlanificar > 0m)
+            <div class="pcol-ind pcol-ind--action @(SelectedPeriodMetrics.UncoveredDays > 0m ? "pcol-ind--pending" : null)">
+                <span class="pcol-ind__label">@(SelectedPeriod?.Modo == "EnFormacion" ? "Estado" : "Pendientes de cubrir")</span>
+                @if (SelectedPeriodMetrics.IsInFormation)
                 {
-                    <strong>@VacationUi.Days(model.PorPlanificar) d</strong>
+                    <strong>En formación</strong>
+                }
+                else if (SelectedPeriodMetrics.IsProtected)
+                {
+                    <strong>Protegido</strong>
+                }
+                else if (SelectedPeriodMetrics.UncoveredDays > 0m)
+                {
+                    <strong>@VacationUi.Days(SelectedPeriodMetrics.UncoveredDays) <small>días</small></strong>
                 }
                 else
                 {
@@ -109,12 +170,31 @@ else if (model is not null)
 
         <div class="pcol-coverage">
             <div class="pcol-coverage__head">
-                <span>Cobertura del periodo</span>
-                <strong>@VacationUi.Days(CoveredDays) de @VacationUi.Days(model.EnRiesgo) días</strong>
+                <span>Cobertura del período</span>
+                <strong>@(SelectedPeriodMetrics.IsInFormation ? "Derechos aún en formación" : $"{SelectedPeriodMetrics.CoveragePercent}% · {VacationUi.Days(SelectedPeriodMetrics.CoveredDays)} de {VacationUi.Days(SelectedPeriodMetrics.BalanceDays)} días cubiertos")</strong>
             </div>
-            <div class="pcol-coverage__track" role="progressbar" aria-valuemin="0" aria-valuemax="@model.EnRiesgo" aria-valuenow="@CoveredDays">
-                <span style="width:@CoveragePercent%"></span>
-            </div>
+            @if (!SelectedPeriodMetrics.IsInFormation)
+            {
+                <div class="pcol-coverage__track" role="img" aria-label="Cobertura: @SelectedPeriodMetrics.CoveragePercent por ciento; planificados y solicitados en Buk">
+                    @if (SelectedPeriodMetrics.BalanceDays > 0m)
+                    {
+                        <span class="is-planned" style="width:@CoverageSegmentWidth(false)%"></span>
+                        <span class="is-buk" style="width:@CoverageSegmentWidth(true)%"></span>
+                    }
+                </div>
+                <div class="pcol-coverage__legend"><span><i class="is-planned"></i>Planificado</span><span><i class="is-buk"></i>Solicitado en Buk</span><span><i class="is-available"></i>Disponible</span></div>
+            }
+            @if (SelectedPeriod?.Fractionation is { Policy: VacationFractionationPolicy.FixedFlexible7815 } fractionation
+                 && fractionation.State is not (VacationFractionationFunctionalState.ReviewRequired
+                     or VacationFractionationFunctionalState.IdentityAmbiguous
+                     or VacationFractionationFunctionalState.ExpiredFreeze))
+            {
+                <div class="pcol-fractionation-progress">
+                    <VacationFractionationProgress Label="Descanso de 7 días" State="fractionation.Fixed7" Capacity="7m" />
+                    <VacationFractionationProgress Label="Descanso de 8 días" State="fractionation.Fixed8" Capacity="8m" />
+                    <VacationFractionationProgress Label="Días flexibles" State="fractionation.Flexible" Capacity="15m" />
+                </div>
+            }
         </div>
     </header>
 
@@ -137,89 +217,24 @@ else if (model is not null)
     <RadzenTabs @bind-SelectedIndex="activeTab">
         <Tabs>
             <RadzenTabsItem Text="@PlanificacionTabs.Label(PlanificacionTabs.Planificacion)">
-                <div class="pcol-planner @(panelOpen ? "is-panel-open" : null)">
+                <div class="pcol-planner pcol-tabbody @(panelOpen ? "is-panel-open" : null)">
                     <section class="pcol-months">
-                        <div class="pcol-planner__intro">
-                            <div class="pcol-planner__title">
-                                <strong>Plan por periodo</strong>
-                                <span>@PeriodMonths.FirstOrDefault()?.Label – @PeriodMonths.LastOrDefault()?.Label</span>
-                            </div>
-                            <button type="button" class="pcol-manual-link" disabled="@planningSyncLocked" @onclick="() => OpenManualAsync()">
-                                <RadzenIcon Icon="help_outline" /> ¿Cómo funciona?
-                            </button>
-                        </div>
-
-                        @if (model.Periodos.Count > 0)
-                        {
-                            <div class="pcol-period-toolbar">
-                                <div class="pcol-period-toolbar__select">
-                                    <label for="periodoVacacional">Periodo vacacional</label>
-                                    <select id="periodoVacacional" @onchange="OnPeriodChanged">
-                                        @foreach (var period in model.Periodos)
-                                        {
-                                            <option value="@period.Label" selected="@(SelectedPeriod?.Label == period.Label)">
-                                                @period.Label — @PeriodKindLabel(period)
-                                            </option>
-                                        }
-                                    </select>
-                                </div>
-                                @if (SelectedPeriod is { } activePeriod)
-                                {
-                                    <span class="pcol-period-toolbar__balance">@PeriodBalanceText(activePeriod)</span>
-                                }
-                            </div>
-                        }
-                        @if (MpavRecommendationsEnabled && (SmartDistribution.Count > 0 || SmartDistributionWarning is not null))
-                        {
-                            <section class="pcol-smart" aria-label="Distribución sugerida">
-                                <div class="pcol-smart__head">
-                                    <strong>Distribución sugerida</strong>
-                                    <span>Según los días pendientes y el corte del periodo</span>
-                                </div>
-                                @if (SmartDistributionWarning is { } distributionWarning)
-                                {
-                                    <p class="pcol-smart__warning">@distributionWarning</p>
-                                }
-                                else
-                                {
-                                    <div class="pcol-smart__items">
-                                        @foreach (var item in SmartDistribution)
-                                        {
-                                            <button type="button" class="pcol-smart__item" @onclick="() => SelectMonth(item.Month)">
-                                                <span>@item.Month.Label</span>
-                                                <strong>@VacationUi.Days(item.Days) d</strong>
-                                                <small>@(item.IsMinimum ? "mínimo" : "sugerido")</small>
-                                            </button>
-                                        }
-                                    </div>
-                                }
-                            </section>
-                        }
-
-                        @if (MpavRecommendationsEnabled || EsPeriodoAdelanto)
-                        {
-                        <div class="pcol-legend" aria-label="Zonas de planificación">
-                            @if (EsPeriodoAdelanto)
+                        <PlanningSectionHeader Title="Plan por período" Description="@CalendarWindowLabel">
+                            @if (CanShowNextCalendarWindow)
                             {
-                                <span class="pcol-legend__item pcol-legend__item--advance" title="Los días utilizados se descuentan de tus futuras vacaciones ganadas."><RadzenIcon Icon="schedule" /> Adelanto</span>
+                                <button type="button" class="pcol-calendar-next" disabled="@loadingMoreCalendar" @onclick="LoadNextCalendarWindowAsync">
+                                    @(loadingMoreCalendar ? "Cargando…" : "Ver siguientes meses")
+                                </button>
                             }
-                            else
-                            {
-                                @foreach (var state in PlanningZoneVisuals.All)
-                                {
-                                    <button type="button" class="pcol-legend__item pcol-legend__item--@state.CssClass" title="@state.Tooltip" @onclick="() => OpenManualAsync(state.Zone)"><RadzenIcon Icon="@state.Icon" /> @state.Label</button>
-                                }
-                            }
-                        </div>
-                        }
+                        </PlanningSectionHeader>
 
-                        <div class="pcol-month-grid">
+                        <div id="ibri-ps-months" class="pcol-month-grid">
                             @foreach (var month in PeriodMonths)
                             {
                                 <PlanMonthCard Month="@month" Blocks="@BlocksFor(month)"
                                                Visibilidad="@VisibilityFor(month)"
-                                               MostrarRecomendaciones="@MpavRecommendationsEnabled"
-                                               ExigirMinimo="@MpavEnforceMinimum"
+                                               MostrarRecomendaciones="false"
+                                               ExigirMinimo="false"
                                                PuedePlanificar="@(!PeriodoSinSaldo)" EsAdelantoPeriodo="@EsPeriodoAdelanto"
                                                IsSelected="@IsSelectedMonth(month)" OnSelect="SelectMonth"
                                                OnSelectBlock="OpenBlockDetail" />
@@ -229,12 +244,24 @@ else if (model is not null)
 
                     <div class="pcol-panel-backdrop @(panelOpen ? "is-open" : null)" @onclick="ClosePanel"></div>
 
-                    <aside class="pcol-panel @(panelOpen ? "is-open" : null)" aria-hidden="@(!panelOpen)">
+                    <aside id="ibri-ps-panel" class="pcol-panel @(panelOpen ? "is-open" : null)" aria-hidden="@(!panelOpen)">
                         <header class="pcol-panel__head">
                             <div class="pcol-panel__heading">
-                                <span class="pcol-panel__eyebrow">@PanelEyebrow</span>
-                                <h2>@PanelTitle</h2>
-                                <p class="pcol-panel__subtitle">@panelMonth?.Label</p>
+                                @if (panelMode == "month" && panelMonth is { } headingMonth)
+                                {
+                                    <span class="pcol-panel__eyebrow pcol-panel__eyebrow--month">Planificación por período</span>
+                                    <h2>@headingMonth.Label</h2>
+                                    @if (headingMonth.IsCurrent)
+                                    {
+                                        <span class="pcol-tag pcol-panel__month-current">Mes actual</span>
+                                    }
+                                }
+                                else
+                                {
+                                    <span class="pcol-panel__eyebrow">@PanelEyebrow</span>
+                                    <h2>@PanelTitle</h2>
+                                    <p class="pcol-panel__subtitle">@panelMonth?.Label</p>
+                                }
                             </div>
                             <div class="pcol-panel__head-actions">
                                 @if (panelMode != "month")
@@ -250,40 +277,59 @@ else if (model is not null)
                             {
                                 @if (panelMonth is { } month)
                                 {
-                                    <div class="pcol-panel__subhead">
-                                        <span>@month.Label</span>
-                                        @if (month.IsCurrent)
-                                        {
-                                            <span class="pcol-tag">Mes actual</span>
-                                        }
-                                    </div>
+                                    var monthBlocks = BlocksFor(month).OrderBy(block => block.StartDate).ToList();
+                                    var monthSummary = PlanMonthStatusSummary.Create(monthBlocks);
+                                    var monthRecordCount = MonthlyRecordCount(monthSummary);
+                                    var monthTotalDays = PlanMonthStatusSummary.Days(monthBlocks);
 
-                                    @if (BlocksFor(month).Count == 0)
+                                    <section class="pcol-month-overview" aria-label="Resumen del mes">
+                                        <div class="pcol-month-overview__head">
+                                            <strong>Descansos del mes</strong>
+                                            <span>@monthRecordCount @(monthRecordCount == 1 ? "descanso" : "descansos") · @VacationUi.Days(monthTotalDays) días</span>
+                                        </div>
+                                        <div class="pcol-month-overview__states">
+                                            @if (monthSummary.Planned.Count > 0)
+                                            {
+                                                var count = PlanMonthStatusSummary.UniqueCount(monthSummary.Planned);
+                                                <span class="pcol-month-overview__state is-plan"><span>Planificado</span><strong>@count · @VacationUi.Days(PlanMonthStatusSummary.Days(monthSummary.Planned)) d</strong></span>
+                                            }
+                                            @if (monthSummary.BukPending.Count > 0)
+                                            {
+                                                var count = PlanMonthStatusSummary.UniqueCount(monthSummary.BukPending, isRequest: true);
+                                                <span class="pcol-month-overview__state is-buk"><span>Pendiente en Buk</span><strong>@count · @VacationUi.Days(PlanMonthStatusSummary.Days(monthSummary.BukPending)) d</strong></span>
+                                            }
+                                            @if (monthSummary.Approved.Count > 0)
+                                            {
+                                                var count = PlanMonthStatusSummary.UniqueCount(monthSummary.Approved, isRequest: true);
+                                                <span class="pcol-month-overview__state is-confirmado"><span>Confirmado</span><strong>@count · @VacationUi.Days(PlanMonthStatusSummary.Days(monthSummary.Approved)) d</strong></span>
+                                            }
+                                            @if (monthSummary.Taken.Count > 0)
+                                            {
+                                                var count = PlanMonthStatusSummary.UniqueCount(monthSummary.Taken);
+                                                <span class="pcol-month-overview__state is-gozado"><span>Gozado</span><strong>@count · @VacationUi.Days(PlanMonthStatusSummary.Days(monthSummary.Taken)) d</strong></span>
+                                            }
+                                        </div>
+                                    </section>
+
+                                    @if (monthBlocks.Count == 0)
                                     {
-                                        <p class="pcol-panel__empty">No hay periodos registrados en este mes.</p>
+                                        <p class="pcol-panel__empty"><RadzenIcon Icon="calendar_today" /> Sin descansos registrados</p>
                                     }
                                     else
                                     {
                                         <div class="pcol-panel__list">
-                                            @foreach (var block in BlocksFor(month))
+                                            @foreach (var block in monthBlocks)
                                             {
-                                                <button type="button" class="pcol-period-row" @onclick="() => OpenBlockDetail(block)">
-                                                    <span class="pcol-period-row__dot pcol-period-row__dot--@StatusClass(block.Kind)"></span>
+                                                <button type="button" class="pcol-period-row pcol-period-row--@StatusClass(block.Kind)" @onclick="() => OpenBlockDetail(block)">
+                                                    <span class="pcol-period-row__icon"><VacationStatusIcon Kind="@block.Kind" Size="20" /></span>
                                                     <span class="pcol-period-row__main">
-                                                        <strong>@block.Label</strong>
-                                                        <span>@VacationUi.Date(block.StartDate) – @VacationUi.Date(block.EndDate)</span>
+                                                        <strong>@StatusName(block.Kind)</strong>
+                                                        <span>@FormatBlockDateRange(block.StartDate, block.EndDate)</span>
                                                     </span>
-                                                    <span class="pcol-period-row__days">@VacationUi.Days(block.Days) d</span>
+                                                    <span class="pcol-period-row__days">@VacationUi.Days(block.Days) @(block.Days == 1m ? "día" : "días")</span>
                                                 </button>
                                             }
                                         </div>
-                                    }
-
-                                    @if (!PeriodoSinSaldo)
-                                    {
-                                        <button type="button" class="pcol-primary-action pcol-primary-action--full" disabled="@planningSyncLocked" @onclick="StartCreatePlan">
-                                            + Planificar vacaciones
-                                        </button>
                                     }
                                 }
                             }
@@ -324,35 +370,19 @@ else if (model is not null)
                                     @if (CanEditBlock(block) && CanEditJointBlock(block))
                                     {
                                         <button type="button" class="pcol-primary-action" disabled="@planningSyncLocked" @onclick="() => StartEditPlan(block)">Editar</button>
-                                        <button type="button" class="pcol-danger-action" disabled="@planningSyncLocked" @onclick="() => DeleteFromPanelAsync(block)">Eliminar</button>
+                                        <button type="button" class="pcol-danger-action" disabled="@(saving || planningSyncLocked)" @onclick="() => DeleteFromPanelAsync(block)">@(saving ? "Eliminando…" : "Eliminar")</button>
                                     }
                                     <button type="button" class="pcol-secondary-action" @onclick="BackToMonth">Volver al mes</button>
                                 </div>
                             }
                             else
                             {
-                                @if (SelectedPeriod is { } selectedPeriod && SelectedCalendarMonth is { } selectedMonth)
+                                @if (PlanningPeriod is { } selectedPeriod && SelectedCalendarMonth is { } selectedMonth)
                                 {
                                     <div class="pdrawer-meta">
                                         <div><span>Periodo vacacional</span><strong>@selectedPeriod.Label</strong></div>
                                         <div><span>@(EsPeriodoAdelanto ? "Consolidación" : "Vencimiento")</span><strong>@VacationUi.Date(EsPeriodoAdelanto ? selectedPeriod.Limit : selectedPeriod.VenceEl)</strong></div>
                                     </div>
-
-                                    @if (EsPeriodoAdelanto || MpavRecommendationsEnabled || MpavEnforceMinimum)
-                                    {
-                                    <section class="pdrawer-condition pdrawer-condition--@(EsPeriodoAdelanto ? "advance" : SelectedZone?.CssClass ?? "neutral")">
-                                        <span class="pdrawer-condition__label">@CondicionLabel</span>
-                                        @if (CondicionDias > 0m)
-                                        {
-                                            <div class="pdrawer-condition__number">
-                                                <strong>@VacationUi.Days(CondicionDias)</strong>
-                                                <span>@CondicionUnidad</span>
-                                            </div>
-                                        }
-                                        <p>@CondicionTexto</p>
-                                    </section>
-                                    }
-
                                     <section class="pdrawer-section">
                                         <h3>Selección</h3>
                                         @if (PuedeDividir)
@@ -373,120 +403,119 @@ else if (model is not null)
                                             </div>
                                             <div class="pdrawer-stepper" role="group" aria-label="Cantidad de días">
                                                 <button type="button" aria-label="Quitar un día" disabled="@(!CanDecrease)" @onclick="() => ChangeDaysAsync(-1)">−</button>
-                                                <strong>@VacationUi.Days(QuickDays)</strong>
+                                                <RadzenNumeric TValue="int" Value="@DurationInput" ValueChanged="SetQuickDaysAsync" Min="1" Max="@DurationMax" ShowUpDown="false" Immediate="true" Disabled="@planningSyncLocked" Style="width:4.5rem" />
                                                 <button type="button" aria-label="Agregar un día" disabled="@(!CanIncrease)" @onclick="() => ChangeDaysAsync(1)">+</button>
                                             </div>
                                         </div>
 
-                                        <div class="pdrawer-quick">
-                                            @if (MpavRecommendationsEnabled && !EsPeriodoAdelanto && !PeriodoSinSaldo && SuggestedAdditional > 0m && QuickDays < SuggestedAdditional)
-                                            {
-                                                <button type="button" class="pcol-chip pcol-chip--fill" @onclick="ApplySuggestedMinimum">@SuggestedActionLabel</button>
-                                            }
-                                            @if (CanUseAllBalance)
-                                            {
-                                                <button type="button" class="pcol-chip" @onclick="FillRemaining">Usar todo el saldo: @VacationUi.Days(MaxSelectableDays) d</button>
-                                            }
-                                            @if (QuickDays != 1m)
-                                            {
-                                                <button type="button" class="pcol-chip" @onclick="() => SetQuickDaysAsync(1)">1 día</button>
-                                            }
-                                        </div>
-
-                                        @if (MpavRecommendationsEnabled && !EsPeriodoAdelanto && SelectedCalendarMonth is { } objectiveMonth && objectiveMonth.ObjetivoRecomendado > 0m && objectiveMonth.CoveredDays > 0m)
-                                        {
-                                            <div class="pdrawer-recommendation">
-                                                <div><span>@(objectiveMonth.Zona == MotorRitmoForma.ModoObligatoria ? "Mínimo exigible" : "Objetivo recomendado")</span><strong>@VacationUi.Days(objectiveMonth.ObjetivoRecomendado) d</strong></div>
-                                                <div><span>Ya planificados</span><strong>@VacationUi.Days(objectiveMonth.CoveredDays) d</strong></div>
-                                                @if (objectiveMonth.Zona == MotorRitmoForma.ModoObligatoria)
-                                                {
-                                                    <div><span>El nuevo plan debe cubrir</span><strong>@VacationUi.Days(CondicionDias) d</strong></div>
-                                                }
-                                                else if (objectiveMonth.DiasPendientesObjetivo > 0m)
-                                                {
-                                                    <div class="is-pending"><span>Días adicionales recomendados</span><strong>@VacationUi.Days(objectiveMonth.DiasPendientesObjetivo) d</strong></div>
-                                                }
-                                                else
-                                                {
-                                                    <div class="is-complete"><span>Objetivo del mes</span><strong>Cubierto</strong></div>
-                                                }
-                                            </div>
-                                        }
-
                                         <div class="pcol-form-fields">
                                             <label class="pcol-field">
                                                 <span>@(tipoPlan == "Conjunto" ? "Parte 1 · Inicio" : "Fecha inicio")</span>
-                                                <RadzenDatePicker TValue="DateOnly?" Value="@quickStart" ValueChanged="@OnQuickStartChanged" DateFormat="dd/MM/yyyy" Min="@ToDateTime(Today)" Max="@ToDateTime(selectedPeriod.Limit)" />
+                                                <RadzenDatePicker @key="quickStart" TValue="DateOnly?" Value="@quickStart" ValueChanged="@OnQuickStartChanged" InitialViewDate="@ToDateTime(quickStart ?? CalendarMonthStart ?? Today)" DateFormat="dd/MM/yyyy" Min="@ToDateTime(Today)" Max="@ToDateTime(selectedPeriod.Limit)" />
                                             </label>
                                             <label class="pcol-field">
                                                 <span>@(tipoPlan == "Conjunto" ? "Parte 1 · Fin" : "Fecha fin")</span>
-                                                <RadzenDatePicker TValue="DateOnly?" Value="@quickEnd" ValueChanged="@OnQuickEndChanged" DateFormat="dd/MM/yyyy" Min="@ToDateTime(quickStart ?? Today)" Max="@ToDateTime(selectedPeriod.Limit)" />
+                                                <RadzenDatePicker @key="quickEnd" TValue="DateOnly?" Value="@quickEnd" ValueChanged="@OnQuickEndChanged" InitialViewDate="@ToDateTime(quickEnd ?? quickStart ?? CalendarMonthStart ?? Today)" DateFormat="dd/MM/yyyy" Min="@ToDateTime(quickStart ?? Today)" Max="@ToDateTime(selectedPeriod.Limit)" />
                                             </label>
                                         </div>
+
+                                        @if (tipoPlan == "Individual")
+                                        {
+                                            <section class="pdrawer-distribution" aria-live="polite">
+                                                <h3>¿Qué saldo deseas utilizar?</h3>
+                                                @if (fractionationPending)
+                                                {
+                                                    <div class="pdrawer-validation" role="status"><span class="pdrawer-spinner"></span>Verificando disponibilidad…</div>
+                                                }
+                                                else if (ValidationMessage is { } validationMessage)
+                                                {
+                                                    <div class="pdrawer-error">@validationMessage</div>
+                                                }
+                                                else if (fractionationError is { } simulationError)
+                                                {
+                                                    <div class="pdrawer-error">@simulationError</div>
+                                                }
+                                                else if (availabilitySimulation is { } simulation && simulation.Alternatives.Count == 0)
+                                                {
+                                                    <div class="pdrawer-error">@(simulation.RejectionReason ?? "No hay una distribución válida para estas fechas.")</div>
+                                                }
+                                                else if (availabilitySimulation is { } options && options.Alternatives.Count == 1)
+                                                {
+                                                    var alternative = options.Alternatives[0];
+                                                    <article class="pdrawer-option pdrawer-option--selected" aria-label="Distribución seleccionada">
+                                                        @DistributionOption(alternative)
+                                                    </article>
+                                                }
+                                                else if (availabilitySimulation is { } choices)
+                                                {
+                                                    <div class="pdrawer-options" role="group" aria-label="Alternativas de distribución">
+                                                        @for (var index = 0; index < choices.Alternatives.Count; index++)
+                                                        {
+                                                            var alternativeIndex = index;
+                                                            var alternative = choices.Alternatives[index];
+                                                            <button type="button" class="pdrawer-option @(selectedAlternativeIndex == index ? "pdrawer-option--selected" : null)"
+                                                                    aria-pressed="@(selectedAlternativeIndex == index)" @onclick="() => SelectAlternative(alternativeIndex)">
+                                                                @DistributionOption(alternative)
+                                                            </button>
+                                                        }
+                                                    </div>
+                                                }
+                                                @if (SelectedAlternative is { } contextualAlternative
+                                                    && contextualAlternative.TemporalAssessment?.ContextMessages is { Count: > 0 } contextMessages)
+                                                {
+                                                    @foreach (var message in contextMessages.Distinct(StringComparer.Ordinal))
+                                                    {
+                                                        <small class="pdrawer-option__context">@message</small>
+                                                    }
+                                                }
+                                            </section>
+                                        }
 
                                         @if (tipoPlan == "Conjunto")
                                         {
                                             <div class="pcol-form-fields">
                                                 <label class="pcol-field">
                                                     <span>Parte 2 · Inicio</span>
-                                                    <RadzenDatePicker TValue="DateOnly?" @bind-Value="quickStart2" DateFormat="dd/MM/yyyy" Min="@ToDateTime(Today)" Max="@ToDateTime(selectedPeriod.Limit)" />
+                                                    <RadzenDatePicker @key="quickStart2" TValue="DateOnly?" @bind-Value="quickStart2" InitialViewDate="@ToDateTime(quickStart2 ?? CalendarMonthStart ?? Today)" DateFormat="dd/MM/yyyy" Min="@ToDateTime(Today)" Max="@ToDateTime(selectedPeriod.Limit)" />
                                                 </label>
                                                 <label class="pcol-field">
                                                     <span>Parte 2 · Fin</span>
-                                                    <RadzenDatePicker TValue="DateOnly?" @bind-Value="quickEnd2" DateFormat="dd/MM/yyyy" Min="@ToDateTime(quickStart2 ?? Today)" Max="@ToDateTime(selectedPeriod.Limit)" />
+                                                    <RadzenDatePicker @key="quickEnd2" TValue="DateOnly?" @bind-Value="quickEnd2" InitialViewDate="@ToDateTime(quickEnd2 ?? quickStart2 ?? CalendarMonthStart ?? Today)" DateFormat="dd/MM/yyyy" Min="@ToDateTime(quickStart2 ?? Today)" Max="@ToDateTime(selectedPeriod.Limit)" />
                                                 </label>
                                             </div>
                                         }
                                     </section>
 
                                     <section class="pdrawer-summary">
-                                        <h3>@(EsPeriodoAdelanto ? "Resumen del adelanto" : "Resumen de planificación")</h3>
-                                        <div class="pdrawer-row"><span>@(EsPeriodoAdelanto ? "Saldo disponible" : "Saldo pendiente")</span><strong>@VacationUi.Days(ResumenPendiente) días</strong></div>
-                                        <div class="pdrawer-row"><span>Esta planificación</span><strong>−@VacationUi.Days(ResumenDias) días</strong></div>
-                                        @if (EsEdicion)
+                                        <h3>Resumen de planificación</h3>
+                                        <div class="pdrawer-summary__values">
+                                            <div>
+                                                <span>Saldo disponible</span>
+                                                <strong>@VacationUi.Days(ResumenPendiente) d</strong>
+                                                @if (fractionationPending && tipoPlan == "Individual")
+                                                {
+                                                    <small>Estimado</small>
+                                                }
+                                            </div>
+                                            <div><span>@(tipoPlan == "Individual" && SelectedAlternative is null ? "Duración seleccionada" : "Esta planificación")</span><strong>−@VacationUi.Days(ResumenDias) d</strong></div>
+                                            <div class="pdrawer-summary__remaining">
+                                                <span>Saldo restante</span>
+                                                <strong>@(tipoPlan == "Individual" && fractionationPending ? $"{VacationUi.Days(ResumenDespues)} d" : tipoPlan == "Individual" && SelectedAlternative is null ? "—" : $"{VacationUi.Days(ResumenDespues)} d")</strong>
+                                                @if (fractionationPending && tipoPlan == "Individual")
+                                                {
+                                                    <small>Estimado · se confirma al validar</small>
+                                                }
+                                            </div>
+                                        </div>
+                                        @if (!fractionationPending && SelectedAlternative is not null && !EsPeriodoAdelanto && ResumenTotal > 0m)
                                         {
-                                            <div class="pdrawer-edit">
-                                                <div><span>Planificación original</span><strong>@VacationUi.Days(DiasOriginales) d</strong></div>
-                                                <div><span>Nueva planificación</span><strong>@VacationUi.Days(DiasNuevos) d</strong></div>
-                                                <div><span>@DeltaLabel</span><strong>@(DiasDelta >= 0m ? "+" : "")@VacationUi.Days(DiasDelta) d</strong></div>
+                                            <div class="pdrawer-progress" role="progressbar" aria-label="Cobertura de planificación" aria-valuemin="0" aria-valuemax="100" aria-valuenow="@ResumenCoberturaPercent">
+                                                <span style="width:@ResumenCoberturaPercent%"></span>
                                             </div>
                                         }
-                                        <div class="pdrawer-separator"></div>
-                                        <div class="pdrawer-after"><span>@(EsPeriodoAdelanto ? "Saldo disponible después de guardar" : "Saldo después de guardar")</span><strong>@VacationUi.Days(ResumenDespues) d</strong></div>
-                                        <div class="pdrawer-progress @(EsPeriodoAdelanto ? "pdrawer-progress--advance" : null)">
-                                            <span class="pdrawer-progress__covered" style="width:@(ResumenCubiertosAntes / ResumenTotal * 100m)%"></span>
-                                            <span class="pdrawer-progress__plan" style="width:@(ResumenDias / ResumenTotal * 100m)%"></span>
-                                            <span class="pdrawer-progress__remaining" style="width:@(Math.Max(0m, ResumenTotal - ResumenCubiertosDespues) / ResumenTotal * 100m)%"></span>
-                                        </div>
-                                        @if (EsPeriodoAdelanto)
+                                        @if (tipoPlan == "Conjunto" && ValidationMessage is { } jointValidation)
                                         {
-                                            <div class="pdrawer-coverage">@VacationUi.Days(ResumenDespues) de @VacationUi.Days(ResumenTotal) días disponibles después de guardar.</div>
-                                        }
-                                        else
-                                        {
-                                            <div class="pdrawer-coverage">@VacationUi.Days(ResumenCubiertosDespues) de @VacationUi.Days(model.EnRiesgo) días cubiertos después de guardar.</div>
-                                        }
-                                        @if (MpavRecommendationsEnabled && ResumenMinimo is { Length: > 0 })
-                                        {
-                                            <div class="pdrawer-minimum">@ResumenMinimo</div>
-                                        }
-                                        @if (EsPeriodoAdelanto)
-                                        {
-                                            <details class="pdrawer-impact">
-                                                <summary>Impacto en las próximas vacaciones ganadas</summary>
-                                                <div class="pdrawer-row"><span>Días generados del periodo</span><strong>@VacationUi.Days(SelectedPeriod?.Days ?? 0m) d</strong></div>
-                                                <div class="pdrawer-row"><span>Adelanto de esta planificación</span><strong>−@VacationUi.Days(ResumenDias) d</strong></div>
-                                                <div class="pdrawer-row"><span>Saldo adelantable restante</span><strong>@VacationUi.Days(ResumenDespues) d</strong></div>
-                                                <p>Los días utilizados se descontarán cuando se consolide el nuevo saldo ganado.</p>
-                                            </details>
-                                        }
-                                        @if (ResumenBloqueado)
-                                        {
-                                            <div class="pdrawer-error">@ResumenMensaje</div>
-                                        }
-                                        else if (ResumenMensaje is { Length: > 0 })
-                                        {
-                                            <div class="pdrawer-ok"><RadzenIcon Icon="check_circle" /> @ResumenMensaje</div>
+                                            <div class="pdrawer-error">@jointValidation</div>
                                         }
                                     </section>
 
@@ -497,11 +526,20 @@ else if (model is not null)
                                 }
                             }
                         </div>
-                        @if (panelMode is "create" or "edit" && SelectedPeriod is not null && SelectedCalendarMonth is not null)
+                        @if (panelMode is "create" or "edit" && PlanningPeriod is not null && SelectedCalendarMonth is not null)
                         {
                             <footer class="pdrawer-footer">
                                 <button type="button" class="pcol-secondary-action" @onclick="CancelForm">Cancelar</button>
-                                <button type="button" class="pcol-primary-action" disabled="@(saving || ResumenBloqueado || planningSyncLocked)" @onclick="SavePanelAsync">@(panelMode == "edit" ? "Guardar cambios" : "Guardar planificación")</button>
+                                <button type="button" class="pcol-primary-action" disabled="@(saving || ResumenBloqueado || planningSyncLocked)" @onclick="SavePanelAsync">@(saving ? "Guardando…" : panelMode == "edit" ? "Guardar cambios" : "Guardar planificación")</button>
+                            </footer>
+                        }
+                        @if (panelMode == "month" && !PeriodoSinSaldo)
+                        {
+                            <footer class="pcol-panel__month-action">
+                                <button type="button" class="pcol-primary-action pcol-primary-action--full" disabled="@planningSyncLocked" @onclick="StartCreatePlan">
+                                    <span class="pcol-panel__month-action-icon"><RadzenIcon Icon="add" /></span>
+                                    <span>Planificar vacaciones</span>
+                                </button>
                             </footer>
                         }
                     </aside>
@@ -509,19 +547,28 @@ else if (model is not null)
             </RadzenTabsItem>
 
             <RadzenTabsItem Text="@PlanificacionTabs.Label(PlanificacionTabs.Envio)">
-                <EnvioPlanificacionTab BossEmployeeId="@bossEmployeeId" EmployeeId="@EmployeeId" Locked="@planningSyncLocked" OnChanged="LoadAsync" OnGoToConciliation="OpenConciliationTab" />
+                @if (activeTab == PlanificacionTabs.Envio)
+                {
+                    <EnvioPlanificacionTab BossEmployeeId="@bossEmployeeId" EmployeeId="@EmployeeId" Locked="@planningSyncLocked" OnChanged="LoadAsync" OnGoToConciliation="OpenConciliationTab" />
+                }
             </RadzenTabsItem>
 
             <RadzenTabsItem Text="@PlanificacionTabs.Label(PlanificacionTabs.Conciliacion)">
-                <ConciliacionPlanificacionTab BossEmployeeId="@bossEmployeeId" EmployeeId="@EmployeeId" Locked="@planningSyncLocked" OnChanged="LoadAsync" />
+                @if (activeTab == PlanificacionTabs.Conciliacion)
+                {
+                    <ConciliacionPlanificacionTab BossEmployeeId="@bossEmployeeId" EmployeeId="@EmployeeId" Locked="@planningSyncLocked" OnChanged="LoadAsync" />
+                }
             </RadzenTabsItem>
 
             <RadzenTabsItem Text="@PlanificacionTabs.Label(PlanificacionTabs.Historial)">
-                <div class="pcol-tabbody">
-                    <PanelBolsas Bags="@model.Bags" AdelantoDias="@model.AdelantoDias" />
+                @if (activeTab == PlanificacionTabs.Historial)
+                {
+                    <div class="pcol-tabbody">
+                        <PlanningSectionHeader Title="Historial de períodos y bolsas" Description="Consulta los saldos, vencimientos y movimientos registrados." />
+                        <PanelBolsas Bags="@model.Bags" AdelantoDias="@model.AdelantoDias" />
 
                     <div class="pcol-history">
-                        <h3>Periodos del colaborador</h3>
+                        <h3>Períodos del colaborador</h3>
                         <table class="pcol-history__table">
                             <thead>
                                 <tr><th>Periodo</th><th>Días</th><th>Vence</th><th>Estado</th></tr>
@@ -533,13 +580,14 @@ else if (model is not null)
                                         <td>@periodo.Label</td>
                                         <td>@VacationUi.Days(periodo.Days) d</td>
                                         <td>@VacationUi.Date(periodo.VenceEl)</td>
-                                        <td>@(periodo.EsProporcional ? "Truncos / Adelanto" : periodo.Estado)</td>
+                                        <td>@(periodo.EsProporcional ? "En formación" : periodo.Estado)</td>
                                     </tr>
                                 }
                             </tbody>
                         </table>
                     </div>
-                </div>
+                    </div>
+                }
             </RadzenTabsItem>
 
             @if (PlanificacionTabs.MostrarSimuladorPostergacion)
@@ -627,47 +675,49 @@ else if (model is not null)
     private ImpactoRangoVm? impacto;
     private ImpactoPlan? contexto;
     private CancellationTokenSource? impactoDebounce;
+    private VacationPlanningAvailabilityDto? availabilitySimulation;
+    private int? selectedAlternativeIndex;
+    private int calendarHorizonMonths = 12;
+    private int visibleCalendarWindow;
+    private bool loadingMoreCalendar;
+    private bool fractionationPending;
+    private string? fractionationError;
+    private int? knownExecutableCapacity;
+    private readonly PlanningSimulationRequestGate simulationRequestGate = new();
     private bool? bodyScrollLocked;
+    private long? pendingUiRenderStartedAt;
+    private bool refreshingIndicators;
+    private bool indicatorBalancesStale;
+    private string? indicatorRefreshError;
+    private CancellationTokenSource? indicatorRefreshCts;
+    private int indicatorRefreshVersion;
+    private DateOnly? indicatorRefreshFrom;
+    private DateOnly? indicatorRefreshTo;
+    private int? lastEmployeeId;
+    private bool componentDisposed;
 
     private decimal CoveredDays => Math.Min(model?.EnRiesgo ?? 0m, model?.Consumido ?? 0m);
+
+    private PlanningPeriodIndicators SelectedPeriodMetrics => PlanningPeriodIndicators.Create(SelectedPeriod, Today);
+    private decimal CoverageSegmentWidth(bool isBuk)
+    {
+        var balance = SelectedPeriodMetrics.BalanceDays;
+        if (balance <= 0m) return 0m;
+        var days = isBuk ? SelectedPeriodMetrics.BukRequestedDays : SelectedPeriodMetrics.PlannedDays;
+        var before = isBuk ? SelectedPeriodMetrics.PlannedDays : 0m;
+        return Math.Clamp(Math.Min(days, Math.Max(0m, balance - before)) / balance * 100m, 0m, 100m);
+    }
 
     private int CoveragePercent => model is null || model.EnRiesgo <= 0m
         ? 0
         : (int)Math.Round(Math.Clamp(CoveredDays / model.EnRiesgo * 100m, 0m, 100m));
 
-    private string RiskLabel => model is null
-        ? "sin datos"
-        : model.EnRiesgo <= 0m
-            ? "sin pendientes"
-            : model.Priority switch
-            {
-                "critico" => "alto",
-                "regularizacion" => "regularización",
-                _ => "normal"
-            };
+    private string? RiskLabel => model is null
+        ? null
+        : PlanningPeriodPresentation.Risk(model.Priority, model.EnRiesgo);
     private DateOnly Today => Clock.PeruToday();
 
-    private bool DiagnosticoMpav => Configuration.GetValue<bool>("DiagnosticoMpav");
-    private bool MpavRecommendationsEnabled => Configuration.GetValue<bool>("PlanificacionControl:MpavRecommendationsEnabled");
-    private bool MpavEnforceMinimum => Configuration.GetValue<bool>("PlanificacionControl:MpavEnforceMinimum");
     private bool JointPlanningEnabled => Configuration.GetValue<bool>("PlanificacionControl:JointPlanningEnabled");
-
-    private void LogDiagnostico(string momento)
-    {
-        if (!DiagnosticoMpav) return;
-
-        Logger.LogInformation(
-            "[DIAG-MPAV] UI {Momento}: piso={Piso} eleccion={Eleccion} AvailableDays={AvailableDays} periodo={Periodo} faltante={Faltante} saldoPeriodo={SaldoPeriodo} adelanto={Adelanto} quickDays={QuickDays}",
-            momento,
-            model?.Ritmo?.PisoActual,
-            model?.Ritmo?.EleccionActual,
-            AvailableDays,
-            SelectedPeriod?.Label ?? "(sin periodo)",
-            SelectedPeriod?.Faltante,
-            SelectedPeriod?.Days,
-            SelectedPeriod?.AdelantoDays,
-            QuickDays);
-    }
 
     private PeriodoVacacionalVm? SelectedPeriod
     {
@@ -681,12 +731,21 @@ else if (model is not null)
                 return chosen;
             }
 
+            return PlanningPeriod;
+        }
+    }
+
+    private PeriodoVacacionalVm? PlanningPeriod
+    {
+        get
+        {
+            if (model is null) return null;
             return model.Periodos
                     .Where(periodo => periodo.Modo == "Vigente" && periodo.Faltante > 0m)
                     .OrderBy(periodo => periodo.Limit)
                     .FirstOrDefault()
                 ?? model.Periodos
-                    .Where(periodo => periodo.Modo == "Adelanto" && periodo.AdelantoDays > 0m)
+                    .Where(periodo => periodo.Modo == "EnFormacion" && periodo.AdelantoDays > 0m)
                     .OrderBy(periodo => periodo.Limit)
                     .FirstOrDefault();
         }
@@ -696,127 +755,55 @@ else if (model is not null)
         ?? model?.Scenarios.FirstOrDefault(scenario => scenario.IsCurrent)
         ?? model?.Scenarios.FirstOrDefault();
 
-    private string PeriodKindLabel(PeriodoVacacionalVm period) =>
-        period.Modo == "Adelanto" ? "Adelanto" : period.EsProporcional ? "Trunca" : "Ganada";
+    private static string PeriodRange(PeriodoVacacionalVm period) =>
+        $"{VacationUi.Date(period.PeriodStart ?? period.Start)} – {VacationUi.Date(period.Limit)}";
 
-    private string PeriodBalanceText(PeriodoVacacionalVm period) =>
-        period.Modo == "Adelanto"
-            ? $"Generados: {VacationUi.Days(period.Days)} d · por adelantar: {VacationUi.Days(period.AdelantoDays)} d"
-            : $"Por cubrir: {VacationUi.Days(period.Faltante)} d · BUK: {VacationUi.Days(period.BukCovered)} d";
+    private string PeriodDeadlineText(PeriodoVacacionalVm period)
+    {
+        if (period.Modo == "EnFormacion") return $"Consolidación prevista el {VacationUi.Date(period.Limit)}";
+        if (period.Limit < Today) return $"Venció el {VacationUi.Date(period.Limit)}";
+        return $"Vence el {VacationUi.Date(period.Limit)}";
+    }
 
     private async Task OnPeriodChanged(ChangeEventArgs args)
     {
         selectedPeriodLabel = args.Value?.ToString();
-        if (panelMonth is { } month) PrefillForm(month);
-        await RefreshImpactoAsync(debounce: false);
+        visibleCalendarWindow = 0;
+        // El selector solo cambia el contexto de consulta superior; conserva calendario y formulario.
     }
-    private SuggestedDistributionVm SuggestedDistribution => PlanningDistributionBuilder.Build(
-        model?.PorPlanificar ?? 0m,
-        Today,
-        SelectedPeriod?.Limit ?? model?.CriticalDate ?? Today.AddMonths(6),
-        model?.Months ?? []);
-
-    private IReadOnlyList<(MesPlanVm Month, decimal Days, bool IsMinimum)> SmartDistribution =>
-        SuggestedDistribution.Months
-            .Select(month => (month.Month, month.Days, month.IsMinimum))
-            .ToList();
-
-    private string? SmartDistributionWarning => SuggestedDistribution.Warning;
-    private VisibilidadMesVm? SelectedVisibilidad => SelectedCalendarMonth is { } month && model is not null && MpavRecommendationsEnabled
-        ? PlanningVisibility.Para(model.Months, month, BlocksFor(month).Count > 0)
-        : null;
-
-    private VisibilidadMesVm VisibilityFor(MesPlanVm month) => model is null
-        ? new VisibilidadMesVm(TipoVisibilidadMes.Normal)
-        : MpavRecommendationsEnabled
-            ? PlanningVisibility.Para(model.Months, month, BlocksFor(month).Count > 0)
-            : new VisibilidadMesVm(TipoVisibilidadMes.Normal);
-
-    private string? PanelMinimosTexto
-    {
-        get
-        {
-            if (SelectedCalendarMonth is not { } month
-                || month.MinimoMesSiguiente <= 0m
-                || month.MinimoMesSiguiente == month.MinimoEsteMes)
-            {
-                return null;
-            }
-
-            var next = new DateOnly(month.Year, month.Month, 1).AddMonths(1).ToString("MMMM yyyy", EsPe);
-            return $"Este mes: {VacationUi.Days(month.MinimoEsteMes)} días. Desde {next}: {VacationUi.Days(month.MinimoMesSiguiente)} días.";
-        }
-    }
-    private string? AnticipoBloqueoTexto => model is null
-        ? null
-        : PlanningVisibility.AnticipoBloqueo(model.Months, SelectedCalendarMonth);
+    private VisibilidadMesVm VisibilityFor(MesPlanVm month) => new(TipoVisibilidadMes.Normal);
 
     private bool PeriodoSinSaldo => model is null
-        || (model.PorPlanificar <= 0m && (SelectedPeriod?.AdelantoDays ?? 0m) <= 0m);
+        || (model.PorPlanificar <= 0m && (PlanningPeriod?.AdelantoDays ?? 0m) <= 0m);
 
-    private bool EsPeriodoAdelanto => SelectedPeriod?.Modo == "Adelanto";
+    private bool EsPeriodoAdelanto => PlanningPeriod is { Modo: "EnFormacion", AdelantoDays: > 0m };
     private bool EsEdicion => panelMode == "edit" && panelBlock is not null;
+    private DateOnly? CalendarMonthStart => panelMonth is { } month
+        ? new DateOnly(month.Year, month.Month, 1)
+        : null;
     private decimal DiasOriginales => !EsEdicion ? 0m : GroupBlocks(panelBlock!).Count > 0
         ? GroupBlocks(panelBlock!).Sum(block => block.Days)
         : panelBlock!.Days;
     private decimal DiasNuevos => QuickDays + QuickDays2;
-    private decimal DiasDelta => DiasNuevos - DiasOriginales;
-    private string DeltaLabel => DiasDelta > 0m
-        ? $"Días adicionales: {VacationUi.Days(DiasDelta)}"
-        : DiasDelta < 0m
-            ? $"Días liberados: {VacationUi.Days(Math.Abs(DiasDelta))}"
-            : "Sin cambio de duración";
-
-    private bool EsUltimoMesConSaldo => !EsPeriodoAdelanto
-        && model is { PorPlanificar: > 0m }
-        && SelectedCalendarMonth is { } selected
-        && model.Months
-            .Where(month => month.Habilitado && month.Zona is not null)
-            .OrderBy(month => month.Year)
-            .ThenBy(month => month.Month)
-            .LastOrDefault() is { } last
-        && last.Year == selected.Year
-        && last.Month == selected.Month;
-
-    private string AccionMensaje => EsPeriodoAdelanto
-        ? "Los días usados se descuentan de tus futuras vacaciones ganadas."
-        : SelectedVisibilidad?.Mensaje
-            ?? SelectedVisibilidad?.Aviso
-            ?? "Elige el rango que quieres planificar y revisa el impacto antes de guardar.";
-
-    private ImpactoMesSimulacion? ContextoMes => contexto?.Meses.FirstOrDefault(item => item.Mes == selectedMonthStart);
-
-    private string? EffectiveZone => ContextoMes?.Zona ?? SelectedCalendarMonth?.Zona;
-    private PlanningZoneVisual? SelectedZone => PlanningZoneVisuals.For(EffectiveZone);
-
-    private string CondicionLabel => EsPeriodoAdelanto
-        ? "Vacaciones adelantadas"
-        : SelectedZone?.Label ?? "Planificación libre";
-
-    private decimal CondicionDias => EsPeriodoAdelanto
-        ? Math.Max(0m, SelectedPeriod?.AdelantoDays ?? 0m)
-        : EffectiveZone == MotorRitmoForma.ModoObligatoria
-            ? ContextoMes?.Piso ?? SelectedCalendarMonth?.MinimoEsteMes ?? 0m
-            : SelectedCalendarMonth?.Recomendado ?? 0m;
-
-    private string CondicionUnidad => EsPeriodoAdelanto
-        ? "días disponibles para adelantar"
-        : EffectiveZone == MotorRitmoForma.ModoObligatoria
-            ? "días obligatorios"
-            : "días recomendados";
-
-    private string CondicionTexto => EsPeriodoAdelanto
-        ? "Los días utilizados se descontarán de las futuras vacaciones ganadas."
-        : PlanningVisibility.Mensaje(EffectiveZone, CondicionDias)
-            ?? "Puedes elegir el rango que necesites.";
-
     private decimal SaldoBase => EsPeriodoAdelanto
-        ? Math.Max(0m, SelectedPeriod?.AdelantoDays ?? 0m) + DiasOriginales
+        ? Math.Max(0m, PlanningPeriod?.AdelantoDays ?? 0m) + DiasOriginales
         : Math.Max(0m, model?.PorPlanificar ?? 0m) + DiasOriginales;
 
-    private decimal ResumenPendiente => SaldoBase;
-    private decimal ResumenDias => impacto?.DiasTomados ?? DiasNuevos;
-    private decimal ResumenDespues => Math.Max(0m, SaldoBase - ResumenDias);
+    private decimal ResumenPendiente => tipoPlan == "Individual"
+        ? availabilitySimulation is { } simulation
+            ? SimulationBalanceBefore(simulation)
+            : knownExecutableCapacity ?? SaldoBase
+        : SaldoBase;
+    private decimal ResumenDias => tipoPlan == "Individual"
+        ? fractionationPending ? QuickDays : SelectedAlternative?.Legs.Sum(leg => leg.Days) ?? QuickDays
+        : impacto?.DiasTomados ?? DiasNuevos;
+    private decimal ResumenDespues => tipoPlan == "Individual"
+        ? fractionationPending
+            ? Math.Max(0m, (knownExecutableCapacity ?? SaldoBase) - QuickDays)
+            : availabilitySimulation is { } projection && SelectedAlternative is { } selected
+                ? SimulationBalanceAfter(projection, selected)
+                : Math.Max(0m, SaldoBase - ResumenDias)
+        : Math.Max(0m, SaldoBase - ResumenDias);
     private decimal ResumenCubiertosAntes => EsPeriodoAdelanto
         ? Math.Max(0m, SaldoBase - ResumenPendiente)
         : Math.Min(model?.EnRiesgo ?? 0m, CoveredDays);
@@ -824,26 +811,13 @@ else if (model is not null)
         ? Math.Max(0m, SaldoBase - ResumenDespues)
         : Math.Min(model?.EnRiesgo ?? 0m, ResumenCubiertosAntes + ResumenDias);
     private decimal ResumenTotal => Math.Max(1m, EsPeriodoAdelanto ? SaldoBase : model?.EnRiesgo ?? 1m);
-    private string ResumenMinimo => EsPeriodoAdelanto
-        ? string.Empty
-        : impacto is { MesSiguiente: { } mes }
-            ? $"Mínimo proyectado en {mes}: {VacationUi.Days(impacto.MinimoAntes)} días → {VacationUi.Days(impacto.MinimoDespues)} días"
-            : string.Empty;
-    private bool ResumenBloqueado =>
-        ValidationMessage is not null
-        || (MpavEnforceMinimum && !EsPeriodoAdelanto
-            && EffectiveZone == MotorRitmoForma.ModoObligatoria
-            && ResumenDias > 0m
-            && ResumenDias < CondicionDias);
+    private bool ResumenBloqueado => ValidationMessage is not null
+        || fractionationPending
+        || (tipoPlan == "Individual" && (availabilitySimulation?.IsCovered != true || SelectedAlternative is null));
 
-    private string? ResumenMensaje => ResumenBloqueado
-        ? ValidationMessage
-            ?? $"Debes planificar al menos {VacationUi.Days(CondicionDias)} días en {SelectedCalendarMonth?.Label ?? "este mes"}. Te faltan {VacationUi.Days(Math.Max(0m, CondicionDias - ResumenDias))} días para cumplir el mínimo."
-        : SelectedCalendarMonth is null
-            ? null
-            : EsPeriodoAdelanto
-                ? "Puedes guardar este adelanto."
-                : "Puedes guardar esta planificación.";
+    private int ResumenCoberturaPercent => model is null || model.EnRiesgo <= 0m
+        ? 0
+        : (int)Math.Round(Math.Clamp(ResumenCubiertosDespues / model.EnRiesgo * 100m, 0m, 100m));
     private string PanelTitle => panelMode switch
     {
         "detail" => "Detalle del periodo",
@@ -862,13 +836,22 @@ else if (model is not null)
 
     private decimal QuickDays =>
         quickStart is { } start && quickEnd is { } end && end >= start
-            ? end.DayNumber - start.DayNumber + 1
+            ? PlanningSelectionState.Duration(start, end)
             : 0m;
 
     private decimal QuickDays2 =>
         quickStart2 is { } start && quickEnd2 is { } end && end >= start
             ? end.DayNumber - start.DayNumber + 1
             : 0m;
+
+    private int DurationInput => Math.Max(1, (int)QuickDays);
+    private int DurationMax => Math.Max(1, (int)Math.Floor(MaxSelectableDays));
+    private VacationPlanningAllocationAlternative? SelectedAlternative =>
+        availabilitySimulation is { } simulation
+        && selectedAlternativeIndex is { } index
+        && index >= 0 && index < simulation.Alternatives.Count
+            ? simulation.Alternatives[index]
+            : null;
 
     private string PlanificarTone =>
         model?.Priority is "critico" or "regularizacion" ? "pcol-ind--danger" : "pcol-ind--warning";
@@ -877,13 +860,15 @@ else if (model is not null)
     {
         get
         {
-            var available = SelectedPeriod is { } period
-                ? Math.Max(0m, period.Modo == "Adelanto"
+            var available = knownExecutableCapacity is { } capacity
+                ? capacity
+                : PlanningPeriod is { } period
+                ? Math.Max(0m, period.Modo == "EnFormacion"
                     ? (period.AdelantoDays > 0m ? period.AdelantoDays : period.Days)
                     : period.Faltante)
                 : Math.Max(0m, model?.PorPlanificar ?? 0m);
 
-            if (panelMode == "edit" && panelBlock is { } editing)
+            if (knownExecutableCapacity is null && panelMode == "edit" && panelBlock is { } editing)
             {
                 available += Math.Max(0m, editing.Days);
             }
@@ -913,59 +898,136 @@ else if (model is not null)
             if (EsPeriodoAdelanto) return 1m;
             if (SelectedCalendarMonth is null) return 0m;
             if (SelectedCalendarMonth.IsMonthCovered) return model?.PorPlanificar > 0m ? 1m : 0m;
-            if (EffectiveZone == MotorRitmoForma.ModoObligatoria) return CondicionDias;
-
-            var pending = SelectedCalendarMonth.DiasPendientesObjetivo;
-            return pending > 0m ? pending : 1m;
+            return 1m;
         }
     }
 
-    private decimal SuggestedAdditional => EffectiveZone == MotorRitmoForma.ModoObligatoria
-        ? CondicionDias
-        : SelectedCalendarMonth?.DiasPendientesObjetivo
-            ?? Math.Max(0m, SuggestedPiso - SelectedCoveredDays);
 
     private decimal MaxSelectableDays
     {
         get
         {
-            var available = (int)Math.Floor(Math.Max(1m, AvailableDays));
+            var available = (int)Math.Floor(Math.Max(0m, AvailableDays));
             if (quickStart is not { } start) return available;
-            var month = panelMonth is { } selected
-                ? new DateOnly(selected.Year, selected.Month, 1)
-                : new DateOnly(start.Year, start.Month, 1);
-            var monthEnd = month.AddMonths(1).AddDays(-1);
-            if (SelectedPeriod?.Limit is { } limit && limit < monthEnd) monthEnd = limit;
-            var room = monthEnd.DayNumber - start.DayNumber + 1;
-            return Math.Max(1, Math.Min(available, room));
+            var end = PlanningPeriod?.Limit ?? DateOnly.MaxValue;
+            var room = end.DayNumber - start.DayNumber + 1;
+            return Math.Max(0, Math.Min(available, room));
         }
     }
 
     private bool CanIncrease => QuickDays < MaxSelectableDays;
     private bool CanDecrease => QuickDays > 1m;
-    private bool CanUseAllBalance
-    {
-        get
-        {
-            if (EsPeriodoAdelanto || ResumenBloqueado || MaxSelectableDays <= QuickDays || AvailableDays <= QuickDays) return false;
-            if (quickStart is not { } start) return false;
-            return !HasOverlap(start, start.AddDays((int)MaxSelectableDays - 1));
-        }
-    }
-
     private string DurationRange => quickStart is { } start && quickEnd is { } end
         ? $"{VacationUi.Date(start)} - {VacationUi.Date(end)}"
         : "Elige las fechas";
 
-    private string SuggestedActionLabel => EffectiveZone == MotorRitmoForma.ModoObligatoria
-        ? $"Cumplir mínimo: {VacationUi.Days(SuggestedAdditional)} d"
-        : SelectedCoveredDays > 0m
-            ? $"Completar objetivo: {VacationUi.Days(SuggestedAdditional)} d"
-            : $"Usar recomendado: {VacationUi.Days(SuggestedAdditional)} d";
-    private bool PuedeDividir => JointPlanningEnabled && (tipoPlan == "Conjunto"
-        || (!EsPeriodoAdelanto
-            && !IsSelectedMonthCovered
-            && EffectiveZone == MotorRitmoForma.ModoObligatoria));
+    private void SelectAlternative(int index)
+    {
+        selectedAlternativeIndex = index;
+    }
+
+    private RenderFragment DistributionOption(VacationPlanningAllocationAlternative alternative) => @<div class="pdrawer-option__content">
+        <span class="pdrawer-option__icon"><RadzenIcon Icon="@DistributionIcon(alternative)" /></span>
+        <span class="pdrawer-option__main">
+            <strong>@DistributionTitle(alternative)</strong>
+            @foreach (var leg in alternative.Legs.OrderBy(leg => leg.StartDate))
+            {
+                <span>@VacationUi.Date(leg.StartDate) – @VacationUi.Date(leg.EndDate) · @VacationUi.Days(leg.Days) d · @FractionationBlockLabel(leg.Block)</span>
+            }
+            @if (GeneratedRestCount(alternative) > 1)
+            {
+                <small>Se guardarán <strong>@GeneratedRestCount(alternative)</strong> descansos.</small>
+            }
+            @if (FlexibleRemaining(alternative) is { } remaining)
+            {
+                <small>Quedan <strong>@VacationUi.Days(remaining)</strong> @(remaining == 1m ? "día flexible" : "días flexibles").</small>
+            }
+            @if (alternative.Legs.Select(leg => leg.Period).Distinct(StringComparer.OrdinalIgnoreCase).Skip(1).Any())
+            {
+                @foreach (var period in alternative.Legs.GroupBy(leg => leg.Period, StringComparer.OrdinalIgnoreCase))
+                {
+                    <small>@period.Key: @VacationUi.Days(period.Sum(leg => leg.Days)) d.</small>
+                }
+            }
+        </span>
+        @if (SelectedAlternative is { } selected && ReferenceEquals(selected, alternative))
+        {
+            <RadzenIcon Icon="check_circle" class="pdrawer-option__check" />
+        }
+    </div>;
+
+    private static string DistributionTitle(VacationPlanningAllocationAlternative alternative)
+    {
+        var blocks = alternative.Legs.Select(leg => leg.Block).Distinct().ToHashSet();
+        if (blocks.SetEquals([VacationFractionationBlock.Flexible]))
+        {
+            var flexibleDays = alternative.Legs.Sum(leg => leg.Days);
+            return $"Descanso flexible · {VacationUi.Days(flexibleDays)} {(flexibleDays == 1m ? "día" : "días")}";
+        }
+        var parts = new List<string>();
+        foreach (var block in new[] { VacationFractionationBlock.Fixed7, VacationFractionationBlock.Fixed8, VacationFractionationBlock.Flexible })
+        {
+            var days = alternative.Legs.Where(leg => leg.Block == block).Sum(leg => leg.Days);
+            if (days > 0m) parts.Add($"{VacationUi.Days(days)} {(days == 1m ? "día" : "días")}");
+        }
+        return $"Descanso de {string.Join(" + ", parts)}";
+    }
+
+    private static string FractionationBlockLabel(VacationFractionationBlock block) => block switch
+    {
+        VacationFractionationBlock.Fixed7 => "Descanso de 7 días",
+        VacationFractionationBlock.Fixed8 => "Descanso de 8 días",
+        VacationFractionationBlock.Flexible => "Días flexibles",
+        _ => "Días disponibles"
+    };
+
+    private static decimal? FlexibleRemaining(VacationPlanningAllocationAlternative alternative)
+    {
+        var flexibleLegs = alternative.Legs.Where(leg => leg.Block == VacationFractionationBlock.Flexible).ToArray();
+        if (flexibleLegs.Length == 0) return null;
+        return flexibleLegs
+            .Select(leg => alternative.PeriodsAfter.FirstOrDefault(period =>
+                string.Equals(period.VinculoLaboralId, leg.VinculoLaboralId, StringComparison.OrdinalIgnoreCase)
+                && string.Equals(period.EarningPeriodId, leg.EarningPeriodId, StringComparison.OrdinalIgnoreCase))?.Flexible.Pending ?? 0m)
+            .Distinct()
+            .Sum();
+    }
+
+    private static string DistributionIcon(VacationPlanningAllocationAlternative alternative) =>
+        alternative.Legs.All(leg => leg.Block == VacationFractionationBlock.Flexible)
+            ? "event_available"
+            : "view_week";
+
+    private static int GeneratedRestCount(VacationPlanningAllocationAlternative alternative)
+    {
+        var rests = 0;
+        DateOnly? flexibleEnd = null;
+        foreach (var leg in alternative.Legs.OrderBy(leg => leg.StartDate).ThenBy(leg => leg.EndDate))
+        {
+            if (leg.Block == VacationFractionationBlock.Flexible)
+            {
+                if (flexibleEnd is null || flexibleEnd.Value.AddDays(1) != leg.StartDate)
+                    rests++;
+                flexibleEnd = leg.EndDate;
+                continue;
+            }
+
+            flexibleEnd = null;
+            rests++;
+        }
+
+        return rests;
+    }
+
+    private static decimal SimulationBalanceBefore(VacationPlanningAvailabilityDto simulation) =>
+        simulation.Periods.Where(period => period.IsAvailableForPlanning).Sum(period => period.ExecutableDaysAvailable);
+
+    private static decimal SimulationBalanceAfter(
+        VacationPlanningAvailabilityDto simulation,
+        VacationPlanningAllocationAlternative alternative) =>
+        alternative.PeriodsAfter.Where(period => period.IsAvailableForPlanning).Sum(period => period.ExecutableDaysAvailable);
+
+    private bool PuedeDividir => JointPlanningEnabled;
     private string SuggestedMonthLabel => panelMonth?.Label ?? "este mes";
 
     private MesPlanVm? SelectedCalendarMonth
@@ -989,28 +1051,13 @@ else if (model is not null)
     }
 
 
-    private decimal MonthPiso => SelectedCalendarMonth?.MinimoEsteMes
-        ?? SelectedMonthPoint?.MinimoEsteMes
-        ?? SuggestedPiso;
-
-    private decimal MonthEleccion => SelectedCalendarMonth?.Eleccion
-        ?? SelectedMonthPoint?.Eleccion
-        ?? model?.Ritmo?.EleccionActual
-        ?? 0m;
-
-
-    private bool IsSelectedMonthCovered => SelectedCalendarMonth?.IsMonthCovered == true;
-
-    private decimal SelectedCoveredDays => SelectedCalendarMonth?.CoveredDays ?? 0m;
-    private string? MinimumGuardMessage => !MpavEnforceMinimum ? null :
-        PlanningCenterPresenter.MinimumGuardMessage(
-            SelectedCalendarMonth,
-            tipoPlan == "Conjunto" ? QuickDays + QuickDays2 : QuickDays,
-            MonthPiso);
-
     private void OpenConciliationTab() => activeTab = PlanificacionTabs.Conciliacion;
 
-    private void SelectIndividual() => tipoPlan = "Individual";
+    private async Task SelectIndividual()
+    {
+        tipoPlan = "Individual";
+        await RefreshImpactoAsync();
+    }
 
     private async Task SelectConjunto()
     {
@@ -1057,8 +1104,8 @@ else if (model is not null)
         }
 
         var monthStart = new DateOnly(panelMonth.Year, panelMonth.Month, 1);
-        var searchStart = SelectedPeriod?.Start ?? Today;
-        var searchEnd = SelectedPeriod?.Limit ?? monthStart.AddMonths(1).AddDays(-1);
+        var searchStart = PlanningPeriod?.Start ?? Today;
+        var searchEnd = PlanningPeriod?.Limit ?? monthStart.AddMonths(1).AddDays(-1);
         var floor = firstEnd.AddDays(1);
         if (floor < searchStart) floor = searchStart;
         if (floor > searchEnd)
@@ -1068,8 +1115,7 @@ else if (model is not null)
             return;
         }
 
-        var required = (int)Math.Max(0m, MonthPiso - QuickDays);
-        if (required <= 0) required = 1;
+        var required = 1;
 
         var availableForSecond = (int)Math.Floor(Math.Max(0m, AvailableDays - QuickDays));
         if (availableForSecond > 0) required = Math.Min(required, availableForSecond);
@@ -1081,13 +1127,6 @@ else if (model is not null)
 
         quickStart2 = start;
         quickEnd2 = end;
-    }
-
-    private async Task ApplySuggestedMinimum()
-    {
-        var days = (int)Math.Ceiling(Math.Max(1m, SuggestedAdditional));
-        SetQuickDays(days);
-        await RefreshImpactoAsync();
     }
 
     private IReadOnlyList<BloquePlanVm> GroupBlocks(BloquePlanVm block)
@@ -1139,7 +1178,7 @@ else if (model is not null)
                 }
             }
 
-            if (SelectedPeriod is { } period)
+            if (PlanningPeriod is { } period)
             {
                 if (start < period.Start)
                 {
@@ -1151,9 +1190,11 @@ else if (model is not null)
                     return $"La fecha fin no puede superar el límite del periodo ({VacationUi.Date(period.Limit)}).";
                 }
 
-                var available = period.Modo == "Adelanto"
-                    ? (period.AdelantoDays > 0m ? period.AdelantoDays : period.Days)
-                    : period.Faltante;
+                var available = tipoPlan == "Individual" && knownExecutableCapacity is { } capacity
+                    ? capacity
+                    : period.Modo == "EnFormacion"
+                        ? (period.AdelantoDays > 0m ? period.AdelantoDays : period.Days)
+                        : period.Faltante;
                 if (QuickDays > available + 0.01m)
                 {
                     return $"El rango supera los {VacationUi.Days(available)} d disponibles del periodo.";
@@ -1186,13 +1227,15 @@ else if (model is not null)
                 if (end2 < start2 || (start <= end2 && end >= start2)) return true;
             }
 
-            if (SelectedPeriod is { } period)
+            if (PlanningPeriod is { } period)
             {
                 if (start < period.Start || end > period.Limit) return true;
 
-                var available = period.Modo == "Adelanto"
-                    ? (period.AdelantoDays > 0m ? period.AdelantoDays : period.Days)
-                    : period.Faltante;
+                var available = tipoPlan == "Individual" && knownExecutableCapacity is { } capacity
+                    ? capacity
+                    : period.Modo == "EnFormacion"
+                        ? (period.AdelantoDays > 0m ? period.AdelantoDays : period.Days)
+                        : period.Faltante;
                 if (QuickDays > available + 0.01m) return true;
             }
 
@@ -1204,8 +1247,59 @@ else if (model is not null)
         }
     }
 
-    private IReadOnlyList<MesPlanVm> PeriodMonths =>
-        model?.Months.Take(12).ToList() ?? [];
+    private IReadOnlyList<MesPlanVm> PeriodMonths
+    {
+        get
+        {
+            if (model is null || SelectedPeriod is not { } period) return [];
+            return PlanningPeriodPresentation.Window(period, model.Months, Today, visibleCalendarWindow);
+        }
+    }
+
+    private bool CanShowNextCalendarWindow
+    {
+        get
+        {
+            if (model is null || SelectedPeriod is not { } period
+                || PlanningPeriodPresentation.Badge(period) != "Truncos") return false;
+            var loaded = PlanningPeriodPresentation.Months(period, model.Months, Today);
+            if (loaded.Count > (visibleCalendarWindow + 1) * 12) return true;
+            if (calendarHorizonMonths >= 60 || model.Months.Count == 0) return false;
+            var lastLoadedDay = new DateOnly(model.Months[^1].Year, model.Months[^1].Month, 1).AddMonths(1).AddDays(-1);
+            return period.Limit > lastLoadedDay;
+        }
+    }
+
+    private string CalendarWindowLabel => PeriodMonths.Count == 0
+        ? "Sin meses disponibles para este período."
+        : $"{PeriodMonths.First().Label} – {PeriodMonths.Last().Label}";
+
+    private async Task LoadNextCalendarWindowAsync()
+    {
+        if (!CanShowNextCalendarWindow || loadingMoreCalendar) return;
+        var loaded = model?.Months.Count ?? 0;
+        if ((visibleCalendarWindow + 1) * 12 >= loaded)
+        {
+            loadingMoreCalendar = true;
+            try
+            {
+                calendarHorizonMonths = Math.Min(60, calendarHorizonMonths + 12);
+                var expanded = await Presenter.LoadAsync(bossEmployeeId, EmployeeId, false, horizonMonths: calendarHorizonMonths);
+                if (expanded is not null) model = expanded;
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                Logger.LogWarning(exception, "No se pudo ampliar el horizonte mensual del colaborador {EmployeeId}.", EmployeeId);
+                NotificationService.Notify(NotificationSeverity.Warning, "Calendario", "No se pudieron cargar los siguientes meses.");
+                return;
+            }
+            finally
+            {
+                loadingMoreCalendar = false;
+            }
+        }
+        visibleCalendarWindow++;
+    }
 
     private string VencimientoText
     {
@@ -1228,7 +1322,23 @@ else if (model is not null)
         await LoadAsync();
     }
 
-    protected override void OnParametersSet() => ApplyTabFromQuery();
+    protected override void OnParametersSet()
+    {
+        ApplyTabFromQuery();
+        if (lastEmployeeId is { } previous && previous != EmployeeId)
+        {
+            // El colaborador cambió: descarta cualquier actualización secundaria en curso.
+            indicatorRefreshVersion++;
+            indicatorRefreshCts?.Cancel();
+            indicatorRefreshCts?.Dispose();
+            indicatorRefreshCts = null;
+            refreshingIndicators = false;
+            indicatorBalancesStale = false;
+            indicatorRefreshError = null;
+        }
+
+        lastEmployeeId = EmployeeId;
+    }
 
     private void ApplyTabFromQuery()
     {
@@ -1243,6 +1353,12 @@ else if (model is not null)
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
+        if (pendingUiRenderStartedAt is { } renderStart)
+        {
+            pendingUiRenderStartedAt = null;
+            Logger.LogInformation("[Planificación UI] render_after_load_ms={ElapsedMs} employee={EmployeeId}",
+                (long)System.Diagnostics.Stopwatch.GetElapsedTime(renderStart).TotalMilliseconds, EmployeeId);
+        }
         var shouldLock = panelOpen && await JS.InvokeAsync<bool>("plannerManual.isNarrow");
         if (bodyScrollLocked == shouldLock) return;
         bodyScrollLocked = shouldLock;
@@ -1251,6 +1367,10 @@ else if (model is not null)
 
     public async ValueTask DisposeAsync()
     {
+        componentDisposed = true;
+        indicatorRefreshCts?.Cancel();
+        indicatorRefreshCts?.Dispose();
+
         if (bodyScrollLocked == true)
         {
             try { await JS.InvokeVoidAsync("plannerManual.unlockBody"); }
@@ -1263,25 +1383,28 @@ else if (model is not null)
 
     private async Task LoadAsync()
     {
+        var loadTimer = System.Diagnostics.Stopwatch.StartNew();
         loading = true;
         error = null;
         try
         {
-            model = await Presenter.LoadAsync(bossEmployeeId, EmployeeId, false);
+            model = await MeasurePlanningStageAsync("presenter_load", () => Presenter.LoadAsync(bossEmployeeId, EmployeeId, false, horizonMonths: calendarHorizonMonths));
             if (model is null)
             {
                 error = "El colaborador no tiene contexto de planificación.";
             }
             else
             {
+                indicatorBalancesStale = false;
+                indicatorRefreshError = null;
                 selectedScenarioId ??= model.Scenarios.FirstOrDefault(scenario => scenario.IsCurrent)?.Id;
                 selectedPeriodLabel ??= model.Periodos
                     .FirstOrDefault(periodo => periodo.Modo == "Vigente" && periodo.Faltante > 0m)?.Label
                     ?? model.Periodos.FirstOrDefault()?.Label;
-                var initialStart = SelectedPeriod?.Start ?? Today;
+                var initialStart = PlanningPeriod?.Start ?? Today;
                 quickStart ??= initialStart > Today ? initialStart : Today;
                 quickEnd ??= quickStart.Value.AddDays(6);
-                await RefreshImpactoAsync(debounce: false);
+                await MeasurePlanningStageAsync("refresh_simulation", () => RefreshImpactoAsync(debounce: false));
             }
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
@@ -1296,12 +1419,194 @@ else if (model is not null)
         finally
         {
             loading = false;
+            pendingUiRenderStartedAt = System.Diagnostics.Stopwatch.GetTimestamp();
+            Logger.LogInformation("[Planificación UI] load_total_ms={ElapsedMs} employee={EmployeeId}", loadTimer.ElapsedMilliseconds, EmployeeId);
         }
     }
 
-    private RitmoPeriodInput? BuildPeriodInput() => SelectedPeriod is { } period
+    private async Task<T> MeasurePlanningStageAsync<T>(string stage, Func<Task<T>> operation)
+    {
+        var timer = System.Diagnostics.Stopwatch.StartNew();
+        try { return await operation(); }
+        finally { Logger.LogInformation("[Planificación UI] {Stage}_ms={ElapsedMs} employee={EmployeeId}", stage, timer.ElapsedMilliseconds, EmployeeId); }
+    }
+
+    private async Task MeasurePlanningStageAsync(string stage, Func<Task> operation)
+    {
+        var timer = System.Diagnostics.Stopwatch.StartNew();
+        try { await operation(); }
+        finally { Logger.LogInformation("[Planificación UI] {Stage}_ms={ElapsedMs} employee={EmployeeId}", stage, timer.ElapsedMilliseconds, EmployeeId); }
+    }
+
+    private RitmoPeriodInput? BuildPeriodInput() => PlanningPeriod is { } period
         ? new RitmoPeriodInput(period.Label, period.Start, period.Limit, period.Days, period.Faltante, period.EsProporcional)
         : null;
+
+    /// <summary>
+    /// Los restos ya están confirmados por el commit. Pinta los descansos de inmediato en el calendario
+    /// (con sus ids reales) y libera la navegación; después reconstruye la información derivada.
+    /// </summary>
+    private async Task HandleSaveSucceededAsync(
+        VacationPlanResult result,
+        string title,
+        string message,
+        DateOnly desde,
+        DateOnly hasta)
+    {
+        NotificationService.Notify(NotificationSeverity.Success, title, message);
+        ApplyPersistedPlans(result.Plans);
+        panelMode = "month";
+        panelBlock = null;
+        panelOpen = true;
+        saving = false;
+        await InvokeAsync(StateHasChanged);
+        await RunIndicatorRefreshAsync(desde, hasta);
+    }
+
+    private async Task HandleDeleteSucceededAsync(BloquePlanVm block)
+    {
+        NotificationService.Notify(NotificationSeverity.Success, "Bloque eliminado", "La prioridad por antigüedad se recalculó.");
+        if (model is not null && block.PlanId is { } planId)
+        {
+            model = model with
+            {
+                Blocks = model.Blocks.Where(candidate => candidate.PlanId != planId).ToList()
+            };
+        }
+
+        panelMode = "month";
+        panelBlock = null;
+        panelOpen = true;
+        saving = false;
+        await InvokeAsync(StateHasChanged);
+        await RunIndicatorRefreshAsync(block.StartDate, block.EndDate);
+    }
+
+    private void ApplyPersistedPlans(IReadOnlyList<VacationPlanPersistedDto>? plans)
+    {
+        if (model is null || plans is null || plans.Count == 0) return;
+
+        var incoming = plans
+            .Select(plan => new BloquePlanVm(
+                plan.PlanId,
+                plan.PlanId,
+                null,
+                "plan",
+                "Planificado",
+                plan.StartDate,
+                plan.EndDate,
+                plan.Days,
+                [],
+                false,
+                null,
+                PlanStatus: plan.Estado))
+            .ToList();
+        var incomingIds = incoming.Select(block => block.PlanId!.Value).ToHashSet();
+        var kept = model.Blocks
+            .Where(block => block.PlanId is null || !incomingIds.Contains(block.PlanId.Value))
+            .ToList();
+        model = model with
+        {
+            Blocks = kept.Concat(incoming)
+                .OrderBy(block => block.StartDate)
+                .ThenBy(block => block.EndDate)
+                .ToList()
+        };
+    }
+
+    /// <summary>
+    /// Actualización secundaria tras una persistencia confirmada: primero reconstruye el contexto visible
+    /// (saldos, cobertura, fraccionamiento) y luego los snapshots de indicadores. No bloquea la pantalla y
+    /// descarta resultados obsoletos si cambia el colaborador o se abandona la vista.
+    /// </summary>
+    private async Task RunIndicatorRefreshAsync(DateOnly desde, DateOnly hasta)
+    {
+        indicatorRefreshCts?.Cancel();
+        indicatorRefreshCts?.Dispose();
+        indicatorRefreshCts = new CancellationTokenSource();
+        var token = indicatorRefreshCts.Token;
+        var version = ++indicatorRefreshVersion;
+        var employeeAtStart = EmployeeId;
+        indicatorRefreshFrom = desde;
+        indicatorRefreshTo = hasta;
+        refreshingIndicators = true;
+        indicatorBalancesStale = true;
+        indicatorRefreshError = null;
+        await InvokeAsync(StateHasChanged);
+
+        var timer = System.Diagnostics.Stopwatch.StartNew();
+        try
+        {
+            var refreshed = await MeasurePlanningStageAsync("secondary_context_refresh", () =>
+                Presenter.LoadAsync(bossEmployeeId, EmployeeId, false, token, calendarHorizonMonths));
+            if (!IsRefreshCurrent(token, version, employeeAtStart)) return;
+            if (refreshed is null)
+            {
+                indicatorRefreshError = "No se pudieron actualizar los saldos del colaborador. Reintenta la actualización.";
+                return;
+            }
+
+            model = refreshed;
+            indicatorBalancesStale = false;
+            await InvokeAsync(StateHasChanged);
+
+            await MeasurePlanningStageAsync("secondary_snapshot_refresh", () =>
+                TeamService.RefreshIndicatorSnapshotsAsync(EmployeeId, desde, hasta, token));
+            if (!IsRefreshCurrent(token, version, employeeAtStart)) return;
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+        catch (Exception exception)
+        {
+            if (!IsRefreshCurrent(token, version, employeeAtStart)) return;
+            Logger.LogError(exception,
+                "No se pudieron actualizar los indicadores del empleado {EmployeeId} tras una operación confirmada.",
+                EmployeeId);
+            indicatorRefreshError = "No se pudieron actualizar los indicadores. El plan quedó guardado.";
+        }
+        finally
+        {
+            Logger.LogInformation("[Planificación UI] secondary_refresh_ms={ElapsedMs} employee={EmployeeId}",
+                timer.ElapsedMilliseconds, EmployeeId);
+            if (version == indicatorRefreshVersion && !componentDisposed)
+            {
+                refreshingIndicators = false;
+                await InvokeAsync(StateHasChanged);
+            }
+        }
+    }
+
+    private bool IsRefreshCurrent(CancellationToken token, int version, int employeeAtStart) =>
+        !componentDisposed
+        && !token.IsCancellationRequested
+        && version == indicatorRefreshVersion
+        && employeeAtStart == EmployeeId;
+
+    private Task RetryIndicatorRefreshAsync() =>
+        indicatorRefreshFrom is { } desde && indicatorRefreshTo is { } hasta
+            ? RunIndicatorRefreshAsync(desde, hasta)
+            : Task.CompletedTask;
+
+    private bool SecondaryRefreshBusy()
+    {
+        if (refreshingIndicators)
+        {
+            NotificationService.Notify(NotificationSeverity.Info, "Actualizando indicadores",
+                "Espera a que termine la actualización antes de volver a guardar.");
+            return true;
+        }
+
+        if (indicatorBalancesStale)
+        {
+            NotificationService.Notify(NotificationSeverity.Warning, "Saldos desactualizados",
+                "Reintenta la actualización de indicadores antes de volver a planificar.");
+            return true;
+        }
+
+        return false;
+    }
 
     private async Task RefreshImpactoAsync(bool debounce = true)
     {
@@ -1309,23 +1614,72 @@ else if (model is not null)
         impactoDebounce?.Dispose();
         impactoDebounce = new CancellationTokenSource();
         var token = impactoDebounce.Token;
+        var requestVersion = simulationRequestGate.Begin();
 
         if (quickStart is not { } start || quickEnd is not { } end || end < start || SelectedCalendarMonth is null)
         {
             impacto = null;
+            availabilitySimulation = null;
+            selectedAlternativeIndex = null;
+            fractionationPending = false;
+            fractionationError = null;
             return;
         }
+
+        var startSnapshot = start;
+        var endSnapshot = end;
+        var start2Snapshot = tipoPlan == "Conjunto" ? quickStart2 : null;
+        var end2Snapshot = tipoPlan == "Conjunto" ? quickEnd2 : null;
+        var shouldSimulateFractionation = tipoPlan == "Individual" && panelOpen && (panelMode is "create" or "edit");
+        var oldAllocation = SelectedAlternative?.Legs ?? availabilitySimulation?.ExistingAllocation;
+        fractionationPending = shouldSimulateFractionation;
+        fractionationError = null;
+        availabilitySimulation = null;
+        selectedAlternativeIndex = null;
+        impacto = null;
 
         try
         {
             if (debounce) await Task.Delay(280, token);
-            var start2 = tipoPlan == "Conjunto" ? quickStart2 : null;
-            var end2 = tipoPlan == "Conjunto" ? quickEnd2 : null;
-            var result = await Presenter.SimularImpactoAsync(
-                bossEmployeeId, EmployeeId, start, end, BuildPeriodInput(), start2, end2,
-                EsEdicion ? panelBlock?.PlanId : null, token);
-            impacto = PlanningImpactPresentation.Crear(SelectedCalendarMonth, result, model?.PorPlanificar);
-            StateHasChanged();
+            var planId = EsEdicion ? panelBlock?.PlanId : null;
+            var resultTask = tipoPlan == "Conjunto"
+                ? MeasurePlanningStageAsync("impact_simulation", () => Presenter.SimularImpactoAsync(
+                    bossEmployeeId, EmployeeId, startSnapshot, endSnapshot, BuildPeriodInput(), start2Snapshot, end2Snapshot,
+                    planId, token))
+                : Task.FromResult<ImpactoPlan?>(null);
+            var availabilityTask = shouldSimulateFractionation
+                ? MeasurePlanningStageAsync("availability_simulation", () => TeamService.SimularDisponibilidadAsync(bossEmployeeId, EmployeeId, startSnapshot, endSnapshot, false, planId, token))
+                : Task.FromResult<VacationPlanningAvailabilityDto?>(null);
+            await Task.WhenAll(resultTask, availabilityTask);
+            if (token.IsCancellationRequested || !simulationRequestGate.IsCurrent(requestVersion)) return;
+
+            var simulation = availabilityTask.Result;
+            var originalAllocation = oldAllocation ?? simulation?.ExistingAllocation;
+            var oldSignature = AllocationSignature(originalAllocation);
+            int? matchingIndex = null;
+            if (oldSignature is not null && simulation is not null)
+            {
+                for (var index = 0; index < simulation.Alternatives.Count; index++)
+                {
+                    if (AllocationSignature(simulation.Alternatives[index].Legs) == oldSignature)
+                    {
+                        matchingIndex = index;
+                        break;
+                    }
+                }
+            }
+            availabilitySimulation = simulation;
+            if (simulation is not null) knownExecutableCapacity = simulation.AvailableDays;
+            selectedAlternativeIndex = simulation is null || simulation.Alternatives.Count == 0
+                ? null
+                : matchingIndex ?? (simulation.Alternatives.Count == 1 ? 0 : null);
+            var result = await resultTask;
+            if (!simulationRequestGate.IsCurrent(requestVersion) || token.IsCancellationRequested) return;
+            impacto = result is null ? null : PlanningImpactPresentation.Crear(SelectedCalendarMonth, result, model?.PorPlanificar);
+            if (shouldSimulateFractionation && simulation is null)
+                fractionationError = "No se pudo validar la disponibilidad de este colaborador.";
+            fractionationPending = false;
+            await InvokeAsync(StateHasChanged);
         }
         catch (OperationCanceledException)
         {
@@ -1338,10 +1692,19 @@ else if (model is not null)
         }
         catch (Exception exception)
         {
+            if (!simulationRequestGate.IsCurrent(requestVersion) || token.IsCancellationRequested) return;
             Logger.LogError(exception, "No se pudo simular el impacto del empleado {EmployeeId}.", EmployeeId);
             impacto = null;
+            availabilitySimulation = null;
+            fractionationPending = false;
+            fractionationError = "No se pudo validar la disponibilidad. Intenta nuevamente.";
         }
     }
+
+    private static string? AllocationSignature(IReadOnlyList<VacationPlanningAllocationLeg>? legs) => legs is null
+        ? null
+        : string.Join("|", legs.OrderBy(leg => leg.StartDate).Select(leg =>
+            $"{leg.VinculoLaboralId}:{leg.EarningPeriodId}:{leg.Block}:{leg.Days}:{leg.StartDate:yyyyMMdd}:{leg.EndDate:yyyyMMdd}"));
 
     private IReadOnlyList<BloquePlanVm> BlocksFor(MesPlanVm month)
     {
@@ -1394,7 +1757,6 @@ else if (model is not null)
         quickEnd2 = null;
         PrefillForm(month);
         await RefreshImpactoAsync(debounce: false);
-        LogDiagnostico("crear-abrir");
     }
 
     private void PrefillForm(MesPlanVm month)
@@ -1405,7 +1767,7 @@ else if (model is not null)
         var monthEnd = monthStart.AddMonths(1).AddDays(-1);
         var floor = monthStart > Today ? monthStart : Today;
 
-        if (SelectedPeriod is { } period)
+        if (PlanningPeriod is { } period)
         {
             if (floor < period.Start) floor = period.Start;
             if (monthEnd > period.Limit) monthEnd = period.Limit;
@@ -1427,7 +1789,7 @@ else if (model is not null)
         var start = FindFreeStart(floor, monthEnd, desired);
         var end = start.AddDays(desired - 1);
         if (end > monthEnd) end = monthEnd;
-        if (SelectedPeriod?.Limit is { } limit && end > limit) end = limit;
+        if (PlanningPeriod?.Limit is { } limit && end > limit) end = limit;
 
         quickStart = start;
         quickEnd = end;
@@ -1461,7 +1823,6 @@ else if (model is not null)
         quickEnd = panelBlock.EndDate;
         quickStart2 = group.Count == 2 ? group[1].StartDate : null;
         quickEnd2 = group.Count == 2 ? group[1].EndDate : null;
-        LogDiagnostico("editar-abrir");
 
         if (PeriodMonths.FirstOrDefault(candidate =>
                 candidate.Year == block.StartDate.Year && candidate.Month == block.StartDate.Month) is { } month)
@@ -1521,13 +1882,15 @@ else if (model is not null)
         if (planningSyncLocked) return;
         if (saving)
         {
-            NotificationService.Notify(NotificationSeverity.Info, "Guardando", "Ya hay un guardado en curso. Espera un momento.");
             return;
         }
+        if (SecondaryRefreshBusy()) return;
 
-        if (MinimumGuardMessage is { } minimumGuard)
+        if (tipoPlan == "Individual"
+            && (fractionationPending || availabilitySimulation?.IsCovered != true || SelectedAlternative is null))
         {
-            NotificationService.Notify(NotificationSeverity.Warning, "No se puede guardar", minimumGuard);
+            NotificationService.Notify(NotificationSeverity.Warning, "No se puede guardar",
+                "Espera una distribución válida para las fechas seleccionadas.");
             return;
         }
 
@@ -1606,8 +1969,8 @@ else if (model is not null)
         var max = Math.Max(1, (int)Math.Floor(Math.Max(1m, MaxSelectableDays)));
         var safeDays = Math.Clamp(days, 1, max);
         quickStart = start;
-        quickEnd = start.AddDays(safeDays - 1);
-        if (SelectedPeriod?.Limit is { } limit && quickEnd > limit) quickEnd = limit;
+        quickEnd = PlanningSelectionState.EndForDuration(start, safeDays);
+        if (PlanningPeriod?.Limit is { } limit && quickEnd > limit) quickEnd = limit;
         if (tipoPlan == "Conjunto") AutoFillSecondTramo();
     }
 
@@ -1627,20 +1990,10 @@ else if (model is not null)
         await RefreshImpactoAsync();
     }
 
-    private async Task FillRemaining()
-    {
-        if (model is null || !CanUseAllBalance) return;
-        SetQuickDays((int)Math.Floor(MaxSelectableDays));
-        await RefreshImpactoAsync();
-    }
-
     private async Task SaveQuickPlanAsync()
     {
-        if (saving)
-        {
-            NotificationService.Notify(NotificationSeverity.Info, "Guardando", "Ya hay un guardado en curso. Espera un momento.");
-            return;
-        }
+        if (saving) return;
+        if (SecondaryRefreshBusy()) return;
 
         if (model is null)
         {
@@ -1670,17 +2023,24 @@ else if (model is not null)
         saving = true;
         try
         {
+            var allocation = SelectedAlternative?.Legs;
+            if (allocation is null || fractionationPending)
+            {
+                NotificationService.Notify(NotificationSeverity.Warning, "No se puede guardar", "Espera a que termine la validación del fraccionamiento.");
+                return;
+            }
+
+            var saveTimer = System.Diagnostics.Stopwatch.StartNew();
             var result = await TeamService.PlanificarAsync(bossEmployeeId, EmployeeId, start, end, false,
-                "Planificado desde el Centro de Planificación");
+                "Planificado desde el Centro de Planificación", allocation: allocation, deferIndicatorSnapshots: true);
+            Logger.LogInformation("[Planificación UI] save_service_ms={ElapsedMs} employee={EmployeeId}", saveTimer.ElapsedMilliseconds, EmployeeId);
             if (result.Succeeded)
             {
-                NotificationService.Notify(NotificationSeverity.Success, "Plan guardado",
-                    "Queda como borrador local hasta que el colaborador envíe la solicitud a Buk.");
-                panelMode = "month";
-                panelBlock = null;
-                panelOpen = true;
-                await LoadAsync();
-                LogDiagnostico("crear-guardado");
+                var rests = result.Plans?.Count ?? (SelectedAlternative is { } alternative ? GeneratedRestCount(alternative) : 1);
+                await HandleSaveSucceededAsync(result,
+                    rests == 1 ? "Planificación guardada" : $"Se guardaron {rests} descansos",
+                    "Queda como borrador local hasta que el colaborador envíe la solicitud a Buk.",
+                    start, end);
             }
             else
             {
@@ -1689,6 +2049,9 @@ else if (model is not null)
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
+            Logger.LogError(exception,
+                "No se pudo guardar la planificación individual del empleado {EmployeeId} entre {StartDate} y {EndDate}.",
+                EmployeeId, quickStart, quickEnd);
             NotificationService.Notify(NotificationSeverity.Error, "No se pudo guardar",
                 "Ocurrió un error al guardar el plan. Intenta nuevamente.");
         }
@@ -1700,6 +2063,8 @@ else if (model is not null)
 
     private async Task SaveConjuntoAsync(int? planId, DateOnly start1, DateOnly end1, DateOnly start2, DateOnly end2, bool isEdit)
     {
+        if (saving) return;
+        if (SecondaryRefreshBusy()) return;
         if (!JointPlanningEnabled)
         {
             NotificationService.Notify(NotificationSeverity.Warning, "Plan conjunto deshabilitado",
@@ -1709,24 +2074,28 @@ else if (model is not null)
         saving = true;
         try
         {
+            var saveTimer = System.Diagnostics.Stopwatch.StartNew();
             var result = isEdit && planId is { } id
-                ? await TeamService.ActualizarConjuntoAsync(bossEmployeeId, id, start1, end1, start2, end2, false, null)
-                : await TeamService.PlanificarConjuntoAsync(bossEmployeeId, EmployeeId, start1, end1, start2, end2, false, null, null);
+                ? await TeamService.ActualizarConjuntoAsync(bossEmployeeId, id, start1, end1, start2, end2, false, null, deferIndicatorSnapshots: true)
+                : await TeamService.PlanificarConjuntoAsync(bossEmployeeId, EmployeeId, start1, end1, start2, end2, false, null, null, deferIndicatorSnapshots: true);
+            Logger.LogInformation("[Planificación UI] save_joint_service_ms={ElapsedMs} employee={EmployeeId}", saveTimer.ElapsedMilliseconds, EmployeeId);
 
             if (result.Succeeded)
             {
-                NotificationService.Notify(NotificationSeverity.Success, "Plan conjunto guardado",
-                    "Se guardaron ambas partes como borrador local.");
-                panelMode = "month";
-                panelBlock = null;
-                panelOpen = true;
-                await LoadAsync();
-                LogDiagnostico(isEdit ? "editar-conjunto-guardado" : "crear-conjunto-guardado");
+                var desde = start1 < start2 ? start1 : start2;
+                var hasta = end1 > end2 ? end1 : end2;
+                await HandleSaveSucceededAsync(result, "Plan conjunto guardado",
+                    "Se guardaron ambas partes como borrador local.", desde, hasta);
             }
             else
             {
-                NotificationService.Notify(NotificationSeverity.Error, "No se pudo guardar", result.Error ?? "Revisa el mínimo del mes.");
+                NotificationService.Notify(NotificationSeverity.Error, "No se pudo guardar", result.Error ?? "Revisa las fechas y la disponibilidad.");
             }
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            Logger.LogError(exception, "No se pudo guardar el plan conjunto del empleado {EmployeeId}.", EmployeeId);
+            NotificationService.Notify(NotificationSeverity.Error, "No se pudo guardar", "Ocurrió un error al guardar el plan. Intenta nuevamente.");
         }
         finally
         {
@@ -1736,20 +2105,22 @@ else if (model is not null)
 
     private async Task SaveBlockAsync(BloqueEditArgs args)
     {
+        if (saving) return;
+        if (SecondaryRefreshBusy()) return;
         saving = true;
         try
         {
+            var saveTimer = System.Diagnostics.Stopwatch.StartNew();
             VacationPlanResult result = args.PlanId is { } planId
-                ? await TeamService.ActualizarPlanAsync(bossEmployeeId, planId, args.StartDate, args.EndDate, false, null)
-                : await TeamService.PlanificarAsync(bossEmployeeId, EmployeeId, args.StartDate, args.EndDate, false, "Planificado desde el editor MPAV");
+                ? await TeamService.ActualizarPlanAsync(bossEmployeeId, planId, args.StartDate, args.EndDate, false, null,
+                    allocation: SelectedAlternative?.Legs, deferIndicatorSnapshots: true)
+                : await TeamService.PlanificarAsync(bossEmployeeId, EmployeeId, args.StartDate, args.EndDate, false,
+                    "Planificado desde el editor MPAV", allocation: SelectedAlternative?.Legs, deferIndicatorSnapshots: true);
+            Logger.LogInformation("[Planificación UI] save_block_service_ms={ElapsedMs} employee={EmployeeId}", saveTimer.ElapsedMilliseconds, EmployeeId);
             if (result.Succeeded)
             {
-                NotificationService.Notify(NotificationSeverity.Success, "Plan guardado", "Plan guardado. Queda como borrador local.");
-                panelMode = "month";
-                panelBlock = null;
-                panelOpen = true;
-                await LoadAsync();
-                LogDiagnostico("editar-guardado");
+                await HandleSaveSucceededAsync(result, "Plan guardado",
+                    "Plan guardado. Queda como borrador local.", args.StartDate, args.EndDate);
             }
             else
             {
@@ -1758,6 +2129,9 @@ else if (model is not null)
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
+            Logger.LogError(exception,
+                "No se pudo guardar el plan {PlanId} del empleado {EmployeeId} entre {StartDate} y {EndDate}.",
+                args.PlanId, EmployeeId, args.StartDate, args.EndDate);
             NotificationService.Notify(NotificationSeverity.Error, "No se pudo guardar",
                 "Ocurrió un error al guardar el plan. Intenta nuevamente.");
         }
@@ -1769,24 +2143,24 @@ else if (model is not null)
 
     private async Task DeleteBlockAsync(BloquePlanVm block)
     {
-        if (planningSyncLocked) return;
+        if (planningSyncLocked || saving) return;
+        if (SecondaryRefreshBusy()) return;
         if (block.PlanId is not { } planId) return;
         var confirmed = await DialogService.Confirm(
             $"¿Eliminar el bloque del {VacationUi.Date(block.StartDate)} al {VacationUi.Date(block.EndDate)}?",
             "Eliminar bloque",
             new ConfirmOptions { OkButtonText = "Eliminar", CancelButtonText = "Cancelar", CssClass = "ibr-dialog" });
-        if (confirmed is not true) return;
+        if (confirmed is not true || saving) return;
 
+        saving = true;
         try
         {
-            var result = await TeamService.EliminarPlanAsync(bossEmployeeId, planId, false, "Eliminado desde el Centro MPAV");
+            var deleteTimer = System.Diagnostics.Stopwatch.StartNew();
+            var result = await TeamService.EliminarPlanAsync(bossEmployeeId, planId, false, "Eliminado desde el Centro MPAV", deferIndicatorSnapshots: true);
+            Logger.LogInformation("[Planificación UI] delete_service_ms={ElapsedMs} employee={EmployeeId}", deleteTimer.ElapsedMilliseconds, EmployeeId);
             if (result.Succeeded)
             {
-                NotificationService.Notify(NotificationSeverity.Success, "Bloque eliminado", "El consumo FIFO se recalculó.");
-                panelMode = "month";
-                panelBlock = null;
-                panelOpen = true;
-                await LoadAsync();
+                await HandleDeleteSucceededAsync(block);
             }
             else
             {
@@ -1797,7 +2171,11 @@ else if (model is not null)
         {
             Logger.LogError(exception, "No se pudo eliminar el plan {PlanId} del empleado {EmployeeId}.", planId, EmployeeId);
             NotificationService.Notify(NotificationSeverity.Error, "No se pudo eliminar",
-                $"Ocurrió un error al eliminar el plan: {exception.Message}");
+                "Ocurrió un error al eliminar el plan. Intenta nuevamente.");
+        }
+        finally
+        {
+            saving = false;
         }
     }
 
@@ -1808,6 +2186,31 @@ else if (model is not null)
         "gozado" => "gozado",
         _ => "plan"
     };
+
+    private static string StatusName(string kind) => kind switch
+    {
+        "buk" => "Pendiente en Buk",
+        "confirmado" => "Confirmado",
+        "gozado" => "Gozado",
+        _ => "Planificado"
+    };
+
+    private static int MonthlyRecordCount(PlanMonthStatusSummary summary) =>
+        PlanMonthStatusSummary.UniqueCount(summary.Planned)
+        + PlanMonthStatusSummary.UniqueCount(summary.BukPending, isRequest: true)
+        + PlanMonthStatusSummary.UniqueCount(summary.Approved, isRequest: true)
+        + PlanMonthStatusSummary.UniqueCount(summary.Taken);
+
+    private static string FormatBlockDateRange(DateOnly start, DateOnly end)
+    {
+        var culture = CultureInfo.GetCultureInfo("es-PE");
+        if (start == end) return start.ToString("dd MMM yyyy", culture);
+        if (start.Month == end.Month && start.Year == end.Year)
+            return $"{start:dd}–{end:dd} {end.ToString("MMM yyyy", culture)}";
+        if (start.Year == end.Year)
+            return $"{start.ToString("dd MMM", culture)}–{end.ToString("dd MMM yyyy", culture)}";
+        return $"{start.ToString("dd MMM yyyy", culture)}–{end.ToString("dd MMM yyyy", culture)}";
+    }
 
     private static string BukStatusLabel(string? status) => status?.ToLowerInvariant() switch
     {
@@ -1825,12 +2228,6 @@ else if (model is not null)
         value?.ToString("dd/MM/yyyy", CultureInfo.InvariantCulture) ?? "—";
 
     private void GoBack() => Navigation.NavigateTo("/control-vacaciones/planificacion?tab=planificacion");
-
-    private Task OpenManualAsync(string? state = null) =>
-        DialogService.OpenAsync<PlannerManualDialog>(
-            "Manual del Planificador",
-            new Dictionary<string, object?> { ["InitialState"] = state },
-            new DialogOptions { Width = "min(980px, 96vw)", Resizable = true, Draggable = true, ShowClose = true, CssClass = "ibr-dialog" });
 
     private static DateTime? ToDateTime(DateOnly? date) => date?.ToDateTime(TimeOnly.MinValue);
 }

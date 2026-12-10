@@ -69,6 +69,8 @@ public sealed class MpavAdvisorService(
         var datesProvided = request.StartDate.HasValue && request.EndDate.HasValue;
         var simulation = days == 0 ? null : VacationFractionationEngine.Simulate(diagnostic, days);
         var alternatives = simulation?.ValidDistributions ?? [];
+        string? temporalRejection = null;
+        IReadOnlyList<string> temporalContext = [];
         if (request.StartDate.HasValue != request.EndDate.HasValue)
             alternatives = [];
         if (days > 0 && request.StartDate is { } start && request.EndDate is { } end)
@@ -81,6 +83,9 @@ public sealed class MpavAdvisorService(
             {
                 var dateSimulation = await availability.SimulateAsync(context.EmployeeId, start, end,
                     context.AsOf, context.ExcludePlanId is { } planId ? [planId] : null, cancellationToken);
+                if (dateSimulation.TemporalAssessment is { IsAllowed: false } temporalAssessment)
+                    temporalRejection = temporalAssessment.Message;
+                temporalContext = dateSimulation.TemporalAssessment?.ContextMessages ?? [];
                 var earningPeriod = context.EarningPeriodId;
                 var dateAlternatives = dateSimulation.Alternatives.Where(alternative =>
                     alternative.Legs.All(leg => string.Equals(leg.EarningPeriodId, earningPeriod, StringComparison.OrdinalIgnoreCase))
@@ -113,13 +118,15 @@ public sealed class MpavAdvisorService(
         var consequence = monthsAfter == 0
             ? $"Quedarían {after:0.####} días por cubrir antes del vencimiento; no hay meses posteriores para calcular un ritmo."
             : $"Quedarían {after:0.####} días por cubrir y el ritmo posterior sería {pace:0.##} días por mes durante {monthsAfter} mes(es).";
+        if (temporalContext.Count > 0)
+            consequence = $"{consequence} {string.Join(" ", temporalContext)}";
         decimal? fixed7After = days == 0 ? diagnostic.Fixed7.Pending : capacityByAlternative.Count == 1 ? capacityByAlternative[0].Fixed7Remaining : null;
         decimal? fixed8After = days == 0 ? diagnostic.Fixed8.Pending : capacityByAlternative.Count == 1 ? capacityByAlternative[0].Fixed8Remaining : null;
         decimal? flexibleAfter = days == 0 ? diagnostic.Flexible.Pending : capacityByAlternative.Count == 1 ? capacityByAlternative[0].FlexibleRemaining : null;
         return new(before, days, after, pace, monthsAfter,
             fixed7After, fixed8After, flexibleAfter, uncovered, valid,
             alternatives, consequence,
-            valid ? [] : [simulation?.RejectionReason ?? "La distribución seleccionada no es válida."],
+            valid ? [] : [temporalRejection ?? simulation?.RejectionReason ?? "La distribución seleccionada no es válida."],
             DatesValidated: datesProvided && valid,
             IsPotentiallyCompatible: valid,
             CapacityByAlternative: capacityByAlternative);

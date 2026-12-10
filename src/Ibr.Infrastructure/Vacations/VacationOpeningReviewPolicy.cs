@@ -63,6 +63,73 @@ public static class VacationOpeningReviewPolicy
     }
 
     /// <summary>
+    /// Revisión concreta (no heredada) de un empleado, proyectada para reutilizarse en varias
+    /// validaciones por período/vínculo sin repetir la consulta.
+    /// </summary>
+    internal sealed record PendingReviewScope(
+        string? Period,
+        string? EarningPeriodId,
+        string? VinculoLaboralId);
+
+    /// <summary>
+    /// Carga una sola vez las revisiones concretas del empleado. La consulta conserva la exclusión
+    /// de revisiones heredadas de apertura por confianza Baja.
+    /// </summary>
+    internal static async Task<IReadOnlyList<PendingReviewScope>> GetPendingReviewScopesAsync(
+        IbrDbContext db,
+        int employeeId,
+        CancellationToken cancellationToken = default)
+    {
+        return await db.VacationMovements
+            .AsNoTracking()
+            .Where(movement => movement.EmployeeId == employeeId
+                               && movement.State == VacationMovementState.Vigente
+                               && movement.ReviewState == ReviewState
+                               && !(movement.SourceSystem == VacationMovementSource.Opening
+                                    && movement.Confidence == LowConfidence))
+            .Select(movement => new PendingReviewScope(
+                movement.Period,
+                movement.EarningPeriodId,
+                movement.VinculoLaboralId))
+            .ToListAsync(cancellationToken);
+    }
+
+    /// <summary>
+    /// Evalúa en memoria exactamente la misma condición que <see cref="HasPendingReviewAsync"/>:
+    /// alcance por período (columna <c>Periodo</c> o <c>EarningPeriodId</c>) y, si se indica,
+    /// por vínculo laboral. Un vínculo nulo en el movimiento no restringe.
+    /// </summary>
+    internal static bool MatchesPendingReviewScope(
+        IReadOnlyList<PendingReviewScope> scopes,
+        string? vinculoLaboralId,
+        string? earningPeriodId)
+    {
+        var vinculo = string.IsNullOrWhiteSpace(vinculoLaboralId) ? null : vinculoLaboralId.Trim();
+        var period = string.IsNullOrWhiteSpace(earningPeriodId) ? null : earningPeriodId.Trim();
+
+        foreach (var scope in scopes)
+        {
+            if (period is not null
+                && !SameText(scope.Period, period)
+                && !SameText(scope.EarningPeriodId, period))
+            {
+                continue;
+            }
+
+            if (vinculo is not null
+                && scope.VinculoLaboralId is not null
+                && !SameText(scope.VinculoLaboralId, vinculo))
+            {
+                continue;
+            }
+
+            return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>
     /// Incidencia concreta que impide operar: un asiento vigente marcado para revisión, excluyendo
     /// las revisiones heredadas por clasificación de confianza de la apertura histórica. A
     /// diferencia de <see cref="IsBlockedAsync"/>, NO usa la clasificación Alta/Media/Baja como
@@ -111,4 +178,7 @@ public static class VacationOpeningReviewPolicy
 
         return await HasPendingReviewAsync(db, employeeId, vinculoLaboralId, earningPeriodId, cancellationToken);
     }
+
+    private static bool SameText(string? left, string? right) =>
+        string.Equals(left?.Trim(), right, StringComparison.OrdinalIgnoreCase);
 }

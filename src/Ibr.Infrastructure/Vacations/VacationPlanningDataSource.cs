@@ -231,7 +231,7 @@ public sealed class VacationPlanningDataSource(
             bossEmployeeId, employeeId, unrestricted, asOf, includeReservations: false, cancellationToken);
         if (availability is null) return null;
 
-        var matrix = await team.GetMatrizAsync(bossEmployeeId, unrestricted, horizonMonths, cancellationToken);
+        var matrix = await team.GetMatrizAsync(bossEmployeeId, unrestricted, horizonMonths, cancellationToken, targetEmployeeId: employeeId);
         var row = matrix.Rows.FirstOrDefault(candidate => candidate.EmployeeId == employeeId);
         if (row is null) return null;
 

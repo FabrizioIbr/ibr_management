@@ -1,0 +1,44 @@
+@* Explica prioridades e indicadores utilizando la configuración vigente de Vacaciones. *@
+@using Ibr.Application.Ibri.Contracts
+@using Ibr.Application.Vacations
+@using Ibr.Web.Components.Ibri.Tutorials
+
+<div class="ibri-guide">
+    <p class="ibri-guide__lead">Los indicadores son como una vista rápida del período: nos ayudan a ver qué días ya organizamos y cuáles requieren atención.</p>
+
+    <IbriTutorialVisualView Visual="Indicators" />
+
+    <section class="ibri-guide__section">
+        <h4>¿Qué significa la prioridad de una persona?</h4>
+        <p>La prioridad se actualiza según sus derechos, compromisos y fechas de vencimiento. Puede ser distinta de la situación de un período específico.</p>
+        <div class="ibri-guide__rows">
+            <div class="ibri-guide__row"><span>Crítica</span><strong>Hay un vencimiento dentro del umbral crítico o existen derechos acumulados.</strong></div>
+            <div class="ibri-guide__row"><span>Alta</span><strong>El vencimiento queda fuera del umbral crítico, pero dentro de la ventana de alerta.</strong></div>
+            <div class="ibri-guide__row"><span>Normal</span><strong>No se identifica presión inmediata dentro de la ventana configurada.</strong></div>
+        </div>
+        <div class="ibri-guide__note"><RadzenIcon Icon="tune" /><span>Estos límites vienen de la configuración vigente: ventana de alerta de @settings.AlertDays días y umbral crítico de @settings.CriticalDays días.</span></div>
+    </section>
+
+    <section class="ibri-guide__section">
+        <h4>¿Cómo influye la política de días vencidos?</h4>
+        <p>Con la Prioridad de días vencidos, atendemos primero los días vencidos que pueden usarse. Con la Protección de días vencidos, los días protegidos no se consumen automáticamente y se consideran otros derechos elegibles.</p>
+    </section>
+
+    <section class="ibri-guide__section">
+        <h4>¿En qué estado están mis días?</h4>
+        <p><strong>Disponible</strong> significa que aún no se usa. <strong>Planificado</strong> está registrado en el plan. <strong>Aprobado</strong> corresponde a una solicitud aprobada en Buk. <strong>Cumplido</strong> indica que el descanso ya se tomó.</p>
+        <p>Son estados diferentes de un derecho, no cantidades que debamos sumar como bolsas separadas.</p>
+    </section>
+</div>
+
+@code {
+    [Parameter] public IbriContext Context { get; set; } = IbriContext.Empty("/");
+    [Inject] private IVacationSettingsService SettingsService { get; set; } = default!;
+    private VacationSettingsDto settings = new(30, 90);
+
+    private IbriTutorialVisual Indicators => new(IbriTutorialVisualKind.IndicatorGrid,
+        [new("Saldo del período", Tone: "brand"), new("Planificados", Tone: "accent"), new("Solicitudes Buk", Tone: "soft"), new("Días sin cubrir", Tone: "warn"), new("Cobertura", Tone: "ok"), new("Descansos 7 / 8 / 15", Tone: "brand")],
+        "Ejemplos de indicadores del período");
+
+    protected override void OnInitialized() => settings = SettingsService.Current;
+}

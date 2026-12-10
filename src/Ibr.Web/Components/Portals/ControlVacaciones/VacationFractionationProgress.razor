@@ -1,0 +1,52 @@
+@using Ibr.Application.Vacations.Fractionation
+@using Ibr.Web.Components.Portals
+@using System.Globalization
+
+<section class="pcol-fractionation-item" aria-label="@CompactLabel">
+    <div class="pcol-fractionation-item__head">
+        <span>@CompactLabel</span>
+        <strong>@VacationUi.Days(CoveredDays) / @VacationUi.Days(Capacity) <small>días</small></strong>
+    </div>
+    <div class="pcol-fractionation-item__track" role="img" aria-label="@ProgressLabel">
+        @if (Capacity > 0m)
+        {
+            <span class="is-taken" style="width:@Width(State.Taken)%"></span>
+            <span class="is-buk" style="width:@Width(State.ConfirmedReserved)%"></span>
+            <span class="is-planned" style="width:@Width(State.ConfirmedPlanned)%"></span>
+        }
+    </div>
+    <div class="pcol-fractionation-item__summary">
+        @if (State.Block == VacationFractionationBlock.Fixed7)
+        {
+            <span class="@(IsComplete ? "is-complete" : "is-available")">@(IsComplete ? "Cumplido" : $"Faltan {VacationUi.Days(Math.Max(0m, Capacity - CoveredDays))} días")</span>
+        }
+        else if (State.Block == VacationFractionationBlock.Fixed8)
+        {
+            <span class="is-available">@VacationUi.Days(State.Pending) disponibles</span>
+        }
+        else
+        {
+            <span><i class="is-taken"></i>@VacationUi.Days(State.Taken) gozado</span>
+            <span><i class="is-planned"></i>@VacationUi.Days(State.Planned) planificados</span>
+            <span><i class="is-available"></i>@VacationUi.Days(State.Pending) disponibles</span>
+        }
+    </div>
+</section>
+
+@code {
+    [Parameter, EditorRequired] public string Label { get; set; } = "";
+    [Parameter, EditorRequired] public VacationFractionationBlockState State { get; set; } = null!;
+    [Parameter, EditorRequired] public decimal Capacity { get; set; }
+
+    private decimal CoveredDays => Math.Min(Capacity, State.Taken + State.ConfirmedReserved + State.ConfirmedPlanned);
+    private bool IsComplete => State.Taken >= Capacity;
+    private string CompactLabel => Label switch
+    {
+        "Descanso de 7 días" => "Bloque de 7 días",
+        "Descanso de 8 días" => "Bloque de 8 días",
+        "Días flexibles" => "Bloque flexible",
+        _ => Label
+    };
+    private string ProgressLabel => $"{VacationUi.Days(CoveredDays)} de {VacationUi.Days(Capacity)} días; {VacationUi.Days(State.Taken)} gozados, {VacationUi.Days(State.ConfirmedReserved)} solicitados y {VacationUi.Days(State.ConfirmedPlanned)} planificados";
+    private string Width(decimal value) => Capacity <= 0m ? "0" : Math.Clamp(value / Capacity * 100m, 0m, 100m).ToString("0.##", CultureInfo.InvariantCulture);
+}

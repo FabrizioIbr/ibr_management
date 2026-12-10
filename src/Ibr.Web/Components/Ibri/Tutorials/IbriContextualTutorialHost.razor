@@ -1,0 +1,189 @@
+@* Host del tutorial contextual. Resalta un elemento real por identificador estable, se adapta al
+   desplazamiento y cancela al cambiar de pantalla. No ejecuta acciones sobre la pagina. *@
+@using Ibr.Web.Components.Ibri.Mascot
+@implements IDisposable
+@inject IJSRuntime JS
+@inject NavigationManager Navigation
+
+@if (Coordinator.Session is { } session)
+{
+    <div class="ibri-ctx @(targetFound ? null : "ibri-ctx--dim")" role="dialog" aria-modal="false" aria-label="Tutorial contextual de Ibri">
+        <div class="ibri-ctx__spotlight" @ref="spotlight" aria-hidden="true"></div>
+        <section class="ibri-ctx__card" @ref="card">
+            <header class="ibri-ctx__head">
+                <IbriMascot State="@session.MascotState" Size="42" Alt="Ibri" />
+                <div>
+                    <p class="ibri-ctx__eyebrow">@session.Definition.Title</p>
+                    <h3>@(session.IsFinished ? "Tutorial completado" : session.Current.Title)</h3>
+                </div>
+                <button type="button" class="ibri-ctx__close" aria-label="Cerrar tutorial" @onclick="StopAsync">
+                    <RadzenIcon Icon="close" />
+                </button>
+            </header>
+
+            <div class="ibri-ctx__progress" role="progressbar" aria-valuemin="1"
+                 aria-valuemax="@session.TotalSteps" aria-valuenow="@session.StepNumber">
+                <span style="@($"width:{session.ProgressPercent}%")"></span>
+            </div>
+
+            @if (session.IsFinished)
+            {
+                <p class="ibri-ctx__text">¡Listo! Cierra el tutorial y continúa en la pantalla.</p>
+            }
+            else
+            {
+                <p class="ibri-ctx__text">@session.Current.Text</p>
+                <IbriTutorialVisualView Visual="session.Current.Visual" />
+                @if (!string.IsNullOrWhiteSpace(session.Current.Example))
+                {
+                    <p class="ibri-ctx__example"><RadzenIcon Icon="lightbulb" /><span>@session.Current.Example</span></p>
+                }
+                @if (!string.IsNullOrWhiteSpace(session.Current.TargetElementId) && !targetFound)
+                {
+                    <p class="ibri-ctx__missing">Este elemento no está visible en esta pantalla. Te explico el concepto igualmente.</p>
+                }
+            }
+
+            <footer class="ibri-ctx__actions">
+                <span class="ibri-ctx__counter">@session.StepNumber / @session.TotalSteps</span>
+                <div>
+                    <button type="button" class="ibri-ctx__button" disabled="@(!session.CanGoPrevious && !session.IsFinished)" @onclick="PreviousAsync">
+                        <RadzenIcon Icon="arrow_back" />
+                        <span>Anterior</span>
+                    </button>
+                    @if (session.IsFinished)
+                    {
+                        <button type="button" class="ibri-ctx__button ibri-ctx__button--primary" @onclick="StopAsync">
+                            <span>Finalizar</span>
+                            <RadzenIcon Icon="check" />
+                        </button>
+                    }
+                    else
+                    {
+                        <button type="button" class="ibri-ctx__button ibri-ctx__button--primary" @onclick="NextAsync">
+                            <span>@session.NextLabel</span>
+                            <RadzenIcon Icon="arrow_forward" />
+                        </button>
+                    }
+                </div>
+            </footer>
+        </section>
+    </div>
+}
+
+@code {
+    [Inject] private IbriContextualTutorialCoordinator Coordinator { get; set; } = default!;
+
+    private ElementReference spotlight;
+    private ElementReference card;
+    private bool targetFound;
+    private bool jsActive;
+    private string? renderedTarget;
+
+    protected override void OnInitialized()
+    {
+        Coordinator.Changed += OnCoordinatorChanged;
+        Navigation.LocationChanged += OnLocationChanged;
+    }
+
+    private async Task OnCoordinatorChanged()
+    {
+        await InvokeAsync(async () =>
+        {
+            StateHasChanged();
+            await SyncSpotlightAsync();
+        });
+    }
+
+    private void OnLocationChanged(object? sender, LocationChangedEventArgs args)
+    {
+        _ = InvokeAsync(async () =>
+        {
+            await Coordinator.OnRouteChangedAsync();
+            await StopJsAsync();
+        });
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (Coordinator.Session is null)
+        {
+            if (jsActive) await StopJsAsync();
+            return;
+        }
+
+        await SyncSpotlightAsync();
+    }
+
+    private async Task SyncSpotlightAsync()
+    {
+        var session = Coordinator.Session;
+        if (session is null) return;
+
+        var targetId = session.IsFinished ? null : session.Current.TargetElementId;
+        if (string.Equals(targetId, renderedTarget, StringComparison.Ordinal) && spotlight.Context is not null && targetId is not null)
+        {
+            // El identificador no cambió, pero el layout pudo moverse: reevaluar posición.
+            await FocusAsync(targetId, preserveFocus: true);
+            return;
+        }
+
+        renderedTarget = targetId;
+        if (string.IsNullOrWhiteSpace(targetId))
+        {
+            targetFound = false;
+            await StopJsAsync();
+            return;
+        }
+
+        targetFound = await FocusAsync(targetId, preserveFocus: false);
+    }
+
+    private async Task<bool> FocusAsync(string targetId, bool preserveFocus)
+    {
+        try
+        {
+            jsActive = true;
+            return await JS.InvokeAsync<bool>("ibrIbriTutorial.focus", targetId, spotlight, card, preserveFocus);
+        }
+        catch (Exception exception) when (exception is JSDisconnectedException or InvalidOperationException or JSException)
+        {
+            return false;
+        }
+    }
+
+    private async Task StopJsAsync()
+    {
+        if (!jsActive) return;
+        jsActive = false;
+        try
+        {
+            await JS.InvokeVoidAsync("ibrIbriTutorial.stop");
+        }
+        catch (Exception exception) when (exception is JSDisconnectedException or InvalidOperationException or JSException)
+        {
+        }
+    }
+
+    private async Task NextAsync()
+    {
+        await Coordinator.NextAsync();
+    }
+
+    private async Task PreviousAsync()
+    {
+        await Coordinator.PreviousAsync();
+    }
+
+    private async Task StopAsync()
+    {
+        await Coordinator.StopAsync();
+        await StopJsAsync();
+    }
+
+    public void Dispose()
+    {
+        Coordinator.Changed -= OnCoordinatorChanged;
+        Navigation.LocationChanged -= OnLocationChanged;
+    }
+}

@@ -1,0 +1,24 @@
+@* Entrada comun de los tutoriales de Vacaciones. Resuelve el contenido oficial por capacidad y
+   delega en el motor reutilizable de tutoriales. *@
+@using Ibr.Application.Ibri.Contracts
+@using Ibr.Web.Components.Ibri.Tutorials
+
+@if (Definition is { } definition)
+{
+    <IbriTutorialRunner Definition="definition" Context="Context" />
+}
+else
+{
+    <div class="ibri-empty">
+        <RadzenIcon Icon="menu_book" />
+        <strong>Tutorial no disponible</strong>
+        <span>Vuelve al menú para elegir otra opción.</span>
+    </div>
+}
+
+@code {
+    [Parameter, EditorRequired] public IbriCapability Capability { get; set; } = default!;
+    [Parameter] public IbriContext Context { get; set; } = IbriContext.Empty("/");
+
+    private IbriTutorialDefinition? Definition => IbriVacationTutorials.Find(Capability.Id);
+}

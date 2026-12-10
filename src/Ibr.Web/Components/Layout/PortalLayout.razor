@@ -13,9 +13,9 @@
 <div class="portal-shell @(navOpen ? "portal-shell--nav-open" : null) @(collapsed ? "portal-shell--nav-collapsed" : null)">
     <aside id="portal-sidebar" class="portal-sidebar" @ref="sidebar">
         <div class="portal-sidebar__brand">
-            <a href="/dashboard" aria-label="iBr Latam — ir al selector de portales">
-                <img class="portal-sidebar__logo" src="/img/brand/ibr-logo.png" alt="iBr Latam" />
-                <img class="portal-sidebar__mark" src="/img/brand/favicon.png" alt="iBr Latam" />
+            <a href="/dashboard" aria-label="iBr Ekos — ir al selector de portales">
+                <img class="portal-sidebar__logo" src="/img/brand/ibr-logotipo-azul.png" alt="iBr Ekos" />
+                <img class="portal-sidebar__mark" src="/img/brand/ibr-isologo.png" alt="iBr Ekos" />
             </a>
             <button type="button" class="portal-sidebar__collapse" @onclick="ToggleCollapseAsync" title="@(collapsed ? "Expandir menú" : "Colapsar menú")" aria-label="@(collapsed ? "Expandir menú" : "Colapsar menú")" aria-expanded="@(collapsed ? "false" : "true")"><RadzenIcon Icon="@(collapsed ? "chevron_right" : "chevron_left")" /></button>
             <button type="button" class="portal-sidebar__close" @onclick="() => CloseNav(restoreFocus: true)" aria-label="Cerrar menú"><RadzenIcon Icon="close" /></button>
@@ -130,6 +130,11 @@
 </div>
 <RadzenComponents />
 
+<CascadingValue Value="portal">
+    <IbriAssistant SelectedEmployeeId="selectedEmployeeId" />
+</CascadingValue>
+<IbriContextualTutorialHost />
+
 @code {
     /// <summary>A partir de cuántas secciones el sidebar muestra el buscador.</summary>
     private const int SearchThreshold = 8;
@@ -165,6 +170,18 @@
     private bool isLoading;
     private bool refreshFailed;
     private int loadGeneration;
+    private int? selectedEmployeeId;
+
+    private static int? SelectedEmployeeFromPath(string path)
+    {
+        const string prefix = "/control-vacaciones/planificacion/";
+        if (!path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) return null;
+
+        var tail = path[prefix.Length..];
+        var end = tail.IndexOfAny(['/', '?', '#']);
+        if (end >= 0) tail = tail[..end];
+        return int.TryParse(tail, out var employeeId) && employeeId > 0 ? employeeId : null;
+    }
 
     private void RecoverPage() => pageError?.Recover();
 
@@ -370,6 +387,7 @@
     private void Resolve()
     {
         var path = "/" + Navigation.ToBaseRelativePath(Navigation.Uri);
+        selectedEmployeeId = SelectedEmployeeFromPath(path);
         var match = portals!
             .Select(candidate => (Portal: candidate, Length: candidate.MatchLength(path)))
             .Where(candidate => candidate.Length > 0)
