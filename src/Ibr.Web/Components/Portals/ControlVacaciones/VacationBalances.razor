@@ -735,7 +735,7 @@
                 [nameof(PlanificacionColaborador.QuickPlanningMonth)] = monthStart,
                 [nameof(PlanificacionColaborador.OnQuickPlanSaved)] = EventCallback.Factory.Create<int>(this, RefreshMatrixRowAsync)
             },
-            new DialogOptions { Width = "min(580px, 96vw)", Height = "min(860px, 94vh)", Resizable = false, Draggable = false, ShowClose = false, CssClass = "ibr-dialog ibr-quick-plan-dialog" });
+            new DialogOptions { Width = "min(580px, 96vw)", Resizable = false, Draggable = false, ShowClose = false, CssClass = "ibr-dialog ibr-quick-plan-dialog" });
     }
 
     private async Task RefreshMatrixRowAsync(int employeeId)

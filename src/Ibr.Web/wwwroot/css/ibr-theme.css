@@ -257,10 +257,10 @@ body.portal-nav-locked { overflow: hidden; }
 
 /* ---------- Popup (DialogService) ---------- */
 .ibr-dialog.rz-dialog { border-radius: 18px; overflow: hidden; box-shadow: 0 24px 60px -12px rgba(15, 23, 42, .35); }
-.ibr-quick-plan-dialog.rz-dialog { width: min(580px, 96vw) !important; max-width: 96vw; z-index: 1080 !important; }
+.ibr-quick-plan-dialog.rz-dialog { width: min(580px, 96vw) !important; max-width: 96vw; height: auto !important; max-height: calc(100dvh - 32px); z-index: 1080 !important; }
 body:has(.ibr-quick-plan-dialog) .ibri-assistant { visibility: hidden; pointer-events: none; }
 .ibr-quick-plan-dialog .rz-dialog-titlebar { display: none !important; }
-.ibr-quick-plan-dialog .rz-dialog-content { padding: .5rem; overflow: auto; }
+.ibr-quick-plan-dialog .rz-dialog-content { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; max-height: calc(100dvh - 32px - 1rem); padding: .5rem; overflow: hidden !important; }
 .ibr-quick-plan-dialog .pcol-success,
 .ibr-quick-plan-dialog .pcol-head,
 .ibr-quick-plan-dialog .primary-tabs,
@@ -276,8 +276,9 @@ body:has(.ibr-quick-plan-dialog) .ibri-assistant { visibility: hidden; pointer-e
     inset: auto;
     width: 100%;
     max-width: none;
-    height: min(68vh, 620px);
-    max-height: 68vh;
+    height: auto !important;
+    max-height: calc(100dvh - 32px - 1rem) !important;
+    min-height: 0;
     margin: 0;
     opacity: 1;
     visibility: visible;
@@ -288,7 +289,7 @@ body:has(.ibr-quick-plan-dialog) .ibri-assistant { visibility: hidden; pointer-e
 }
 .ibr-quick-plan-dialog .pcol-panel__head,
 .ibr-quick-plan-dialog .pcol-panel__body { min-width: 0; }
-.ibr-quick-plan-dialog .pcol-panel__body { flex: 1 1 auto; overflow-y: auto; }
+.ibr-quick-plan-dialog .pcol-panel__body { flex: 1 1 auto; min-height: 0; overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; }
 .ibr-quick-plan-dialog .pcol-panel__month-action { display: none; }
 .ibr-quick-plan-dialog .pcol-panel__head-actions .pcol-panel__icon[title="Volver"],
 .ibr-quick-plan-dialog .pdrawer-footer .pcol-secondary-action { display: none !important; }
@@ -299,9 +300,10 @@ body:has(.ibr-quick-plan-dialog) .ibri-assistant { visibility: hidden; pointer-e
 .ibr-quick-plan-dialog .pcol-panel__head { flex: 0 0 auto; }
 .ibr-quick-plan-dialog .pcol-panel__body { min-height: 0; }
 @media (max-width: 640px) {
-    .ibr-quick-plan-dialog.rz-dialog { width: 96vw !important; max-height: 94dvh; }
+    .ibr-quick-plan-dialog.rz-dialog { width: 96vw !important; max-height: calc(100dvh - 16px); }
+    .ibr-quick-plan-dialog .rz-dialog-content { max-height: calc(100dvh - 16px - 1rem); }
     .ibr-quick-plan-dialog .pcol-panel,
-    .ibr-quick-plan-dialog .pcol-panel.is-open { height: min(78dvh, 720px); max-height: 78dvh; }
+    .ibr-quick-plan-dialog .pcol-panel.is-open { max-height: calc(100dvh - 16px - 1rem) !important; }
 }
 .ibr-dialog .rz-dialog-titlebar { padding: 1.25rem 1.5rem .5rem; border-bottom: 0; }
 .ibr-dialog .rz-dialog-title { color: var(--ibr-text); font-size: 1.15rem; font-weight: 750; }
