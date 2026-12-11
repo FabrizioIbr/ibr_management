@@ -129,6 +129,106 @@ public sealed class IndicatorFunnelTests
     }
 
     [Fact]
+    public void Horizonte_trimestral_incluye_vencimientos_y_planes_de_los_tres_meses_calendario()
+    {
+        var entry = IndicatorFunnelCalculator.Compute(new FunnelInput(
+            Enero,
+            new DateOnly(2026, 12, 15),
+            [
+                new FifoSlice(10m, new DateOnly(2027, 1, 31)),
+                new FifoSlice(20m, new DateOnly(2027, 3, 31)),
+                new FifoSlice(50m, new DateOnly(2027, 4, 1)),
+                new FifoSlice(12m, null, AlwaysRisk: true, IgnoreExpirationCutoff: true)
+            ],
+            [
+                new FunnelPlan(1, new DateOnly(2027, 3, 1), new DateOnly(2027, 3, 5), new DateTime(2026, 12, 15, 0, 0, 0, DateTimeKind.Utc)),
+                new FunnelPlan(2, new DateOnly(2027, 4, 1), new DateOnly(2027, 4, 3), new DateTime(2026, 12, 15, 0, 0, 0, DateTimeKind.Utc))
+            ],
+            [],
+            HorizonMonths: 3));
+
+        Assert.Equal(30m, entry.Necesario);
+        Assert.Equal(5m, entry.Planificado);
+        Assert.Equal(25m, entry.Remanente);
+    }
+
+    [Fact]
+    public void Indicador_nuevo_cuenta_solicitud_aprobada_sin_plan_y_excluye_pendiente()
+    {
+        var start = new DateOnly(2027, 2, 1);
+        var entry = IndicatorFunnelCalculator.Compute(new FunnelInput(
+            Enero,
+            new DateOnly(2026, 12, 15),
+            [new FifoSlice(10m, new DateOnly(2027, 3, 31))],
+            [],
+            [
+                Request(1, start, start.AddDays(4), "approved", matchedExact: false),
+                Request(2, new DateOnly(2027, 2, 10), new DateOnly(2027, 2, 14), "submitted", matchedExact: false)
+            ],
+            HorizonMonths: 3,
+            RequireExactBukMatch: false));
+
+        Assert.Equal(5m, entry.Registrado);
+        Assert.Equal(5m, entry.CoberturaRiesgo);
+        Assert.Equal(5m, entry.RegistradoSinPlan);
+    }
+
+    [Fact]
+    public void Horizonte_de_febrero_usa_tres_meses_calendario_y_separa_deuda_vencida()
+    {
+        var february = new YearMonth(2027, 2);
+        var entry = IndicatorFunnelCalculator.Compute(new FunnelInput(
+            february,
+            new DateOnly(2027, 1, 15),
+            [
+                new FifoSlice(2m, new DateOnly(2027, 1, 31), AlwaysRisk: true, IgnoreExpirationCutoff: true),
+                new FifoSlice(1m, new DateOnly(2027, 2, 28)),
+                new FifoSlice(4m, new DateOnly(2027, 4, 30)),
+                new FifoSlice(5m, new DateOnly(2027, 5, 1))
+            ],
+            [],
+            [],
+            HorizonMonths: 3));
+
+        Assert.Equal(5m, entry.Necesario);
+        Assert.Equal(0m, entry.NecesarioVencido);
+        Assert.Equal(5m, entry.NecesarioPorVencer);
+        Assert.Equal(2m, entry.NecesarioTransicion);
+    }
+
+    [Fact]
+    public void Fifo_conserva_precision_decimal_en_coberturas()
+    {
+        var allocation = FifoPool.Create([new FifoSlice(0.5m, null)])
+            .Allocate(new DateOnly(2027, 1, 1), new DateOnly(2027, 1, 1));
+
+        Assert.Equal(0.5m, allocation.WithoutExpiration);
+        Assert.Equal(0.5m, allocation.NotCovered);
+    }
+
+    [Fact]
+    public void Cobertura_separa_recuperacion_vencida_de_prevencion_y_no_duplica_fifo()
+    {
+        var entry = IndicatorFunnelCalculator.Compute(new FunnelInput(
+            Enero,
+            new DateOnly(2026, 12, 15),
+            [
+                new FifoSlice(5m, new DateOnly(2026, 12, 31), AlwaysRisk: true, IgnoreExpirationCutoff: true),
+                new FifoSlice(5m, new DateOnly(2027, 3, 31))
+            ],
+            [
+                new FunnelPlan(1, new DateOnly(2027, 1, 1), new DateOnly(2027, 1, 5), new DateTime(2026, 12, 1, 0, 0, 0, DateTimeKind.Utc)),
+                new FunnelPlan(2, new DateOnly(2027, 3, 1), new DateOnly(2027, 3, 5), new DateTime(2026, 12, 1, 0, 0, 0, DateTimeKind.Utc))
+            ],
+            [],
+            HorizonMonths: 3));
+
+        Assert.Equal(5m, entry.CoberturaRiesgo);
+        Assert.Equal(0m, entry.CoberturaVencidos);
+        Assert.Equal(5m, entry.CoberturaPorVencer);
+    }
+
+    [Fact]
     public void Solicitud_auto_planificada_cuenta_como_registrada_sin_inflar_planificado()
     {
         // La auto-conciliación crea un plan espejo con las mismas fechas de la solicitud.
@@ -622,6 +722,52 @@ public sealed class IndicatorFunnelTests
         var normal = Row(necesario: 0, planificado: 0);
         Assert.Equal("normal", normal.Estado);
         Assert.Equal("Normal", normal.EstadoLabel);
+    }
+
+    [Fact]
+    public void Ciclo_v2_respeta_linea_base_horizonte_y_riesgo_de_transicion()
+    {
+        var baseline = new DateOnly(2026, 12, 15);
+        var input = new FunnelInput(Enero, baseline,
+        [
+            new FifoSlice(1.125m, new DateOnly(2026, 12, 14)),
+            new FifoSlice(2m, baseline),
+            new FifoSlice(3m, new DateOnly(2026, 12, 31)),
+            new FifoSlice(4m, new DateOnly(2027, 1, 1)),
+            new FifoSlice(5m, new DateOnly(2027, 3, 31)),
+            new FifoSlice(6m, new DateOnly(2027, 4, 1))
+        ], [], [], HorizonMonths: 3, NeedReferenceDate: baseline);
+
+        var result = IndicatorFunnelCalculator.Compute(input);
+
+        Assert.Equal(1.125m, result.NecesarioVencido);
+        Assert.Equal(9m, result.NecesarioPorVencer);
+        Assert.Equal(10.125m, result.Necesario);
+        Assert.Equal(5m, result.NecesarioTransicion);
+    }
+
+    [Fact]
+    public void Acumulacion_protegida_separa_necesidad_Carry_y_no_fabrica_cobertura_critica()
+    {
+        var baseline = new DateOnly(2026, 12, 15);
+        var start = new DateOnly(2027, 1, 1);
+        var end = new DateOnly(2027, 1, 15);
+        var entry = IndicatorFunnelCalculator.Compute(new FunnelInput(
+            Enero, baseline,
+            [
+                new FifoSlice(14m, new DateOnly(2027, 1, 15), AlwaysRisk: true,
+                    IgnoreExpirationCutoff: true, Period: "2024-2025", BagType: "Legales_Acumuladas",
+                    IsProtectedAccumulation: true),
+                new FifoSlice(5m, new DateOnly(2027, 3, 31), Period: "2025-2026", BagType: "Legales")
+            ],
+            [new FunnelPlan(1, start, end, new DateTime(2026, 12, 20, 0, 0, 0, DateTimeKind.Utc))],
+            [], HorizonMonths: 3, NeedReferenceDate: baseline));
+
+        Assert.Equal(5m, entry.Necesario);
+        Assert.Equal(19m, entry.NecesarioOperativoCarry);
+        Assert.Equal(1m, entry.Planificado);
+        Assert.Equal(15m, entry.PlanificadoTotal);
+        Assert.Equal(1m, entry.CoberturaRiesgo);
     }
 
     private static IndicatorEmployeeRowDto Row(decimal necesario, decimal planificado) =>

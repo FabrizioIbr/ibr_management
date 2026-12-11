@@ -257,6 +257,52 @@ body.portal-nav-locked { overflow: hidden; }
 
 /* ---------- Popup (DialogService) ---------- */
 .ibr-dialog.rz-dialog { border-radius: 18px; overflow: hidden; box-shadow: 0 24px 60px -12px rgba(15, 23, 42, .35); }
+.ibr-quick-plan-dialog.rz-dialog { width: min(580px, 96vw) !important; max-width: 96vw; z-index: 1080 !important; }
+body:has(.ibr-quick-plan-dialog) .ibri-assistant { visibility: hidden; pointer-events: none; }
+.ibr-quick-plan-dialog .rz-dialog-titlebar { display: none !important; }
+.ibr-quick-plan-dialog .rz-dialog-content { padding: .5rem; overflow: auto; }
+.ibr-quick-plan-dialog .pcol-success,
+.ibr-quick-plan-dialog .pcol-head,
+.ibr-quick-plan-dialog .primary-tabs,
+.ibr-quick-plan-dialog .pcol-months,
+.ibr-quick-plan-dialog .pcol-panel-backdrop,
+.ibr-quick-plan-dialog .pcol-tabs .rz-tabview-nav { display: none !important; }
+.ibr-quick-plan-dialog .pcol-tabs,
+.ibr-quick-plan-dialog .pcol-planner { width: 100%; }
+.ibr-quick-plan-dialog .pcol-planner { display: block; }
+.ibr-quick-plan-dialog .pcol-panel,
+.ibr-quick-plan-dialog .pcol-panel.is-open {
+    position: relative;
+    inset: auto;
+    width: 100%;
+    max-width: none;
+    height: min(68vh, 620px);
+    max-height: 68vh;
+    margin: 0;
+    opacity: 1;
+    visibility: visible;
+    overflow: hidden;
+    transform: none;
+    border: 1px solid var(--ibr-border);
+    border-radius: 12px;
+}
+.ibr-quick-plan-dialog .pcol-panel__head,
+.ibr-quick-plan-dialog .pcol-panel__body { min-width: 0; }
+.ibr-quick-plan-dialog .pcol-panel__body { flex: 1 1 auto; overflow-y: auto; }
+.ibr-quick-plan-dialog .pcol-panel__month-action { display: none; }
+.ibr-quick-plan-dialog .pcol-panel__head-actions .pcol-panel__icon[title="Volver"],
+.ibr-quick-plan-dialog .pdrawer-footer .pcol-secondary-action { display: none !important; }
+.ibr-quick-plan-dialog .pcol-tabs > .rz-tabview,
+.ibr-quick-plan-dialog .pcol-tabs > .rz-tabview > .rz-tabview-panels,
+.ibr-quick-plan-dialog .pcol-tabs .rz-tabview-panel { padding: 0; margin: 0; }
+.ibr-quick-plan-dialog .pcol-refreshing { font-size: .75rem; }
+.ibr-quick-plan-dialog .pcol-panel__head { flex: 0 0 auto; }
+.ibr-quick-plan-dialog .pcol-panel__body { min-height: 0; }
+@media (max-width: 640px) {
+    .ibr-quick-plan-dialog.rz-dialog { width: 96vw !important; max-height: 94dvh; }
+    .ibr-quick-plan-dialog .pcol-panel,
+    .ibr-quick-plan-dialog .pcol-panel.is-open { height: min(78dvh, 720px); max-height: 78dvh; }
+}
 .ibr-dialog .rz-dialog-titlebar { padding: 1.25rem 1.5rem .5rem; border-bottom: 0; }
 .ibr-dialog .rz-dialog-title { color: var(--ibr-text); font-size: 1.15rem; font-weight: 750; }
 .ibr-dialog .rz-dialog-content { padding: .75rem 1.5rem 1.5rem; }

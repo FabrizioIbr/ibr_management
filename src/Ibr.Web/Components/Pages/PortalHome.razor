@@ -12,17 +12,20 @@
 
     <PageHeader Eyebrow="Portal" Title="@Portal.Name" Subtitle="@Portal.Description" />
 
-    <div class="ibr-stats">
-        <StatCard Label="Secciones activas" Value="@AvailableCount.ToString()" Icon="apps" Tone="success"
-                  Hint="@($"de {Portal.Sections.Count} registradas")" />
-        <StatCard Label="Grupos de trabajo" Value="@GroupCount.ToString()" Icon="category" Tone="muted"
-                  Hint="Agrupación del menú lateral" />
-        <StatCard Label="Próximamente" Value="@SoonCount.ToString()" Icon="schedule"
-                  Tone="@(SoonCount > 0 ? "warning" : "muted")" Hint="Secciones en preparación" />
-        <StatCard Label="Acceso al portal" Value="@(Portal.Restricted ? "Limitado" : "Habilitado")" Icon="@(Portal.Restricted ? "lock" : "verified_user")"
-                  Tone="@(Portal.Restricted ? "warning" : "success")"
-                  Hint="@(Portal.Restricted ? "Solo usuarios asignados" : "Disponible para tu perfil")" />
-    </div>
+    @if (PortalId != 4)
+    {
+        <div class="ibr-stats">
+            <StatCard Label="Secciones activas" Value="@AvailableCount.ToString()" Icon="apps" Tone="success"
+                      Hint="@($"de {Portal.Sections.Count} registradas")" />
+            <StatCard Label="Grupos de trabajo" Value="@GroupCount.ToString()" Icon="category" Tone="muted"
+                      Hint="Agrupación del menú lateral" />
+            <StatCard Label="Próximamente" Value="@SoonCount.ToString()" Icon="schedule"
+                      Tone="@(SoonCount > 0 ? "warning" : "muted")" Hint="Secciones en preparación" />
+            <StatCard Label="Acceso al portal" Value="@(Portal.Restricted ? "Limitado" : "Habilitado")" Icon="@(Portal.Restricted ? "lock" : "verified_user")"
+                      Tone="@(Portal.Restricted ? "warning" : "success")"
+                      Hint="@(Portal.Restricted ? "Solo usuarios asignados" : "Disponible para tu perfil")" />
+        </div>
+    }
 
     @if (Portal.Sections.Count == 0)
     {
@@ -117,12 +120,15 @@ else
     @* El layout resolvió el acceso pero el portal aún no llegó: skeleton coherente, no spinner suelto. *@
     <div class="ibr-skeleton-page" aria-busy="true" aria-label="Cargando portal">
         <div class="ibr-skeleton ibr-skeleton--title"></div>
-        <div class="ibr-stats">
-            @for (var i = 0; i < 4; i++)
-            {
-                <div class="ibr-skeleton ibr-skeleton--row"></div>
-            }
-        </div>
+        @if (PortalId != 4)
+        {
+            <div class="ibr-stats">
+                @for (var i = 0; i < 4; i++)
+                {
+                    <div class="ibr-skeleton ibr-skeleton--row"></div>
+                }
+            </div>
+        }
         <div class="ibr-fluid-grid">
             @for (var i = 0; i < 6; i++)
             {

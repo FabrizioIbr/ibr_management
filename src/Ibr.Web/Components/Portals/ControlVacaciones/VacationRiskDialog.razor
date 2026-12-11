@@ -32,6 +32,17 @@
         </div>
     </div>
 
+    @if (HistoricalDays > 0)
+    {
+        <div class="ibr-risk__history">
+            <RadzenIcon Icon="history" />
+            <span>
+                <strong>@VacationUi.Days(HistoricalDays) d</strong> corresponden a deuda histórica
+                (días vencidos o acumulados), no a un vencimiento real de @MonthLabel.
+            </span>
+        </div>
+    }
+
     @if (Details.Count == 0)
     {
         <div class="ibr-empty">
@@ -58,7 +69,7 @@
                     {
                         <tr>
                             <td class="ibr-risk__who">@detail.FullName</td>
-                            <td title="@TranchesTitle(detail)">@VacationUi.Date(detail.ExpirationDate)</td>
+                            <td title="@TranchesTitle(detail)">@ExpirationLabel(detail)</td>
                             <td class="ibr-risk__num">@VacationUi.Days(detail.ExpiringDays) d</td>
                             <td>@Coverage(detail)</td>
                             <td><span class="ibr-badge ibr-badge--@Badge(detail)">@StatusLabel(detail)</span></td>
@@ -79,6 +90,7 @@
     [Parameter] public decimal PlannedDays { get; set; }
     [Parameter] public decimal BukDays { get; set; }
     [Parameter] public decimal RemainingDays { get; set; }
+    [Parameter] public decimal HistoricalDays { get; set; }
     [Parameter] public IReadOnlyList<VacationMatrizRiskDetailDto> Details { get; set; } = [];
 
     private string HeroIcon => Tone switch
@@ -121,7 +133,18 @@
 
     private static string TranchesTitle(VacationMatrizRiskDetailDto detail) =>
         detail.Tranches.Count <= 1
-            ? $"Vence el {VacationUi.Date(detail.ExpirationDate)}"
+            ? (detail.Tranches.FirstOrDefault() is { IsHistorical: true } historicalTranche
+                ? $"Deuda histórica: {VacationUi.Days(historicalTranche.Days)} d (no vence en una fecha futura)"
+                : $"Vence el {VacationUi.Date(detail.ExpirationDate)}")
             : string.Join(" · ", detail.Tranches.Select(tranche =>
-                $"{VacationUi.Date(tranche.Date)}: {VacationUi.Days(tranche.Days)} d (faltan {VacationUi.Days(tranche.RemainingDays)})"));
+                $"{(tranche.IsHistorical ? "Deuda histórica" : VacationUi.Date(tranche.Date))}: {VacationUi.Days(tranche.Days)} d (faltan {VacationUi.Days(tranche.RemainingDays)})"));
+
+    /// <summary>Distingue la deuda histórica del vencimiento legal real en la columna «Vence».</summary>
+    private static string ExpirationLabel(VacationMatrizRiskDetailDto detail)
+    {
+        var real = detail.NextRealExpiration;
+        if (detail.HasHistorical && real is null) return "Deuda histórica";
+        if (detail.HasHistorical) return $"Deuda histórica · próximo {VacationUi.Date(real!.Value)}";
+        return VacationUi.Date(detail.ExpirationDate);
+    }
 }

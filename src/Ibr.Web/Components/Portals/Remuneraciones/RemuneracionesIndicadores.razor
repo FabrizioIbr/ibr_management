@@ -1,15 +1,128 @@
-﻿@page "/remuneraciones/indicadores"
+@page "/remuneraciones/indicadores"
 @layout PortalLayout
-@attribute [Authorize]
+@attribute [Authorize(Policy = PortalPolicies.RemuneracionesAdmin)]
+@using System.Globalization
+@using Ibr.Application.Time
+@using Ibr.Application.Maestros
+@using Ibr.Application.Vacations.Indicators
+@using Ibr.Web.Components.Shared
+@inject IIndicatorGoalsService GoalsService
+@inject DialogService DialogService
+@inject NotificationService NotificationService
+@inject TimeProvider Clock
 
-<PageTitle>Indicadores</PageTitle>
+<PageTitle>Objetivos de Indicadores vacacionales</PageTitle>
+<PageHeader Eyebrow="Remuneraciones IBR" Title="Objetivos de Indicadores vacacionales"
+            Subtitle="Programa metas organizacionales para aperturas futuras; cada ciclo conserva sus objetivos históricos." />
 
-<PageHeader Eyebrow="Remuneraciones IBR" Title="Indicadores"
-            Subtitle="Gráficos y resúmenes de vacaciones." />
-
-<div class="ibr-card ibr-empty">
-    <RadzenIcon Icon="insights" />
-    <strong>Sección en preparación</strong>
-    <span>Los indicadores de remuneraciones estarán disponibles en una próxima entrega. Mientras tanto, consulta
-        <a href="/remuneraciones/saldos">Saldos por empleado</a>.</span>
+<div class="ibr-card">
+    <div class="ibr-card__head">
+        <div class="ibr-card__head-text">
+            <h2 class="ibr-section-title">Objetivos vigentes</h2>
+            <p class="ibr-card__hint">La apertura copia estos valores y los mantiene en todo el ciclo.</p>
+        </div>
+        <RadzenButton Text="Programar objetivos" Icon="add" ButtonStyle="ButtonStyle.Primary" Click="@OpenScheduleFormAsync" />
+    </div>
+    @if (current is null)
+    {
+        <RadzenProgressBarCircular Mode="ProgressBarMode.Indeterminate" />
+    }
+    else
+    {
+        <div class="ibr-stats">
+            <StatCard Title="Planificación válida" Value="@($"{current.ObjetivoPlanificacion:0.#}%")" Label="@($"Vigente desde {current.VigenteDesde:MM/yyyy}")" Icon="event_note" Tone="success" />
+            <StatCard Title="Registro Buk" Value="@($"{current.ObjetivoRegistroBuk:0.#}%")" Label="@($"Vigente desde {current.VigenteDesde:MM/yyyy}")" Icon="fact_check" Tone="success" />
+            <StatCard Title="Goce efectivo" Value="@($"{current.ObjetivoGoce:0.#}%")" Label="@($"Vigente desde {current.VigenteDesde:MM/yyyy}")" Icon="beach_access" Tone="success" />
+        </div>
+    }
 </div>
+
+<div class="ibr-card">
+    <div class="ibr-card__head-text">
+        <h2 class="ibr-section-title">Historial de objetivos</h2>
+        <p class="ibr-card__hint">Los registros son aditivos. Una nueva configuración no modifica aperturas ni cierres anteriores.</p>
+    </div>
+    @if (history.Count == 0)
+    {
+        <div class="ibr-empty"><strong>No hay objetivos programados</strong><span>Se aplican inicialmente 100% planificación, 95% registro Buk y 50% goce.</span></div>
+    }
+    else
+    {
+        <div class="ibr-list">
+            @foreach (var row in history)
+            {
+                <div class="ibr-list__row">
+                    <strong>Desde @row.VigenteDesde.ToString("MMMM yyyy", CultureInfo.GetCultureInfo("es-PE"))</strong>
+                    <span>Planificación @row.ObjetivoPlanificacion:0.#% · Buk @row.ObjetivoRegistroBuk:0.#% · Goce @row.ObjetivoGoce:0.#%</span>
+                    <small>@row.CreadoEl?.ToLocalTime().ToString("dd/MM/yyyy HH:mm") · @(row.CreadoPor ?? "")@(string.IsNullOrWhiteSpace(row.Nota) ? "" : $" · {row.Nota}")</small>
+                </div>
+            }
+        </div>
+    }
+</div>
+
+@code {
+    [CascadingParameter] private Task<AuthenticationState> AuthState { get; set; } = null!;
+    private IndicatorGoalsDto? current;
+    private IReadOnlyList<IndicatorGoalsDto> history = [];
+
+    protected override async Task OnInitializedAsync() => await LoadAsync();
+
+    private async Task LoadAsync()
+    {
+        var today = Clock.PeruToday();
+        current = await GoalsService.GetForDateAsync(today);
+        history = await GoalsService.GetHistoryAsync();
+    }
+
+    private async Task OpenScheduleFormAsync()
+    {
+        var today = Clock.PeruToday();
+        var nextCycle = new DateOnly(today.Year, today.Month, 1).AddMonths(1);
+        var schema = new CatalogSchema("indicator-goals", "Objetivos de Indicadores", "objetivo", "track_changes",
+            "Remuneraciones", "Metas efectivas para ciclos futuros", "VigenteDesde", "VigenteDesde", null,
+            [
+                new FieldSchema("VigenteDesde", "Vigente desde", FieldKind.Date, typeof(DateOnly), Required: true, RequiredOnCreate: true),
+                new FieldSchema("ObjetivoPlanificacion", "Objetivo de planificación (%)", FieldKind.Decimal, typeof(decimal), Required: true, RequiredOnCreate: true),
+                new FieldSchema("ObjetivoRegistroBuk", "Objetivo de registro Buk (%)", FieldKind.Decimal, typeof(decimal), Required: true, RequiredOnCreate: true),
+                new FieldSchema("ObjetivoGoce", "Objetivo de goce efectivo (%)", FieldKind.Decimal, typeof(decimal), Required: true, RequiredOnCreate: true),
+                new FieldSchema("Nota", "Nota", FieldKind.LongText, typeof(string), MaxLength: 500)
+            ], CanDelete: false);
+        CatalogRow prefill = new Dictionary<string, object?>
+        {
+            ["VigenteDesde"] = nextCycle,
+            ["ObjetivoPlanificacion"] = current?.ObjetivoPlanificacion ?? 100m,
+            ["ObjetivoRegistroBuk"] = current?.ObjetivoRegistroBuk ?? 95m,
+            ["ObjetivoGoce"] = current?.ObjetivoGoce ?? 50m,
+            ["Nota"] = ""
+        };
+        var user = (await AuthState).User;
+        var actor = user.Identity?.Name ?? user.FindFirst("preferred_username")?.Value ?? "Remuneraciones";
+        var saved = await SchemaForm.OpenAsync(DialogService, schema, null,
+            new Dictionary<string, IReadOnlyList<LookupOption>>(), async values =>
+            {
+                try
+                {
+                    var date = values["VigenteDesde"] switch
+                    {
+                        DateOnly day => day,
+                        DateTime dateTime => DateOnly.FromDateTime(dateTime),
+                        _ => DateOnly.Parse(Convert.ToString(values["VigenteDesde"], CultureInfo.InvariantCulture)!, CultureInfo.InvariantCulture)
+                    };
+                    await GoalsService.ScheduleAsync(new IndicatorGoalsDto(date,
+                        Convert.ToDecimal(values["ObjetivoPlanificacion"], CultureInfo.InvariantCulture),
+                        Convert.ToDecimal(values["ObjetivoRegistroBuk"], CultureInfo.InvariantCulture),
+                        Convert.ToDecimal(values["ObjetivoGoce"], CultureInfo.InvariantCulture),
+                        Nota: Convert.ToString(values.TryGetValue("Nota", out var note) ? note : null, CultureInfo.InvariantCulture)), actor);
+                    return SaveResult.Ok();
+                }
+                catch (Exception exception)
+                {
+                    return SaveResult.Fail(exception.Message);
+                }
+            }, prefill);
+        if (!saved) return;
+        NotificationService.Notify(NotificationSeverity.Success, "Objetivos programados", "Aplicarán a ciclos futuros y no cambiarán resultados históricos.");
+        await LoadAsync();
+    }
+}

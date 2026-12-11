@@ -58,23 +58,24 @@ public sealed class VacationFifoProposalService(
         bool priorizarLegales,
         DateOnly? activadoEl,
         CancellationToken cancellationToken,
-        int? excludeGoceForVacationId = null)
+        int? excludeGoceForVacationId = null,
+        ProposalInputs? preloaded = null)
     {
-        var employee = await db.Employees
+        var employee = preloaded?.Employee ?? await db.Employees
             .AsNoTracking()
             .FirstOrDefaultAsync(item => item.EmployeeId == employeeId
                                          && item.CompanyId == 2
                                          && item.Status == "activo", cancellationToken)
             ?? throw new InvalidOperationException($"El empleado {employeeId} no existe o no está activo.");
 
-        var employeePeriods = await db.EmployeePeriods
+        var employeePeriods = preloaded?.EmployeePeriods.ToList() ?? await db.EmployeePeriods
             .AsNoTracking()
             .Where(period => period.EmployeeId == employeeId)
             .ToListAsync(cancellationToken);
 
         var anchor = VacationPeriodResolver.ResolveAnchor(employee.HireDate, employeePeriods);
 
-        var movements = await db.VacationMovements
+        var movements = preloaded?.Movements.ToList() ?? await db.VacationMovements
             .AsNoTracking()
             .Where(movement => movement.EmployeeId == employeeId
                                && movement.State == VacationMovementState.Vigente)
@@ -82,7 +83,7 @@ public sealed class VacationFifoProposalService(
             .ThenBy(movement => movement.Id)
             .ToListAsync(cancellationToken);
 
-        var requests = await db.VacationRequests
+        var requests = preloaded?.Requests.ToList() ?? await db.VacationRequests
             .AsNoTracking()
             .Where(request => request.EmployeeId == employeeId
                               && request.Status == "approved"
@@ -96,11 +97,11 @@ public sealed class VacationFifoProposalService(
         // Las revisiones concretas se cargan una sola vez por empleado y se reutilizan para cada
         // solicitud. No se sustituye la validación por período por un bloqueo general: la
         // comprobación sigue siendo por período (y vínculo si se indicara).
-        var pendingReviews = requests.Count == 0
+        var pendingReviews = preloaded?.PendingReviews ?? (requests.Count == 0
             ? Array.Empty<VacationOpeningReviewPolicy.PendingReviewScope>()
-            : await VacationOpeningReviewPolicy.GetPendingReviewScopesAsync(db, employeeId, cancellationToken);
+            : await VacationOpeningReviewPolicy.GetPendingReviewScopesAsync(db, employeeId, cancellationToken));
 
-        var expiredPolicy = await VacationFractionationConcurrencyLocks.GetExpiredPolicyAsync(
+        var expiredPolicy = preloaded?.ExpiredPolicy ?? await VacationFractionationConcurrencyLocks.GetExpiredPolicyAsync(
             db, asOf, cancellationToken);
 
         // Un reverso vigente neutraliza su original: ambos se excluyen del cálculo FIFO.
@@ -275,6 +276,14 @@ public sealed class VacationFifoProposalService(
             proposals,
             cases);
     }
+
+    internal sealed record ProposalInputs(
+        Employee Employee,
+        IReadOnlyList<EmployeePeriod> EmployeePeriods,
+        IReadOnlyList<VacationMovement> Movements,
+        IReadOnlyList<VacationRequest> Requests,
+        IReadOnlyList<VacationOpeningReviewPolicy.PendingReviewScope> PendingReviews,
+        VacationExpiredPolicy ExpiredPolicy);
 
     private (bool Priorizar, DateOnly? ActivadoEl) ReadOrderSwitch()
     {

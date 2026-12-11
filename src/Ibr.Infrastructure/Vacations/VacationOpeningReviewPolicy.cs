@@ -94,6 +94,36 @@ public static class VacationOpeningReviewPolicy
             .ToListAsync(cancellationToken);
     }
 
+    internal static async Task<IReadOnlyDictionary<int, IReadOnlyList<PendingReviewScope>>> GetPendingReviewScopesAsync(
+        IbrDbContext db,
+        IReadOnlyCollection<int> employeeIds,
+        CancellationToken cancellationToken = default)
+    {
+        var ids = employeeIds.Where(id => id > 0).Distinct().ToArray();
+        if (ids.Length == 0) return new Dictionary<int, IReadOnlyList<PendingReviewScope>>();
+
+        var rows = await db.VacationMovements
+            .AsNoTracking()
+            .Where(movement => ids.Contains(movement.EmployeeId)
+                               && movement.State == VacationMovementState.Vigente
+                               && movement.ReviewState == ReviewState
+                               && !(movement.SourceSystem == VacationMovementSource.Opening
+                                    && movement.Confidence == LowConfidence))
+            .Select(movement => new
+            {
+                movement.EmployeeId,
+                Scope = new PendingReviewScope(
+                    movement.Period,
+                    movement.EarningPeriodId,
+                    movement.VinculoLaboralId)
+            })
+            .ToListAsync(cancellationToken);
+
+        return rows.GroupBy(row => row.EmployeeId)
+            .ToDictionary(group => group.Key,
+                group => (IReadOnlyList<PendingReviewScope>)group.Select(row => row.Scope).ToList());
+    }
+
     /// <summary>
     /// Evalúa en memoria exactamente la misma condición que <see cref="HasPendingReviewAsync"/>:
     /// alcance por período (columna <c>Periodo</c> o <c>EarningPeriodId</c>) y, si se indica,

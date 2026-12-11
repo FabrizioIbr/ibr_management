@@ -87,9 +87,9 @@ public sealed class VacationColaboradorResumenTests : IAsyncLifetime
         Assert.NotNull(resumen);
         Assert.Equal(3m, resumen!.DiasVencidos);
         Assert.Equal(2m, resumen.DiasAcumulados);
-        Assert.Equal(5m, resumen.DiasProximosAVencer);
-        Assert.Equal(8m, resumen.DiasDisponibles);
-        Assert.Equal(10m, resumen.DiasEnRiesgo);
+        Assert.Equal(2m, resumen.DiasProximosAVencer);
+        Assert.Equal(11m, resumen.DiasDisponibles);
+        Assert.Equal(7m, resumen.DiasEnRiesgo);
 
         // Auditoría FIFO: una fila por periodo y bolsa del Historial Corregido, ordenada por periodo.
         Assert.Equal(4, resumen.LedgerRows.Count);

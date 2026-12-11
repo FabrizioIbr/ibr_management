@@ -33,9 +33,16 @@ internal static class VacationFractionationSqlServerFixture
         "Usuarios",
         "Acuerdos_Compra",
         "Indicadores_PoliticaVencidos",
+        "Indicadores_Snapshot_Mensual",
+        "Indicadores_Ciclo_Captura",
+        "Indicadores_Ciclo_Necesidad_Detalle",
+        "Indicadores_Objetivos",
+        "IntegrationConnections",
+        "IntegrationEndpoints",
+        "IntegrationRuns",
     };
 
-    public static async Task CreateSchemaAsync(IbrDbContext db)
+    public static async Task CreateSchemaAsync(IbrDbContext db, bool applyIndicatorsMigration = true)
     {
         var script = db.Database.GenerateCreateScript();
         var connection = db.Database.GetDbConnection();
@@ -47,6 +54,12 @@ internal static class VacationFractionationSqlServerFixture
 
         var migration = await File.ReadAllTextAsync(LocateMigration89());
         await ExecuteBatchAsync(connection, migration);
+        if (applyIndicatorsMigration)
+        {
+            var indicatorsMigration = await File.ReadAllTextAsync(LocateMigration96());
+            await ExecuteBatchAsync(connection, indicatorsMigration);
+            await ExecuteBatchAsync(connection, indicatorsMigration);
+        }
     }
 
     public static async Task DropDatabaseAsync(string masterConnection, string databaseName)
@@ -120,5 +133,21 @@ internal static class VacationFractionationSqlServerFixture
 
         throw new FileNotFoundException(
             $"No se encontró db/migrations/{Migration89File} para preparar el esquema de fraccionamiento.");
+    }
+
+    private static string LocateMigration96()
+    {
+        foreach (var start in new[] { AppContext.BaseDirectory, Directory.GetCurrentDirectory() })
+        {
+            var directory = new DirectoryInfo(start);
+            while (directory is not null)
+            {
+                var candidate = Path.Combine(directory.FullName, "db", "migrations", "96_2026-12-12_indicadores_fotos_objetivos.sql");
+                if (File.Exists(candidate)) return candidate;
+                directory = directory.Parent;
+            }
+        }
+
+        throw new FileNotFoundException("No se encontró la migración 96 de Indicadores para la prueba aislada.");
     }
 }

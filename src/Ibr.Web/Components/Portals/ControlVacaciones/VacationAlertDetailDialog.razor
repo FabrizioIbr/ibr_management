@@ -37,7 +37,7 @@ else
         <div class="alert-detail__stats">
             <div><span>Días de riesgo</span><strong>@Days(detail.DiasRiesgoTotal)</strong></div>
             <div><span>Planificado</span><strong>@Days(detail.DiasPlanificados)</strong></div>
-            <div><span>Ejecutado</span><strong>@Days(detail.DiasEjecutados)</strong></div>
+            <div><span>Registrado Buk</span><strong>@Days(detail.DiasEjecutados)</strong></div>
             <div><span>Devengo</span><strong>@Days(detail.DiasDevengoTotal)</strong></div>
         </div>
 
@@ -51,7 +51,7 @@ else
                         <th class="is-right">Riesgo</th>
                         <th class="is-right">Devengo</th>
                         <th class="is-right">Planificado</th>
-                        <th class="is-right">Ejecutado</th>
+                        <th class="is-right">Registrado Buk</th>
                         <th>Estado</th>
                     </tr>
                 </thead>
@@ -65,7 +65,7 @@ else
                                     <span>@employee.Email</span>
                                 </div>
                             </td>
-                            <td>@(employee.Clasificacion ?? "—")</td>
+                            <td>@Classification(employee.Clasificacion)</td>
                             <td class="is-right">@Days(employee.DiasRiesgo)</td>
                             <td class="is-right">@Days(employee.DiasDevengo)</td>
                             <td class="is-right">@Days(employee.DiasPlanificados)</td>
@@ -176,6 +176,16 @@ else
         VacationAlertDetailState.Ejecutado => "Ejecutado",
         VacationAlertDetailState.Devengo => "Devengo",
         _ => state
+    };
+
+    private static string Classification(string? value) => value switch
+    {
+        "regularizacion" => "Regularización",
+        "acumulado" => "Acumulado protegido",
+        "critico" => "Crítico",
+        "alto" => "Alto",
+        null or "" => "—",
+        _ => value
     };
 
     private static string NotificationLabel(string state) => state switch

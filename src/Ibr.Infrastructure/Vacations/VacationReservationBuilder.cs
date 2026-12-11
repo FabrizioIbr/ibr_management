@@ -32,6 +32,7 @@ public static class VacationReservationBuilder
             .Where(period => ids.Contains(period.EmployeeId))
             .ToListAsync(cancellationToken);
 
+        var periodsByEmployee = periods.ToLookup(period => period.EmployeeId);
         var linksByEmployee = new Dictionary<int, IReadOnlyList<VacationLaborLink>>();
         foreach (var employee in employees)
         {
@@ -39,7 +40,7 @@ public static class VacationReservationBuilder
             {
                 linksByEmployee[employee.EmployeeId] = VacationLaborLinkResolver.Resolve(
                     employee,
-                    periods.Where(period => period.EmployeeId == employee.EmployeeId));
+                    periodsByEmployee[employee.EmployeeId]);
             }
             catch
             {
@@ -47,15 +48,19 @@ public static class VacationReservationBuilder
             }
         }
 
-        var goceRows = await db.VacationMovements
+        var proposalMovements = await db.VacationMovements
             .AsNoTracking()
             .Where(movement => ids.Contains(movement.EmployeeId)
-                               && movement.Type == VacationMovementType.Goce
-                               && movement.ReferenceType == VacationMovementReference.Solicitud
-                               && movement.ReferenceId != null
                                && movement.State == VacationMovementState.Vigente)
-            .Select(movement => new { movement.Id, movement.ReferenceId, movement.Days, movement.ReversalOfMovementId })
+            .OrderBy(movement => movement.Date)
+            .ThenBy(movement => movement.Id)
             .ToListAsync(cancellationToken);
+        var goceRows = proposalMovements
+            .Where(movement => movement.Type == VacationMovementType.Goce
+                               && movement.ReferenceType == VacationMovementReference.Solicitud
+                               && movement.ReferenceId != null)
+            .Select(movement => new { movement.Id, movement.ReferenceId, movement.Days, movement.ReversalOfMovementId })
+            .ToList();
 
         var reversedIds = goceRows
             .Where(row => row.ReversalOfMovementId is not null)
@@ -75,6 +80,25 @@ public static class VacationReservationBuilder
                               && (excludeVacationId == null || request.VacationId != excludeVacationId))
             .ToListAsync(cancellationToken);
 
+        var proposalRequests = await db.VacationRequests
+            .AsNoTracking()
+            .Where(request => ids.Contains(request.EmployeeId)
+                              && request.Status == "approved"
+                              && request.EstadoMapeo != VacationRequestMapeoEstado.Corte
+                              && request.EstadoMapeo != VacationRequestMapeoEstado.MapeadaTemp
+                              && request.RequiereAuditoria != true)
+            .OrderBy(request => request.StartDate)
+            .ThenBy(request => request.VacationId)
+            .ToListAsync(cancellationToken);
+        var reviewsByEmployee = await VacationOpeningReviewPolicy.GetPendingReviewScopesAsync(
+            db, ids, cancellationToken);
+        var expiredPolicy = await VacationFractionationConcurrencyLocks.GetExpiredPolicyAsync(
+            db, asOf, cancellationToken);
+
+        var employeesById = employees.ToDictionary(employee => employee.EmployeeId);
+        var movementsByEmployee = proposalMovements.ToLookup(movement => movement.EmployeeId);
+        var proposalRequestsByEmployee = proposalRequests.ToLookup(request => request.EmployeeId);
+
         // La reserva debe usar la misma decisión FIFO que el goce. Se reutiliza el núcleo del
         // motor de propuesta; no se crea un segundo FIFO de reservas.
         var effectiveGoce = await VacationEffectiveAssignments.LoadAsync(
@@ -90,11 +114,25 @@ public static class VacationReservationBuilder
         async Task<VacationFifoProposalDto?> GetProposalAsync(int employeeId)
         {
             if (proposalCache.TryGetValue(employeeId, out var cached)) return cached;
+            if (!employeesById.TryGetValue(employeeId, out var employee)
+                || employee.CompanyId != 2
+                || !string.Equals(employee.Status, "activo", StringComparison.OrdinalIgnoreCase))
+            {
+                proposalCache[employeeId] = null;
+                return null;
+            }
             try
             {
                 var proposal = await VacationFifoProposalService.ProposeCoreAsync(
                     db, employeeId, asOf, priorizarLegales: false, activadoEl: null,
-                    cancellationToken);
+                    cancellationToken,
+                    preloaded: new VacationFifoProposalService.ProposalInputs(
+                        employee,
+                        periodsByEmployee[employeeId].ToList(),
+                        movementsByEmployee[employeeId].ToList(),
+                        proposalRequestsByEmployee[employeeId].ToList(),
+                        reviewsByEmployee.GetValueOrDefault(employeeId) ?? [],
+                        expiredPolicy));
                 proposalCache[employeeId] = proposal;
                 return proposal;
             }

@@ -1,0 +1,786 @@
+@page "/remuneraciones/gestion-alertas"
+@layout PortalLayout
+@attribute [Authorize(Policy = PortalPolicies.RemuneracionesAdmin)]
+@using System.Globalization
+@using System.Security.Claims
+@using Ibr.Application.Vacations.Alerts
+@using Ibr.Web.Components.Portals.Remuneraciones.Components
+@inject IVacationAlertOrchestratorService Orchestrator
+@inject NotificationService NotificationService
+
+<PageTitle>Gestión de alertas vacacionales</PageTitle>
+
+<PageHeader Eyebrow="Remuneraciones IBR" Title="Gestión de alertas vacacionales"
+            Subtitle="Seguimiento, notificaciones, simulación y configuración del informe del día 15." />
+
+<div class="orq-tabs" role="tablist" aria-label="Secciones de alertas vacacionales">
+    <button type="button" role="tab" aria-selected="@(selectedTab == 0)" class="orq-tab @(selectedTab == 0 ? "orq-tab--active" : null)" @onclick="() => SelectTabAsync(0)">
+        <RadzenIcon Icon="timeline" /> Seguimiento
+    </button>
+    <button type="button" role="tab" aria-selected="@(selectedTab == 1)" class="orq-tab @(selectedTab == 1 ? "orq-tab--active" : null)" @onclick="() => SelectTabAsync(1)">
+        <RadzenIcon Icon="outgoing_mail" /> Notificaciones
+    </button>
+    <button type="button" role="tab" aria-selected="@(selectedTab == 2)" class="orq-tab @(selectedTab == 2 ? "orq-tab--active" : null)" @onclick="() => SelectTabAsync(2)">
+        <RadzenIcon Icon="campaign" /> Simulador
+    </button>
+    <button type="button" role="tab" aria-selected="@(selectedTab == 3)" class="orq-tab @(selectedTab == 3 ? "orq-tab--active" : null)" @onclick="() => SelectTabAsync(3)">
+        <RadzenIcon Icon="settings" /> Configuración
+    </button>
+</div>
+
+@if (selectedTab == 0)
+{
+    @if (loadingFollowUp)
+    {
+        <div class="ibr-skeleton" style="min-height:360px;margin-top:1rem"></div>
+    }
+    else if (followUp is null || followUp.Periodo is null)
+    {
+        <div class="ibr-card ibr-empty" style="margin-top:1rem">
+            <RadzenIcon Icon="notifications_none" />
+            <strong>Aún no hay alertas oficiales de riesgo</strong>
+            <span>Cuando se ejecute el informe del día 15 aparecerán aquí los aprobadores y su avance.</span>
+        </div>
+    }
+    else
+    {
+        <div class="orq-toolbar ibr-card">
+            <div class="orq-toolbar__field">
+                <label class="orq-label">Período evaluado</label>
+                <RadzenDropDown TValue="string" Data="@PeriodChoices" TextProperty="Label" ValueProperty="Key"
+                                Value="@selectedPeriodKey" ValueChanged="@OnPeriodChanged"
+                                Style="width:100%;min-width:220px" />
+            </div>
+            <div class="orq-toolbar__meta">
+                <span class="orq-chip @(followUp.InformeCompleto ? "orq-chip--ok" : "orq-chip--warn")">
+                    @(followUp.InformeCompleto ? "Informe completo" : "Hay casos no definitivos")
+                </span>
+                <span class="orq-muted">La necesidad comunicada no se modifica; el avance usa datos operativos actuales.</span>
+            </div>
+        </div>
+
+        <div class="orq-milestones">
+            @foreach (var milestone in followUp.Hitos)
+            {
+                <div class="orq-milestone orq-milestone--@milestone.State">
+                    <span class="orq-milestone__label">@milestone.Label</span>
+                    <strong>@Date(milestone.Date)</strong>
+                    <span class="orq-milestone__state">@milestone.StateLabel</span>
+                </div>
+            }
+        </div>
+
+        <div class="ibr-stats">
+            <StatCard Label="Necesidad inicial" Value="@Days(followUp.NecesidadTotal)" Icon="flag" />
+            <StatCard Label="Planificado" Value="@Days(followUp.PlanificadoTotal)" Icon="event_note" Tone="info" />
+            <StatCard Label="Registrado Buk" Value="@Days(followUp.RegistradoTotal)" Icon="task_alt" Tone="success" />
+            <StatCard Label="Aprobado" Value="@Days(followUp.AprobadoTotal)" Icon="verified" Tone="success" />
+            <StatCard Label="Pendiente" Value="@Days(followUp.PendienteTotal)" Icon="pending_actions" Tone="@(followUp.PendienteTotal > 0 ? "warning" : "success")" />
+            <StatCard Label="Cumplimiento" Value="@Percent(followUp.CumplimientoPorcentaje)" Icon="donut_large" Tone="info" />
+        </div>
+
+        <div class="orq-summary ibr-card">
+            <div><span class="orq-muted">Aprobadores</span><strong>@followUp.Aprobadores</strong></div>
+            <div><span class="orq-muted">Colaboradores</span><strong>@followUp.Colaboradores</strong></div>
+            <div><span class="orq-muted">Críticos</span><strong>@followUp.Criticos</strong></div>
+            <div><span class="orq-muted">Altos</span><strong>@followUp.Altos</strong></div>
+            <div><span class="orq-muted">Regularización</span><strong>@followUp.Regularizacion</strong></div>
+            <div><span class="orq-muted">Registro Buk</span><strong>@Percent(followUp.CumplimientoRegistroPorcentaje)</strong></div>
+            <div><span class="orq-muted">Aprobado</span><strong>@Percent(followUp.CumplimientoAprobadoPorcentaje)</strong></div>
+        </div>
+
+        @if (followUp.Observaciones.Count > 0)
+        {
+            <div class="orq-observations">
+                @foreach (var observation in followUp.Observaciones)
+                {
+                    <div class="orq-obs orq-obs--@observation.Severity">
+                        <RadzenIcon Icon="info" />
+                        <span>@observation.Message</span>
+                    </div>
+                }
+            </div>
+        }
+
+        @foreach (var approver in followUp.AprobadoresDetalle)
+        {
+            <div class="orq-approver ibr-card">
+                <div class="orq-approver__head">
+                    <div>
+                        <h2 class="ibr-section-title">@approver.AprobadorNombre</h2>
+                        <p class="orq-muted">@approver.AprobadorEmail · Gerente: @(approver.GerenteNombre ?? "No configurado")</p>
+                    </div>
+                    <div class="orq-approver__actions">
+                        <span class="orq-chip @(approver.InformeCompleto ? "orq-chip--ok" : "orq-chip--warn")">
+                            @(approver.InformeCompleto ? "Completo" : "No definitivo")
+                        </span>
+                        <RadzenButton Text="@(expandedApprovers.Contains(approver.AprobadorEmployeeId) ? "Ocultar equipo" : "Ver equipo")"
+                                      Icon="@(expandedApprovers.Contains(approver.AprobadorEmployeeId) ? "expand_less" : "expand_more")"
+                                      ButtonStyle="ButtonStyle.Base" Variant="Variant.Text"
+                                      Click="@(() => ToggleApprover(approver.AprobadorEmployeeId))" />
+                    </div>
+                </div>
+
+                <div class="orq-approver__stats">
+                    <div><span>Necesidad</span><strong>@Days(approver.Necesidad)</strong></div>
+                    <div><span>Planificado</span><strong>@Days(approver.Planificado)</strong></div>
+                    <div><span>Registrado</span><strong>@Days(approver.Registrado)</strong></div>
+                    <div><span>Aprobado</span><strong>@Days(approver.Aprobado)</strong></div>
+                    <div><span>Pendiente</span><strong>@Days(approver.Pendiente)</strong></div>
+                    <div><span>Cumplimiento</span><strong>@Percent(approver.CumplimientoPorcentaje)</strong></div>
+                </div>
+
+                @if (approver.Observaciones.Count > 0)
+                {
+                    <div class="orq-observations">
+                        @foreach (var observation in DistinctObservations(approver.Observaciones))
+                        {
+                            <div class="orq-obs orq-obs--@observation.Severity">
+                                <RadzenIcon Icon="info" />
+                                <span>@ObservationText(observation)</span>
+                            </div>
+                        }
+                    </div>
+                }
+
+                @if (expandedApprovers.Contains(approver.AprobadorEmployeeId))
+                {
+                    <div class="orq-table-wrap">
+                        <table class="orq-table">
+                            <thead>
+                                <tr>
+                                    <th>Colaborador</th>
+                                    <th>Clasificación</th>
+                                    <th class="is-right">Necesidad</th>
+                                    <th class="is-right">Planificado</th>
+                                    <th class="is-right">Registrado</th>
+                                    <th class="is-right">Aprobado</th>
+                                    <th class="is-right">Pendiente</th>
+                                    <th class="is-right">Cumpl.</th>
+                                    <th>Observaciones</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                @foreach (var employee in approver.ColaboradoresDetalle)
+                                {
+                                    <tr class="@(employee.Bloqueado ? "orq-row--warn" : null)">
+                                        <td>
+                                            <strong>@employee.FullName</strong>
+                                            <span class="orq-muted orq-block">@employee.Email</span>
+                                            @if (employee.Periodos.Count > 0)
+                                            {
+                                                <span class="orq-periods">
+                                                    @string.Join(" · ", employee.Periodos.Select(PeriodText))
+                                                </span>
+                                            }
+                                        </td>
+                                        <td><span class="orq-tag orq-tag--@employee.Clasificacion">@employee.ClasificacionLabel</span></td>
+                                        <td class="is-right">@Days(employee.Necesidad)</td>
+                                        <td class="is-right">@Days(employee.Planificado)</td>
+                                        <td class="is-right">@Days(employee.Registrado)</td>
+                                        <td class="is-right">@Days(employee.Aprobado)</td>
+                                        <td class="is-right">@Days(employee.Pendiente)</td>
+                                        <td class="is-right">@Percent(employee.CumplimientoPorcentaje)</td>
+                                        <td>
+                                            @foreach (var observation in DistinctObservations(employee.Observaciones))
+                                            {
+                                                <span class="orq-table-obs orq-table-obs--@observation.Severity">@ObservationText(observation)</span>
+                                            }
+                                        </td>
+                                    </tr>
+                                }
+                            </tbody>
+                        </table>
+                    </div>
+                }
+            </div>
+        }
+    }
+}
+else if (selectedTab == 1)
+{
+    @if (loadingNotifications)
+    {
+        <div class="ibr-skeleton" style="min-height:320px;margin-top:1rem"></div>
+    }
+    else if (notifications is null || notifications.Periodo is null)
+    {
+        <div class="ibr-card ibr-empty" style="margin-top:1rem">
+            <RadzenIcon Icon="outgoing_mail" />
+            <strong>Sin notificaciones registradas</strong>
+            <span>El historial aparecerá cuando existan alertas y correos preparados o enviados.</span>
+        </div>
+    }
+    else
+    {
+        <div class="orq-toolbar ibr-card">
+            <div class="orq-toolbar__field">
+                <label class="orq-label">Período</label>
+                <RadzenDropDown TValue="string" Data="@NotificationPeriodChoices" TextProperty="Label" ValueProperty="Key"
+                                Value="@selectedNotificationsPeriodKey" ValueChanged="@OnNotificationsPeriodChanged"
+                                Style="width:100%;min-width:200px" />
+            </div>
+            <div class="orq-toolbar__field">
+                <label class="orq-label">Tipo</label>
+                <RadzenDropDown TValue="string" Data="@NotificationTypeOptions" TextProperty="Label" ValueProperty="Value"
+                                Value="@notificationType" ValueChanged="@OnNotificationTypeChanged"
+                                Style="width:100%;min-width:180px" />
+            </div>
+            <div class="orq-toolbar__field">
+                <label class="orq-label">Estado</label>
+                <RadzenDropDown TValue="string" Data="@NotificationStateOptions" TextProperty="Label" ValueProperty="Value"
+                                Value="@notificationState" ValueChanged="@OnNotificationStateChanged"
+                                Style="width:100%;min-width:180px" />
+            </div>
+        </div>
+
+        <div class="orq-reminder ibr-card">
+            <div class="orq-reminder__head">
+                <div>
+                    <h2 class="ibr-section-title">Preparar recordatorio manual</h2>
+                    <p class="orq-muted">Se guarda en el outbox en estado Pendiente. No se envía automáticamente y no cambia la necesidad original.</p>
+                </div>
+            </div>
+            <div class="orq-reminder__form">
+                <div class="orq-toolbar__field">
+                    <label class="orq-label">Aprobador</label>
+                    <RadzenDropDown TValue="int" Data="@notifications.Aprobadores" TextProperty="FullName" ValueProperty="AlertId"
+                                    Value="@selectedReminderAlertId" ValueChanged="@OnReminderApproverChanged"
+                                    Placeholder="Selecciona un aprobador" Style="width:100%;min-width:280px" />
+                </div>
+                <div class="orq-toolbar__field">
+                    <label class="orq-label">Destinatario de prueba</label>
+                    <RadzenTextBox @bind-Value="reminderTestRecipient" Style="width:100%;min-width:260px" />
+                </div>
+                <div class="orq-actions">
+                    <RadzenButton Text="Preparar recordatorio" Icon="drafts" ButtonStyle="ButtonStyle.Primary"
+                                  Click="@PrepareReminderAsync" Disabled="@(selectedReminderAlertId <= 0 || preparingReminder)"
+                                  IsBusy="@preparingReminder" BusyText="Preparando…" />
+                </div>
+            </div>
+
+            @if (reminderPreview is not null)
+            {
+                <div class="orq-preview">
+                    <div class="orq-preview__head">
+                        <div>
+                            <strong>@reminderPreview.Asunto</strong>
+                            <span class="orq-muted orq-block">Para: @reminderPreview.Destinatario · Clave: @reminderPreview.ClaveIdempotencia</span>
+                        </div>
+                        <span class="orq-chip @(reminderPreview.YaExiste ? "orq-chip--warn" : "orq-chip--ok")">
+                            @(reminderPreview.YaExiste ? "Ya preparado para hoy" : "Nuevo")
+                        </span>
+                    </div>
+                    <div class="orq-actions">
+                        <RadzenButton Text="Guardar en cola" Icon="playlist_add" ButtonStyle="ButtonStyle.Success"
+                                      Click="@QueueReminderAsync" Disabled="@(reminderPreview.YaExiste || queuingReminder)"
+                                      IsBusy="@queuingReminder" BusyText="Guardando…" />
+                        <RadzenButton Text="Enviar prueba" Icon="send" ButtonStyle="ButtonStyle.Base" Variant="Variant.Outlined"
+                                      Click="@SendReminderTestAsync" Disabled="@sendingReminderTest" IsBusy="@sendingReminderTest" BusyText="Enviando…" />
+                    </div>
+                    <div class="orq-email-preview">@((MarkupString)reminderPreview.CuerpoHtml)</div>
+                </div>
+            }
+        </div>
+
+        <div class="orq-table-wrap ibr-card">
+            <table class="orq-table">
+                <thead>
+                    <tr>
+                        <th>Fecha</th>
+                        <th>Aprobador</th>
+                        <th>Destinatario</th>
+                        <th>Tipo</th>
+                        <th>Estado</th>
+                        <th>Asunto</th>
+                        <th class="is-right">Intentos</th>
+                        <th>Acciones</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var notification in notifications.Notificaciones)
+                    {
+                        <tr>
+                            <td>@DateTime(notification.EnviadaEl ?? notification.ProgramadaEl)</td>
+                            <td>
+                                <strong>@notification.AprobadorNombre</strong>
+                                <span class="orq-muted orq-block">@notification.AprobadorEmail</span>
+                            </td>
+                            <td>@notification.Destinatario</td>
+                            <td>@notification.TipoEvento</td>
+                            <td><span class="orq-tag orq-tag--@notification.Estado">@NotificationStateLabel(notification.Estado)</span></td>
+                            <td>
+                                @notification.Asunto
+                                @if (!string.IsNullOrWhiteSpace(notification.Error))
+                                {
+                                    <span class="orq-table-obs orq-table-obs--error">@notification.Error</span>
+                                }
+                            </td>
+                            <td class="is-right">@notification.Intentos</td>
+                            <td>
+                                <RadzenButton Icon="visibility" ButtonStyle="ButtonStyle.Base" Variant="Variant.Text"
+                                              Size="ButtonSize.Small" title="Previsualizar"
+                                              Click="@(() => SelectNotification(notification))" />
+                                <RadzenButton Icon="send" ButtonStyle="ButtonStyle.Base" Variant="Variant.Text"
+                                              Size="ButtonSize.Small" title="Probar notificación"
+                                              Click="@(() => SelectNotification(notification))" />
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+
+        @if (selectedNotification is not null)
+        {
+            <div class="orq-preview ibr-card">
+                <div class="orq-preview__head">
+                    <div>
+                        <strong>@selectedNotification.Asunto</strong>
+                        <span class="orq-muted orq-block">
+                            Para: @selectedNotification.Destinatario · CC: @(selectedNotification.CC ?? "—") · @DateTime(selectedNotification.EnviadaEl ?? selectedNotification.ProgramadaEl)
+                        </span>
+                    </div>
+                    <RadzenButton Icon="close" ButtonStyle="ButtonStyle.Base" Variant="Variant.Text" Click="@(() => selectedNotification = null)" />
+                </div>
+                <div class="orq-reminder__form">
+                    <div class="orq-toolbar__field">
+                        <label class="orq-label">Destinatario de prueba</label>
+                        <RadzenTextBox @bind-Value="notificationTestRecipient" Style="width:100%;min-width:260px" />
+                    </div>
+                    <div class="orq-actions">
+                        <RadzenButton Text="Enviar prueba" Icon="send" ButtonStyle="ButtonStyle.Base" Variant="Variant.Outlined"
+                                      Click="@SendNotificationTestAsync" Disabled="@sendingNotificationTest" IsBusy="@sendingNotificationTest" BusyText="Enviando…" />
+                    </div>
+                </div>
+                <div class="orq-email-preview">@((MarkupString)selectedNotification.CuerpoHtml)</div>
+            </div>
+        }
+    }
+}
+else if (selectedTab == 2)
+{
+    <AlertasSimuladorPanel />
+}
+else if (selectedTab == 3)
+{
+    @if (configuration is null)
+    {
+        <div class="ibr-skeleton" style="min-height:240px;margin-top:1rem"></div>
+    }
+    else
+    {
+        <div class="ibr-card orq-config">
+            <h2 class="ibr-section-title">Calendario vigente</h2>
+            <div class="orq-calendar">
+                @foreach (var rule in configuration.Calendario)
+                {
+                    <div class="orq-calendar__item">
+                        <span class="orq-muted">@rule.Label</span>
+                        <strong>Día @rule.RegularDay</strong>
+                        <span class="orq-calendar__feb">Febrero: día @rule.FebruaryDay</span>
+                        <span class="orq-muted orq-block">@rule.Description</span>
+                    </div>
+                }
+            </div>
+            <p class="orq-muted">Zona horaria de negocio: @configuration.TimeZoneId.</p>
+
+            <h2 class="ibr-section-title" style="margin-top:1.5rem">Interruptores de envío</h2>
+            <div class="orq-switches">
+                <div><span>Envío real automático</span><strong class="@(configuration.EnvioHabilitado ? "orq-ok" : "orq-bad")">@(configuration.EnvioHabilitado ? "Habilitado" : "Deshabilitado")</strong></div>
+                <div><span>Envío de prueba</span><strong class="@(configuration.PermitirEnvioPrueba ? "orq-ok" : "orq-bad")">@(configuration.PermitirEnvioPrueba ? "Habilitado" : "Deshabilitado")</strong></div>
+                <div><span>Máximo de intentos</span><strong>@configuration.MaxIntentos</strong></div>
+                <div><span>Antigüedad máxima</span><strong>@configuration.MaxAgeDias días</strong></div>
+                <div><span>Máximo por corrida</span><strong>@configuration.MaxPorCorrida</strong></div>
+                <div><span>Dominios de prueba</span><strong>@string.Join(", ", configuration.DominiosAutorizados)</strong></div>
+            </div>
+
+            <h2 class="ibr-section-title" style="margin-top:1.5rem">Procesos de automatización</h2>
+            <div class="orq-table-wrap">
+                <table class="orq-table">
+                    <thead>
+                        <tr>
+                            <th>Proceso</th>
+                            <th>Cron</th>
+                            <th>Zona</th>
+                            <th>Habilitado</th>
+                            <th>Automático</th>
+                            <th>Manual</th>
+                            <th>Recuperación</th>
+                            <th>Última ejecución</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var endpoint in configuration.Endpoints)
+                        {
+                            <tr>
+                                <td><strong>@endpoint.DisplayName</strong><span class="orq-muted orq-block">@endpoint.Code</span></td>
+                                <td>@(endpoint.CronExpression ?? "—")</td>
+                                <td>@endpoint.TimeZoneId</td>
+                                <td><span class="orq-tag orq-tag--@(endpoint.IsEnabled ? "activo" : "inactivo")">@(endpoint.IsEnabled ? "Sí" : "No")</span></td>
+                                <td><span class="orq-tag orq-tag--@(endpoint.AutoRunEnabled ? "activo" : "inactivo")">@(endpoint.AutoRunEnabled ? "Sí" : "No")</span></td>
+                                <td><span class="orq-tag orq-tag--@(endpoint.AllowManualRun ? "activo" : "inactivo")">@(endpoint.AllowManualRun ? "Sí" : "No")</span></td>
+                                <td>@endpoint.RecoveryPolicy</td>
+                                <td>@DateTime(endpoint.LastFiredAt)</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+            <p class="orq-muted" style="margin-top:1rem">Los envíos automáticos permanecen deshabilitados. La configuración es de solo lectura desde esta vista.</p>
+        </div>
+    }
+}
+
+@code {
+    private static readonly CultureInfo Culture = CultureInfo.GetCultureInfo("es-PE");
+    private static readonly IReadOnlyList<FilterOption> NotificationTypeOptions =
+    [
+        new("", "Todos"),
+        new("Inicial", "Inicial"),
+        new("Recordatorio", "Recordatorio"),
+        new("Prorroga", "Prórroga"),
+        new("Escalamiento", "Escalamiento"),
+        new("Reasignacion", "Reasignación"),
+        new("Cierre", "Cierre")
+    ];
+    private static readonly IReadOnlyList<FilterOption> NotificationStateOptions =
+    [
+        new("", "Todos"),
+        new("Pendiente", "Pendiente"),
+        new("Enviando", "Enviando"),
+        new("Enviada", "Enviada"),
+        new("Error", "Error"),
+        new("Cancelada", "Cancelada")
+    ];
+
+    [CascadingParameter] private Task<AuthenticationState>? AuthState { get; set; }
+    [SupplyParameterFromQuery(Name = "tab")] public string? Tab { get; set; }
+
+    private int selectedTab;
+    private bool loadingFollowUp;
+    private bool loadingNotifications;
+    private bool preparingReminder;
+    private bool queuingReminder;
+    private bool sendingReminderTest;
+    private bool sendingNotificationTest;
+    private string? selectedPeriodKey;
+    private string? selectedNotificationsPeriodKey;
+    private VacationAlertFollowUpPageDto? followUp;
+    private VacationAlertNotificationsPageDto? notifications;
+    private VacationAlertConfigurationDto? configuration;
+    private VacationAlertReminderPreviewDto? reminderPreview;
+    private VacationAlertNotificationHistoryDto? selectedNotification;
+    private int selectedReminderAlertId;
+    private string? notificationType = "";
+    private string? notificationState = "";
+    private string? reminderTestRecipient;
+    private string? notificationTestRecipient;
+    private readonly HashSet<int> expandedApprovers = [];
+
+    private IReadOnlyList<PeriodChoice> PeriodChoices =>
+        (followUp?.Periodos ?? [])
+        .Select(period => new PeriodChoice(
+            $"{period.Anio:D4}-{period.Mes:D2}",
+            period.Label,
+            new DateOnly(period.Anio, period.Mes, 1)))
+        .ToList();
+
+    private IReadOnlyList<PeriodChoice> NotificationPeriodChoices =>
+        (notifications?.Periodos ?? [])
+        .Select(period => new PeriodChoice(
+            $"{period.Anio:D4}-{period.Mes:D2}",
+            period.Label,
+            new DateOnly(period.Anio, period.Mes, 1)))
+        .ToList();
+
+    protected override async Task OnInitializedAsync()
+    {
+        selectedTab = Tab switch
+        {
+            "notificaciones" => 1,
+            "simulador" => 2,
+            "configuracion" => 3,
+            _ => 0
+        };
+
+        if (AuthState is not null)
+        {
+            var email = (await AuthState).User.FindFirst(ClaimTypes.Email)?.Value;
+            reminderTestRecipient = email;
+            notificationTestRecipient = email;
+        }
+
+        await LoadFollowUpAsync(null);
+        await LoadConfigurationAsync();
+        if (selectedTab == 1) await LoadNotificationsAsync(null);
+    }
+
+    private async Task SelectTabAsync(int index)
+    {
+        selectedTab = index;
+        if (index == 1 && notifications is null)
+        {
+            await LoadNotificationsAsync(null);
+        }
+    }
+
+    private async Task LoadFollowUpAsync(DateOnly? period)
+    {
+        loadingFollowUp = true;
+        try
+        {
+            followUp = await Orchestrator.GetFollowUpAsync(new VacationAlertFollowUpQuery(period));
+            selectedPeriodKey = followUp.Periodo is { } selected
+                ? $"{selected.Year:D4}-{selected.Month:D2}"
+                : null;
+            expandedApprovers.Clear();
+        }
+        catch (Exception)
+        {
+            NotificationService.Notify(NotificationSeverity.Error, "No se pudo cargar el seguimiento", "Vuelve a intentarlo en unos segundos.");
+        }
+        finally
+        {
+            loadingFollowUp = false;
+        }
+    }
+
+    private async Task OnPeriodChanged(string? key)
+    {
+        selectedPeriodKey = key;
+        var period = PeriodChoices.FirstOrDefault(choice => choice.Key == key)?.Periodo;
+        if (period is { } value) await LoadFollowUpAsync(value);
+    }
+
+    private async Task LoadNotificationsAsync(DateOnly? period)
+    {
+        loadingNotifications = true;
+        try
+        {
+            notifications = await Orchestrator.GetNotificationsAsync(new VacationAlertNotificationsQuery(
+                period,
+                string.IsNullOrWhiteSpace(notificationType) ? null : notificationType,
+                string.IsNullOrWhiteSpace(notificationState) ? null : notificationState));
+            selectedNotificationsPeriodKey = notifications.Periodo is { } selected
+                ? $"{selected.Year:D4}-{selected.Month:D2}"
+                : null;
+            selectedReminderAlertId = 0;
+            reminderPreview = null;
+            selectedNotification = null;
+        }
+        catch (Exception)
+        {
+            NotificationService.Notify(NotificationSeverity.Error, "No se pudo cargar el historial", "Vuelve a intentarlo en unos segundos.");
+        }
+        finally
+        {
+            loadingNotifications = false;
+        }
+    }
+
+    private async Task OnNotificationsPeriodChanged(string? key)
+    {
+        selectedNotificationsPeriodKey = key;
+        var period = NotificationPeriodChoices
+            .Where(item => item.Key == key)
+            .Select(item => (DateOnly?)item.Periodo)
+            .FirstOrDefault();
+        await LoadNotificationsAsync(period);
+    }
+
+    private async Task OnNotificationTypeChanged(string? value)
+    {
+        notificationType = value;
+        await LoadNotificationsAsync(notifications?.Periodo);
+    }
+
+    private async Task OnNotificationStateChanged(string? value)
+    {
+        notificationState = value;
+        await LoadNotificationsAsync(notifications?.Periodo);
+    }
+
+    private async Task OnReminderApproverChanged(int alertId)
+    {
+        selectedReminderAlertId = alertId;
+        reminderPreview = null;
+        if (alertId > 0) await PrepareReminderAsync();
+    }
+
+    private async Task PrepareReminderAsync()
+    {
+        if (selectedReminderAlertId <= 0) return;
+        preparingReminder = true;
+        try
+        {
+            reminderPreview = await Orchestrator.PrepareReminderAsync(selectedReminderAlertId);
+            if (reminderPreview is null)
+            {
+                NotificationService.Notify(NotificationSeverity.Warning, "Sin recordatorio", "No se encontró la alerta del aprobador.");
+            }
+        }
+        catch (Exception)
+        {
+            NotificationService.Notify(NotificationSeverity.Error, "No se pudo preparar el recordatorio", "Vuelve a intentarlo en unos segundos.");
+        }
+        finally
+        {
+            preparingReminder = false;
+        }
+    }
+
+    private async Task QueueReminderAsync()
+    {
+        if (reminderPreview is null) return;
+        queuingReminder = true;
+        try
+        {
+            var actorUserId = AuthState is null ? (int?)null : (await AuthState).User.GetUserId();
+            var queued = await Orchestrator.QueueReminderAsync(reminderPreview.AlertId, actorUserId);
+            if (queued is null)
+            {
+                NotificationService.Notify(NotificationSeverity.Warning, "No se pudo guardar", "La alerta ya no está disponible.");
+                return;
+            }
+
+            reminderPreview = queued;
+            NotificationService.Notify(
+                NotificationSeverity.Success,
+                queued.YaExiste ? "Recordatorio ya existente" : "Recordatorio guardado",
+                "Quedó en el outbox como Pendiente. No se envió automáticamente.",
+                duration: 8000);
+            await LoadNotificationsAsync(notifications?.Periodo);
+        }
+        catch (Exception)
+        {
+            NotificationService.Notify(NotificationSeverity.Error, "No se pudo guardar el recordatorio", "Vuelve a intentarlo en unos segundos.");
+        }
+        finally
+        {
+            queuingReminder = false;
+        }
+    }
+
+    private async Task SendReminderTestAsync()
+    {
+        if (reminderPreview is null || string.IsNullOrWhiteSpace(reminderTestRecipient)) return;
+        sendingReminderTest = true;
+        try
+        {
+            var actorUserId = AuthState is null ? (int?)null : (await AuthState).User.GetUserId();
+            var result = await Orchestrator.SendReminderTestAsync(reminderPreview.AlertId, reminderTestRecipient, actorUserId);
+            NotifyTestResult(result);
+        }
+        catch (Exception)
+        {
+            NotificationService.Notify(NotificationSeverity.Error, "No se pudo enviar la prueba", "Vuelve a intentarlo en unos segundos.");
+        }
+        finally
+        {
+            sendingReminderTest = false;
+        }
+    }
+
+    private async Task SendNotificationTestAsync()
+    {
+        if (selectedNotification is null || string.IsNullOrWhiteSpace(notificationTestRecipient)) return;
+        sendingNotificationTest = true;
+        try
+        {
+            var actorUserId = AuthState is null ? (int?)null : (await AuthState).User.GetUserId();
+            var result = await Orchestrator.SendNotificationTestAsync(
+                selectedNotification.NotificacionId,
+                notificationTestRecipient,
+                actorUserId);
+            NotifyTestResult(result);
+        }
+        catch (Exception)
+        {
+            NotificationService.Notify(NotificationSeverity.Error, "No se pudo enviar la prueba", "Vuelve a intentarlo en unos segundos.");
+        }
+        finally
+        {
+            sendingNotificationTest = false;
+        }
+    }
+
+    private void NotifyTestResult(VacationAlertNotificationTestResult result)
+    {
+        if (result.Succeeded)
+        {
+            NotificationService.Notify(
+                NotificationSeverity.Success,
+                "Correo de prueba enviado",
+                $"Se envió «{result.Asunto}» a {result.Destinatario}.",
+                duration: 8000);
+        }
+        else
+        {
+            NotificationService.Notify(NotificationSeverity.Error, "No se pudo enviar la prueba", result.Error ?? "Error desconocido.", duration: 10000);
+        }
+    }
+
+    private async Task LoadConfigurationAsync()
+    {
+        try
+        {
+            configuration = await Orchestrator.GetConfigurationAsync();
+        }
+        catch (Exception)
+        {
+            NotificationService.Notify(NotificationSeverity.Error, "No se pudo cargar la configuración", "Vuelve a intentarlo en unos segundos.");
+        }
+    }
+
+    private void SelectNotification(VacationAlertNotificationHistoryDto notification)
+    {
+        selectedNotification = notification;
+    }
+
+    private void ToggleApprover(int approverEmployeeId)
+    {
+        if (!expandedApprovers.Add(approverEmployeeId))
+        {
+            expandedApprovers.Remove(approverEmployeeId);
+        }
+    }
+
+    private static IReadOnlyList<VacationAlertObservationDto> DistinctObservations(IReadOnlyList<VacationAlertObservationDto> observations) =>
+        observations
+            .GroupBy(observation => (observation.Code, observation.EmployeeId, observation.Message))
+            .Select(group => group.First())
+            .ToList();
+
+    private static string ObservationText(VacationAlertObservationDto observation) =>
+        observation.EmployeeName is { Length: > 0 }
+            ? $"{observation.EmployeeName}: {observation.Message}"
+            : observation.Message;
+
+    private static string PeriodText(VacationAlertPeriodFollowUpDto period) =>
+        $"{period.Periodo} · {period.Bolsa} · {Days(period.Dias)} d · {period.ClasificacionLabel} · {PeriodDate(period.VenceEl)}";
+
+    private static string Days(decimal value) => value.ToString("0.##", Culture);
+
+    private static string Percent(decimal value) => value.ToString("0.#", Culture) + "%";
+
+    private static string Date(DateOnly value) => value.ToString("dd/MM/yyyy", Culture);
+
+    private static string DateTime(DateTime? value) => value?.ToString("dd/MM/yyyy HH:mm", Culture) ?? "—";
+
+    private static string PeriodDate(DateOnly? value) => value?.ToString("dd/MM/yyyy", Culture) ?? "sin vencimiento";
+
+    private static string NotificationStateLabel(string state) => state switch
+    {
+        "Pendiente" => "Pendiente",
+        "Enviando" => "Enviando",
+        "Enviada" => "Enviada",
+        "Error" => "Error",
+        "Cancelada" => "Cancelada",
+        _ => state
+    };
+
+    private sealed record PeriodChoice(string Key, string Label, DateOnly Periodo);
+
+    private sealed record FilterOption(string Value, string Label);
+}

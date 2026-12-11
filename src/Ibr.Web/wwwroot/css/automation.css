@@ -816,3 +816,23 @@
 }
 .auto-dialog .auto-form__field--switch > span { flex: 1 1 auto; min-width: 0; }
 .auto-dialog .auto-form__field--switch { align-items: flex-start; }
+
+/* Captura oficial compacta del job de Indicadores: una sola línea, misma jerarquía visual. */
+.auto-card__official {
+    display: flex;
+    align-items: center;
+    gap: .45rem;
+    flex-wrap: wrap;
+    padding: .5rem .65rem;
+    border: 1px solid var(--ibr-border);
+    border-radius: 8px;
+    background: var(--ibr-surface);
+    color: var(--ibr-text-subtle);
+    font-size: .76rem;
+}
+.auto-card__official .rz-icon { flex: 0 0 auto; color: var(--ibr-text-subtle); }
+.auto-card__official-label { font-weight: 650; }
+.auto-card__official-value { color: var(--ibr-text); font-weight: 600; }
+
+.auto-history__indicator { display: grid; gap: .25rem; margin: .25rem 0 .75rem; padding: .6rem .75rem; border: 1px solid var(--ibr-border); border-radius: 8px; background: var(--ibr-surface); color: var(--ibr-text-subtle); font-size: .78rem; }
+.auto-history__indicator strong { color: var(--ibr-text); }

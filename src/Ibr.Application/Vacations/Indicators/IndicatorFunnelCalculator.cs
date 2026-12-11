@@ -23,18 +23,28 @@ public static class IndicatorFunnelCalculator
     {
         var reportStart = input.ReportMonth.FirstDay;
         var reportEnd = reportStart.AddMonths(1).AddDays(-1);
-        var horizonEnd = reportStart.AddDays(Math.Max(1, input.HorizonDays));
+        var cycleEnd = input.HorizonMonths > 0
+            ? reportStart.AddMonths(input.HorizonMonths).AddDays(-1)
+            : reportStart.AddDays(Math.Max(1, input.HorizonDays));
+        var activityEnd = input.HorizonMonths > 0 ? cycleEnd : reportEnd;
+        var horizonEnd = cycleEnd;
+        var needReferenceDate = input.NeedReferenceDate ?? input.Today;
 
         // ---- Saldo del período ----
         // Los tramos llegan con los días que quedaban al INICIO del mes (el servicio ya descontó el
         // consumo anterior). Es riesgo el saldo que vence dentro de la ventana de alerta; el resto
         // queda como disponible, aunque venza más adelante.
-        var riskSlices = input.Slices
-            .Where(slice => slice.AlwaysRisk
-                            || (slice.Expiration is { } expiration
-                                && expiration >= reportStart
-                                && expiration <= horizonEnd))
+        var carryNeedSlices = input.Slices
+            .Where(slice => input.HorizonMonths > 0
+                ? slice.Expiration is { } cycleExpiration
+                  && (cycleExpiration < needReferenceDate
+                      || (cycleExpiration >= reportStart && cycleExpiration <= horizonEnd))
+                : slice.AlwaysRisk
+                  || (slice.Expiration is { } expiration
+                      && expiration >= reportStart
+                      && expiration <= horizonEnd))
             .ToList();
+        var riskSlices = carryNeedSlices.Where(slice => !slice.IsProtectedAccumulation).ToList();
 
         // NECESARIO: saldo con vencimiento dentro de la ventana. Nunca el saldo total.
         var necesario = riskSlices.Sum(slice => slice.Days);
@@ -55,7 +65,7 @@ public static class IndicatorFunnelCalculator
             {
                 var start = request.Start < reportStart ? reportStart : request.Start;
                 var end = request.End < input.Today ? request.End : input.Today;
-                if (end > reportEnd) end = reportEnd;
+                if (end > activityEnd) end = activityEnd;
                 return (Start: start, End: end);
             })
             .Where(range => range.End >= range.Start)
@@ -65,7 +75,7 @@ public static class IndicatorFunnelCalculator
         if (input.Allocations is { Count: > 0 } allocations)
         {
             // Fuente única de verdad: las asignaciones reales del motor FIFO.
-            (ejecutadoRiesgo, ejecutadoTotal) = ExecutedFromTrace(allocations, reportStart, reportEnd, input.Today, horizonEnd);
+            (ejecutadoRiesgo, ejecutadoTotal) = ExecutedFromTrace(allocations, reportStart, activityEnd, input.Today, horizonEnd);
             cortado = 0;
         }
         else
@@ -73,7 +83,7 @@ public static class IndicatorFunnelCalculator
             // Compatibilidad con llamadas que aún no envían trazabilidad. El total se reparte
             // contra el saldo elegible para no contar días que en realidad consumieron truncos
             // o que exceden el saldo gestionable.
-            var (risk, cut) = AllocateRisk(riskSlices, executedRanges);
+            var (risk, cut) = AllocateNeed(input.Slices, riskSlices, executedRanges);
             ejecutadoRiesgo = risk;
             ejecutadoTotal = AllocateRisk(input.Slices, executedRanges).Days;
             cortado = cut;
@@ -89,51 +99,52 @@ public static class IndicatorFunnelCalculator
         // etapa; su cobertura se reporta en «Registrado».
         var plans = input.Plans
             .Where(plan => !plan.IsMirror)
-            .Where(plan => plan.End >= reportStart && plan.Start <= reportEnd)
+            .Where(plan => plan.End >= reportStart && plan.Start <= activityEnd)
             .OrderBy(plan => plan.Start)
             .ThenBy(plan => plan.PlanId)
             .ToList();
 
         var planRanges = plans
-            .Select(plan => MonthRange(plan.Start, plan.End, reportStart, reportEnd))
+            .Select(plan => MonthRange(plan.Start, plan.End, reportStart, activityEnd))
             .ToList();
 
-        // Confirmado en BUK: solo solicitudes aprobadas y conciliadas de forma exacta.
-        // submitted/pre_approved no cuentan como confirmado ni reducen la necesidad.
+        // Política inicial del indicador: solicitudes aprobadas válidas cuentan aunque no tengan
+        // plan local exacto. La unión de rangos evita duplicar la cobertura conciliada.
         var exactRequests = input.Requests
-            .Where(request => request.MatchedExact
+            .Where(request => (!input.RequireExactBukMatch || request.MatchedExact)
                               && IsApproved(request.Status)
                               && request.End >= reportStart
-                              && request.Start <= reportEnd)
+                              && request.Start <= activityEnd)
             .OrderBy(request => request.Start)
             .ThenBy(request => request.VacationId)
             .ToList();
 
         var exactRanges = exactRequests
-            .Select(request => MonthRange(request.Start, request.End, reportStart, reportEnd))
+            .Select(request => MonthRange(request.Start, request.End, reportStart, activityEnd))
             .ToList();
 
         var orphanRequests = input.Requests
             .Where(request => !request.MatchedExact
                               && IsApproved(request.Status)
                               && request.End >= reportStart
-                              && request.Start <= reportEnd)
+                              && request.Start <= activityEnd)
             .ToList();
 
         var orphanRanges = orphanRequests
-            .Select(request => MonthRange(request.Start, request.End, reportStart, reportEnd))
+            .Select(request => MonthRange(request.Start, request.End, reportStart, activityEnd))
             .ToList();
 
         // Cobertura única: unión de plan local y solicitud BUK conciliada. Evita que el mismo día
         // cuente dos veces cuando la solicitud coincide con su plan.
         var coveredRanges = MergeRanges(planRanges.Concat(exactRanges));
-        var (coberturaRiesgo, _) = AllocateRisk(riskSlices, coveredRanges, reportStart);
+        var (coberturaRiesgo, coverageExpired, coverageUpcoming) = AllocateCriticalCoverage(
+            input.Slices, riskSlices, coveredRanges, reportStart, needReferenceDate, horizonEnd);
 
         // La misma solicitud/plan puede cubrir primero los días que vencen y luego el saldo normal.
         // El reparto FIFO contra el riesgo devuelve solo la porción de riesgo; el resto es normal.
-        var (planificadoRiesgo, _) = AllocateRisk(riskSlices, planRanges, reportStart);
+        var (planificadoRiesgo, _) = AllocateNeed(input.Slices, riskSlices, planRanges, reportStart);
 
-        var (registradoRiesgo, _) = AllocateRisk(riskSlices, exactRanges, reportStart);
+        var (registradoRiesgo, _) = AllocateNeed(input.Slices, riskSlices, exactRanges, reportStart);
 
         // Los totales se aplican contra el saldo elegible (sin truncos ni vencidos congelados).
         // Si una planificación/solicitud excede ese saldo, el exceso no se contabiliza.
@@ -169,7 +180,40 @@ public static class IndicatorFunnelCalculator
             parciales,
             plans.Count - exactos - parciales,
             exactRequests.Count,
-            Round(coberturaRiesgo));
+            Round(coberturaRiesgo))
+        {
+            NecesarioVencido = Round(riskSlices
+                .Where(slice => slice.Expiration is { } expiration && expiration < needReferenceDate)
+                .Sum(slice => slice.Days)),
+            NecesarioPorVencer = Round(riskSlices
+                .Where(slice => slice.Expiration is { } expiration
+                    && expiration >= reportStart && expiration <= horizonEnd)
+                .Sum(slice => slice.Days)),
+            NecesarioTransicion = Round(input.Slices
+                .Where(slice => slice.Expiration is { } expiration
+                    && !slice.IsProtectedAccumulation
+                    && expiration >= needReferenceDate && expiration < reportStart)
+                .Sum(slice => slice.Days)),
+            NecesarioOperativoCarry = Round(carryNeedSlices.Sum(slice => slice.Days)),
+            NeedBreakdown = input.Slices
+                .Where(slice => !slice.IsProtectedAccumulation && slice.Expiration is not null && slice.LedgerId is not null)
+                .GroupBy(slice => new { slice.LedgerId, slice.Period, slice.BagType, Expiration = slice.Expiration!.Value,
+                    slice.EmploymentLinkId, slice.EarningPeriodId })
+                .Select(group => new IndicatorNeedBreakdown(
+                    group.Key.LedgerId!.Value,
+                    group.Key.Period ?? string.Empty,
+                    group.Key.BagType ?? string.Empty,
+                    group.Key.EmploymentLinkId,
+                    group.Key.EarningPeriodId,
+                    group.Key.Expiration,
+                    group.Where(slice => slice.Expiration < needReferenceDate).Sum(slice => slice.Days),
+                    group.Where(slice => slice.Expiration >= reportStart && slice.Expiration <= horizonEnd).Sum(slice => slice.Days),
+                    group.Where(slice => slice.Expiration >= needReferenceDate && slice.Expiration < reportStart).Sum(slice => slice.Days)))
+                .Where(item => item.OverdueDays + item.UpcomingDays > 0)
+                .ToList(),
+            CoberturaVencidos = Round(coverageExpired),
+            CoberturaPorVencer = Round(coverageUpcoming)
+        };
     }
 
     /// <summary>
@@ -196,7 +240,8 @@ public static class IndicatorFunnelCalculator
             if (days <= 0) continue;
 
             total += days;
-            if (allocation.Expiration is { } expiration
+            if (!allocation.IsProtectedAccumulation
+                && allocation.Expiration is { } expiration
                 && expiration >= reportStart
                 && expiration <= horizonEnd)
             {
@@ -234,6 +279,57 @@ public static class IndicatorFunnelCalculator
         }
 
         return (days, cut);
+    }
+
+    /// <summary>
+    /// Asigna primero contra todo el saldo operativo en orden FIFO y solo acredita la porción
+    /// que realmente provino de una obligación crítica. Las acumulaciones protegidas y el
+    /// riesgo de transición pueden consumir FIFO, pero nunca se convierten en cobertura crítica.
+    /// </summary>
+    private static (decimal Days, decimal Cut) AllocateNeed(
+        IReadOnlyList<FifoSlice> operationalSlices,
+        IReadOnlyList<FifoSlice> criticalSlices,
+        IReadOnlyList<(DateOnly Start, DateOnly End)> ranges,
+        DateOnly? from = null)
+    {
+        if (operationalSlices.Count == 0 || ranges.Count == 0) return (0m, 0m);
+        var pool = FifoPool.Create(operationalSlices);
+        decimal days = 0m, cut = 0m;
+        foreach (var (rangeStart, rangeEnd) in ranges)
+        {
+            var start = from is { } floor && floor > rangeStart ? floor : rangeStart;
+            if (rangeEnd < start) continue;
+            var allocation = pool.Allocate(start, rangeEnd);
+            days += allocation.Trace.Where(item => criticalSlices.Contains(item.Slice)).Sum(item => item.Days);
+            cut += allocation.NotCovered;
+        }
+        return (days, cut);
+    }
+
+    private static (decimal Total, decimal Expired, decimal Upcoming) AllocateCriticalCoverage(
+        IReadOnlyList<FifoSlice> operationalSlices,
+        IReadOnlyList<FifoSlice> criticalSlices,
+        IReadOnlyList<(DateOnly Start, DateOnly End)> ranges,
+        DateOnly from,
+        DateOnly referenceDate,
+        DateOnly horizonEnd)
+    {
+        if (operationalSlices.Count == 0 || criticalSlices.Count == 0 || ranges.Count == 0) return (0m, 0m, 0m);
+
+        var pool = FifoPool.Create(operationalSlices);
+        decimal total = 0m, expired = 0m, upcoming = 0m;
+        foreach (var (start, end) in ranges)
+        {
+            var allocation = pool.Allocate(start < from ? from : start, end);
+            foreach (var item in allocation.Trace.Where(item => criticalSlices.Contains(item.Slice)))
+            {
+                total += item.Days;
+                if (item.Slice.Expiration is { } expiry && expiry < referenceDate) expired += item.Days;
+                else if (item.Slice.Expiration is { } upcomingExpiry && upcomingExpiry <= horizonEnd) upcoming += item.Days;
+            }
+        }
+
+        return (total, expired, upcoming);
     }
 
     /// <summary>Une rangos solapados o contiguos para contar cobertura sin duplicar días.</summary>
@@ -283,5 +379,6 @@ public static class IndicatorFunnelCalculator
     private static decimal CalendarDays(DateOnly start, DateOnly end) =>
         end < start ? 0 : end.DayNumber - start.DayNumber + 1;
 
-    private static decimal Round(decimal value) => decimal.Round(value, 2, MidpointRounding.AwayFromZero);
+    // Preserve full Ledger V2 precision; presentation layers may format to a fixed scale.
+    private static decimal Round(decimal value) => value;
 }

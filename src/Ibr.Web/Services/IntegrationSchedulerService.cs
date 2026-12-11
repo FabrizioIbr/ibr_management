@@ -289,6 +289,8 @@ internal sealed class IntegrationSchedulerService(
     {
         var due = _schedule.Values
             .Where(entry => entry.NextDueUtc is { } next && next <= now.UtcDateTime)
+            // Los seguimientos y cierres deben ejecutarse antes de abrir el ciclo nuevo del mes.
+            .OrderBy(entry => entry.Code == "indicators-opening" ? 1 : 0)
             .ToList();
         var dueFlows = _flowSchedule.Values
             .Where(entry => entry.NextDueUtc is { } next && next <= now.UtcDateTime)

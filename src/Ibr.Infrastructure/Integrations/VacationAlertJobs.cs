@@ -27,15 +27,17 @@ internal sealed class VacationAlertsGenerateJob(
         var period = new DateOnly(today.Year, today.Month, 1);
         var result = await alerts.GenerateAsync(new VacationAlertGenerationRequest(period, DryRun: false), cancellationToken);
 
-        var notes = result.SinAprobador.Count > 0
-            ? $"Colaboradores sin aprobador válido: {result.SinAprobador.Count}."
-            : null;
+        var notes = new List<string>();
+        if (result.SinAprobador.Count > 0)
+            notes.Add($"Colaboradores sin aprobador válido: {result.SinAprobador.Count}.");
+        if (result.Bloqueados.Count > 0)
+            notes.Add($"Colaboradores con ledger bloqueado (informe no definitivo): {result.Bloqueados.Count}.");
 
         return new IntegrationJobResult(
             Fetched: result.TotalAlertas,
             Inserted: result.AlertasCreadas,
             Updated: result.AlertasExistentes,
-            Notes: notes);
+            Notes: notes.Count == 0 ? null : string.Join(" ", notes));
     }
 }
 

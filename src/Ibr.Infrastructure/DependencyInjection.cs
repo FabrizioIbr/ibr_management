@@ -288,9 +288,14 @@ public static class DependencyInjection
             contentRootPath));
         // Snapshot mensual del embudo: lo dispara el cron (barrido diario) y el endpoint interno.
         services.AddScoped<IIndicatorSnapshotService, IndicatorSnapshotService>();
+        services.AddScoped<IIndicatorGoalsService, IndicatorGoalsService>();
         services.AddScoped<IIntegrationJob, IndicatorsSnapshotJob>();
+        services.AddScoped<IIntegrationJob, IndicatorsOpeningJob>();
         services.Configure<VacationAlertsOptions>(configuration.GetSection(VacationAlertsOptions.SectionName));
+        services.AddScoped<VacationAlertReportBuilder>();
         services.AddScoped<IVacationAlertGenerationService, VacationAlertGenerationService>();
+        services.AddScoped<IVacationAlertSimulationService, VacationAlertSimulationService>();
+        services.AddScoped<IVacationAlertOrchestratorService, VacationAlertOrchestratorService>();
         services.AddScoped<IVacationAlertQueryService, VacationAlertQueryService>();
         services.AddScoped<IVacationAlertNotificationDispatcher, VacationAlertNotificationDispatcher>();
         services.AddScoped<IIntegrationJob, VacationAlertsGenerateJob>();

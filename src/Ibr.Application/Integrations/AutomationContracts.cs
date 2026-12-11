@@ -72,7 +72,21 @@ public sealed record AutomationProcessDto(
     string? ActiveFlowName = null,
     string EffectiveScheduleSource = AutomationScheduleSource.Manual,
     int? FlowOwnerId = null,
-    DateTime? EffectiveNextRunAt = null);
+    DateTime? EffectiveNextRunAt = null,
+    AutomationIndicatorScheduleDto? IndicatorSchedule = null);
+
+/// <summary>Calendario del proceso interno de Indicadores V2 para la card administrativa.</summary>
+public sealed record AutomationIndicatorScheduleDto(
+    string? ActiveCycleLabel,
+    string? ActiveHorizonLabel,
+    DateOnly? NextOfficialDate,
+    string? NextOfficialLabel,
+    string? NextCycleLabel,
+    string? NextHorizonLabel,
+    bool NextIsClose,
+    string? LastCaptureLabel,
+    string? LastCaptureResult,
+    string? LastCaptureState);
 
 public sealed record AutomationJobDto(
     string Provider,

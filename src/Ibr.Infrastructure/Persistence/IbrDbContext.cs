@@ -18,6 +18,9 @@ public class IbrDbContext(DbContextOptions<IbrDbContext> options) : DbContext(op
     public DbSet<EmployeePeriod> EmployeePeriods => Set<EmployeePeriod>();
     public DbSet<ImpersonationLog> ImpersonationLogs => Set<ImpersonationLog>();
     public DbSet<IndicatorSnapshot> IndicatorSnapshots => Set<IndicatorSnapshot>();
+    public DbSet<IndicatorCaptureManifest> IndicatorCaptureManifests => Set<IndicatorCaptureManifest>();
+    public DbSet<IndicatorSnapshotNeedDetail> IndicatorSnapshotNeedDetails => Set<IndicatorSnapshotNeedDetail>();
+    public DbSet<IndicatorGoalPolicy> IndicatorGoalPolicies => Set<IndicatorGoalPolicy>();
     public DbSet<IndicatorPolicyMonth> IndicatorPolicies => Set<IndicatorPolicyMonth>();
     public DbSet<IntegrationConnection> IntegrationConnections => Set<IntegrationConnection>();
     public DbSet<IntegrationEndpoint> IntegrationEndpoints => Set<IntegrationEndpoint>();

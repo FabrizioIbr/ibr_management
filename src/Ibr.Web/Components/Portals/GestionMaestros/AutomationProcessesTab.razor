@@ -55,7 +55,7 @@ else
                         <div class="auto-card__head">
                             <span class="auto-card__icon"><RadzenIcon Icon="@info.Icon" /></span>
                             <div class="auto-card__title">
-                                <strong>@(process.DisplayName ?? info.Name)</strong>
+                                <strong>@CardTitle(process, info)</strong>
                                 <code>@process.Code</code>
                             </div>
                             <RadzenSwitch Value="@process.AutoRunEnabled"
@@ -140,6 +140,17 @@ else
                             </div>
                         </dl>
 
+                        @if (process.IndicatorSchedule is { NextOfficialDate: { } officialDate } official)
+                        {
+                            <div class="auto-card__official">
+                                <RadzenIcon Icon="photo_camera" />
+                                <span class="auto-card__official-label">Próxima captura oficial</span>
+                                <span class="auto-card__official-value">
+                                    @officialDate.ToString("dd/MM/yyyy") · @official.NextOfficialLabel · @official.NextCycleLabel
+                                </span>
+                            </div>
+                        }
+
                         @if (process.RecoveryPolicy == IntegrationRecoveryPolicy.None &&
                              string.Equals(process.Code, "vacation-alerts-send", StringComparison.OrdinalIgnoreCase))
                         {
@@ -209,6 +220,11 @@ else
             .Where(process => filter is null || string.Equals(process.Category, filter, StringComparison.Ordinal))
             .GroupBy(process => IntegrationEndpointCategory.Normalize(process.Category))
             .OrderBy(group => Array.IndexOf(IntegrationEndpointCategory.All, group.Key));
+
+    private static string CardTitle(AutomationProcessDto process, AutomationProcessCatalog.ProcessInfo info) =>
+        string.Equals(process.Code, "indicators-snapshot", StringComparison.OrdinalIgnoreCase)
+            ? "Captura de indicadores"
+            : process.DisplayName ?? info.Name;
 
     private string NextLabel(AutomationProcessDto process)
     {

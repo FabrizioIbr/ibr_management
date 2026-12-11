@@ -139,60 +139,14 @@ else if (dashboard is not null)
             @if (dashboard.MembersAtRisk > 0)
             {
                 <div class="ibr-callout__actions">
-                    <RadzenButton Text="Ver en matriz" Icon="arrow_forward" IconPosition="IconPosition.Right"
+                    <RadzenButton Text="Ver detalle" Icon="arrow_forward" IconPosition="IconPosition.Right"
                                   ButtonStyle="ButtonStyle.Primary" Variant="Variant.Flat" Size="ButtonSize.Small"
-                                  Click="GoToPlanning" />
+                                  Click="GoToRecommendedState" />
                     <RadzenButton Text="Guía de Clasificación" Icon="help_outline" ButtonStyle="ButtonStyle.Base"
                                   Variant="Variant.Outlined" Size="ButtonSize.Small" Click="OpenClassificationGuide" />
                 </div>
             }
         </div>
-
-        @if (PriorityMembersList.Count > 0)
-        {
-            <div class="ibr-card" style="margin-bottom:1.25rem">
-                <h2 class="ibr-section-title">Bolsa prioritaria por consumir</h2>
-                <p class="ibr-text-muted" style="margin-top:-.5rem">
-                    El motor FIFO consume primero estos días (acumulados/vencidos) antes de la bolsa normal y la trunca.
-                </p>
-                <div style="overflow-x:auto">
-                    <table class="ibr-period-table">
-                        <thead>
-                            <tr>
-                                <th>Colaborador</th>
-                                <th class="is-right">Días prioritarios</th>
-                                <th>Vence</th>
-                                <th>Acción</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            @foreach (var member in PriorityMembersList.Take(8))
-                            {
-                                <tr>
-                                    <td>@member.FullName</td>
-                                    <td class="is-right"><strong>@VacationUi.Days(member.DiasPrioritarios)</strong></td>
-                                    <td>@PriorityExpiration(member)</td>
-                                    <td>
-                                        @if (member.PrioridadVencimiento is { } vence && vence >= Clock.PeruToday())
-                                        {
-                                            <span class="ibr-badge ibr-badge--warning">Debe consumir @VacationUi.Days(member.DiasPrioritarios) días prioritarios antes de que venzan (@VacationUi.Date(vence))</span>
-                                        }
-                                        else
-                                        {
-                                            <span class="ibr-badge ibr-badge--info">Debe consumir @VacationUi.Days(member.DiasPrioritarios) días prioritarios (acumulados/vencidos) antes de la bolsa normal</span>
-                                        }
-                                    </td>
-                                </tr>
-                            }
-                        </tbody>
-                    </table>
-                </div>
-                @if (PriorityMembersList.Count > 8)
-                {
-                    <p class="ibr-text-muted">y @(PriorityMembersList.Count - 8) colaboradores más.</p>
-                }
-            </div>
-        }
 
         <div class="ibr-dash-grid">
             <div class="ibr-card">
@@ -265,8 +219,8 @@ else if (dashboard is not null)
                             </ul>
                             @if (PriorityMembers(priorityTip).Count > 6)
                             {
-                                <button type="button" class="ibr-chart-detail__more" @onclick="GoToPlanning">
-                                    Ver los @PriorityMembers(priorityTip).Count colaboradores
+                                <button type="button" class="ibr-chart-detail__more" @onclick="GoToCurrentState">
+                                    Ver más en Estado actual
                                 </button>
                             }
                         }
@@ -344,8 +298,8 @@ else if (dashboard is not null)
                             </ul>
                             @if (DaysMembers(daysTip).Count > 6)
                             {
-                                <button type="button" class="ibr-chart-detail__more" @onclick="GoToPlanning">
-                                    Ver los @DaysMembers(daysTip).Count colaboradores
+                                <button type="button" class="ibr-chart-detail__more" @onclick="GoToCurrentState">
+                                    Ver más en Estado actual
                                 </button>
                             }
                         }
@@ -415,6 +369,52 @@ else if (dashboard is not null)
                 </ol>
             }
         </div>
+
+        @if (PriorityMembersNotInPlanning.Count > 0)
+        {
+            <div class="ibr-card" style="margin-top:1.25rem">
+                <div class="ibr-dash-card__head">
+                    <div>
+                        <h2 class="ibr-section-title">Bolsa prioritaria por consumir <span>Top @Math.Min(PriorityMembersNotInPlanning.Count, 8)</span></h2>
+                        <p class="ibr-text-muted" style="margin:.25rem 0 0">El motor FIFO consume primero estos días (acumulados/vencidos) antes de la bolsa normal y la trunca.</p>
+                    </div>
+                </div>
+                <ol class="ibr-rank">
+                    @foreach (var (member, index) in PriorityMembersNotInPlanning.Take(8).Select((member, index) => (member, index)))
+                    {
+                        <li class="ibr-rank__item">
+                            <span class="ibr-rank__pos">@(index + 1)</span>
+                            <Avatar Name="@member.FullName" />
+                            <div class="ibr-rank__who">
+                                <span class="ibr-rank__name" title="@member.FullName">@member.FullName</span>
+                                <span class="ibr-rank__detail">
+                                    <span class="ibr-rank__chip ibr-rank__chip--warning">@VacationUi.Days(member.DiasPrioritarios) prioritarios</span>
+                                    @if (member.PrioridadVencimiento is { } vence && vence >= Clock.PeruToday())
+                                    {
+                                        <span class="ibr-rank__date">Vence @VacationUi.Date(vence)</span>
+                                    }
+                                    else
+                                    {
+                                        <span class="ibr-rank__date">Vencidos / acumulados</span>
+                                    }
+                                </span>
+                            </div>
+                            <span class="ibr-badge ibr-badge--info">Consumir primero</span>
+                            <button type="button" class="ibr-rank__action"
+                                    title="Planificar las vacaciones de @member.FullName"
+                                    aria-label="Planificar las vacaciones de @member.FullName"
+                                    @onclick="() => GoToPlanningFor(member.FullName)">
+                                <RadzenIcon Icon="arrow_forward" />
+                            </button>
+                        </li>
+                    }
+                </ol>
+                @if (PriorityMembersNotInPlanning.Count > 8)
+                {
+                    <p class="ibr-text-muted" style="margin:.75rem 0 0">y @(PriorityMembersNotInPlanning.Count - 8) colaboradores más.</p>
+                }
+            </div>
+        }
     }
 }
 
@@ -595,6 +595,12 @@ else if (dashboard is not null)
 
     private void GoToPlanning() => Navigation.NavigateTo("/control-vacaciones/planificacion");
 
+    private void GoToCurrentState() =>
+        Navigation.NavigateTo("/control-vacaciones/planificacion?tab=estadoactual");
+
+    private void GoToRecommendedState() =>
+        Navigation.NavigateTo("/control-vacaciones/planificacion?tab=estadoactual&recomendados=true");
+
     private void GoToPlanningFor(string fullName) =>
         Navigation.NavigateTo($"/control-vacaciones/planificacion?buscar={Uri.EscapeDataString(fullName)}");
 
@@ -618,6 +624,22 @@ else if (dashboard is not null)
         .OrderByDescending(member => member.DiasPrioritarios)
         .ThenBy(member => member.FullName, StringComparer.CurrentCultureIgnoreCase)
         .ToList() ?? [];
+
+    private IReadOnlyList<VacationDashboardMemberDto> PriorityMembersNotInPlanning
+    {
+        get
+        {
+            if (dashboard is null)
+            {
+                return [];
+            }
+
+            var planningMemberIds = dashboard.TopCritical.Select(member => member.EmployeeId).ToHashSet();
+            return PriorityMembersList
+                .Where(member => !planningMemberIds.Contains(member.EmployeeId))
+                .ToList();
+        }
+    }
 
     private static string DayLabel(string? level) => level == "vencido"
         ? "Vencidos/Acumulados"

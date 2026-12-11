@@ -10,7 +10,31 @@ public enum SnapshotMode
     Cierre = 1,
 
     /// <summary>Recálculo manual: puede reescribir un mes ya cerrado.</summary>
-    Recalculo = 2
+    Recalculo = 2,
+
+    /// <summary>Compatibilidad histórica: capturas intermedias retiradas del calendario.</summary>
+    LineaBase = 3,
+
+    /// <summary>Compatibilidad histórica: capturas intermedias retiradas del calendario.</summary>
+    CierrePlanificacion = 4,
+
+    /// <summary>Compatibilidad histórica: capturas intermedias retiradas del calendario.</summary>
+    CierreBuk = 5,
+
+    /// <summary>Compatibilidad histórica: capturas intermedias retiradas del calendario.</summary>
+    Definitiva = 6,
+
+    /// <summary>Apertura de ciclo: congela la necesidad crítica de los próximos 3 meses.</summary>
+    Apertura = 7,
+
+    /// <summary>Cierre de ciclo: evalúa la obligación congelada contra la cobertura válida.</summary>
+    CierreCiclo = 8,
+
+    /// <summary>Avance operativo del ciclo abierto: no es una fotografía oficial.</summary>
+    AvanceCiclo = 9,
+
+    /// <summary>Fotografía mensual oficial de seguimiento de un ciclo activo.</summary>
+    SeguimientoCiclo = 10
 }
 
 /// <summary>Resultado de una captura.</summary>
@@ -20,7 +44,10 @@ public sealed record SnapshotResult(
     int Empleados,
     int GoceNormal,
     int Omitidos,
-    bool Cerrado);
+    bool Cerrado,
+    string? MotivoOmission = null,
+    int Insertados = 0,
+    int Actualizados = 0);
 
 /// <summary>
 /// Captura y persiste el embudo mensual de vacaciones. Es idempotente: la misma foto se puede
@@ -28,8 +55,16 @@ public sealed record SnapshotResult(
 /// </summary>
 public interface IIndicatorSnapshotService
 {
-    /// <summary>Calcula y guarda el embudo de un mes (reporte).</summary>
-    Task<SnapshotResult> CaptureAsync(int anio, int mes, SnapshotMode mode, CancellationToken cancellationToken = default);
+    /// <summary>Calcula y guarda el embudo de un ciclo (reporte).</summary>
+    Task<SnapshotResult> CaptureAsync(
+        int anio,
+        int mes,
+        SnapshotMode mode,
+        CancellationToken cancellationToken = default,
+        DateOnly? captureDate = null,
+        bool allowOffSchedule = false,
+        DateOnly? photoDate = null,
+        DateOnly? scheduledDate = null);
 
     /// <summary>
     /// Recálculo quirúrgico de UN empleado: recomputa y hace upsert de su snapshot de
@@ -49,8 +84,17 @@ public interface IIndicatorSnapshotService
     /// <summary>
     /// Barrido para el cron: refresca el mes en curso y rellena los meses anteriores que quedaron
     /// sin cerrar (por ejemplo si el último día del mes fue feriado o el servidor estaba caído).
+    /// <paramref name="manual"/> actualiza avances y snapshots operativos V1 sin cerrar
+    /// ni alterar una necesidad congelada. Las aperturas las gestiona el job independiente.
     /// </summary>
-    Task<IReadOnlyList<SnapshotResult>> CapturePendingAsync(CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<SnapshotResult>> CapturePendingAsync(
+        CancellationToken cancellationToken = default,
+        bool manual = false);
+
+    /// <summary>Apertura mensual y congelamiento de necesidad, independiente del job de seguimiento.</summary>
+    Task<IReadOnlyList<SnapshotResult>> CaptureOpeningPendingAsync(
+        CancellationToken cancellationToken = default,
+        bool manual = false);
 
     /// <summary>
     /// Lectura de la vista: solo snapshots, sin recalcular en el request del usuario.

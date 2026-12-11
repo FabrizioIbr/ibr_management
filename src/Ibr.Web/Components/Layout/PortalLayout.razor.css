@@ -21,7 +21,7 @@
 
 .portal-sidebar__brand { display: flex; align-items: center; justify-content: space-between; gap: .5rem; flex: 0 0 auto; padding: 0 .4rem 1rem; }
 .portal-sidebar__brand a { display: inline-flex; align-items: center; }
-.portal-sidebar__logo { width: 165px; height: auto; max-height: 54px; object-fit: contain; display: block; }
+.portal-sidebar__logo { width: 190px; height: auto; max-height: 64px; object-fit: contain; display: block; }
 .portal-sidebar__mark { width: 40px; height: 40px; display: none; object-fit: contain; }
 .portal-sidebar__close { display: none; border: 0; background: transparent; color: var(--ibr-text-muted); cursor: pointer; }
 

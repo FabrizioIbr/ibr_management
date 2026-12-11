@@ -134,6 +134,33 @@
 /* Columnas de mes */
 .ibr-matrix__month { min-width: 185px; border-left: 1px solid var(--ibr-border); }
 .ibr-matrix__blocks { display: grid; gap: 2px; align-content: center; justify-items: start; }
+.ibr-matrix__quick-cell { position: relative; }
+.ibr-matrix__quick-plan {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    min-height: 25px;
+    padding: 2px 7px;
+    border: 1px solid #c7d2fe;
+    border-radius: 6px;
+    background: #fff;
+    color: #3730a3;
+    font: inherit;
+    font-size: .68rem;
+    font-weight: 700;
+    cursor: pointer;
+    opacity: 0;
+    transition: opacity .12s ease, background .12s ease;
+}
+.ibr-matrix__quick-plan ::deep .rz-icon { font-size: .8rem; }
+.ibr-matrix__quick-cell:hover .ibr-matrix__quick-plan,
+.ibr-matrix__quick-cell:focus-within .ibr-matrix__quick-plan { opacity: 1; }
+.ibr-matrix__quick-plan:hover { background: #eef2ff; }
+.ibr-matrix__quick-plan:focus-visible { opacity: 1; outline: 2px solid #4f46e5; outline-offset: 2px; }
+.ibr-matrix__quick-plan:disabled { cursor: wait; opacity: .45; }
+@media (hover: none) {
+    .ibr-matrix__quick-plan { opacity: 1; }
+}
 .ibr-matrix__more {
     display: inline-flex;
     align-items: center;
@@ -255,6 +282,7 @@ button.ibr-matrix__risk:focus-visible { outline: 2px solid var(--ibr-blue); outl
 .ibr-matrix__plan-gap--danger { color: var(--ibr-danger); }
 .ibr-matrix__plan-gap--warning { color: var(--ibr-warning); }
 .ibr-matrix__plan-gap--ok { color: #15803d; font-size: .82rem; }
+.ibr-matrix__need-split { display: block; margin-top: .1rem; color: var(--ibr-text-subtle); font-size: .66rem; font-weight: 600; white-space: nowrap; }
 .ibr-matrix__boss { padding: 0 .35rem; border-radius: 999px; background: var(--ibr-blue-soft); color: var(--ibr-blue); font-size: .66rem; font-weight: 750; font-style: normal; flex: 0 0 auto; }
 .ibr-matrix__mobile-meta { display: none; }
 

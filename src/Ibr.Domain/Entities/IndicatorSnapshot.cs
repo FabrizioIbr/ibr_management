@@ -13,6 +13,18 @@ public class IndicatorSnapshot
 
     public byte Mes { get; set; }
 
+    /// <summary>Hito inmutable del ciclo: operativo, linea-base, planificacion, buk o definitiva.</summary>
+    public string CicloHito { get; set; } = "operativo";
+
+    /// <summary>Versión del cálculo preservada en el histórico.</summary>
+    public short VersionCalculo { get; set; } = 1;
+
+    /// <summary>Fecha local peruana de referencia del hito.</summary>
+    public DateOnly? FechaReferencia { get; set; }
+
+    /// <summary>Mes/hito de la fotografía; null en V1, apertura y cierre únicos.</summary>
+    public DateOnly? FechaFotografia { get; set; }
+
     public int EmployeeId { get; set; }
 
     // Foto organizacional: el área o el jefe cambian con el tiempo y el histórico debe seguir filtrándose.
@@ -24,6 +36,20 @@ public class IndicatorSnapshot
 
     /// <summary>Necesidad de días por vencer (Riesgo).</summary>
     public decimal DiasNecesarios { get; set; }
+
+    public decimal DiasNecesariosVencidos { get; set; }
+
+    public decimal DiasNecesariosPorVencer { get; set; }
+
+    /// <summary>Saldo que vence entre la línea base y el inicio del horizonte oficial.</summary>
+    public decimal DiasNecesariosTransicion { get; set; }
+
+    /// <summary>Necesidad bajo Carry, incluida acumulación protegida; informativa y fuera del denominador crítico.</summary>
+    public decimal DiasNecesariosOperativoCarry { get; set; }
+
+    public decimal DiasCubiertosVencidos { get; set; }
+
+    public decimal DiasCubiertosPorVencer { get; set; }
 
     /// <summary>
     /// Necesidad de días ganados: saldo elegible de apertura (sin truncos ni vencidos

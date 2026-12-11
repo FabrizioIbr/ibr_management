@@ -44,6 +44,21 @@ public sealed class PlanningSelectionStateTests
     }
 
     [Fact]
+    public void Estado_actual_no_carga_matriz_y_la_navegacion_la_carga_bajo_demanda()
+    {
+        var root = FindRepositoryRoot();
+        var markup = File.ReadAllText(Path.Combine(root,
+            "src", "Ibr.Web", "Components", "Portals", "ControlVacaciones", "VacationBalances.razor"));
+        var load = Regex.Match(markup, "private async Task LoadAsync\\(\\).*?(?=private async Task SelectTabAsync)", RegexOptions.Singleline).Value;
+        var select = Regex.Match(markup, "private async Task SelectTabAsync\\(int tab\\).*?(?=private Task OnMainTabChangedAsync)", RegexOptions.Singleline).Value;
+
+        Assert.Contains("GetBalancesAsync", load);
+        Assert.DoesNotContain("GetMatrizAsync", load);
+        Assert.Contains("if (tab == 1) await LoadMatrixAsync()", select);
+        Assert.Contains("if (matrixLoaded || matrixLoading", markup);
+    }
+
+    [Fact]
     public void Drawer_muestra_selector_compacto_y_un_solo_resumen_sin_accesos_rapidos()
     {
         var root = FindRepositoryRoot();
@@ -52,7 +67,7 @@ public sealed class PlanningSelectionStateTests
 
         Assert.Contains("¿Qué saldo deseas utilizar?", markup);
         Assert.Contains("<RadzenNumeric TValue=\"int\"", markup);
-        Assert.Contains("DistributionOption(alternative)", markup);
+        Assert.Contains("DistributionOption(selectedAlternative)", markup);
         Assert.Contains("DistributionIcon", markup);
         Assert.Contains("fractionationPending", markup);
         Assert.Contains("Verificando disponibilidad…", markup);
@@ -64,11 +79,21 @@ public sealed class PlanningSelectionStateTests
         Assert.DoesNotContain("SetQuickDaysAsync(7)", markup);
         Assert.DoesNotContain("SetQuickDaysAsync(8)", markup);
         Assert.DoesNotContain("SetQuickDaysAsync(15)", markup);
+        Assert.DoesNotContain("SelectAlternative", markup);
+        Assert.Contains("matchingIndex ?? 0", markup);
+        Assert.Contains("PuedeDividir && !QuickPlanningMode", markup);
+        Assert.Contains("private PeriodoVacacionalVm? PlanningPeriod => SelectedPeriod ?? DefaultPlanningPeriod;", markup);
     }
 
     private static string FindRepositoryRoot()
     {
-        for (var directory = new DirectoryInfo(AppContext.BaseDirectory); directory is not null; directory = directory.Parent)
+        var configuredRoot = Environment.GetEnvironmentVariable("IBR_REPOSITORY_ROOT");
+        if (!string.IsNullOrWhiteSpace(configuredRoot)
+            && File.Exists(Path.Combine(configuredRoot, "Ibr.Management.slnx")))
+            return configuredRoot;
+
+        foreach (var start in new[] { AppContext.BaseDirectory, Directory.GetCurrentDirectory() })
+        for (var directory = new DirectoryInfo(start); directory is not null; directory = directory.Parent)
             if (File.Exists(Path.Combine(directory.FullName, "Ibr.Management.slnx"))) return directory.FullName;
 
         throw new DirectoryNotFoundException("No se encontró la raíz del repositorio desde el directorio de pruebas.");

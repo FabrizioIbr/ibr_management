@@ -59,14 +59,14 @@ internal static class AutomationProcessCatalog
 
         ["indicators-snapshot"] = new(
             "indicators-snapshot", "Captura de indicadores", "monitoring",
-            "Toma la fotografía mensual de indicadores de vacaciones para el tablero y las alertas.",
-            "Datos internos conciliados", "Alimenta los indicadores y las alertas de riesgo y devengo.",
+            "Actualiza el avance diario y consolida el cumplimiento vacacional mensual.",
+            "Datos internos conciliados", "Alimenta los indicadores gerenciales de cumplimiento vacacional y sus consumidores operativos.",
             false, false, "Menos de 5 minutos"),
 
         ["vacation-alerts-generate"] = new(
             "vacation-alerts-generate", "Generación de alertas de vacaciones", "notification_add",
-            "Genera las alertas de riesgo y devengo del período y prepara las notificaciones en cola, sin enviar correos.",
-            "Indicadores y jerarquía interna", "Crea alertas para los aprobadores. El envío es un proceso separado.",
+            "Genera el informe del día 15 con riesgo crítico, alto y regularización desde el Ledger V2 y prepara las notificaciones en cola, sin enviar correos.",
+            "Ledger V2 y jerarquía interna", "Crea alertas para los aprobadores. El envío es un proceso separado.",
             true, false, "Menos de 5 minutos"),
 
         ["vacation-alerts-send"] = new(

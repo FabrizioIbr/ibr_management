@@ -79,6 +79,13 @@ internal static class AutomationFlowUi
             return info.Description;
         }
 
+        // El texto curado de Indicadores refleja el modelo V2 y evita arrastrar una descripción
+        // persistida más extensa que rompe la consistencia visual de las cards.
+        if (string.Equals(process.Code, "indicators-snapshot", StringComparison.OrdinalIgnoreCase))
+        {
+            return info.Description;
+        }
+
         return string.IsNullOrWhiteSpace(process.Description) ? info.Description : process.Description!;
     }
 

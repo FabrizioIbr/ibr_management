@@ -1,7 +1,18 @@
 namespace Ibr.Application.Vacations.Indicators;
 
 /// <summary>Mes que se quiere ver: es el <b>mes de vencimiento</b> de los días analizados.</summary>
-public sealed record IndicatorQuery(int Anio, int Mes);
+public sealed record IndicatorQuery(int Anio, int Mes, string CicloHito = "operativo", DateOnly? FechaFotografia = null);
+
+public sealed record IndicatorPhotoOption(
+    string Key,
+    string Label,
+    string CicloHito,
+    DateOnly? FechaFotografia,
+    DateOnly FechaProgramada,
+    DateOnly FechaReferencia,
+    DateTime? FechaCapturaUtc,
+    string Estado,
+    bool Finalizada);
 
 /// <summary>Opción del selector de mes, armada con los snapshots que existen.</summary>
 public sealed record IndicatorMonthOption(
@@ -46,7 +57,12 @@ public sealed record IndicatorEmployeeRowDto(
     /// Cobertura única del riesgo: unión de plan local y solicitud BUK conciliada.
     /// Se deriva del snapshot como <c>Necesario − Remanente</c>; nunca es una suma simple.
     /// </summary>
-    decimal CoberturaRiesgo = 0)
+    decimal CoberturaRiesgo = 0,
+    decimal NecesarioVencido = 0,
+    decimal NecesarioPorVencer = 0,
+    decimal CoberturaVencidos = 0,
+    decimal CoberturaPorVencer = 0,
+    decimal NecesarioOperativoCarry = 0)
 {
     /// <summary>Riesgo remanente del mes: vence y no tiene cobertura única.</summary>
     public decimal Remanente => Math.Max(0, Necesario - CoberturaRiesgo);
@@ -114,6 +130,17 @@ public sealed record IndicatorTotalsDto(
     /// <summary>Cobertura única del riesgo: suma de <c>Necesario − Remanente</c> por colaborador.</summary>
     decimal CoberturaRiesgo = 0)
 {
+    public decimal NecesarioVencido { get; init; }
+
+    public decimal NecesarioPorVencer { get; init; }
+
+    public decimal CoberturaVencidos { get; init; }
+
+    public decimal CoberturaPorVencer { get; init; }
+
+    /// <summary>Necesidad bajo Carry; incluye acumulaciones protegidas fuera del denominador gerencial.</summary>
+    public decimal NecesarioOperativoCarry { get; init; }
+
     /// <summary>Días que vencen en el mes: base del embudo de riesgo.</summary>
     public decimal TotalRiesgo => Necesario;
 
@@ -297,6 +324,15 @@ public sealed record VacationIndicatorsDto(
     IndicatorTotalsDto Totales,
     GoceNormalSummaryDto GoceNormal)
 {
+    public IReadOnlyList<IndicatorCycleMilestoneDto> CycleMilestones { get; init; } = [];
+    public IReadOnlyList<IndicatorCycleHistoryDto> CycleHistory { get; init; } = [];
+    public IReadOnlyList<IndicatorPhotoOption> Fotografias { get; init; } = [];
+    public string? FotografiaSeleccionada { get; init; }
+    public IndicatorGoalsDto Objetivos { get; init; } = new(new DateOnly(2026, 12, 1), 100m, 95m, 50m);
+    /// <summary>La vista está mostrando un ciclo (apertura/cierre/avance) en lugar del operativo.</summary>
+    public bool CycleView { get; init; }
+    /// <summary>El ciclo consultado ya tiene su fotografía de cierre.</summary>
+    public bool CycleClosed { get; init; }
     public decimal PorcentajeConversion => Totales.PorcentajeEjecutado;
 
     /// <summary>
@@ -308,4 +344,24 @@ public sealed record VacationIndicatorsDto(
     /// <summary>Colaboradores con días por vencer en el período: los que entran al embudo.</summary>
     public int RiskCount => Rows.Count(row => row.Necesario > 0);
 }
+
+public sealed record IndicatorCycleMilestoneDto(
+    string Code,
+    string Label,
+    DateOnly? FechaReferencia,
+    decimal Necesidad,
+    decimal Planificado,
+    decimal Registrado,
+    bool Capturado,
+    DateOnly? FechaProgramada = null,
+    DateTime? FechaCapturaUtc = null,
+    string Estado = "Pendiente");
+
+/// <summary>Ciclo gerencial para el selector y la evolución de la necesidad congelada.</summary>
+public sealed record IndicatorCycleHistoryDto(
+    int Anio,
+    int Mes,
+    string Label,
+    decimal Necesidad,
+    bool Cerrado);
 

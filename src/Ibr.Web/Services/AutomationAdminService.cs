@@ -2,6 +2,7 @@ using Cronos;
 using Ibr.Application.Auth;
 using Ibr.Application.Integrations;
 using Ibr.Application.Time;
+using Ibr.Application.Vacations.Indicators;
 using Ibr.Domain.Entities;
 using Ibr.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
@@ -68,7 +69,10 @@ internal sealed class AutomationAdminService(
         foreach (var endpoint in endpoints)
         {
             var lastRun = await LoadLastRunAsync(db, endpoint.EndpointId, cancellationToken);
-            processes.Add(ToDto(endpoint, lastRun, ownerByEndpoint.GetValueOrDefault(endpoint.EndpointId)));
+            var dto = ToDto(endpoint, lastRun, ownerByEndpoint.GetValueOrDefault(endpoint.EndpointId));
+            if (IsIndicatorsJob(endpoint.Code))
+                dto = dto with { IndicatorSchedule = await BuildIndicatorScheduleAsync(db, cancellationToken) };
+            processes.Add(dto);
         }
 
         var live = runtime?.GetSnapshot();
@@ -241,7 +245,120 @@ internal sealed class AutomationAdminService(
         var owner = activeFlow is null
             ? null
             : new FlowOwner(activeFlow.FlowId, activeFlow.Name, NextRun(activeFlow.CronExpression, activeFlow.TimeZoneId));
-        return ToDto(endpoint, lastRun, owner);
+        var process = ToDto(endpoint, lastRun, owner);
+        return IsIndicatorsJob(endpoint.Code)
+            ? process with { IndicatorSchedule = await BuildIndicatorScheduleAsync(db, cancellationToken) }
+            : process;
+    }
+
+    private static bool IsIndicatorsJob(string code) =>
+        string.Equals(code, "indicators-snapshot", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Calendario gerencial: ciclo en curso y próxima apertura/cierre oficial.</summary>
+    private async Task<AutomationIndicatorScheduleDto> BuildIndicatorScheduleAsync(
+        IbrDbContext db,
+        CancellationToken cancellationToken)
+    {
+        var today = clock.PeruToday();
+        var manifests = await db.IndicatorCaptureManifests.AsNoTracking()
+            .Where(x => x.VersionCalculo == 2)
+            .Select(x => new
+            {
+                x.Anio,
+                x.Mes,
+                x.CicloHito,
+                x.Finalizada,
+                x.FechaReferencia,
+                x.FechaCapturaUtc,
+                x.FilasCapturadas,
+                x.UniversoEsperado,
+                x.Estado
+            })
+            .ToListAsync(cancellationToken);
+
+        var aperturas = manifests
+            .Where(x => x.CicloHito == "apertura" && x.Finalizada)
+            .Select(x => ((int)x.Anio, (int)x.Mes))
+            .ToHashSet();
+        var cierres = manifests
+            .Where(x => x.CicloHito == "cierre" && x.Finalizada)
+            .Select(x => ((int)x.Anio, (int)x.Mes))
+            .ToHashSet();
+
+        var active = manifests
+            .Where(x => x.CicloHito == "apertura" && x.Finalizada && !cierres.Contains((x.Anio, x.Mes)))
+            .OrderByDescending(x => x.Anio)
+            .ThenByDescending(x => x.Mes)
+            .FirstOrDefault();
+
+        string? activeCycle = null;
+        string? activeHorizon = null;
+        if (active is not null)
+        {
+            var start = new DateOnly(active.Anio, active.Mes, 1);
+            activeCycle = IndicatorCycleCalendar.Etiqueta(start);
+            activeHorizon = $"{start:dd/MM/yyyy} – {IndicatorCycleCalendar.FinHorizonte(start):dd/MM/yyyy}";
+        }
+
+        DateOnly? nextDate = null;
+        string? nextLabel = null;
+        string? nextCycle = null;
+        string? nextHorizon = null;
+        var nextIsClose = false;
+
+        var firstCycle = new DateOnly(today.Year, today.Month, 1).AddMonths(-1);
+        for (var offset = 0; offset <= 4; offset++)
+        {
+            var start = firstCycle.AddMonths(offset);
+            var key = (start.Year, start.Month);
+
+            var apertura = IndicatorCycleCalendar.FechaApertura(start);
+            if (apertura >= today && !aperturas.Contains(key)
+                && (nextDate is null || apertura < nextDate))
+            {
+                nextDate = apertura;
+                nextLabel = "Apertura de ciclo";
+                nextCycle = IndicatorCycleCalendar.Etiqueta(start);
+                nextHorizon = $"{start:dd/MM/yyyy} – {IndicatorCycleCalendar.FinHorizonte(start):dd/MM/yyyy}";
+                nextIsClose = false;
+            }
+
+            var cierre = IndicatorCycleCalendar.FechaCierre(start);
+            if (cierre >= today && aperturas.Contains(key) && !cierres.Contains(key)
+                && (nextDate is null || cierre < nextDate))
+            {
+                nextDate = cierre;
+                nextLabel = "Cierre de ciclo";
+                nextCycle = IndicatorCycleCalendar.Etiqueta(start);
+                nextHorizon = $"{start:dd/MM/yyyy} – {IndicatorCycleCalendar.FinHorizonte(start):dd/MM/yyyy}";
+                nextIsClose = true;
+            }
+        }
+
+        var last = manifests
+            .Where(x => x.Finalizada)
+            .OrderByDescending(x => x.FechaCapturaUtc)
+            .FirstOrDefault();
+        string? lastLabel = null, lastResult = null, lastState = null;
+        if (last is not null)
+        {
+            var start = new DateOnly(last.Anio, last.Mes, 1);
+            lastLabel = $"{last.CicloHito} · {IndicatorCycleCalendar.Etiqueta(start)}";
+            lastResult = $"{last.FilasCapturadas}/{last.UniversoEsperado} colaboradores";
+            lastState = last.Estado;
+        }
+
+        return new AutomationIndicatorScheduleDto(
+            activeCycle,
+            activeHorizon,
+            nextDate,
+            nextLabel,
+            nextCycle,
+            nextHorizon,
+            nextIsClose,
+            lastLabel,
+            lastResult,
+            lastState);
     }
 
     public async Task<IReadOnlyList<AutomationRunDto>> GetRunsAsync(

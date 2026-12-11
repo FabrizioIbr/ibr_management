@@ -36,7 +36,24 @@ public sealed record FifoSlice(
     decimal Days,
     DateOnly? Expiration,
     bool AlwaysRisk = false,
-    bool IgnoreExpirationCutoff = false);
+    bool IgnoreExpirationCutoff = false,
+    string? Period = null,
+    string? BagType = null,
+    int? LedgerId = null,
+    string? EmploymentLinkId = null,
+    string? EarningPeriodId = null,
+    bool IsProtectedAccumulation = false);
+
+public sealed record IndicatorNeedBreakdown(
+    int LedgerId,
+    string Period,
+    string BagType,
+    string? EmploymentLinkId,
+    string? EarningPeriodId,
+    DateOnly Expiration,
+    decimal OverdueDays,
+    decimal UpcomingDays,
+    decimal TransitionDays);
 
 /// <summary>Plan local que aún no tiene solicitud en Buk.</summary>
 /// <param name="IsMirror">
@@ -71,7 +88,13 @@ public sealed record FunnelAllocation(
     DateOnly AllocationStart,
     DateOnly AllocationEnd,
     DateOnly? Expiration,
-    decimal Days);
+    decimal Days,
+    int? LedgerId = null,
+    string? BagType = null,
+    bool IsProtectedAccumulation = false);
+
+/// <summary>Porción asignada por FIFO con su bolsa y período de origen.</summary>
+public sealed record FifoSliceAllocation(FifoSlice Slice, decimal Days);
 
 /// <summary>Insumos del embudo para un colaborador.</summary>
 /// <param name="HorizonDays">
@@ -90,7 +113,10 @@ public sealed record FunnelInput(
     IReadOnlyList<FunnelPlan> Plans,
     IReadOnlyList<FunnelRequest> Requests,
     int HorizonDays = 90,
-    IReadOnlyList<FunnelAllocation>? Allocations = null);
+    IReadOnlyList<FunnelAllocation>? Allocations = null,
+    int HorizonMonths = 0,
+    bool RequireExactBukMatch = true,
+    DateOnly? NeedReferenceDate = null);
 
 /// <summary>
 /// Resultado del embudo por colaborador, en dos dimensiones.
@@ -123,6 +149,21 @@ public sealed record FunnelEntry(
     /// <summary>Cobertura única del riesgo (unión de plan local + solicitud BUK conciliada).</summary>
     decimal CoberturaRiesgo = 0)
 {
+    public decimal NecesarioVencido { get; init; }
+
+    public decimal NecesarioPorVencer { get; init; }
+
+    public decimal CoberturaVencidos { get; init; }
+
+    public decimal CoberturaPorVencer { get; init; }
+
+    public decimal NecesarioTransicion { get; init; }
+
+    /// <summary>Necesidad Carry operativa, que incluye acumulaciones protegidas fuera del denominador gerencial.</summary>
+    public decimal NecesarioOperativoCarry { get; init; }
+
+    public IReadOnlyList<IndicatorNeedBreakdown> NeedBreakdown { get; init; } = [];
+
     /// <summary>Días que vencen en el mes evaluado.</summary>
     public decimal TotalRiesgo => Necesario;
 
@@ -168,6 +209,8 @@ public sealed record AllocationResult(
     decimal NotCovered)
 {
     public static readonly AllocationResult Empty = new(new Dictionary<YearMonth, decimal>(), 0, 0);
+
+    public IReadOnlyList<FifoSliceAllocation> Trace { get; init; } = [];
 
     /// <summary>Días que sí quedaron cubiertos por saldo vigente (con o sin vencimiento).</summary>
     public decimal Total => ByExpirationMonth.Values.Sum() + WithoutExpiration;

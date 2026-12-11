@@ -38,24 +38,26 @@
 <div class="primary-tabs" role="tablist" aria-label="Vistas de planificación">
     <button type="button" role="tab" aria-selected="@(activeTab == 0)"
             class="primary-tab @(activeTab == 0 ? "primary-tab--active" : null)"
-            @onclick="() => activeTab = 0">Estado actual</button>
+            @onclick="() => SelectTabAsync(0)">Estado actual</button>
     <button type="button" role="tab" aria-selected="@(activeTab == 1)"
             class="primary-tab @(activeTab == 1 ? "primary-tab--active" : null)"
-            @onclick="() => activeTab = 1">Planificación</button>
+            @onclick="() => SelectTabAsync(1)">Planificación</button>
     <button type="button" role="tab" aria-selected="@(activeTab == 2)"
             class="primary-tab @(activeTab == 2 ? "primary-tab--active" : null)"
-            @onclick="() => activeTab = 2">Solicitudes pendientes</button>
+            @onclick="() => SelectTabAsync(2)">Solicitudes pendientes</button>
 </div>
 
 <div class="planificacion-tabs">
-<RadzenTabs @bind-SelectedIndex="@activeTab">
+<RadzenTabs SelectedIndex="@activeTab" SelectedIndexChanged="OnMainTabChangedAsync">
     <Tabs>
         <RadzenTabsItem Text="Estado Actual">
             <VacationFiltersBar SearchText="@searchTerm" SearchTextChanged="@(v => searchTerm = v)"
                                 SelectedPriority="@priorityFilter" SelectedPriorityChanged="@(v => priorityFilter = v)"
                                 ShowSortOrder="true" SortOrder="@balanceSort" SortOrderChanged="@(v => balanceSort = v)"
                                 ShowRiskOnly="false"
-                                ResultSummary="@($"{Visible.Count} de {balances.Count} colaboradores")"
+                                ResultSummary="@(recommendationOnly
+                                    ? $"{Visible.Count} recomendados de {balances.Count} colaboradores"
+                                    : $"{Visible.Count} de {balances.Count} colaboradores")"
                                 OnReset="@ResetEstadoFilters" />
 
             @if (loading)
@@ -134,9 +136,9 @@
                                                 @onclick="() => OpenDetailAsync(row)">
                                             @UserScanIcon
                                         </button>
-                                        <button type="button" class="ibr-detail-btn" title="Ver en matriz" aria-label="Ver en matriz"
+                                        <button type="button" class="ibr-detail-btn" title="Planificar" aria-label="Planificar"
                                                 @onclick="() => GoToMatriz(row)">
-                                            <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path stroke="none" d="M0 0h24v24H0z" fill="none"/><path d="M10.5 21h-4.5a2 2 0 0 1 -2 -2v-12a2 2 0 0 1 2 -2h12a2 2 0 0 1 2 2v3"/><path d="M16 3v4"/><path d="M8 3v4"/><path d="M4 11h10"/><path d="M14 18a4 4 0 1 0 8 0a4 4 0 1 0 -8 0"/><path d="M18 16.5v1.5l.5 .5"/></svg>
+                                            <RadzenIcon Icon="calendar_month" aria-hidden="true" />
                                         </button>
                                     </div>
                                 </Template>
@@ -148,21 +150,25 @@
             }
         </RadzenTabsItem>
         <RadzenTabsItem Text="Matriz de Planificación">
-            @if (loading)
+            @if (matrixLoading)
             {
                 <div class="ibr-skeleton" style="min-height:340px"></div>
             }
-            else if (error is not null)
+            else if (matrixError is not null)
             {
                 <div class="ibr-card">
                     <div class="ibr-empty ibr-empty--error">
                         <RadzenIcon Icon="error_outline" />
                         <strong>No se pudo cargar la matriz</strong>
-                        <span>La pestaña Estado actual sigue disponible. Revisa el detalle en el mensaje superior.</span>
+                        <span>@matrixError</span>
                         <RadzenButton Text="Reintentar" Icon="refresh" ButtonStyle="ButtonStyle.Base"
-                                      Variant="Variant.Text" Click="LoadAsync" Disabled="@loading" />
+                                      Variant="Variant.Text" Click="LoadMatrixAsync" Disabled="@matrixLoading" />
                     </div>
                 </div>
+            }
+            else if (!matrixLoaded)
+            {
+                <div class="ibr-card"><div class="ibr-empty"><span>La matriz se cargará al abrir esta pestaña.</span></div></div>
             }
             else if (matriz is null || matriz.Rows.Count == 0)
             {
@@ -208,7 +214,7 @@
                             <thead>
                                 <tr>
                                     <th class="ibr-matrix__fix ibr-matrix__fix--name">Colaborador</th>
-                                    <th class="ibr-matrix__fix ibr-matrix__fix--saldo" title="Días que faltan para cubrir la meta de planificación (riesgo o exceso sobre 30 días).">
+                                    <th class="ibr-matrix__fix ibr-matrix__fix--saldo" title="Días por planificar = vencidos + próximos a vencer − cobertura válida (Carry). No incluye truncas ni saldo fuera del horizonte.">
                                         Por planificar
                                     </th>
                                     <th class="ibr-matrix__fix ibr-matrix__fix--vence">Próx. vencimiento</th>
@@ -286,14 +292,26 @@
                                             </div>
                                         </td>
                                         <td class="ibr-matrix__fix ibr-matrix__fix--saldo">
-                                            @if (row.FaltanteMeta > 0m)
+                                            @if (row.PorPlanificar > 0m)
                                             {
-                                                <span class="ibr-matrix__plan-gap @GapToneClass(row)">@VacationUi.Days(row.FaltanteMeta)</span>
+                                                <span class="ibr-matrix__plan-gap @GapToneClass(row)">@VacationUi.Days(row.PorPlanificar)</span>
                                                 <span class="ibr-matrix__unit">días</span>
+                                                @if (row.NecesidadRiesgo > 0m)
+                                                {
+                                                    <small class="ibr-matrix__need-split" title="Necesidad antes de descontar la cobertura válida">
+                                                        @VacationUi.Days(row.DiasVencidosNecesidad) venc · @VacationUi.Days(row.DiasProximosVencerNecesidad) por vencer
+                                                    </small>
+                                                }
                                             }
                                             else
                                             {
                                                 <span class="ibr-matrix__plan-gap ibr-matrix__plan-gap--ok">Al día ✓</span>
+                                                @if (row.NecesidadRiesgo > 0m)
+                                                {
+                                                    <small class="ibr-matrix__need-split" title="Necesidad antes de descontar la cobertura válida">
+                                                        @VacationUi.Days(row.DiasVencidosNecesidad) venc · @VacationUi.Days(row.DiasProximosVencerNecesidad) por vencer
+                                                    </small>
+                                                }
                                             }
                                         </td>
                                         <td class="ibr-matrix__fix ibr-matrix__fix--vence">
@@ -309,7 +327,7 @@
                                             var blocks = BlocksFor(row, month);
                                             var visibleBlocks = blocks.Count > 2 ? blocks.Take(2).ToList() : blocks;
                                             var extraBlocks = blocks.Count - visibleBlocks.Count;
-                                            <td class="ibr-matrix__month @(IsCurrent(month) ? "is-current" : null)">
+                                            <td class="ibr-matrix__month ibr-matrix__quick-cell @(IsCurrent(month) ? "is-current" : null)">
                                                 <div class="ibr-matrix__blocks">
                                                     @foreach (var block in visibleBlocks)
                                                     {
@@ -322,6 +340,14 @@
                                                                 aria-label="Ver las @blocks.Count planificaciones de @month.Label"
                                                                 @onclick="() => OpenMonthBlocksAsync(row, month, blocks)">
                                                             +@extraBlocks
+                                                        </button>
+                                                    }
+                                                    @if (CanQuickPlan(row, month))
+                                                    {
+                                                        <button type="button" class="ibr-matrix__quick-plan" disabled="@planningSyncLocked"
+                                                                aria-label="Planificar vacaciones de @row.FullName en @month.Label"
+                                                                @onclick="() => OpenQuickPlanAsync(row, month)">
+                                                            <RadzenIcon Icon="add" /> Planificar
                                                         </button>
                                                     }
                                                 </div>
@@ -358,9 +384,9 @@
             }
         </RadzenTabsItem>
         <RadzenTabsItem Text="Solicitudes pendientes">
-            @if (activeTab == 2 && bossEmployeeId > 0)
+            @if (pendingTabOpened && bossEmployeeId > 0)
             {
-                <PendingPlanningRequestsTab BossEmployeeId="@bossEmployeeId" />
+                <PendingPlanningRequestsTab @key="pendingTabGeneration" BossEmployeeId="@bossEmployeeId" />
             }
         </RadzenTabsItem>
     </Tabs>
@@ -392,10 +418,17 @@
     private VacationMatrizDto? matriz;
     private ExpiredDaysPolicy expiredDaysPolicy = ExpiredDaysPolicy.Carry;
     private bool loading = true;
+    private bool matrixLoading;
+    private bool matrixLoaded;
+    private bool pendingTabOpened;
+    private bool syncStatusInitialized;
+    private int pendingTabGeneration;
+    private string? matrixError;
     private bool planningSyncLocked = true;
     private string? error;
     private string searchTerm = string.Empty;
     private string priorityFilter = "all";
+    private bool recommendationOnly;
     private string balanceSort = "default";
     private string matrixSearch = string.Empty;
     private string matrixPriority = "all";
@@ -403,10 +436,21 @@
     private bool onlyAlerts;
     private bool onlyConciliation;
 
-    private Task OnPlanningSyncStateChanged(bool locked)
+    private async Task OnPlanningSyncStateChanged(bool locked)
     {
+        var syncJustCompleted = syncStatusInitialized && planningSyncLocked && !locked;
         planningSyncLocked = locked;
-        return InvokeAsync(StateHasChanged);
+        syncStatusInitialized = true;
+        if (syncJustCompleted)
+        {
+            TeamService.InvalidateBalances(bossEmployeeId, unrestricted: false);
+            matrixLoaded = false;
+            matriz = null;
+            pendingTabGeneration++;
+            await LoadAsync();
+            if (activeTab == 1) await LoadMatrixAsync();
+        }
+        await InvokeAsync(StateHasChanged);
     }
     private int bossEmployeeId;
     private int activeTab;
@@ -419,6 +463,7 @@
         searchTerm = string.Empty;
         priorityFilter = "all";
         balanceSort = "default";
+        recommendationOnly = false;
         StateHasChanged();
     }
 
@@ -456,7 +501,7 @@
             {
                 [nameof(CollaboratorDetailDialog.EmployeeId)] = row.EmployeeId,
                 [nameof(CollaboratorDetailDialog.BossEmployeeId)] = bossEmployeeId,
-                [nameof(CollaboratorDetailDialog.OnChanged)] = EventCallback.Factory.Create(this, LoadAsync)
+                [nameof(CollaboratorDetailDialog.OnChanged)] = EventCallback.Factory.Create(this, RefreshStateAfterDetailChangedAsync)
             },
             new DialogOptions { Width = "min(1080px, 96vw)", Resizable = true, Draggable = true, ShowClose = true, CssClass = "ibr-dialog" });
 
@@ -465,6 +510,9 @@
 
     [SupplyParameterFromQuery(Name = "tab")]
     public string? InitialTab { get; set; }
+
+    [SupplyParameterFromQuery(Name = "recomendados")]
+    public bool? Recomendados { get; set; }
 
     protected override async Task OnInitializedAsync()
     {
@@ -475,12 +523,24 @@
             matrixTab = 0;
         }
 
+        if (Recomendados is true)
+        {
+            recommendationOnly = true;
+            activeTab = 0;
+        }
+
         if (string.Equals(InitialTab, "planificacion", StringComparison.OrdinalIgnoreCase))
         {
             activeTab = 1;
         }
+        else if (string.Equals(InitialTab, "estadoactual", StringComparison.OrdinalIgnoreCase))
+        {
+            activeTab = 0;
+        }
 
         await LoadAsync();
+        if (activeTab == 1) await LoadMatrixAsync();
+        if (activeTab == 2) pendingTabOpened = true;
     }
 
     private async Task LoadAsync()
@@ -488,13 +548,15 @@
         loading = true;
         error = null;
         using var timeout = UiTimeout.Create();
+        var timer = System.Diagnostics.Stopwatch.StartNew();
         try
         {
             var user = (await AuthState).User;
             bossEmployeeId = user.GetCurrentEmployeeId() ?? 0;
             expiredDaysPolicy = TeamService.EffectiveExpiredDaysPolicy;
             balances = await TeamService.GetBalancesAsync(bossEmployeeId, unrestricted: false, timeout.Token);
-            matriz = await TeamService.GetMatrizAsync(bossEmployeeId, unrestricted: false, cancellationToken: timeout.Token);
+            Logger.LogInformation("Estado actual de planificación cargado. Jefe={BossEmployeeId}; filas={RowCount}; duraciónMs={ElapsedMilliseconds}.",
+                bossEmployeeId, balances.Count, timer.ElapsedMilliseconds);
         }
         catch (OperationCanceledException)
         {
@@ -503,17 +565,66 @@
         catch (Exception exception)
         {
             Logger.LogError(exception,
-                "Error al cargar la matriz de planificación. Jefe={BossEmployeeId}; balances={BalanceCount}; matrizNula={MatrizNull}.",
-                bossEmployeeId, balances.Count, matriz is null);
+                "Error al cargar el estado actual de planificación. Jefe={BossEmployeeId}; balances={BalanceCount}.",
+                bossEmployeeId, balances.Count);
 
             error = exception.Message.Contains("timeout", StringComparison.OrdinalIgnoreCase)
                 || exception.Message.Contains("tiempo de espera", StringComparison.OrdinalIgnoreCase)
                 ? $"La consulta superó el tiempo de espera. {exception.GetType().Name}: {exception.Message}"
-                : "No se pudo cargar la planificación. Vuelve a intentarlo en unos segundos.";
+                : "No se pudo cargar el estado actual. Vuelve a intentarlo en unos segundos.";
         }
         finally
         {
             loading = false;
+        }
+    }
+
+    private async Task SelectTabAsync(int tab)
+    {
+        activeTab = tab;
+        if (tab == 1) await LoadMatrixAsync();
+        if (tab == 2) pendingTabOpened = true;
+    }
+
+    private Task OnMainTabChangedAsync(int tab) => SelectTabAsync(tab);
+
+    private async Task RefreshStateAfterDetailChangedAsync()
+    {
+        TeamService.InvalidateBalances(bossEmployeeId, unrestricted: false);
+        matrixLoaded = false;
+        matriz = null;
+        await LoadAsync();
+        if (activeTab == 1) await LoadMatrixAsync();
+    }
+
+    private async Task LoadMatrixAsync()
+    {
+        if (matrixLoaded || matrixLoading || bossEmployeeId <= 0) return;
+        matrixLoading = true;
+        matrixError = null;
+        using var timeout = UiTimeout.Create();
+        var timer = System.Diagnostics.Stopwatch.StartNew();
+        try
+        {
+            matriz = await TeamService.GetMatrizAsync(
+                bossEmployeeId, unrestricted: false, cancellationToken: timeout.Token);
+            matrixLoaded = true;
+            Logger.LogInformation(
+                "Carga diferida de matriz completada. Jefe={BossEmployeeId}; filas={RowCount}; duraciónMs={ElapsedMilliseconds}.",
+                bossEmployeeId, matriz.Rows.Count, timer.ElapsedMilliseconds);
+        }
+        catch (OperationCanceledException)
+        {
+            matrixError = $"La consulta superó los {UiTimeout.Duration.TotalSeconds:0} segundos. Vuelve a intentarlo.";
+        }
+        catch (Exception exception)
+        {
+            Logger.LogError(exception, "Error al cargar la matriz para el aprobador {BossEmployeeId}.", bossEmployeeId);
+            matrixError = "No se pudo cargar la matriz. Vuelve a intentarlo en unos segundos.";
+        }
+        finally
+        {
+            matrixLoading = false;
         }
     }
 
@@ -522,6 +633,7 @@
         get
         {
             var rows = balances
+                .Where(balance => !recommendationOnly || IsRecommendedPriority(balance.Priority))
                 .Where(balance => priorityFilter == "all" || balance.Priority == priorityFilter)
                 .Where(MatchesSearch);
 
@@ -535,6 +647,9 @@
             return rows.ToList();
         }
     }
+
+    private static bool IsRecommendedPriority(string? priority) =>
+        priority is "regularizacion" or "critico" or "alto";
 
     private bool MatchesSearch(VacationBalanceDto balance) => MatchesTerm($"{balance.FullName} {balance.Email}", searchTerm);
 
@@ -598,6 +713,49 @@
         return row.Blocks.Where(block => block.StartDate <= end && block.EndDate >= start).ToList();
     }
 
+    private bool CanQuickPlan(VacationMatrizRowDto row, VacationMatrizMonthDto month)
+    {
+        var (_, monthEnd) = MonthRange(month);
+        var hasExistingRest = BlocksFor(row, month).Count > 0;
+        return monthEnd >= Clock.PeruToday()
+            && (hasExistingRest || row.DaysPending > 0m || row.DiasTruncas > 0m);
+    }
+
+    private async Task OpenQuickPlanAsync(VacationMatrizRowDto row, VacationMatrizMonthDto month)
+    {
+        if (planningSyncLocked || !CanQuickPlan(row, month)) return;
+
+        var monthStart = new DateOnly(month.Year, month.Month, 1);
+        var result = await DialogService.OpenAsync<PlanificacionColaborador>(
+            string.Empty,
+            new Dictionary<string, object?>
+            {
+                [nameof(PlanificacionColaborador.EmployeeId)] = row.EmployeeId,
+                [nameof(PlanificacionColaborador.QuickPlanningMode)] = true,
+                [nameof(PlanificacionColaborador.QuickPlanningMonth)] = monthStart,
+                [nameof(PlanificacionColaborador.OnQuickPlanSaved)] = EventCallback.Factory.Create<int>(this, RefreshMatrixRowAsync)
+            },
+            new DialogOptions { Width = "min(580px, 96vw)", Height = "min(860px, 94vh)", Resizable = false, Draggable = false, ShowClose = false, CssClass = "ibr-dialog ibr-quick-plan-dialog" });
+    }
+
+    private async Task RefreshMatrixRowAsync(int employeeId)
+    {
+        if (matriz is null) return;
+        try
+        {
+            var refreshed = await TeamService.GetMatrizAsync(
+                bossEmployeeId, unrestricted: false, horizonMonths: Math.Max(1, matriz.Months.Count), targetEmployeeId: employeeId);
+            var row = refreshed.Rows.FirstOrDefault(candidate => candidate.EmployeeId == employeeId);
+            if (row is null) return;
+            matriz = matriz with { Rows = matriz.Rows.Select(candidate => candidate.EmployeeId == employeeId ? row : candidate).ToList() };
+            await InvokeAsync(StateHasChanged);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            Logger.LogWarning(exception, "No se pudo refrescar la fila de matriz del empleado {EmployeeId} tras planificar.", employeeId);
+        }
+    }
+
     /// <summary>Días calendario de los bloques de un estado: los mismos "d" que muestra cada bloque.</summary>
     private static decimal DaysOfKind(IEnumerable<VacationMatrizBlockDto> blocks, string kind) =>
         blocks.Where(block => block.Kind == kind).Sum(block => block.CalendarDays);
@@ -608,7 +766,7 @@
     /// <summary>Riesgo agregado del mes para las filas visibles (respeta búsqueda, prioridad y filtro de alertas).</summary>
     private MonthRiskAggregate MonthRisk(VacationMatrizMonthDto month)
     {
-        decimal expiring = 0, covered = 0, buk = 0, remaining = 0, alertExpiring = 0, alertRemaining = 0;
+        decimal expiring = 0, covered = 0, buk = 0, remaining = 0, alertExpiring = 0, alertRemaining = 0, historical = 0;
         var details = new List<VacationMatrizRiskDetailDto>();
 
         foreach (var row in MatrixRows)
@@ -622,6 +780,7 @@
             remaining += risk.RemainingDays;
             alertExpiring += risk.DaysAlerta;
             alertRemaining += risk.RemainingAlertaDays;
+            historical += risk.HistoricalDays;
             details.AddRange(risk.RiskDetails);
         }
 
@@ -633,7 +792,7 @@
                 : string.Compare(left.FullName, right.FullName, StringComparison.CurrentCultureIgnoreCase);
         });
 
-        return new MonthRiskAggregate(expiring, covered, buk, remaining, alertExpiring, alertRemaining, details);
+        return new MonthRiskAggregate(expiring, covered, buk, remaining, alertExpiring, alertRemaining, historical, details);
     }
 
     /// <summary>Estado y color de la cabecera: rojo solo con críticos (< 3 meses) sin cubrir; amarillo si falta Buk o solo la ventana alta.</summary>
@@ -662,6 +821,7 @@
         decimal Remaining,
         decimal ExpiringAlerta,
         decimal RemainingAlerta,
+        decimal Historical,
         IReadOnlyList<VacationMatrizRiskDetailDto> Details);
 
     /// <summary>Abre el drill-down de la cabecera: desglose por colaborador con su vencimiento exacto.</summary>
@@ -680,6 +840,7 @@
                 [nameof(VacationRiskDialog.PlannedDays)] = risk.Covered,
                 [nameof(VacationRiskDialog.BukDays)] = risk.Buk,
                 [nameof(VacationRiskDialog.RemainingDays)] = risk.Remaining,
+                [nameof(VacationRiskDialog.HistoricalDays)] = risk.Historical,
                 [nameof(VacationRiskDialog.Details)] = risk.Details
             },
             new DialogOptions { Width = "min(820px, 96vw)", Resizable = true, Draggable = true, ShowClose = true, CssClass = "ibr-dialog" });
@@ -703,11 +864,11 @@
 
             rows = matrixSort switch
             {
-                "pending-desc" => rows.OrderByDescending(row => row.FaltanteMeta),
-                "pending-asc" => rows.OrderBy(row => row.FaltanteMeta),
+                "pending-desc" => rows.OrderByDescending(row => row.PorPlanificar),
+                "pending-asc" => rows.OrderBy(row => row.PorPlanificar),
                 _ => rows
                     .OrderBy(PriorityRank)
-                    .ThenByDescending(row => row.FaltanteMeta)
+                    .ThenByDescending(row => row.PorPlanificar)
                     .ThenBy(row => row.NextExpiration ?? row.LimitExpiration ?? DateOnly.MaxValue)
                     .ThenBy(row => row.FullName, StringComparer.CurrentCultureIgnoreCase)
             };

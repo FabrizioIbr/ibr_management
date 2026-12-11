@@ -11,6 +11,15 @@
         <RadzenButton Icon="refresh" ButtonStyle="ButtonStyle.Base" Variant="Variant.Text" Click="@LoadAsync" />
     </div>
 
+    @if (Process.IndicatorSchedule is { } indicator)
+    {
+        <div class="auto-history__indicator">
+            <span><strong>Ciclo en curso:</strong> @(indicator.ActiveCycleLabel ?? "Sin ciclo abierto")</span>
+            <span><strong>Horizonte:</strong> @(indicator.ActiveHorizonLabel ?? "—")</span>
+            <span><strong>Última captura oficial:</strong> @(indicator.LastCaptureLabel ?? "Sin capturas") @indicator.LastCaptureResult</span>
+        </div>
+    }
+
     @if (loading)
     {
         <div class="auto-history__empty">Cargando historial…</div>

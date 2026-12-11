@@ -8,6 +8,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Configuration;
 using System.Data.Common;
+using Xunit.Abstractions;
 
 namespace Ibr.Tests;
 
@@ -29,6 +30,9 @@ public sealed class VacationFifoProposalServiceTests : IAsyncLifetime
     private IbrDbContext _db = null!;
     private DbContextOptions<IbrDbContext> _options = null!;
     private readonly CountingCommandInterceptor _interceptor = new();
+    private readonly ITestOutputHelper _output;
+
+    public VacationFifoProposalServiceTests(ITestOutputHelper output) => _output = output;
 
     public async Task InitializeAsync()
     {
@@ -573,15 +577,107 @@ public sealed class VacationFifoProposalServiceTests : IAsyncLifetime
         Assert.False(await VacationOpeningReviewPolicy.HasPendingReviewAsync(db, ErickId, "V2", "2026-2027"));
     }
 
+    [Fact]
+    public async Task Reservas_de_equipo_cargan_insumos_FIFO_y_politica_en_lote()
+    {
+        const int secondEmployeeId = 15;
+        _db.Employees.Add(Employee(secondEmployeeId, "Reserva en lote", "30000015"));
+        _db.VacationMovements.AddRange(
+            Movement(ErickId, VacationMovementType.Devengo, VacationMovementBag.Legales, "2025-2026", 30m, D(2026, 1, 1)),
+            Movement(secondEmployeeId, VacationMovementType.Devengo, VacationMovementBag.Legales, "2025-2026", 30m, D(2026, 1, 1)));
+        _db.VacationRequests.AddRange(
+            Request(900, ErickId, D(2026, 12, 4), 3m, D(2026, 12, 6)),
+            Request(901, secondEmployeeId, D(2026, 12, 7), 3m, D(2026, 12, 9)));
+        await _db.SaveChangesAsync();
+        _db.ChangeTracker.Clear();
+        _interceptor.Reset();
+
+        await using var db = new IbrDbContext(_options);
+        var reservations = await VacationReservationBuilder.BuildAsync(db, [ErickId, secondEmployeeId], D(2026, 11, 23));
+
+        Assert.Equal(2, reservations.Select(row => row.VacationId).Distinct().Count());
+        Assert.All(reservations, row => Assert.Equal(VacationMovementBag.Legales, row.Bag));
+        Assert.Equal(1, _interceptor.CountReviewScopeQueries());
+        Assert.InRange(_interceptor.CountCommands(), 1, 12);
+    }
+
+    [Fact]
+    public async Task Benchmark_sintetico_compara_consultas_FIFO_individuales_y_batch()
+    {
+        const int firstId = 1000;
+        var benchmarkEmployees = Enumerable.Range(firstId, 300).ToArray();
+        _db.Employees.AddRange(benchmarkEmployees.Select(id => Employee(id, $"Bench {id}", $"{id:00000000}")));
+        _db.VacationMovements.AddRange(benchmarkEmployees.Select(id => Movement(
+            id, VacationMovementType.Devengo, VacationMovementBag.Legales, "2025-2026", 30m, D(2026, 1, 1))));
+        _db.VacationRequests.AddRange(benchmarkEmployees.Select(id => Request(
+            2000 + id, id, D(2026, 12, 4), 3m, D(2026, 12, 6))));
+        await _db.SaveChangesAsync();
+        _db.ChangeTracker.Clear();
+
+        await CreateProposal().ProposeAsync(benchmarkEmployees[0]);
+        await using (var warmDb = new IbrDbContext(_options))
+            await VacationReservationBuilder.BuildAsync(warmDb, [benchmarkEmployees[0]], D(2026, 11, 23));
+
+        foreach (var count in new[] { 14, 68, 150, 300 })
+        {
+            var ids = benchmarkEmployees.Take(count).ToArray();
+            _interceptor.Reset();
+            var beforeTimer = System.Diagnostics.Stopwatch.StartNew();
+            await using (var legacyDb = new IbrDbContext(_options))
+            {
+                await legacyDb.Employees.AsNoTracking().Where(employee => ids.Contains(employee.EmployeeId)).ToListAsync();
+                await legacyDb.EmployeePeriods.AsNoTracking().Where(period => ids.Contains(period.EmployeeId)).ToListAsync();
+                await legacyDb.VacationMovements.AsNoTracking()
+                    .Where(movement => ids.Contains(movement.EmployeeId)
+                                       && movement.Type == VacationMovementType.Goce
+                                       && movement.ReferenceType == VacationMovementReference.Solicitud
+                                       && movement.ReferenceId != null
+                                       && movement.State == VacationMovementState.Vigente)
+                    .Select(movement => new { movement.Id, movement.ReferenceId, movement.Days, movement.ReversalOfMovementId })
+                    .ToListAsync();
+                await legacyDb.VacationRequests.AsNoTracking()
+                    .Where(request => ids.Contains(request.EmployeeId)
+                                      && request.Status == "approved"
+                                      && request.RequiereAuditoria != true
+                                      && request.EndDate >= D(2026, 11, 23))
+                    .ToListAsync();
+                await VacationEffectiveAssignments.LoadAsync(legacyDb, ids, goceOnly: true);
+            }
+            foreach (var id in ids)
+                await CreateProposal().ProposeAsync(id);
+            var beforeCommands = _interceptor.CountCommands();
+            var beforeSqlMilliseconds = _interceptor.SqlMilliseconds;
+            var beforeMilliseconds = beforeTimer.ElapsedMilliseconds;
+
+            _interceptor.Reset();
+            var afterTimer = System.Diagnostics.Stopwatch.StartNew();
+            await using var db = new IbrDbContext(_options);
+            var reservations = await VacationReservationBuilder.BuildAsync(db, ids, D(2026, 11, 23));
+            var afterCommands = _interceptor.CountCommands();
+            var afterSqlMilliseconds = _interceptor.SqlMilliseconds;
+            var afterMilliseconds = afterTimer.ElapsedMilliseconds;
+
+            Assert.Equal(count, reservations.Select(row => row.VacationId).Distinct().Count());
+            Assert.True(afterCommands < beforeCommands, $"Batch should use fewer SQL commands: {count} employees, {beforeCommands} individual vs {afterCommands} batch.");
+            _output.WriteLine($"{count} colaboradores | individual={beforeCommands} SQL / SQL={beforeSqlMilliseconds:0.00} ms / total={beforeMilliseconds} ms | batch={afterCommands} SQL / SQL={afterSqlMilliseconds:0.00} ms / total={afterMilliseconds} ms");
+        }
+    }
+
     private sealed class CountingCommandInterceptor : DbCommandInterceptor
     {
         private readonly List<string> _commands = [];
+        private readonly System.Collections.Concurrent.ConcurrentDictionary<DbCommand, long> _started = new();
+        private long _sqlTicks;
+
+        public double SqlMilliseconds => TimeSpan.FromTicks(Interlocked.Read(ref _sqlTicks)).TotalMilliseconds;
 
         public void Reset()
         {
             lock (_commands)
             {
                 _commands.Clear();
+                _started.Clear();
+                Interlocked.Exchange(ref _sqlTicks, 0);
             }
         }
 
@@ -593,6 +689,11 @@ public sealed class VacationFifoProposalServiceTests : IAsyncLifetime
                     text.Contains("\"EstadoRevision\" =", StringComparison.OrdinalIgnoreCase)
                     || text.Contains("[EstadoRevision] =", StringComparison.OrdinalIgnoreCase));
             }
+        }
+
+        public int CountCommands()
+        {
+            lock (_commands) return _commands.Count;
         }
 
         public override InterceptionResult<DbDataReader> ReaderExecuting(
@@ -614,12 +715,36 @@ public sealed class VacationFifoProposalServiceTests : IAsyncLifetime
             return base.ReaderExecutingAsync(command, eventData, result, cancellationToken);
         }
 
+        public override DbDataReader ReaderExecuted(DbCommand command, CommandExecutedEventData eventData, DbDataReader result)
+        {
+            Complete(command);
+            return base.ReaderExecuted(command, eventData, result);
+        }
+
+        public override ValueTask<DbDataReader> ReaderExecutedAsync(
+            DbCommand command,
+            CommandExecutedEventData eventData,
+            DbDataReader result,
+            CancellationToken cancellationToken = default)
+        {
+            Complete(command);
+            return base.ReaderExecutedAsync(command, eventData, result, cancellationToken);
+        }
+
         private void Record(DbCommand command)
         {
             lock (_commands)
             {
                 _commands.Add(command.CommandText);
             }
+            _started[command] = System.Diagnostics.Stopwatch.GetTimestamp();
+        }
+
+        private void Complete(DbCommand command)
+        {
+            if (_started.TryRemove(command, out var started))
+                Interlocked.Add(ref _sqlTicks, TimeSpan.FromSeconds(
+                    (double)(System.Diagnostics.Stopwatch.GetTimestamp() - started) / System.Diagnostics.Stopwatch.Frequency).Ticks);
         }
     }
 

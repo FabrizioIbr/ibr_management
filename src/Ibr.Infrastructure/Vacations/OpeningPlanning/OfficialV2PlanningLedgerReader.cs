@@ -76,6 +76,7 @@ public sealed class OfficialV2PlanningLedgerReader(TimeProvider clock) : IPlanni
             .AsNoTracking()
             .Where(period => ids.Contains(period.EmployeeId))
             .ToListAsync(cancellationToken);
+        var periodsByEmployee = employeePeriods.ToLookup(period => period.EmployeeId);
         var linksByEmployee = new Dictionary<int, IReadOnlyList<VacationLaborLink>>();
         foreach (var employee in employeeEntities)
         {
@@ -83,7 +84,7 @@ public sealed class OfficialV2PlanningLedgerReader(TimeProvider clock) : IPlanni
             {
                 linksByEmployee[employee.EmployeeId] = VacationLaborLinkResolver.Resolve(
                     employee,
-                    employeePeriods.Where(period => period.EmployeeId == employee.EmployeeId));
+                    periodsByEmployee[employee.EmployeeId]);
             }
             catch (InvalidOperationException)
             {

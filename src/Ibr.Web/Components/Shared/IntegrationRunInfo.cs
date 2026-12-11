@@ -36,7 +36,7 @@ internal static class IntegrationRunInfo
             "indicators-snapshot" =>
                 "Tomará la fotografía mensual de indicadores de vacaciones que alimenta el tablero y las alertas.",
             "vacation-alerts-generate" =>
-                "Generará las alertas de riesgo y devengo del período y dejará las notificaciones en cola. No envía correos.",
+                "Generará el informe del día 15 con riesgo crítico, alto y regularización desde el Ledger V2 y dejará las notificaciones en cola. No envía correos.",
             "vacation-alerts-send" =>
                 "Despachará los correos de las alertas pendientes que sigan vigentes. Requiere autorización y confirmación.",
             "ceses-autosync" =>

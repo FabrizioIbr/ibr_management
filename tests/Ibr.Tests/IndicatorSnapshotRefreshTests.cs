@@ -14,7 +14,7 @@ namespace Ibr.Tests;
 
 /// <summary>
 /// El refresco operativo de snapshots (guardar/cancelar plan, sync BUK) no debe reescribir un mes
-/// cerrado; solo un recálculo histórico explícito puede hacerlo.
+/// cerrado; solo un recÃ¡lculo histÃ³rico explÃ­cito puede hacerlo.
 /// </summary>
 public sealed class IndicatorSnapshotRefreshTests : IAsyncLifetime
 {
@@ -36,7 +36,7 @@ public sealed class IndicatorSnapshotRefreshTests : IAsyncLifetime
         await using var db = new IbrDbContext(_options);
         await db.Database.EnsureCreatedAsync();
 
-        db.Companies.Add(new Company { CompanyId = 2, Name = "IBR Perú", IsActive = true });
+        db.Companies.Add(new Company { CompanyId = 2, Name = "IBR PerÃº", IsActive = true });
         db.Employees.Add(new Employee
         {
             EmployeeId = 50000,
@@ -134,8 +134,8 @@ public sealed class IndicatorSnapshotRefreshTests : IAsyncLifetime
         Assert.Equal(5m, snapshot.DiasTruncosExcluidos);
         Assert.Equal("C", snapshot.PoliticaVencidos);
 
-        // Un día después, sin movimientos nuevos, la apertura debe seguir igual: el goce ya
-        // aplicado está incorporado y no se descuenta dos veces.
+        // Un dÃ­a despuÃ©s, sin movimientos nuevos, la apertura debe seguir igual: el goce ya
+        // aplicado estÃ¡ incorporado y no se descuenta dos veces.
         var later = new IndicatorSnapshotService(
             new TestDbContextFactory(_options),
             new FixedClock(new DateTimeOffset(2026, 12, 20, 12, 0, 0, TimeSpan.Zero)),
@@ -245,7 +245,7 @@ public sealed class IndicatorSnapshotRefreshTests : IAsyncLifetime
             .SingleAsync(item => item.EmployeeId == 50000 && item.Anio == 2027 && item.Mes == 1);
         Assert.Equal(25m, december.DiasNecesarios);
         Assert.Equal("C", december.PoliticaVencidos);
-        // Enero Freeze: 27 − 5 truncos = 22 días por vencer; los 3 vencidos legales quedan excluidos.
+        // Enero Freeze: 27 âˆ’ 5 truncos = 22 dÃ­as por vencer; los 3 vencidos legales quedan excluidos.
         Assert.Equal(22m, january.DiasNecesarios);
         Assert.Equal(22m, january.DiasSaldoDevengo);
         Assert.Equal(3m, january.DiasExcluidosPolitica);
@@ -273,7 +273,7 @@ public sealed class IndicatorSnapshotRefreshTests : IAsyncLifetime
     [Fact]
     public async Task Mes_cerrado_no_carga_ledger_ni_dependencias()
     {
-        // Diciembre 2026 es el primer mes válido; con el reloj en enero 2027 queda cerrado.
+        // Diciembre 2026 es el primer mes vÃ¡lido; con el reloj en enero 2027 queda cerrado.
         await using (var seed = new IbrDbContext(_options))
         {
             seed.IndicatorSnapshots.Add(new IndicatorSnapshot
@@ -306,9 +306,160 @@ public sealed class IndicatorSnapshotRefreshTests : IAsyncLifetime
         Assert.InRange(_interceptor.TotalCount, 1, 3);
     }
 
+    [Fact]
+    public async Task Linea_base_persiste_manifiesto_y_detalle_y_bloquea_hito_sin_baseline()
+    {
+        await using (var seed = new IbrDbContext(_options))
+        {
+            seed.LedgerFinales.AddRange(
+                new VacationLedgerFinal { EmployeeId = 50000, Period = "2024-2025", BagType = VacationLedgerCategory.Legales,
+                    MaxUseDate = new DateOnly(2026, 12, 14), PendingBalance = 1.125m,
+                    CalculatedAt = new DateTime(2026, 12, 15, 0, 0, 0, DateTimeKind.Utc) },
+                new VacationLedgerFinal { EmployeeId = 50000, Period = "2025-2026", BagType = VacationLedgerCategory.Legales,
+                    MaxUseDate = new DateOnly(2026, 12, 31), PendingBalance = 2m,
+                    CalculatedAt = new DateTime(2026, 12, 15, 0, 0, 0, DateTimeKind.Utc) },
+                new VacationLedgerFinal { EmployeeId = 50000, Period = "2026-2027", BagType = VacationLedgerCategory.Legales,
+                    MaxUseDate = new DateOnly(2027, 3, 31), PendingBalance = 4.3333m,
+                    CalculatedAt = new DateTime(2026, 12, 15, 0, 0, 0, DateTimeKind.Utc) });
+            await seed.SaveChangesAsync();
+        }
+
+        var service = new IndicatorSnapshotService(new TestDbContextFactory(_options),
+            new FixedClock(new DateTimeOffset(2026, 12, 15, 12, 0, 0, TimeSpan.Zero)), new FakeSettings());
+        var result = await service.CaptureAsync(2027, 1, SnapshotMode.Apertura, captureDate: new DateOnly(2026, 12, 15), allowOffSchedule: true);
+
+        Assert.Equal(1, result.Empleados);
+        await using var db = new IbrDbContext(_options);
+        var manifest = await db.IndicatorCaptureManifests.SingleAsync();
+        var snapshot = await db.IndicatorSnapshots.SingleAsync(x => x.CicloHito == "apertura");
+        var details = await db.IndicatorSnapshotNeedDetails.Where(x => x.SnapshotId == snapshot.SnapshotId).ToListAsync();
+        Assert.True(manifest.Finalizada);
+        Assert.Equal(1, manifest.UniversoEsperado);
+        Assert.Equal(1, manifest.FilasCapturadas);
+        Assert.Equal(new DateOnly(2026, 12, 15), manifest.FechaReferencia);
+        Assert.Equal(1.125m, snapshot.DiasNecesariosVencidos);
+        Assert.Equal(4.3333m, snapshot.DiasNecesariosPorVencer);
+        Assert.Equal(2m, snapshot.DiasNecesariosTransicion);
+        Assert.Equal(2, details.Count);
+        Assert.Equal(5.4583m, details.Sum(x => x.DiasNecesarios));
+    }
+
+    [Fact]
+    public async Task Cierre_sin_apertura_no_persiste_snapshot()
+    {
+        var service = new IndicatorSnapshotService(new TestDbContextFactory(_options),
+            new FixedClock(new DateTimeOffset(2027, 2, 5, 12, 0, 0, TimeSpan.Zero)), new FakeSettings());
+
+        var result = await service.CaptureAsync(2027, 1, SnapshotMode.CierreCiclo);
+
+        Assert.Equal(0, result.Empleados);
+        await using var db = new IbrDbContext(_options);
+        Assert.Empty(await db.IndicatorCaptureManifests.ToListAsync());
+        Assert.Empty(await db.IndicatorSnapshots.Where(x => x.CicloHito == "cierre").ToListAsync());
+    }
+
+    [Fact]
+    public async Task Fallo_al_insertar_snapshot_revierte_manifest_y_reintento_completa_foto()
+    {
+        await using (var seed = new IbrDbContext(_options))
+        {
+            seed.LedgerFinales.Add(new VacationLedgerFinal
+            {
+                EmployeeId = 50000, Period = "2026-2027", BagType = VacationLedgerCategory.Legales,
+                MaxUseDate = new DateOnly(2027, 3, 31), PendingBalance = 5m,
+                CalculatedAt = new DateTime(2026, 12, 15, 0, 0, 0, DateTimeKind.Utc)
+            });
+            await seed.SaveChangesAsync();
+        }
+        _interceptor.FailNextSnapshotInsert();
+        var service = new IndicatorSnapshotService(new TestDbContextFactory(_options),
+            new FixedClock(new DateTimeOffset(2026, 12, 15, 12, 0, 0, TimeSpan.Zero)), new FakeSettings());
+
+        await Assert.ThrowsAnyAsync<DbUpdateException>(() => service.CaptureAsync(2027, 1, SnapshotMode.Apertura, captureDate: new DateOnly(2026, 12, 15), allowOffSchedule: true));
+        await using (var afterFailure = new IbrDbContext(_options))
+        {
+            Assert.Empty(await afterFailure.IndicatorCaptureManifests.ToListAsync());
+            Assert.Empty(await afterFailure.IndicatorSnapshots.Where(x => x.CicloHito == "apertura").ToListAsync());
+        }
+
+        var retry = await service.CaptureAsync(2027, 1, SnapshotMode.Apertura, captureDate: new DateOnly(2026, 12, 15), allowOffSchedule: true);
+        Assert.Equal(1, retry.Empleados);
+        await using var afterRetry = new IbrDbContext(_options);
+        Assert.True((await afterRetry.IndicatorCaptureManifests.SingleAsync()).Finalizada);
+        Assert.Single(await afterRetry.IndicatorSnapshots.Where(x => x.CicloHito == "apertura").ToListAsync());
+        var repeated = await service.CaptureAsync(2027, 1, SnapshotMode.Apertura, captureDate: new DateOnly(2026, 12, 15), allowOffSchedule: true);
+        Assert.Equal(0, repeated.Empleados);
+        Assert.Single(await afterRetry.IndicatorSnapshots.Where(x => x.CicloHito == "apertura").ToListAsync());
+    }
+
+    [Fact]
+    public async Task Ciclo_sin_colaboradores_criticos_puede_finalizar_con_universo_cero()
+    {
+        await using (var db = new IbrDbContext(_options))
+        {
+            var employee = await db.Employees.SingleAsync(x => x.EmployeeId == 50000);
+            employee.Status = "inactivo";
+            await db.SaveChangesAsync();
+        }
+        var service = new IndicatorSnapshotService(new TestDbContextFactory(_options),
+            new FixedClock(new DateTimeOffset(2026, 12, 15, 12, 0, 0, TimeSpan.Zero)), new FakeSettings());
+
+        var result = await service.CaptureAsync(2027, 1, SnapshotMode.Apertura, captureDate: new DateOnly(2026, 12, 15), allowOffSchedule: true);
+
+        Assert.Equal(0, result.Empleados);
+        await using var verify = new IbrDbContext(_options);
+        var manifest = await verify.IndicatorCaptureManifests.SingleAsync();
+        Assert.True(manifest.Finalizada);
+        Assert.Equal(0, manifest.UniversoEsperado);
+        Assert.Equal(0, manifest.FilasCapturadas);
+    }
+
+    [Fact]
+    public async Task Cierre_ciclo_usa_obligacion_congelada_aunque_cambie_el_saldo()
+    {
+        int ledgerId;
+        await using (var seed = new IbrDbContext(_options))
+        {
+            var ledger = new VacationLedgerFinal
+            {
+                EmployeeId = 50000, Period = "2026-2027", BagType = VacationLedgerCategory.Legales,
+                MaxUseDate = new DateOnly(2027, 3, 31), PendingBalance = 5m,
+                CalculatedAt = new DateTime(2026, 12, 15, 0, 0, 0, DateTimeKind.Utc)
+            };
+            seed.LedgerFinales.Add(ledger);
+            await seed.SaveChangesAsync();
+            ledgerId = ledger.Id;
+        }
+
+        var baselineService = new IndicatorSnapshotService(new TestDbContextFactory(_options),
+            new FixedClock(new DateTimeOffset(2026, 12, 15, 12, 0, 0, TimeSpan.Zero)), new FakeSettings());
+        await baselineService.CaptureAsync(2027, 1, SnapshotMode.Apertura, captureDate: new DateOnly(2026, 12, 15), allowOffSchedule: true);
+        await using (var mutate = new IbrDbContext(_options))
+        {
+            var ledger = await mutate.LedgerFinales.SingleAsync(x => x.Id == ledgerId);
+            ledger.PendingBalance = 100m;
+            ledger.MaxUseDate = new DateOnly(2027, 4, 30);
+            await mutate.SaveChangesAsync();
+        }
+
+        var closeService = new IndicatorSnapshotService(new TestDbContextFactory(_options),
+            new FixedClock(new DateTimeOffset(2027, 4, 5, 12, 0, 0, TimeSpan.Zero)), new FakeSettings());
+        var result = await closeService.CaptureAsync(2027, 1, SnapshotMode.CierreCiclo);
+
+        Assert.Equal(1, result.Empleados);
+        await using var verify = new IbrDbContext(_options);
+        var planningClose = await verify.IndicatorSnapshots.SingleAsync(x => x.CicloHito == "cierre");
+        Assert.Equal(5m, planningClose.DiasNecesarios);
+        Assert.Equal(5m, planningClose.DiasNecesariosPorVencer);
+        Assert.Equal(1, await verify.IndicatorSnapshotNeedDetails.CountAsync(x => x.LedgerId == ledgerId));
+    }
+
     private sealed class CountingCommandInterceptor : DbCommandInterceptor
     {
         private readonly List<string> _commands = [];
+        private int _failNextSnapshotInsert;
+
+        public void FailNextSnapshotInsert() => Interlocked.Exchange(ref _failNextSnapshotInsert, 1);
 
         public int TotalCount
         {
@@ -343,6 +494,7 @@ public sealed class IndicatorSnapshotRefreshTests : IAsyncLifetime
             InterceptionResult<DbDataReader> result)
         {
             Record(command);
+            ThrowIfRequested(command);
             return base.ReaderExecuting(command, eventData, result);
         }
 
@@ -353,7 +505,50 @@ public sealed class IndicatorSnapshotRefreshTests : IAsyncLifetime
             CancellationToken cancellationToken = default)
         {
             Record(command);
+            ThrowIfRequested(command);
             return base.ReaderExecutingAsync(command, eventData, result, cancellationToken);
+        }
+
+        public override InterceptionResult<int> NonQueryExecuting(
+            DbCommand command, CommandEventData eventData, InterceptionResult<int> result)
+        {
+            Record(command);
+            ThrowIfRequested(command);
+            return base.NonQueryExecuting(command, eventData, result);
+        }
+
+        public override ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(
+            DbCommand command, CommandEventData eventData, InterceptionResult<int> result,
+            CancellationToken cancellationToken = default)
+        {
+            Record(command);
+            ThrowIfRequested(command);
+            return base.NonQueryExecutingAsync(command, eventData, result, cancellationToken);
+        }
+
+        public override InterceptionResult<object> ScalarExecuting(
+            DbCommand command, CommandEventData eventData, InterceptionResult<object> result)
+        {
+            Record(command);
+            ThrowIfRequested(command);
+            return base.ScalarExecuting(command, eventData, result);
+        }
+
+        public override ValueTask<InterceptionResult<object>> ScalarExecutingAsync(
+            DbCommand command, CommandEventData eventData, InterceptionResult<object> result,
+            CancellationToken cancellationToken = default)
+        {
+            Record(command);
+            ThrowIfRequested(command);
+            return base.ScalarExecutingAsync(command, eventData, result, cancellationToken);
+        }
+
+        private void ThrowIfRequested(DbCommand command)
+        {
+            if (command.CommandText.Contains("Indicadores_Snapshot_Mensual", StringComparison.OrdinalIgnoreCase)
+                && command.CommandText.TrimStart().StartsWith("INSERT", StringComparison.OrdinalIgnoreCase)
+                && Interlocked.Exchange(ref _failNextSnapshotInsert, 0) == 1)
+                throw new InvalidOperationException("Synthetic failure while persisting an indicator snapshot.");
         }
 
         private void Record(DbCommand command)

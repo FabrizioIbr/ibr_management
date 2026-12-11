@@ -639,6 +639,49 @@ public sealed class VacationFractionationServiceTests
     }
 
     [Fact]
+    public async Task Saldo_fraccionario_4_17_consolidado_permite_cuatro_dias_y_preserva_el_residuo()
+    {
+        await using var fixture = await Fixture.CreateAsync(recognized: 4.17m, pending: 4.17m, employeeId: 6786);
+        var ledger = await fixture.Db.LedgerFinales.SingleAsync();
+        ledger.PeriodEndDate = new DateOnly(2025, 12, 4);
+        ledger.MaxUseDate = new DateOnly(2027, 12, 4);
+        await fixture.Db.SaveChangesAsync();
+        await fixture.AddPolicyAsync(policy: VacationFractionationPolicy.LegacyFlexible);
+
+        var result = await new VacationPlanningAvailabilityService(fixture.Fractionation).SimulateAsync(
+            fixture.EmployeeId, new DateOnly(2026, 11, 10), new DateOnly(2026, 11, 13), AsOf);
+
+        Assert.True(result.IsCovered, result.RejectionReason);
+        Assert.Equal(4m, result.AvailableDays);
+        var selected = Assert.Single(result.Alternatives);
+        Assert.Equal(4, selected.Legs.Sum(leg => leg.Days));
+        Assert.Equal(0.17m, Assert.Single(selected.PeriodsAfter).AuthorizedAvailability);
+    }
+
+    [Fact]
+    public async Task Truncas_en_formacion_no_se_confunden_con_disponibilidad_consolidada()
+    {
+        await using var fixture = await Fixture.CreateAsync(recognized: 4.17m, pending: 4.17m, employeeId: 6785);
+        var ledger = await fixture.Db.LedgerFinales.SingleAsync();
+        ledger.TruncatedDays = 4.17m;
+        ledger.PeriodEndDate = new DateOnly(2026, 12, 4);
+        ledger.MaxUseDate = new DateOnly(2027, 12, 4);
+        await fixture.Db.SaveChangesAsync();
+        await fixture.AddPolicyAsync(policy: VacationFractionationPolicy.LegacyFlexible);
+
+        var diagnostics = await fixture.Fractionation.BuildAsync([fixture.EmployeeId], AsOf);
+        var diagnostic = Assert.Single(diagnostics);
+        var result = await new VacationPlanningAvailabilityService(fixture.Fractionation).SimulateAsync(
+            fixture.EmployeeId, new DateOnly(2026, 11, 10), new DateOnly(2026, 11, 10), AsOf);
+
+        Assert.True(diagnostic.IsInAccrual);
+        Assert.False(diagnostic.IsAvailableForPlanning);
+        Assert.Equal(0m, result.AvailableDays);
+        Assert.False(result.IsCovered);
+        Assert.Empty(result.Alternatives);
+    }
+
+    [Fact]
     public async Task Disponibilidad_insuficiente_retorna_dos_dias_y_rechaza_tres()
     {
         await using var fixture = await Fixture.CreateAsync(recognized: 2m, pending: 2m, employeeId: 6787);

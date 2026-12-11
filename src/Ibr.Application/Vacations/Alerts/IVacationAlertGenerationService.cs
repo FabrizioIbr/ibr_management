@@ -19,6 +19,11 @@ public sealed record VacationAlertGenerationResult(
     IReadOnlyList<VacationAlertUnresolved> SinAprobador)
 {
     public int TotalAlertas => AlertasCreadas + AlertasExistentes;
+
+    /// <summary>Colaboradores con ledger bloqueado: el informe no es definitivo.</summary>
+    public IReadOnlyList<VacationAlertBlockedPreview> Bloqueados { get; init; } = [];
+
+    public bool InformeCompleto => Bloqueados.Count == 0 && SinAprobador.Count == 0;
 }
 
 public sealed record VacationAlertPreview(
@@ -35,7 +40,21 @@ public sealed record VacationAlertPreview(
     DateOnly? FechaVencePlan,
     DateOnly? FechaVenceEjecucion,
     string Asunto,
-    IReadOnlyList<VacationAlertDetailPreview> Detalles);
+    IReadOnlyList<VacationAlertDetailPreview> Detalles)
+{
+    public string CuerpoHtml { get; init; } = string.Empty;
+    public decimal DiasRegistrados { get; init; }
+    public decimal DiasAprobados { get; init; }
+    public decimal CoberturaRiesgo { get; init; }
+    public DateOnly FechaInforme { get; init; }
+    public IReadOnlyList<VacationAlertBlockedPreview> Bloqueados { get; init; } = [];
+    public bool InformeCompleto => Bloqueados.Count == 0;
+}
+
+public sealed record VacationAlertBlockedPreview(
+    int EmployeeId,
+    string EmployeeNombre,
+    string Motivo);
 
 public sealed record VacationAlertDetailPreview(
     int EmployeeId,

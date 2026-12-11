@@ -19,6 +19,9 @@
 .ibr-risk__stat-label { color: var(--ibr-text-muted); font-size: .7rem; font-weight: 650; text-transform: uppercase; letter-spacing: .03em; }
 .ibr-risk__stat-value { color: var(--ibr-text); font-size: 1.15rem; font-weight: 750; line-height: 1.1; }
 
+.ibr-risk__history { display: flex; align-items: center; gap: .5rem; padding: .55rem .8rem; border: 1px solid var(--ibr-danger-border); border-radius: 10px; background: var(--ibr-danger-soft); color: var(--ibr-text); font-size: .78rem; line-height: 1.4; }
+.ibr-risk__history .rz-icon { color: var(--ibr-danger); flex: 0 0 auto; }
+
 .ibr-risk__table-wrap { max-height: 48vh; overflow: auto; border: 1px solid var(--ibr-border); border-radius: 10px; }
 .ibr-risk__table { width: 100%; border-collapse: separate; border-spacing: 0; }
 .ibr-risk__table th, .ibr-risk__table td { padding: .55rem .7rem; border-bottom: 1px solid var(--ibr-border); background: var(--ibr-surface); color: var(--ibr-text); font-size: .8rem; text-align: left; vertical-align: middle; }

@@ -7,12 +7,13 @@
 /// </summary>
 public sealed class FifoPool
 {
-    private sealed class Slot(decimal days, DateOnly? expiration, DateOnly? cutoff)
+    private sealed class Slot(FifoSlice slice)
     {
-        public decimal Days { get; set; } = days;
-        public DateOnly? Expiration { get; } = expiration;
+        public decimal Days { get; set; } = slice.Days;
+        public DateOnly? Expiration { get; } = slice.Expiration;
+        public FifoSlice Source { get; } = slice;
         /// <summary>Fecha que limita el consumo; null = el tramo no caduca para el FIFO.</summary>
-        public DateOnly? Cutoff { get; } = cutoff;
+        public DateOnly? Cutoff { get; } = slice.IgnoreExpirationCutoff ? null : slice.Expiration;
     }
 
     private readonly List<Slot> _slots;
@@ -24,10 +25,7 @@ public sealed class FifoPool
         new([.. slices
             .Where(slice => slice.Days > 0)
             .OrderBy(slice => slice.Expiration ?? DateOnly.MaxValue)
-            .Select(slice => new Slot(
-                slice.Days,
-                slice.Expiration,
-                slice.IgnoreExpirationCutoff ? null : slice.Expiration))]);
+            .Select(slice => new Slot(slice))]);
 
     /// <summary>Días disponibles que vencen en algún momento (excluye los que no vencen).</summary>
     public decimal RemainingExpiring => _slots.Where(slot => slot.Expiration is not null).Sum(slot => slot.Days);
@@ -51,6 +49,7 @@ public sealed class FifoPool
         if (end < start) return AllocationResult.Empty;
 
         var byMonth = new Dictionary<YearMonth, decimal>();
+        var trace = new List<FifoSliceAllocation>();
         decimal withoutExpiration = 0, notCovered = 0;
 
         for (var day = start; day <= end; day = day.AddDays(1))
@@ -69,20 +68,23 @@ public sealed class FifoPool
             }
 
             var head = _slots[0];
+            var consumed = Math.Min(1m, head.Days);
+            if (consumed > 0) trace.Add(new FifoSliceAllocation(head.Source, consumed));
             if (head.Expiration is { } cutoff)
             {
                 var month = YearMonth.Of(cutoff);
-                byMonth[month] = byMonth.GetValueOrDefault(month) + 1;
+                byMonth[month] = byMonth.GetValueOrDefault(month) + consumed;
             }
             else
             {
-                withoutExpiration++;
+                withoutExpiration += consumed;
             }
 
-            head.Days--;
+            head.Days -= consumed;
+            notCovered += 1m - consumed;
             if (head.Days <= 0) _slots.RemoveAt(0);
         }
 
-        return new AllocationResult(byMonth, withoutExpiration, notCovered);
+        return new AllocationResult(byMonth, withoutExpiration, notCovered) { Trace = trace };
     }
 }

@@ -1,0 +1,9 @@
+@page "/remuneraciones/alertas-simulador"
+@layout PortalLayout
+@attribute [Authorize(Policy = PortalPolicies.RemuneracionesAdmin)]
+@inject NavigationManager Navigation
+
+@code {
+    protected override void OnInitialized() =>
+        Navigation.NavigateTo("/remuneraciones/gestion-alertas?tab=simulador", replace: true);
+}

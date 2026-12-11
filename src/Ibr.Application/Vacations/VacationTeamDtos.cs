@@ -353,7 +353,12 @@ public sealed record VacationMatrizRiskExpirationDto(
     decimal Days,
     decimal RemainingDays,
     /// <summary>Nivel del tramo: <c>critico</c> (vence en menos de 3 meses) o <c>alerta</c> (4-6 meses).</summary>
-    string Level = "critico");
+    string Level = "critico",
+    /// <summary>
+    /// True cuando el tramo representa deuda histórica (vencidos/acumulados) y no un vencimiento
+    /// legal real. La <see cref="Date"/> es solo la fecha de imputación al mes, no un vencimiento.
+    /// </summary>
+    bool IsHistorical = false);
 
 /// <summary>
 /// Desglose de riesgo de un colaborador en un mes. La cobertura se calcula sobre los tramos FIFO
@@ -374,9 +379,20 @@ public sealed record VacationMatrizRiskDetailDto(
     /// <summary>Días que siguen sin planificar.</summary>
     decimal RemainingDays,
     /// <summary>Tramos FIFO del mes; nunca null para las filas que produce el servicio.</summary>
-    IReadOnlyList<VacationMatrizRiskExpirationDto>? Expirations = null)
+    IReadOnlyList<VacationMatrizRiskExpirationDto>? Expirations = null,
+    /// <summary>Parte de <see cref="ExpiringDays"/> que es deuda histórica (no un vencimiento real).</summary>
+    decimal HistoricalDays = 0)
 {
     public IReadOnlyList<VacationMatrizRiskExpirationDto> Tranches => Expirations ?? [];
+
+    /// <summary>El colaborador arrastra deuda histórica en este mes.</summary>
+    public bool HasHistorical => HistoricalDays > 0m;
+
+    /// <summary>Vencimiento legal real más próximo, excluyendo la deuda histórica.</summary>
+    public DateOnly? NextRealExpiration => Tranches
+        .Where(tranche => !tranche.IsHistorical)
+        .Select(tranche => (DateOnly?)tranche.Date)
+        .FirstOrDefault();
 
     /// <summary><c>cubierto</c>, <c>parcial</c> o <c>sin_cubrir</c>.</summary>
     public string Status => BukDays >= ExpiringDays
@@ -408,7 +424,9 @@ public sealed record VacationMatrizMonthRiskDto(
     /// <summary>Parte de <see cref="BukCoveredDays"/> que cubrió tramos de 4-6 meses.</summary>
     decimal BukAlertaDays = 0,
     /// <summary>Parte de <see cref="RemainingDays"/> que corresponde a tramos de 4-6 meses.</summary>
-    decimal RemainingAlertaDays = 0)
+    decimal RemainingAlertaDays = 0,
+    /// <summary>Parte de <see cref="ExpiringDays"/> que es deuda histórica (vencidos/acumulados).</summary>
+    decimal HistoricalDays = 0)
 {
     /// <summary>Desglose por colaborador; nunca null para las filas que produce el servicio.</summary>
     public IReadOnlyList<VacationMatrizRiskDetailDto> RiskDetails => Details ?? [];
@@ -562,6 +580,24 @@ public sealed record VacationMatrizRowDto(
 
     /// <summary>Pendientes por planificar según el SLA: (Vencidos + Acumulados + Por Vencer) âˆ’ Días Planificados.</summary>
     public decimal PendientesPorPlanificar => Math.Max(0, DiasEnRiesgo - DaysPlanned);
+
+    /// <summary>Deuda histórica prioritaria: días vencidos más acumulados por convenio.</summary>
+    public decimal DiasVencidosNecesidad => VacationNeedRules.Overdue(DaysVencido, DiasAcumulados);
+
+    /// <summary>Días próximos a vencer dentro del horizonte de planificación (críticos + altos).</summary>
+    public decimal DiasProximosVencerNecesidad => VacationNeedRules.Upcoming(DaysPorVencer, DaysAlerta);
+
+    /// <summary>
+    /// Necesidad bruta bajo la política Carry: Días vencidos + Días próximos a vencer.
+    /// No incluye truncas ni saldos disponibles fuera del horizonte.
+    /// </summary>
+    public decimal NecesidadRiesgo => VacationNeedRules.Gross(DaysVencido, DiasAcumulados, DaysPorVencer, DaysAlerta);
+
+    /// <summary>
+    /// Días por planificar: necesidad bruta menos la cobertura válida ya existente
+    /// (planes locales y solicitudes Buk conciliadas). Nunca negativo.
+    /// </summary>
+    public decimal PorPlanificar => VacationNeedRules.Pending(NecesidadRiesgo, CoberturaMeta);
 
     /// <summary>Riesgo por mes; nunca null para las filas que produce el servicio.</summary>
     public IReadOnlyList<VacationMatrizMonthRiskDto> MonthlyRisks => Risks ?? [];
@@ -816,6 +852,7 @@ public interface IVacationTeamService
     Task<VacationDashboardFiltersDto> GetDashboardFiltersAsync(int bossEmployeeId, bool unrestricted, CancellationToken cancellationToken = default);
 
     Task<IReadOnlyList<VacationBalanceDto>> GetBalancesAsync(int bossEmployeeId, bool unrestricted, CancellationToken cancellationToken = default);
+    void InvalidateBalances(int bossEmployeeId, bool unrestricted);
 
     Task<IReadOnlyList<VacationRequestDto>> GetTeamRequestsAsync(
         int bossEmployeeId,
