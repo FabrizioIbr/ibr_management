@@ -675,3 +675,32 @@
 .pcol-coverage__legend i.is-available, .pcol-fractionation-item__summary i.is-available { background: #cbd5e1; }
 .pcol-fractionation-progress { gap: 7px; margin-top: 2px; }
 @media (max-width: 760px) { .pcol-fractionation-progress { grid-template-columns: 1fr; } }
+
+/* Modal "Planificar vacaciones": altura dinámica, cabecera y footer fijos y un único scroll vertical en el contenido. */
+.pcol-panel__body {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-x: hidden;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+}
+.pcol-panel__body > * {
+    flex: 0 0 auto;
+}
+.pcol-panel__head,
+.pdrawer-footer,
+.pcol-panel__month-action {
+    flex: 0 0 auto;
+}
+.pdrawer-footer,
+.pcol-panel__month-action {
+    margin: 0;
+}
+@container planner (min-width: 700px) {
+    .pcol-panel.is-open {
+        top: 16px;
+        bottom: auto;
+        height: auto;
+        max-height: calc(100dvh - 32px);
+    }
+}
