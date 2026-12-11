@@ -696,6 +696,67 @@
 .pcol-panel__month-action {
     margin: 0;
 }
+
+/* Formulario de planificación: contenido compacto y footer siempre fuera del scroll. */
+.pcol-panel.is-open {
+    height: auto;
+    max-height: calc(100dvh - 24px);
+    transition: none;
+}
+.pcol-panel__head {
+    padding: 9px 12px;
+}
+.pcol-panel__body {
+    gap: 6px;
+    padding: 8px 12px;
+    overflow-y: auto;
+    scroll-behavior: auto;
+}
+.pdrawer-meta {
+    gap: 8px;
+    padding: 0 0 6px;
+}
+.pdrawer-meta span { font-size: .58rem; }
+.pdrawer-meta strong { font-size: .74rem; }
+.pdrawer-section {
+    gap: 7px;
+    padding: 6px 0;
+}
+.pdrawer-duration {
+    min-width: 0;
+    padding: 5px 8px;
+    gap: 6px;
+}
+.pdrawer-duration__label small { white-space: normal; }
+.pdrawer-stepper button { width: 25px; height: 25px; }
+.pdrawer-stepper .rz-numeric { width: 3.5rem !important; }
+.pdrawer-distribution { gap: 5px; padding: 4px 0 0; }
+.pdrawer-option { padding: 7px 8px; }
+.pdrawer-option__content { grid-template-columns: 26px minmax(0, 1fr) auto; gap: 6px; }
+.pdrawer-option__icon { width: 26px; height: 26px; }
+.pdrawer-option__main > strong { font-size: .8rem; }
+.pdrawer-option__main > span,
+.pdrawer-option__main > small { font-size: .69rem; }
+.pdrawer-option__details small { font-size: .61rem; }
+.pdrawer-summary {
+    gap: 5px;
+    padding: 6px 0 0;
+}
+.pdrawer-summary h3 { font-size: .82rem; }
+.pdrawer-summary__values { gap: 5px; }
+.pdrawer-summary__values > div { gap: 1px; font-size: .62rem; }
+.pdrawer-summary__values strong { font-size: .78rem; }
+.pdrawer-summary__remaining { padding: 5px 7px; }
+.pdrawer-summary__remaining strong { font-size: 1rem; }
+.pdrawer-footer {
+    padding: 8px 12px max(8px, env(safe-area-inset-bottom));
+}
+@media (max-width: 520px) {
+    .pdrawer-meta { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .pcol-form-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; }
+    .pdrawer-duration { flex-wrap: wrap; }
+    .pdrawer-footer { padding-right: 12px; padding-left: 12px; }
+}
 @container planner (min-width: 700px) {
     .pcol-panel.is-open {
         top: 16px;

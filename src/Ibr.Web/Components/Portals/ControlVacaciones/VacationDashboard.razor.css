@@ -31,7 +31,8 @@
 .ibr-callout__text { display: grid; gap: .15rem; flex: 1 1 auto; min-width: 0; }
 .ibr-callout__text strong { color: var(--ibr-text); font-size: .92rem; font-weight: 750; }
 .ibr-callout__text span { color: var(--ibr-text-muted); font-size: .82rem; }
-.ibr-callout__actions { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; }
+.ibr-callout__actions { display: flex; align-items: stretch; gap: .5rem; flex-wrap: nowrap; }
+.ibr-callout__actions ::deep .rz-button { min-width: 10rem; min-height: 2.25rem; justify-content: center; white-space: nowrap; }
 
 /* ---------- KPIs responsive ---------- */
 @media (min-width: 1200px) {
@@ -193,9 +194,13 @@
 
 @media (max-width: 640px) {
     .ibr-callout { flex-wrap: wrap; }
-    .ibr-callout__actions { width: 100%; }
+    .ibr-callout__actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); width: 100%; }
+    .ibr-callout__actions ::deep .rz-button { width: 100%; min-width: 0; padding-inline: .5rem; }
     .ibr-rank__item { flex-wrap: wrap; row-gap: .5rem; }
     .ibr-rank__who { flex: 1 1 100%; order: 3; }
     .ibr-rank__item .ibr-badge { order: 4; }
     .ibr-rank__action { order: 5; margin-left: auto; }
+}
+@media (max-width: 380px) {
+    .ibr-callout__actions { grid-template-columns: 1fr; }
 }

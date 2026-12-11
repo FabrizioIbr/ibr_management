@@ -142,7 +142,7 @@ else if (dashboard is not null)
                     <RadzenButton Text="Ver detalle" Icon="arrow_forward" IconPosition="IconPosition.Right"
                                   ButtonStyle="ButtonStyle.Primary" Variant="Variant.Flat" Size="ButtonSize.Small"
                                   Click="GoToRecommendedState" />
-                    <RadzenButton Text="Guía de Clasificación" Icon="help_outline" ButtonStyle="ButtonStyle.Base"
+                    <RadzenButton Text="Guía de clasificación" Icon="help_outline" ButtonStyle="ButtonStyle.Base"
                                   Variant="Variant.Outlined" Size="ButtonSize.Small" Click="OpenClassificationGuide" />
                 </div>
             }
@@ -339,21 +339,13 @@ else if (dashboard is not null)
                                     {
                                         <span class="ibr-rank__chip ibr-rank__chip--warning">@VacationUi.Days(member.DaysCritico + member.DaysAlerta) por vencer</span>
                                     }
-                                    else if (member.DaysToNextExpiration is { } faltan)
-                                    {
-                                        <span class="ibr-rank__chip ibr-rank__chip--orange" title="@($"Días que faltan para el próximo vencimiento del saldo")">vence en @faltan d</span>
-                                    }
                                     @if (member.DaysVencido > 0)
                                     {
                                         <span class="ibr-rank__chip ibr-rank__chip--danger">@VacationUi.Days(member.DaysVencido) vencidos</span>
                                     }
-                                    @if (member.DiasPrioritarios > 0)
-                                    {
-                                        <span class="ibr-rank__chip ibr-rank__chip--warning">@VacationUi.Days(member.DiasPrioritarios) prioritarios</span>
-                                    }
                                     @if (member.NextExpiration is { } vence)
                                     {
-                                        <span class="ibr-rank__date">Vence @VacationUi.Date(vence)</span>
+                                        <span class="ibr-rank__date">Vencimiento: @VacationUi.Date(vence)</span>
                                     }
                                 </span>
                             </div>
@@ -375,8 +367,8 @@ else if (dashboard is not null)
             <div class="ibr-card" style="margin-top:1.25rem">
                 <div class="ibr-dash-card__head">
                     <div>
-                        <h2 class="ibr-section-title">Bolsa prioritaria por consumir <span>Top @Math.Min(PriorityMembersNotInPlanning.Count, 8)</span></h2>
-                        <p class="ibr-text-muted" style="margin:.25rem 0 0">El motor FIFO consume primero estos días (acumulados/vencidos) antes de la bolsa normal y la trunca.</p>
+                        <h2 class="ibr-section-title">Saldos prioritarios pendientes de goce <span>Top @Math.Min(PriorityMembersNotInPlanning.Count, 8)</span></h2>
+                        <p class="ibr-text-muted" style="margin:.25rem 0 0">Estos saldos se consumen primero al planificar vacaciones.</p>
                     </div>
                 </div>
                 <ol class="ibr-rank">
@@ -388,18 +380,14 @@ else if (dashboard is not null)
                             <div class="ibr-rank__who">
                                 <span class="ibr-rank__name" title="@member.FullName">@member.FullName</span>
                                 <span class="ibr-rank__detail">
-                                    <span class="ibr-rank__chip ibr-rank__chip--warning">@VacationUi.Days(member.DiasPrioritarios) prioritarios</span>
-                                    @if (member.PrioridadVencimiento is { } vence && vence >= Clock.PeruToday())
+                                    <span class="ibr-rank__chip ibr-rank__chip--danger">@VacationUi.Days(member.DaysVencido) vencidos</span>
+                                    <span class="ibr-rank__chip ibr-rank__chip--warning">@VacationUi.Days(member.DiasAcumulados) acumulados</span>
+                                    @if (member.PrioridadVencimiento is { } vence)
                                     {
-                                        <span class="ibr-rank__date">Vence @VacationUi.Date(vence)</span>
-                                    }
-                                    else
-                                    {
-                                        <span class="ibr-rank__date">Vencidos / acumulados</span>
+                                        <span class="ibr-rank__date">Vencimiento: @VacationUi.Date(vence)</span>
                                     }
                                 </span>
                             </div>
-                            <span class="ibr-badge ibr-badge--info">Consumir primero</span>
                             <button type="button" class="ibr-rank__action"
                                     title="Planificar las vacaciones de @member.FullName"
                                     aria-label="Planificar las vacaciones de @member.FullName"

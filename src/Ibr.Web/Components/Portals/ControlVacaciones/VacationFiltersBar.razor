@@ -1,4 +1,5 @@
 ﻿@* Barra de filtros reutilizable para Estado actual, Matriz de empleados y Devengo. *@
+@implements IDisposable
 <div class="filters-panel @CssClass">
     <div class="filters-grid @(IsCustomOnly ? "filters-grid--custom" : null)">
         @if (ShowSearch)
@@ -10,11 +11,11 @@
                     <input id="@_searchId"
                            type="text"
                            class="search-input"
-                           value="@SearchText"
+                           value="@searchInputText"
                            placeholder="Nombre o correo..."
                            autocomplete="off"
                            @oninput="HandleSearchInput" />
-                    @if (!string.IsNullOrWhiteSpace(SearchText))
+                    @if (!string.IsNullOrWhiteSpace(searchInputText))
                     {
                         <button type="button"
                                 class="clear-btn"
@@ -90,12 +91,19 @@
 </div>
 
 @code {
+    private const int SearchDebounceMilliseconds = 250;
     private readonly string _searchId = $"flt-search-{Guid.NewGuid():N}";
     private readonly string _priorityId = $"flt-prio-{Guid.NewGuid():N}";
     private readonly string _sortId = $"flt-sort-{Guid.NewGuid():N}";
+    private string searchInputText = string.Empty;
+    private string? lastParameterSearchText;
+    private string? lastPublishedSearchText;
+    private bool hasSearchParameter;
+    private CancellationTokenSource? searchDebounce;
 
     [Parameter] public string SearchText { get; set; } = string.Empty;
     [Parameter] public EventCallback<string> SearchTextChanged { get; set; }
+    [Parameter] public bool DebounceSearch { get; set; }
     [Parameter] public bool ShowSearch { get; set; } = true;
 
     [Parameter] public bool ShowPriority { get; set; } = true;
@@ -126,11 +134,77 @@
         || (ShowSortOrder && SortOrder != "default")
         || (ShowRiskOnly && RiskOnly);
 
+    protected override void OnParametersSet()
+    {
+        if (!hasSearchParameter)
+        {
+            searchInputText = SearchText;
+            hasSearchParameter = true;
+        }
+        else if (!string.Equals(SearchText, lastParameterSearchText, StringComparison.Ordinal))
+        {
+            if (!string.Equals(SearchText, lastPublishedSearchText, StringComparison.Ordinal))
+            {
+                searchDebounce?.Cancel();
+                searchInputText = SearchText;
+            }
+        }
+
+        lastParameterSearchText = SearchText;
+    }
+
     private Task HandleSearchInput(ChangeEventArgs e)
-        => SearchTextChanged.InvokeAsync(e.Value?.ToString() ?? string.Empty);
+    {
+        searchInputText = e.Value?.ToString() ?? string.Empty;
+        if (!DebounceSearch)
+        {
+            lastPublishedSearchText = searchInputText;
+            return SearchTextChanged.InvokeAsync(searchInputText);
+        }
+
+        searchDebounce?.Cancel();
+        var pending = new CancellationTokenSource();
+        searchDebounce = pending;
+        _ = PublishSearchAfterDelayAsync(searchInputText, pending);
+        return Task.CompletedTask;
+    }
+
+    private async Task PublishSearchAfterDelayAsync(string value, CancellationTokenSource pending)
+    {
+        try
+        {
+            await Task.Delay(SearchDebounceMilliseconds, pending.Token);
+            await InvokeAsync(async () =>
+            {
+                if (pending.IsCancellationRequested || !ReferenceEquals(searchDebounce, pending)) return;
+
+                lastPublishedSearchText = value;
+                await SearchTextChanged.InvokeAsync(value);
+            });
+        }
+        catch (OperationCanceledException) when (pending.IsCancellationRequested)
+        {
+        }
+        finally
+        {
+            if (ReferenceEquals(searchDebounce, pending)) searchDebounce = null;
+            pending.Dispose();
+        }
+    }
 
     private Task ClearSearch()
-        => SearchTextChanged.InvokeAsync(string.Empty);
+    {
+        searchDebounce?.Cancel();
+        searchInputText = string.Empty;
+        lastPublishedSearchText = string.Empty;
+        return SearchTextChanged.InvokeAsync(string.Empty);
+    }
+
+    public void Dispose()
+    {
+        searchDebounce?.Cancel();
+        searchDebounce = null;
+    }
 
     private Task HandlePriorityChange(ChangeEventArgs e)
         => SelectedPriorityChanged.InvokeAsync(e.Value?.ToString() ?? "all");

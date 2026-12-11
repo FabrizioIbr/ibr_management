@@ -384,7 +384,6 @@ else if (model is not null)
                                         <div><span>@(EsPeriodoAdelanto ? "Consolidación" : "Vencimiento")</span><strong>@VacationUi.Date(EsPeriodoAdelanto ? selectedPeriod.Limit : selectedPeriod.VenceEl)</strong></div>
                                     </div>
                                     <section class="pdrawer-section">
-                                        <h3>Selección</h3>
                                         @if (PuedeDividir && !QuickPlanningMode)
                                         {
                                             <div class="pcol-field">
@@ -396,27 +395,29 @@ else if (model is not null)
                                             </div>
                                         }
 
-                                        <div class="pdrawer-duration">
-                                            <div class="pdrawer-duration__label">
-                                                <span>Duración</span>
-                                                <small>@DurationRange</small>
-                                            </div>
-                                            <div class="pdrawer-stepper" role="group" aria-label="Cantidad de días">
-                                                <button type="button" aria-label="Quitar un día" disabled="@(!CanDecrease)" @onclick="() => ChangeDaysAsync(-1)">−</button>
-                                                <RadzenNumeric TValue="int" Value="@DurationInput" ValueChanged="SetQuickDaysAsync" Min="1" Max="@DurationMax" ShowUpDown="false" Immediate="true" Disabled="@planningSyncLocked" Style="width:4.5rem" />
-                                                <button type="button" aria-label="Agregar un día" disabled="@(!CanIncrease)" @onclick="() => ChangeDaysAsync(1)">+</button>
-                                            </div>
-                                        </div>
-
                                         <div class="pcol-form-fields">
                                             <label class="pcol-field">
-                                                <span>@(tipoPlan == "Conjunto" ? "Parte 1 · Inicio" : "Fecha inicio")</span>
+                                                <span>@(tipoPlan == "Conjunto" ? "Parte 1 · Inicio" : "Fecha de inicio")</span>
                                                 <RadzenDatePicker @key="quickStart" TValue="DateOnly?" Value="@quickStart" ValueChanged="@OnQuickStartChanged" InitialViewDate="@ToDateTime(quickStart ?? CalendarMonthStart ?? Today)" DateFormat="dd/MM/yyyy" Min="@ToDateTime(Today)" Max="@ToDateTime(MaxDateForSelection)" />
                                             </label>
-                                            <label class="pcol-field">
-                                                <span>@(tipoPlan == "Conjunto" ? "Parte 1 · Fin" : "Fecha fin")</span>
-                                                <RadzenDatePicker @key="quickEnd" TValue="DateOnly?" Value="@quickEnd" ValueChanged="@OnQuickEndChanged" InitialViewDate="@ToDateTime(quickEnd ?? quickStart ?? CalendarMonthStart ?? Today)" DateFormat="dd/MM/yyyy" Min="@ToDateTime(quickStart ?? Today)" Max="@ToDateTime(MaxDateForSelection)" />
-                                            </label>
+                                            @if (tipoPlan == "Individual")
+                                            {
+                                                <div class="pdrawer-duration">
+                                                    <div class="pdrawer-duration__label"><span>Duración</span><small>Fin: @(quickEnd is { } calculatedEnd ? VacationUi.Date(calculatedEnd) : "—")</small></div>
+                                                    <div class="pdrawer-stepper" role="group" aria-label="Cantidad de días">
+                                                        <button type="button" aria-label="Quitar un día" disabled="@(!CanDecrease)" @onclick="() => ChangeDaysAsync(-1)">−</button>
+                                                        <RadzenNumeric TValue="int" Value="@DurationInput" ValueChanged="SetQuickDaysAsync" Min="1" Max="@DurationMax" ShowUpDown="false" Immediate="true" Disabled="@planningSyncLocked" Style="width:4.5rem" />
+                                                        <button type="button" aria-label="Agregar un día" disabled="@(!CanIncrease)" @onclick="() => ChangeDaysAsync(1)">+</button>
+                                                    </div>
+                                                </div>
+                                            }
+                                            else
+                                            {
+                                                <label class="pcol-field">
+                                                    <span>Parte 1 · Fin</span>
+                                                    <RadzenDatePicker @key="quickEnd" TValue="DateOnly?" Value="@quickEnd" ValueChanged="@OnQuickEndChanged" InitialViewDate="@ToDateTime(quickEnd ?? quickStart ?? CalendarMonthStart ?? Today)" DateFormat="dd/MM/yyyy" Min="@ToDateTime(quickStart ?? Today)" Max="@ToDateTime(MaxDateForSelection)" />
+                                                </label>
+                                            }
                                         </div>
 
                                         @if (tipoPlan == "Individual")
@@ -920,10 +921,6 @@ else if (model is not null)
 
     private bool CanIncrease => QuickDays < MaxSelectableDays;
     private bool CanDecrease => QuickDays > 1m;
-    private string DurationRange => quickStart is { } start && quickEnd is { } end
-        ? $"{VacationUi.Date(start)} - {VacationUi.Date(end)}"
-        : "Elige las fechas";
-
     private RenderFragment DistributionOption(VacationPlanningAllocationAlternative alternative) => @<div class="pdrawer-option__content">
         <span class="pdrawer-option__icon"><RadzenIcon Icon="@DistributionIcon(alternative)" /></span>
         <span class="pdrawer-option__main">
@@ -1073,8 +1070,13 @@ else if (model is not null)
 
     private async Task OnQuickStartChanged(DateOnly? value)
     {
+        var selectedDays = Math.Max(1, (int)Math.Ceiling(QuickDays));
         quickStart = value;
-        if (value is { } start && (quickEnd is null || quickEnd < start))
+        if (tipoPlan == "Individual" && value is not null)
+        {
+            SetQuickDays(selectedDays);
+        }
+        else if (value is { } start && (quickEnd is null || quickEnd < start))
         {
             quickEnd = start;
         }

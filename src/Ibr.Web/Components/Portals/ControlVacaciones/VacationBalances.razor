@@ -51,7 +51,7 @@
 <RadzenTabs SelectedIndex="@activeTab" SelectedIndexChanged="OnMainTabChangedAsync">
     <Tabs>
         <RadzenTabsItem Text="Estado Actual">
-            <VacationFiltersBar SearchText="@searchTerm" SearchTextChanged="@(v => searchTerm = v)"
+            <VacationFiltersBar SearchText="@searchTerm" SearchTextChanged="@(v => searchTerm = v)" DebounceSearch="true"
                                 SelectedPriority="@priorityFilter" SelectedPriorityChanged="@(v => priorityFilter = v)"
                                 ShowSortOrder="true" SortOrder="@balanceSort" SortOrderChanged="@(v => balanceSort = v)"
                                 ShowRiskOnly="false"
