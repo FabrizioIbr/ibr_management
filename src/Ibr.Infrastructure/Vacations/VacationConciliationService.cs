@@ -130,7 +130,7 @@ public sealed class VacationConciliationService(
                 if (vacation.RequiereAuditoria == true || IsClosed(vacation))
                     return new(false, "La solicitud no está vigente en Buk.", null);
                 result = await teamService.AjustarPlanASolicitudAsync(
-                    request.BossEmployeeId, plan.Id, vacation.VacationId, request.Unrestricted, cancellationToken);
+                    request.BossEmployeeId, plan.Id, vacation.VacationId, request.Unrestricted, cancellationToken, request.Allocation);
                 if (!result.Succeeded)
                     return new(false, result.Error, null);
                 justificacion ??= $"Plan original {DateText(plan.FechaInicioPropuesta, plan.FechaFinPropuesta)} adaptado a BUK {DateText(vacation.StartDate, vacation.EndDate)}.";
@@ -168,7 +168,8 @@ public sealed class VacationConciliationService(
                     vacation.VacationId,
                     request.Unrestricted,
                     createdByEmail: null,
-                    cancellationToken);
+                    cancellationToken,
+                    request.Allocation);
                 if (!result.Succeeded)
                     return new(false, result.Error, null);
                 justificacion ??= $"Solicitud #{vacation.VacationId} incorporada a la planificación local.";
@@ -514,7 +515,7 @@ public sealed class VacationConciliationService(
                     requires: true,
                     title: "Existe un descuadre de fechas",
                     detail: $"Plan: {DateText(plan.FechaInicioPropuesta, plan.FechaFinPropuesta)}. BUK: {DateText(request.StartDate, request.EndDate)}.",
-                    canAdapt: true, canKeep: true, canMatch: false, canIncorporate: false,
+                    canAdapt: IsPendingBukRequest(request.Status), canKeep: true, canMatch: false, canIncorporate: false,
                     log, split));
                 continue;
             }
@@ -593,6 +594,7 @@ public sealed class VacationConciliationService(
                     SplitPartCount: 1));
                 continue;
             }
+            var canIncorporate = IsPendingBukRequest(request.Status);
             result.Add(new PlanificacionConciliacionItemDto(
                 $"req-{request.VacationId}",
                 PlanificacionConciliacionClasificacion.SolicitudSinPlanificacion,
@@ -609,11 +611,13 @@ public sealed class VacationConciliationService(
                 Math.Abs(request.CalendarDays - (mirror?.DiasPropuestos ?? 0m)),
                 true,
                 "Solicitud de BUK sin planificación local",
-                "La solicitud existe en BUK pero no fue planificada por el jefe. Puedes incorporarla para dejarla trazada.",
+                canIncorporate
+                    ? "La solicitud está pendiente en BUK. Revisa una distribución válida del motor antes de incorporarla."
+                    : "La solicitud aprobada o con estado no pendiente requiere revisión y trazabilidad; no se alterarán movimientos existentes.",
                 CanAdapt: false,
                 CanKeep: false,
                 CanMatch: false,
-                CanIncorporate: true,
+                CanIncorporate: canIncorporate,
                 log?.Fecha,
                 log?.Accion,
                 IsSplitPart: false,
@@ -626,6 +630,10 @@ public sealed class VacationConciliationService(
             .ThenBy(item => item.Key)
             .ToList();
     }
+
+    private static bool IsPendingBukRequest(string? status) =>
+        string.Equals(status?.Trim(), "submitted", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(status?.Trim(), "pre_approved", StringComparison.OrdinalIgnoreCase);
 
     private static PlanificacionConciliacionItemDto Item(
         VacationPlan plan,

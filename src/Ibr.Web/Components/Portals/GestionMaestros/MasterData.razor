@@ -12,6 +12,7 @@
 @inject DialogService DialogService
 @inject NotificationService NotificationService
 @inject NavigationManager Navigation
+@inject Microsoft.AspNetCore.Authorization.IAuthorizationService Authorization
 
 @if (schema is not null)
 {
@@ -91,6 +92,15 @@
         if (schema!.RowActionText is not { } actionText || !string.Equals(schema.Slug, "endpoints", StringComparison.OrdinalIgnoreCase)) return;
 
         var endpointCode = row.TryGetValue("Code", out var codeValue) ? codeValue as string : null;
+        if (string.Equals(endpointCode, "cache-refresh", StringComparison.OrdinalIgnoreCase))
+        {
+            var auth = AuthState is null ? null : await AuthState;
+            if (auth is null || !(await Authorization.AuthorizeAsync(auth.User, PortalPolicies.IntegrationsAdmin)).Succeeded)
+            {
+                NotificationService.Notify(NotificationSeverity.Error, "Acceso denegado", "Solo System Admin puede actualizar la caché general.");
+                return;
+            }
+        }
         if (string.Equals(endpointCode, "employees-history", StringComparison.OrdinalIgnoreCase))
         {
             NotificationService.Notify(NotificationSeverity.Info, "Histórico selectivo",

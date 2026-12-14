@@ -22,6 +22,7 @@ public static class PortalPolicies
     // la escritura durante una suplantación sin tocar la lectura.
     public const string RemuneracionesRead = "Portal:Remuneraciones:Read";
     public const string RemuneracionesWrite = "Portal:Remuneraciones:Write";
+    public const string RemuneracionesHistoricalWrite = "Portal:Remuneraciones:HistoricalWrite";
     public const string RemuneracionesAdmin = "Portal:Remuneraciones:Admin";
 
     /// <summary>Roles administrativos evaluados sobre el usuario EFECTIVO (MasterData, Configuración).</summary>

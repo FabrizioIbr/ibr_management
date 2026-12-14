@@ -1,5 +1,6 @@
 using Ibr.Application.Vacations;
 using Ibr.Application.Vacations.Fractionation;
+using Ibr.Infrastructure.Persistence;
 
 namespace Ibr.Infrastructure.Vacations;
 
@@ -9,16 +10,46 @@ namespace Ibr.Infrastructure.Vacations;
 public sealed class VacationPlanningAvailabilityService(VacationFractionationService fractionation)
 {
     public async Task<VacationPlanningAvailabilityDto> SimulateAsync(
+        IbrDbContext db,
         int employeeId,
         DateOnly startDate,
         DateOnly endDate,
         DateOnly asOf,
         IReadOnlyCollection<int>? excludePlanIds = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        int? excludeVacationId = null)
     {
         var requestedDays = endDate < startDate ? 0 : endDate.DayNumber - startDate.DayNumber + 1;
         var periods = await fractionation.BuildAsync(
-            [employeeId], asOf, cancellationToken: cancellationToken, excludePlanIds: excludePlanIds);
+            db, [employeeId], asOf, includePersistedMetadata: true,
+            cancellationToken: cancellationToken, excludeVacationId: excludeVacationId,
+            excludePlanIds: excludePlanIds);
+        return SimulateCore(employeeId, startDate, endDate, asOf, requestedDays, periods);
+    }
+
+    public async Task<VacationPlanningAvailabilityDto> SimulateAsync(
+        int employeeId,
+        DateOnly startDate,
+        DateOnly endDate,
+        DateOnly asOf,
+        IReadOnlyCollection<int>? excludePlanIds = null,
+        CancellationToken cancellationToken = default,
+        int? excludeVacationId = null)
+    {
+        var requestedDays = endDate < startDate ? 0 : endDate.DayNumber - startDate.DayNumber + 1;
+        var periods = await fractionation.BuildAsync(
+            [employeeId], asOf, cancellationToken: cancellationToken, excludeVacationId: excludeVacationId, excludePlanIds: excludePlanIds);
+        return SimulateCore(employeeId, startDate, endDate, asOf, requestedDays, periods);
+    }
+
+    private static VacationPlanningAvailabilityDto SimulateCore(
+        int employeeId,
+        DateOnly startDate,
+        DateOnly endDate,
+        DateOnly asOf,
+        int requestedDays,
+        IReadOnlyList<VacationFractionationDiagnostic> periods)
+    {
         var eligible = periods
             .Where(period => period.IsAvailableForPlanning && period.ExecutableDaysAvailable > 0)
             .OrderBy(period => period.ExpirationDate ?? DateOnly.MaxValue)

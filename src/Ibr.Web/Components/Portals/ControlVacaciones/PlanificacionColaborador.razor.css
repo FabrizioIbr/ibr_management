@@ -552,7 +552,11 @@
 .pdrawer-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: 8px; }
 .pdrawer-option { width: 100%; min-width: 0; display: flex; padding: 10px 11px; border: 1px solid #e2e8f0; border-radius: 10px; background: #fff; color: #334155; font: inherit; text-align: left; cursor: pointer; }
 .pdrawer-option--selected { border-color: #2563eb; background: #f8fbff; box-shadow: 0 0 0 1px #2563eb inset; }
-.pdrawer-option:not(button) { cursor: default; }
+.pdrawer-option:not(button) { cursor: pointer; }
+.pdrawer-option__radio { flex: 0 0 auto; margin: 4px 8px 0 0; accent-color: #2563eb; }
+.pdrawer-option__choice { display: grid; flex: 1 1 auto; min-width: 0; gap: 4px; }
+.pdrawer-option__recommended { justify-self: start; padding: 2px 6px; border-radius: 999px; background: #eff6ff; color: #1d4ed8; font-size: .62rem; font-weight: 650; }
+.pdrawer-option__selection-note { margin: 0; color: #475569; font-size: .72rem; }
 .pdrawer-option__content { width: 100%; min-width: 0; display: grid; grid-template-columns: 32px minmax(0, 1fr) auto; align-items: start; gap: 9px; }
 .pdrawer-option__icon { width: 32px; height: 32px; display: grid; place-items: center; border-radius: 9px; background: #eff6ff; color: #2563eb; }
 .pdrawer-option__icon ::deep .rz-icon { font-size: 18px; }

@@ -12,6 +12,9 @@ public sealed record PlanningLedgerSnapshot(
     /// <summary>Empleados con apertura pendiente de revisión: no son operables por FIFO/planificación.</summary>
     public IReadOnlySet<int> BlockedEmployees { get; init; } = new HashSet<int>();
 
+    /// <summary>Ingresos activos evaluados con respuesta Buk completa y vacía en el corte actual.</summary>
+    public IReadOnlySet<int> NoCurrentNeedEmployees { get; init; } = new HashSet<int>();
+
     /// <summary>Reservas/suspense que no pudieron imputarse a una fila C4 y restringen al vínculo.</summary>
     public IReadOnlyList<VacationVinculoHold> Holds { get; init; } = [];
 
@@ -30,4 +33,12 @@ public interface IPlanningLedgerReader
         IReadOnlyCollection<int> employeeIds,
         DateOnly asOf,
         CancellationToken cancellationToken = default);
+
+    Task<PlanningLedgerSnapshot> LoadAsync(
+        IbrDbContext db,
+        IReadOnlyCollection<int> employeeIds,
+        DateOnly asOf,
+        IReadOnlyList<VacationRequest> preloadedRequests,
+        CancellationToken cancellationToken = default) =>
+        LoadAsync(db, employeeIds, asOf, cancellationToken);
 }

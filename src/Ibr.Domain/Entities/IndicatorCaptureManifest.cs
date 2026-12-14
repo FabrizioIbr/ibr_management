@@ -20,5 +20,9 @@ public sealed class IndicatorCaptureManifest
     public string Estado { get; set; } = "Iniciada";
     public int UniversoEsperado { get; set; }
     public int FilasCapturadas { get; set; }
+    public int UniversoEvaluado { get; set; }
+    public int UniversoIndeterminado { get; set; }
+    public int UniversoExcluidoJustificado { get; set; }
+    public short CapturaVersion { get; set; } = 1;
     public bool Finalizada { get; set; }
 }

@@ -48,7 +48,12 @@ public sealed class VacationLedgerRegularizationService(
         string Reason,
         bool ReviewRelaxed,
         int FifoReassignments,
-        IReadOnlyList<int> RequestsWithoutAttribution);
+        IReadOnlyList<int> RequestsWithoutAttribution)
+    {
+        public IReadOnlyList<VacationConfidenceReevaluation.RequestAttribution> RequestAttributions { get; init; } = [];
+        public IReadOnlyList<int> RequestsWithExcessiveAttribution { get; init; } = [];
+        public IReadOnlyList<int> RequestsWithIncompleteIdentity { get; init; } = [];
+    }
 
     public sealed record Plan(bool Applied, IReadOnlyList<EmployeePlan> Employees)
     {
@@ -338,7 +343,12 @@ public sealed class VacationLedgerRegularizationService(
             evaluation.Reason,
             relaxReview,
             apply ? fifoApplied : fifoActions.Count,
-            evaluation.RequestsWithoutAttribution);
+            evaluation.RequestsWithoutAttribution)
+        {
+            RequestAttributions = evaluation.RequestAttributions,
+            RequestsWithExcessiveAttribution = evaluation.RequestsWithExcessiveAttribution,
+            RequestsWithIncompleteIdentity = evaluation.RequestsWithIncompleteIdentity,
+        };
     }
 
     /// <summary>
@@ -457,7 +467,7 @@ public sealed class VacationLedgerRegularizationService(
             db, [employeeId], clock.PeruToday(), clock, cancellationToken);
     }
 
-    private static async Task<IReadOnlyList<VacationConfidenceReevaluation.RequestEvidence>> LoadRequestsAsync(
+    internal static async Task<IReadOnlyList<VacationConfidenceReevaluation.RequestEvidence>> LoadRequestsAsync(
         IbrDbContext db,
         int employeeId,
         CancellationToken cancellationToken)
@@ -470,17 +480,36 @@ public sealed class VacationLedgerRegularizationService(
             .ToListAsync(cancellationToken);
         if (requests.Count == 0) return [];
 
-        var ids = requests.Select(row => row.VacationId).ToArray();
-        var attributed = await db.VacationRequestAssignments.AsNoTracking()
-            .Where(row => ids.Contains(row.VacationId))
+        // Una sola lectura de asignaciones efectivas para todas las solicitudes del empleado.
+        // No se suman filas históricas ni se consulta la tabla por solicitud.
+        var requestIds = requests.Select(row => row.VacationId).ToHashSet();
+        var effective = (await VacationEffectiveAssignments.LoadAsync(db, [employeeId], cancellationToken))
+            .Where(row => requestIds.Contains(row.VacationId))
             .GroupBy(row => row.VacationId)
-            .Select(group => new { VacationId = group.Key, Days = group.Sum(item => item.Days) })
-            .ToDictionaryAsync(row => row.VacationId, row => row.Days, cancellationToken);
+            .ToDictionary(group => group.Key, group => group.ToList());
 
         return requests
-            .Select(row => new VacationConfidenceReevaluation.RequestEvidence(
-                row.VacationId, row.StartDate, row.EndDate, row.CalendarDays,
-                attributed.GetValueOrDefault(row.VacationId), row.Status ?? "approved"))
+            .Select(row =>
+            {
+                var rows = effective.GetValueOrDefault(row.VacationId) ?? [];
+                var slices = rows
+                    .GroupBy(item => (item.Bag, item.Period, item.EarningPeriodId, item.VinculoLaboralId))
+                    .Select(group => new VacationConfidenceReevaluation.RequestAttributionSlice(
+                        group.Key.Bag,
+                        group.Key.Period,
+                        group.Key.EarningPeriodId,
+                        group.Key.VinculoLaboralId,
+                        Round(group.Sum(item => item.Days))))
+                    .ToList();
+                var evidence = new VacationConfidenceReevaluation.RequestEvidence(
+                    row.VacationId, row.StartDate, row.EndDate, row.CalendarDays,
+                    Round(slices.Sum(item => item.Days)), row.Status ?? "approved")
+                {
+                    IdentityComplete = rows.Count == 0 || rows.All(item => item.IdentidadCompleta),
+                    AttributionSlices = slices,
+                };
+                return evidence;
+            })
             .ToList();
     }
 

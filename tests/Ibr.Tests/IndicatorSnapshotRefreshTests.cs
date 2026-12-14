@@ -151,6 +151,50 @@ public sealed class IndicatorSnapshotRefreshTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Recalculo_de_varios_meses_reutiliza_planes_y_solicitudes()
+    {
+        await using (var seed = new IbrDbContext(_options))
+        {
+            seed.LedgerFinales.Add(new VacationLedgerFinal
+            {
+                EmployeeId = 50000, Period = "2026-2027", BagType = VacationLedgerCategory.Legales,
+                MaxUseDate = new DateOnly(2027, 12, 31), PendingBalance = 20m,
+                CalculatedAt = new DateTime(2026, 12, 1, 0, 0, 0, DateTimeKind.Utc)
+            });
+            seed.VacationRequests.Add(new VacationRequest
+            {
+                VacationId = 7001, EmployeeId = 50000,
+                StartDate = new DateOnly(2027, 1, 10), EndDate = new DateOnly(2027, 1, 14),
+                CalendarDays = 5m, WorkingDays = 5m, Status = "approved", RequiereAuditoria = false
+            });
+            seed.VacationPlans.Add(new VacationPlan
+            {
+                EmployeeId = 50000, FechaInicioPropuesta = new DateOnly(2027, 1, 10),
+                FechaFinPropuesta = new DateOnly(2027, 1, 14), DiasPropuestos = 5m,
+                Estado = VacationPlanStatus.Confirmado, Origen = VacationPlanOrigin.BukIncorporado,
+                SolicitudId = 7001
+            });
+            await seed.SaveChangesAsync();
+        }
+
+        _interceptor.Reset();
+        var service = new IndicatorSnapshotService(
+            new TestDbContextFactory(_options),
+            new FixedClock(new DateTimeOffset(2026, 12, 10, 12, 0, 0, TimeSpan.Zero)),
+            new FakeSettings());
+
+        var results = await service.RecalcularEmpleadoMesesAsync(50000,
+            [(2026, 12), (2027, 1), (2027, 2)]);
+
+        Assert.Equal([true, true, true], results);
+        Assert.Equal(1, _interceptor.CountContaining("Planificacion_Vacaciones"));
+        Assert.Equal(1, _interceptor.CountContaining("Solicitudes_Vacaciones"));
+        await using var verify = new IbrDbContext(_options);
+        Assert.Equal(4, await verify.IndicatorSnapshots.CountAsync(row => row.EmployeeId == 50000
+            && row.CicloHito == "operativo" && row.VersionCalculo == 1));
+    }
+
+    [Fact]
     public async Task Nuevos_dias_ganados_se_suman_al_saldo_pero_no_a_la_apertura()
     {
         await using (var seed = new IbrDbContext(_options))

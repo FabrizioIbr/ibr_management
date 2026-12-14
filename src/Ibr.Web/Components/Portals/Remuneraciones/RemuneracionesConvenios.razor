@@ -1,26 +1,669 @@
-﻿@page "/remuneraciones/vacaciones"
+@page "/remuneraciones/vacaciones"
 @layout PortalLayout
 @attribute [Authorize]
+@using Ibr.Application.Auth
+@using System.Security.Claims
+@using Ibr.Application.Maestros
+@using Ibr.Application.Remuneraciones
+@using Ibr.Web.Components.Shared
+@inject IVacationManagementService Management
+@inject NotificationService Notifications
 
-<PageTitle>Convenios y acuerdos</PageTitle>
-
-<PageHeader Eyebrow="Remuneraciones IBR" Title="Convenios y acuerdos"
-            Subtitle="Registro, importación y conciliación de convenios de acumulación y acuerdos de compra de vacaciones.">
+<div class="rem-conciliation" inert="@(selectedFinding is not null ? string.Empty : null)">
+<PageTitle>Gestión vacacional</PageTitle>
+<PageHeader Eyebrow="Remuneraciones IBR" Title="Conciliación vacacional"
+            Subtitle="Diagnóstico con evidencia, expediente individual y regularización controlada.">
     <Actions>
         <RadzenButton Text="Actualizar" Icon="refresh" ButtonStyle="ButtonStyle.Base"
-                      Variant="Variant.Outlined" Click="Refresh" />
+                      Variant="Variant.Outlined" Click="RefreshAsync" Disabled="busy" />
     </Actions>
 </PageHeader>
 
-<EmpleadoWorkbenchSelector @bind-Value="selection" RefreshToken="refreshTick"
-                           ShowPeriodo="false" />
+<RadzenTabs @bind-SelectedIndex="tabIndex" class="rem-conciliation__tabs">
+    <Tabs>
+        <RadzenTabsItem Text="Conciliación" Icon="fact_check">
+            @if (dashboard is null && busy)
+            {
+                <OperationalIssueList TItem="VacationManagementFindingDto" Groups="@issueGroups" Busy="true" />
+            }
+            else if (dashboard is null)
+            {
+                <RadzenAlert AlertStyle="AlertStyle.Danger">No se pudo cargar la conciliación. <RadzenButton Text="Reintentar" Icon="refresh" Click="RefreshAsync" /></RadzenAlert>
+            }
+            else
+            {
+                <OperationalIssueList TItem="VacationManagementFindingDto"
+                                      Groups="@issueGroups"
+                                      Categories="@issueCategories"
+                                      Statuses="@issueStatuses"
+                                      SearchValue="@search"
+                                      SelectedCategory="@categoryFilter"
+                                      SelectedStatus="@statusFilter"
+                                      UniqueEmployees="@dashboard.EmployeesPending"
+                                      PlanningImpacts="@dashboard.PlanningImpacts"
+                                      TotalFindings="@dashboard.Total"
+                                      Page="@dashboardPage"
+                                      PageSize="@dashboardPageSize"
+                                      Busy="@busy"
+                                      SearchRequested="SearchIssuesAsync"
+                                      ClearRequested="ClearIssueFiltersAsync"
+                                      CategorySelected="SelectCategoryAsync"
+                                      StatusSelected="SelectStatusAsync"
+                                      PageChanged="ChangeIssuePageAsync"
+                                      OnReview="ReviewFindingAsync">
+                    <SummaryMeta>
+                        <span><strong>@dashboard.CriticalFindings</strong> bloqueos operativos confirmados</span>
+                        <span><strong>@dashboard.PendingAttributions</strong> compensaciones pendientes</span>
+                        <span><strong>@dashboard.PendingPurchases</strong> compras pendientes</span>
+                        <span><strong>@dashboard.ResolvedFindings</strong> regularizaciones verificadas</span>
+                    </SummaryMeta>
+                </OperationalIssueList>
+                @if (dashboard.Resolved.Count > 0)
+                {
+                    <h4 class="rem-recent-heading">Regularizaciones y verificaciones recientes</h4>
+                    <div class="rem-resolved-list">
+                        @foreach (var pending in dashboard.Resolved)
+                        {
+                            <article class="rem-resolved-row">
+                                <span class="rem-resolved-row__person"><Avatar Name="@pending.EmployeeName" /><span><strong>@pending.EmployeeName</strong><small>@pending.DocumentNumber</small></span></span>
+                                <span class="rem-resolved-row__result"><strong>@pending.Title</strong><small>@pending.Period · @pending.Days?.ToString("0.####") d</small></span>
+                                <span class="rem-resolved-row__status">@pending.Status</span>
+                                <details class="rem-resolved-row__trace"><summary>Auditoría</summary><p>@pending.Recommendation · @pending.Detail</p></details>
+                                @if (pending.Status == "Consistencia pendiente")
+                                {
+                                    <RadzenButton Text="Reintentar actualización" Icon="refresh" ButtonStyle="ButtonStyle.Warning"
+                                                  Click="@(() => RetryConsistencyAsync(pending.Id))" Disabled="busy" />
+                                }
+                            </article>
+                        }
+                    </div>
+                }
+            }
+        </RadzenTabsItem>
+        <RadzenTabsItem Text="Expediente individual" Icon="badge">
+            <div class="rem-employee-search" role="search" aria-label="Buscar colaborador">
+                <label class="rem-employee-search__label" for="rem-employee-search">Expediente del colaborador</label>
+                <RadzenTextBox id="rem-employee-search" @bind-Value="employeeSearch" Placeholder="Nombre o documento" class="rem-employee-search__input" />
+                <RadzenButton Text="Buscar" Icon="search" Click="SearchEmployeesAsync" />
+                @if (employeeOptions.Count > 0)
+                {
+                    <RadzenDropDown TValue="int?" Data="@employeeOptions" TextProperty="Name" ValueProperty="EmployeeId"
+                                    @bind-Value="selectedEmployeeId" Change="OnEmployeeSelected" Placeholder="Seleccionar colaborador" class="rem-employee-search__select" />
+                }
+            </div>
+            @if (caseFile is not null)
+            {
+                <RadzenCard class="rem-case-header">
+                    <div class="rem-case-header__identity"><div><h3>@caseFile.Name</h3><span>@caseFile.DocumentNumber</span></div><span class="rem-case-header__status">@caseFile.Status</span></div>
+                    <p class="rem-case-header__org">@caseFile.AreaName · @caseFile.Department</p>
+                    <div class="rem-case-header__balances"><span>Saldo contable Ledger <b>@caseFile.ConsolidatedBalance.ToString("0.####")</b></span>
+                        <span>Reservas <b>@caseFile.ReservedDays.ToString("0.####")</b></span>
+                        <span>Disponible después de reservas <b>@(caseFile.AvailableAfterReservations?.ToString("0.####") ?? "No operativo / bloqueado")</b></span>
+                        <span>Suspense <b>@caseFile.SuspenseBalance.ToString("0.####")</b></span>
+                        <span>vacations_available (referencia): <b>@caseFile.BukBalance?.ToString("0.####")</b></span>
+                        <span>Delta técnico Ledger − Buk: @caseFile.BukBalanceDifference?.ToString("0.####")</span>
+                        <span>Corte Buk: @caseFile.BukObservedAt?.ToString("yyyy-MM-dd HH:mm 'UTC'") · cálculo Ledger: @caseFile.LedgerCalculatedAt?.ToString("yyyy-MM-dd HH:mm 'UTC'")</span></div>
+                </RadzenCard>
+                <RadzenTabs class="rem-case-tabs">
+                    <Tabs>
+                        <RadzenTabsItem Text="Histórico por período">
+                            <div class="rem-table-wrap"><table class="rem-table rem-table--periods">
+                                <caption>Histórico vacacional por período y bolsa</caption>
+                                <thead><tr><th>Período</th><th>Bolsa</th><th>Vigencia</th><th>Uso máximo</th><th class="is-number">Ganado</th><th class="is-number">Devengo Buk</th><th class="is-number">Tomado</th><th class="is-number">Compensado</th><th class="is-number">Reservado</th><th class="is-number">Truncado</th><th class="is-number">Acumulado</th><th class="is-number">Suspense</th><th class="is-number">Vencido</th><th class="is-number">Saldo</th><th>Confianza</th></tr></thead>
+                                <tbody>
+                                    @if (caseFile.Periods.Count == 0)
+                                    {
+                                        <tr><td colspan="15" class="rem-table__empty">No hay períodos disponibles en este expediente.</td></tr>
+                                    }
+                                    @foreach (var row in caseFile.Periods)
+                                    {
+                                        <tr><td>@row.Period</td><td>@row.Bag</td><td>@row.Start?.ToString("dd/MM/yy") – @row.End?.ToString("dd/MM/yy")</td><td>@row.MaxUseDate?.ToString("dd/MM/yyyy")</td><td class="is-number">@row.Earned.ToString("0.####")</td><td class="is-number">@row.BukEarnedDays?.ToString("0.####")</td><td class="is-number">@row.Taken.ToString("0.####")</td><td class="is-number">@row.Compensated.ToString("0.####")</td><td class="is-number">@row.Reserved.ToString("0.####")</td><td class="is-number">@row.Truncated.ToString("0.####")</td><td class="is-number">@row.Accumulated.ToString("0.####")</td><td class="is-number">@row.Suspense.ToString("0.####")</td><td class="is-number">@row.Expired.ToString("0.####")</td><td class="is-number"><strong>@row.Balance.ToString("0.####")</strong></td><td>@row.Confidence</td></tr>
+                                    }
+                                </tbody>
+                            </table></div>
+                            <RadzenCard class="rem-adjustment-panel">
+                                <h4>Regularizar derecho adquirido</h4>
+                                <p>Disponible para cualquier período con devengo legal verificable en Buk. La corrección requiere evidencia, motivo y confirmación del impacto simulado.</p>
+                                <div class="rem-adjustment-fields">
+                                    <div class="rem-adjustment-field rem-adjustment-field--2"><label>Período legal</label><RadzenDropDown TValue="string" Data="@LegalPeriods" @bind-Value="rightPeriod" Change="OnRightPeriodChanged" Placeholder="Seleccionar período" aria-label="Período legal" Style="width:100%" /></div>
+                                    <div class="rem-adjustment-field rem-adjustment-field--3"><label>Vínculo laboral</label><RadzenDropDown TValue="string" Data="@AvailableLinks" @bind-Value="rightLink" Placeholder="Seleccionar vínculo" aria-label="Vínculo laboral" Style="width:100%" /></div>
+                                    <div class="rem-adjustment-field rem-adjustment-field--2"><label>Período de devengo</label><RadzenTextBox @bind-Value="rightEarningPeriod" Placeholder="AAAA-MM" aria-label="Período de devengo" Style="width:100%" /></div>
+                                    <div class="rem-adjustment-field rem-adjustment-field--2"><label>Derecho objetivo (días)</label><RadzenNumeric TValue="decimal" @bind-Value="rightTargetDays" Min="0" Step="0.01" Placeholder="0,00" aria-label="Derecho objetivo en días" Style="width:100%" /></div>
+                                    <div class="rem-adjustment-field rem-adjustment-field--3"><label>Evidencia documental o Buk</label><RadzenTextBox @bind-Value="rightEvidence" Placeholder="Referencia verificable" aria-label="Evidencia documental o Buk" Style="width:100%" /></div>
+                                    <div class="rem-adjustment-field rem-adjustment-field--9"><label>Justificación</label><RadzenTextBox @bind-Value="rightJustification" Placeholder="Explica el motivo del ajuste" aria-label="Justificación" Style="width:100%" /></div>
+                                    <div class="rem-adjustment-field rem-adjustment-field--3 rem-adjustment-field--action"><RadzenButton Text="Simular ajuste" Icon="calculate" Click="SimulateRightAsync" Disabled="busy" /></div>
+                                </div>
+                                @if (rightSimulation is not null)
+                                {
+                                    <RadzenAlert AlertStyle="@(rightSimulation.CanApply ? AlertStyle.Info : AlertStyle.Warning)" class="rem-simulation-result">
+                                        Devengado @rightSimulation.CurrentEarnedDays.ToString("0.####") → @rightSimulation.TargetEarnedDays.ToString("0.####") (@rightSimulation.DeltaDays.ToString("+0.####;-0.####;0")); saldo global @rightSimulation.GlobalBefore.ToString("0.####") → @rightSimulation.GlobalAfter.ToString("0.####"); período @rightSimulation.PeriodBalanceBefore.ToString("0.####") → @rightSimulation.PeriodBalanceAfter.ToString("0.####"). @rightSimulation.Detail
+                                    </RadzenAlert>
+                                    <AuthorizeView Policy="@PortalPolicies.RemuneracionesHistoricalWrite">
+                                        <Authorized><RadzenButton Text="Confirmar, recalcular y verificar" Icon="task_alt" Click="ConfirmRightAsync" Disabled="@(!rightSimulation.CanApply || busy)" /></Authorized>
+                                        <NotAuthorized><RadzenAlert AlertStyle="AlertStyle.Warning">La corrección de derechos requiere rol efectivo RRHH o System_Admin.</RadzenAlert></NotAuthorized>
+                                    </AuthorizeView>
+                                }
+                            </RadzenCard>
+                        </RadzenTabsItem>
+                        <RadzenTabsItem Text="Solicitudes y asignaciones">
+                            <div class="rem-table-wrap"><table class="rem-table rem-table--requests">
+                                <caption>Solicitudes y asignaciones de vacaciones</caption>
+                                <thead><tr><th>Solicitud</th><th>Fechas</th><th>Estado</th><th class="is-number">Días calendario</th><th class="is-number">Días hábiles</th><th>Asignaciones</th></tr></thead>
+                                <tbody>
+                                    @if (caseFile.Requests.Count == 0)
+                                    {
+                                        <tr><td colspan="6" class="rem-table__empty">No hay solicitudes registradas.</td></tr>
+                                    }
+                                    @foreach (var row in caseFile.Requests)
+                                    {
+                                        <tr><td>#@row.VacationId</td><td>@row.StartDate.ToString("dd/MM/yyyy") – @row.EndDate.ToString("dd/MM/yyyy")</td><td>@row.Status</td><td class="is-number">@row.CalendarDays.ToString("0.####")</td><td class="is-number">@row.WorkingDays.ToString("0.####")</td><td>@string.Join(" · ", row.Assignments.Select(item => $"{item.Bag} {item.Period ?? item.EarningPeriodId ?? "sin período"}: {item.Days:0.####} d · {(item.IsValid ? "Válida" : "Revisar")} · mov. #{item.MovementId} · vínculo {item.VinculoLaboralId ?? "sin identificar"}"))</td></tr>
+                                    }
+                                </tbody>
+                            </table></div>
+                        </RadzenTabsItem>
+                        <RadzenTabsItem Text="Acuerdos de compra">
+                            <VacacionesConveniosPanel Empleado="selectedEmployee" RefreshToken="refreshTick" OnDatosActualizados="RefreshAsync" />
+                        </RadzenTabsItem>
+                        <RadzenTabsItem Text="Movimientos">
+                            <div class="rem-table-wrap"><table class="rem-table rem-table--movements">
+                                <caption>Movimientos históricos de vacaciones</caption>
+                                <thead><tr><th>Fecha</th><th>Tipo</th><th>Bolsa</th><th>Período / devengo</th><th>Vínculo</th><th class="is-number">Días</th><th>Origen</th><th>Referencia</th><th>PostingKey</th><th>Reverso de</th><th>Confianza</th><th>Revisión</th><th>Detalle</th></tr></thead>
+                                <tbody>
+                                    @if (caseFile.Movements.Count == 0)
+                                    {
+                                        <tr><td colspan="13" class="rem-table__empty">No hay movimientos registrados.</td></tr>
+                                    }
+                                    @foreach (var row in caseFile.Movements)
+                                    {
+                                        <tr><td>@row.Date.ToString("dd/MM/yyyy")</td><td>@row.Type</td><td>@row.Bag</td><td>@row.Period @(!string.IsNullOrWhiteSpace(row.EarningPeriodId) ? $"/ {row.EarningPeriodId}" : string.Empty)</td><td>@row.VinculoLaboralId</td><td class="is-number">@row.Days.ToString("0.####")</td><td>@row.SourceSystem · @row.SourceRecordKey</td><td>@row.ReferenceType @row.ReferenceId</td><td class="rem-table__key">@row.PostingKey</td><td>@row.ReversalOfMovementId</td><td>@row.Confidence</td><td>@row.ReviewState</td><td>@row.Reason</td></tr>
+                                    }
+                                </tbody>
+                            </table></div>
+                        </RadzenTabsItem>
+                        <RadzenTabsItem Text="Diagnóstico y regularización">
+                            @if (caseFile.Findings.Count == 0) { <p>No hay inconsistencias detectadas para el expediente.</p> }
+                            @foreach (var finding in caseFile.Findings)
+                            {
+                                <RadzenCard class="rem-finding-card">
+                                    <div class="rem-finding-heading"><b>@finding.Title</b><span>@finding.Severity · @finding.Confidence</span></div>
+                                    <p>@finding.Detail</p><p><b>Recomendación:</b> @finding.Recommendation</p>
+                                    @if (finding.Type == "Compensación sin atribución" && finding.MovementId is { } movementId)
+                                    {
+                                        <div class="rem-adjustment-fields">
+                                            <div class="rem-adjustment-field rem-adjustment-field--2"><label>Vínculo laboral</label><RadzenDropDown TValue="string" Data="@AvailableLinks" @bind-Value="targetLink" Placeholder="Seleccionar vínculo" aria-label="Vínculo laboral" Style="width:100%" /></div>
+                                            <div class="rem-adjustment-field rem-adjustment-field--2"><label>Período contable</label><RadzenDropDown TValue="string" Data="@AvailablePeriods" @bind-Value="targetPeriod" Placeholder="Seleccionar período" aria-label="Período contable" Style="width:100%" /></div>
+                                            <div class="rem-adjustment-field rem-adjustment-field--3"><label>Referencia de evidencia</label><RadzenTextBox @bind-Value="evidenceReference" Placeholder="Documento o registro fuente" aria-label="Referencia de evidencia" Style="width:100%" /></div>
+                                            <div class="rem-adjustment-field rem-adjustment-field--3"><label>Justificación</label><RadzenTextBox @bind-Value="justification" Placeholder="Motivo de la regularización" aria-label="Justificación" Style="width:100%" /></div>
+                                            <div class="rem-adjustment-field rem-adjustment-field--2 rem-adjustment-field--check"><RadzenCheckBox TValue="bool" @bind-Value="recordAsPurchase" aria-label="Registrar como compra histórica" /> <span>Registrar compra histórica</span></div>
+                                            @if (simulation?.MovementId == movementId && simulation.C4EvidenceMovementOptions.Count > 0)
+                                            {
+                                                <div class="rem-adjustment-field rem-adjustment-field--3">
+                                                    <label>Evidencia C4 duplicada</label>
+                                                    <RadzenDropDown TValue="int?" Data="@simulation.C4EvidenceMovementOptions" TextProperty="Label" ValueProperty="MovementId" @bind-Value="selectedC4EvidenceMovementId"
+                                                                    Placeholder="C4 duplicado corroborado" AllowClear="true" Style="width:100%" />
+                                                </div>
+                                            }
+                                            <div class="rem-adjustment-field rem-adjustment-field--2 rem-adjustment-field--action"><RadzenButton Text="Simular" Icon="calculate" Click="@(() => SimulateAsync(movementId))" Disabled="busy" /></div>
+                                        </div>
+                                        @if (simulation?.MovementId == movementId)
+                                        {
+                                            <div class="rem-simulation-result"><b>Antes / después:</b> saldo global @simulation.GlobalBefore.ToString("0.##") → @simulation.GlobalAfter.ToString("0.##");
+                                                período @simulation.PeriodBefore.ToString("0.##") → @simulation.PeriodAfter.ToString("0.##");
+                                                suspense @simulation.SuspenseBefore.ToString("0.##") → @simulation.SuspenseAfter.ToString("0.##").</div>
+                                            <p>@simulation.Detail</p>
+                                            @if (!string.IsNullOrWhiteSpace(simulation.RecommendationBasis))
+                                            {
+                                                <p><b>Fundamento de recomendación (@simulation.Confidence):</b> @simulation.RecommendationBasis</p>
+                                            }
+                                            @foreach (var warning in simulation.Warnings) { <RadzenAlert AlertStyle="AlertStyle.Warning" Variant="Variant.Flat">@warning</RadzenAlert> }
+                                            <AuthorizeView Policy="@PortalPolicies.RemuneracionesHistoricalWrite">
+                                                <Authorized><RadzenButton Text="Confirmar y recalcular" Icon="task_alt" ButtonStyle="ButtonStyle.Primary"
+                                                                         Click="ConfirmAttributionAsync" Disabled="@(!simulation.CanApply || busy)" /></Authorized>
+                                                <NotAuthorized><RadzenAlert AlertStyle="AlertStyle.Warning">La regularización requiere rol efectivo RRHH o System_Admin.</RadzenAlert></NotAuthorized>
+                                            </AuthorizeView>
+                                        }
+                                    }
+                                </RadzenCard>
+                            }
+                        </RadzenTabsItem>
+                    </Tabs>
+                </RadzenTabs>
+            }
+        </RadzenTabsItem>
+    </Tabs>
+</RadzenTabs>
+</div>
 
-<VacacionesConveniosPanel Empleado="selection?.Empleado" RefreshToken="refreshTick"
-                          OnDatosActualizados="Refresh" />
+@if (selectedFinding is { } activeFinding)
+{
+    <div class="rem-issue-backdrop" role="presentation" @onclick="CloseFindingDrawer"></div>
+    <aside class="rem-issue-drawer" role="dialog" aria-modal="true" aria-labelledby="rem-issue-title"
+           @onkeydown="HandleDrawerKeyDown" @onkeydown:stopPropagation="true">
+        <header class="rem-issue-drawer__header">
+            <div class="rem-issue-drawer__person">
+                <Avatar Name="@activeFinding.EmployeeName" />
+                <div><strong>@activeFinding.EmployeeName</strong><small>@activeFinding.DocumentNumber · @activeFinding.AreaName</small></div>
+            </div>
+            <RadzenButton Icon="close" ButtonStyle="ButtonStyle.Light" title="Cerrar detalle" aria-label="Cerrar detalle de incidencia" autofocus
+                          Click="CloseFindingDrawer" />
+        </header>
+        <div class="rem-issue-drawer__body">
+            <div class="rem-issue-drawer__title-row">
+                <div><span class="rem-issue-drawer__eyebrow">@activeFinding.Type</span><h2 id="rem-issue-title">@activeFinding.Title</h2></div>
+                <div class="rem-issue-drawer__badges"><span class="ops-badge @IssuePriorityClass(activeFinding.Severity)">@activeFinding.Severity</span><span class="ops-badge @IssueConfidenceClass(activeFinding.Confidence)">Confianza @activeFinding.Confidence</span></div>
+            </div>
+            <dl class="rem-issue-drawer__facts">
+                <div><dt>Estado</dt><dd>@activeFinding.Status</dd></div>
+                <div><dt>Días afectados</dt><dd>@(activeFinding.Days is { } affected ? $"{affected:0.####} días" : "No determinado")</dd></div>
+                <div><dt>Período identificado</dt><dd>@(string.IsNullOrWhiteSpace(activeFinding.Period) ? "Pendiente de atribución" : activeFinding.Period)</dd></div>
+            </dl>
+            <section class="rem-issue-drawer__section"><h3>Evidencia y diagnóstico</h3><p>@activeFinding.Detail</p>
+                @if (activeFinding.RelatedMovementIds.Count > 1)
+                {
+                    <p><b>Movimientos de la operación:</b> @string.Join(", ", activeFinding.RelatedMovementIds.Select(id => $"#{id}"))</p>
+                }
+            </section>
+            <section class="rem-issue-drawer__recommendation"><h3>Recomendación</h3><p>@activeFinding.Recommendation</p></section>
+
+            @if (activeFinding.Type == "Compensación sin atribución" && activeFinding.MovementId is { } selectedMovementId)
+            {
+                <section class="rem-issue-drawer__section">
+                    <h3>Regularización de compensación</h3>
+                    <div class="rem-adjustment-fields">
+                        <div class="rem-adjustment-field rem-adjustment-field--6"><label>Vínculo laboral</label><RadzenDropDown TValue="string" Data="@AvailableLinks" @bind-Value="targetLink" Placeholder="Seleccionar vínculo" aria-label="Vínculo laboral" Style="width:100%" /></div>
+                        <div class="rem-adjustment-field rem-adjustment-field--6"><label>Período destino</label><RadzenDropDown TValue="string" Data="@AvailablePeriods" @bind-Value="targetPeriod" Placeholder="Seleccionar período" aria-label="Período destino" Style="width:100%" /></div>
+                        <div class="rem-adjustment-field rem-adjustment-field--12"><label>Referencia de evidencia</label><RadzenTextBox @bind-Value="evidenceReference" Placeholder="Documento o registro fuente" aria-label="Referencia de evidencia" Style="width:100%" /></div>
+                        <div class="rem-adjustment-field rem-adjustment-field--12"><label>Justificación</label><RadzenTextBox @bind-Value="justification" Placeholder="Motivo de la regularización" aria-label="Justificación" Style="width:100%" /></div>
+                        <div class="rem-adjustment-field rem-adjustment-field--12 rem-adjustment-field--check"><RadzenCheckBox TValue="bool" @bind-Value="recordAsPurchase" aria-label="Registrar como compra histórica" /><span>Registrar compra histórica sin generar un segundo descuento</span></div>
+                        @if (simulation?.MovementId == selectedMovementId && simulation.C4EvidenceMovementOptions.Count > 0)
+                        {
+                            <div class="rem-adjustment-field rem-adjustment-field--12"><label>Representación C4 corroborada</label><RadzenDropDown TValue="int?" Data="@simulation.C4EvidenceMovementOptions" TextProperty="Label" ValueProperty="MovementId" @bind-Value="selectedC4EvidenceMovementId" Placeholder="Seleccionar evidencia C4" AllowClear="true" Style="width:100%" /></div>
+                        }
+                        <div class="rem-adjustment-field rem-adjustment-field--12 rem-adjustment-field--action"><RadzenButton Text="Simular impacto" Icon="calculate" Click="@(() => SimulateAsync(selectedMovementId))" Disabled="busy" /></div>
+                    </div>
+                    @if (simulation?.MovementId == selectedMovementId)
+                    {
+                        <div class="rem-drawer-simulation"><strong>Antes / después</strong><span>Saldo global @simulation.GlobalBefore.ToString("0.####") → @simulation.GlobalAfter.ToString("0.####")</span><span>Período @simulation.PeriodBefore.ToString("0.####") → @simulation.PeriodAfter.ToString("0.####")</span><span>Suspense @simulation.SuspenseBefore.ToString("0.####") → @simulation.SuspenseAfter.ToString("0.####")</span><p>@simulation.Detail</p>
+                            @if (!string.IsNullOrWhiteSpace(simulation.RecommendationBasis)) { <p>Fundamento (@simulation.Confidence): @simulation.RecommendationBasis</p> }
+                        </div>
+                        @foreach (var warning in simulation.Warnings) { <RadzenAlert AlertStyle="AlertStyle.Warning" Variant="Variant.Flat">@warning</RadzenAlert> }
+                        <AuthorizeView Policy="@PortalPolicies.RemuneracionesHistoricalWrite">
+                            <Authorized><RadzenButton Text="Confirmar, recalcular y verificar" Icon="task_alt" Click="ConfirmAttributionAsync" Disabled="@(!simulation.CanApply || busy)" /></Authorized>
+                            <NotAuthorized><RadzenAlert AlertStyle="AlertStyle.Warning">La regularización requiere rol efectivo RRHH o System_Admin.</RadzenAlert></NotAuthorized>
+                        </AuthorizeView>
+                    }
+                </section>
+            }
+            else if (activeFinding.Type == "Diferencia de derecho adquirido")
+            {
+                <section class="rem-issue-drawer__section">
+                    <h3>Regularización de derecho adquirido</h3>
+                    <div class="rem-adjustment-fields">
+                        <div class="rem-adjustment-field rem-adjustment-field--6"><label>Período legal</label><RadzenDropDown TValue="string" Data="@LegalPeriods" @bind-Value="rightPeriod" Change="OnRightPeriodChanged" Placeholder="Seleccionar período" aria-label="Período legal" Style="width:100%" /></div>
+                        <div class="rem-adjustment-field rem-adjustment-field--6"><label>Vínculo laboral</label><RadzenDropDown TValue="string" Data="@AvailableLinks" @bind-Value="rightLink" Placeholder="Seleccionar vínculo" aria-label="Vínculo laboral" Style="width:100%" /></div>
+                        <div class="rem-adjustment-field rem-adjustment-field--6"><label>Período de devengo</label><RadzenTextBox @bind-Value="rightEarningPeriod" Placeholder="AAAA-MM" aria-label="Período de devengo" Style="width:100%" /></div>
+                        <div class="rem-adjustment-field rem-adjustment-field--6"><label>Derecho objetivo (días)</label><RadzenNumeric TValue="decimal" @bind-Value="rightTargetDays" Min="0" Step="0.01" aria-label="Derecho objetivo en días" Style="width:100%" /></div>
+                        <div class="rem-adjustment-field rem-adjustment-field--12"><label>Evidencia verificable</label><RadzenTextBox @bind-Value="rightEvidence" Placeholder="Documento o registro Buk" aria-label="Evidencia verificable" Style="width:100%" /></div>
+                        <div class="rem-adjustment-field rem-adjustment-field--12"><label>Justificación</label><RadzenTextBox @bind-Value="rightJustification" Placeholder="Motivo de la corrección" aria-label="Justificación" Style="width:100%" /></div>
+                        <div class="rem-adjustment-field rem-adjustment-field--12 rem-adjustment-field--action"><RadzenButton Text="Simular impacto" Icon="calculate" Click="SimulateRightAsync" Disabled="busy" /></div>
+                    </div>
+                    @if (rightSimulation is not null)
+                    {
+                        <div class="rem-drawer-simulation"><strong>Antes / después</strong><span>Derecho reconocido @rightSimulation.CurrentEarnedDays.ToString("0.####") → @rightSimulation.TargetEarnedDays.ToString("0.####") (@rightSimulation.DeltaDays.ToString("+0.####;-0.####;0") días)</span><span>Saldo global @rightSimulation.GlobalBefore.ToString("0.####") → @rightSimulation.GlobalAfter.ToString("0.####")</span><span>Período @rightSimulation.PeriodBalanceBefore.ToString("0.####") → @rightSimulation.PeriodBalanceAfter.ToString("0.####")</span><p>@rightSimulation.Detail</p></div>
+                        <AuthorizeView Policy="@PortalPolicies.RemuneracionesHistoricalWrite">
+                            <Authorized><RadzenButton Text="Confirmar, recalcular y verificar" Icon="task_alt" Click="ConfirmRightAsync" Disabled="@(!rightSimulation.CanApply || busy)" /></Authorized>
+                            <NotAuthorized><RadzenAlert AlertStyle="AlertStyle.Warning">La corrección de derechos requiere rol efectivo RRHH o System_Admin.</RadzenAlert></NotAuthorized>
+                        </AuthorizeView>
+                    }
+                </section>
+            }
+            <RadzenButton Text="Abrir expediente completo" Icon="badge" ButtonStyle="ButtonStyle.Light"
+                          Click="@(() => OpenFullCaseAsync(activeFinding.EmployeeId))" />
+        </div>
+    </aside>
+}
 
 @code {
-    private EmpleadoSeleccionDto? selection;
-    private int refreshTick;
+    [CascadingParameter] private Task<AuthenticationState> AuthenticationStateTask { get; set; } = default!;
+    private VacationManagementDashboardDto? dashboard;
+    private VacationManagementEmployeeDto? caseFile;
+    private VacationManagementFindingDto? selectedFinding;
+    private IReadOnlyList<VacationManagementEmployeeOptionDto> employeeOptions = [];
+    private string? categoryFilter, statusFilter;
+    private int? selectedEmployeeId;
+    private EmpleadoWorkbenchDto? selectedEmployee;
+    private VacationCompensationAttributionSimulationDto? simulation;
+    private VacationRightAdjustmentSimulationDto? rightSimulation;
+    private string search = string.Empty, employeeSearch = string.Empty;
+    private string? targetLink, targetPeriod;
+    private string? rightPeriod, rightLink;
+    private string rightEarningPeriod = string.Empty, rightEvidence = string.Empty, rightJustification = string.Empty;
+    private decimal rightTargetDays;
+    private string evidenceReference = string.Empty, justification = string.Empty;
+    private int tabIndex, refreshTick, dashboardPage = 1;
+    private const int dashboardPageSize = 100;
+    private bool busy, recordAsPurchase;
+    private int? selectedC4EvidenceMovementId;
 
-    private void Refresh() => refreshTick++;
+    private static readonly IReadOnlyList<OperationalIssueFilter> issueCategories =
+    [
+        new("Compensación sin atribución", "Compensación en suspense"),
+        new("Compra contable sin acuerdo identificable", "Compra sin acuerdo"),
+        new("Compra pendiente de regularización contable", "Acuerdo pendiente"),
+        new("Estado histórico de compra incompleto", "Compra histórica"),
+        new("Estado histórico de acumulación incompleto", "Acumulación histórica"),
+        new("Vínculo sin identificar", "Vínculo"),
+        new("Goce sin asignación válida", "Goce"),
+        new("Ajuste histórico sin período explícito", "Ajuste histórico"),
+        new("Período contable inconsistente", "Período contable"),
+        new("Diferencia de derecho adquirido", "Derecho adquirido"),
+        new("Diferencia de truncas devengadas", "Truncas devengadas"),
+        new("Bloqueo operativo confirmado", "Bloqueo operativo"),
+        new("Trazabilidad incompleta", "Trazabilidad"),
+        new("Necesidad vacacional indeterminada", "Necesidad indeterminada"),
+    ];
+    private static readonly IReadOnlyList<OperationalIssueFilter> issueStatuses =
+    [new("Bloqueante", "Bloqueantes"), new("Requiere acción", "Requieren acción"),
+     new("En revisión", "En revisión"), new("Observación", "Observaciones")];
+
+    private IReadOnlyList<OperationalIssueGroup<VacationManagementFindingDto>> issueGroups =>
+        dashboard?.Findings.GroupBy(row => row.EmployeeId)
+            .Select(group => new OperationalIssueGroup<VacationManagementFindingDto>(
+                group.Key, group.First().EmployeeName, group.First().DocumentNumber,
+                group.Select(row => new OperationalIssueEntry<VacationManagementFindingDto>(
+                    row.Id, row.Type, row.Detail, row.Severity, row.Confidence, row.Status,
+                    row.Days, row.Period, row)).ToList()))
+            .ToList() ?? [];
+    private IEnumerable<string> AvailableLinks => caseFile?.Links.Select(link => link.VinculoLaboralId) ?? [];
+    private IEnumerable<string> LegalPeriods => caseFile?.Periods.Where(period => period.Bag == "Legales")
+        .Select(period => period.Period).Distinct(StringComparer.OrdinalIgnoreCase) ?? [];
+    private IEnumerable<string> AvailablePeriods => caseFile?.Periods.Where(p => p.Bag == "Legales")
+        .Select(p => p.Period).Distinct(StringComparer.OrdinalIgnoreCase) ?? [];
+
+    protected override Task OnInitializedAsync() => LoadDashboardAsync();
+
+    private async Task LoadDashboardAsync()
+    {
+        busy = true;
+        try
+        {
+            dashboard = await Management.GetDashboardAsync(new VacationManagementDashboardQuery(
+                Search: search, Type: categoryFilter, Status: statusFilter,
+                Page: dashboardPage, PageSize: dashboardPageSize));
+        }
+        catch (Exception ex)
+        {
+            Notifications.Notify(NotificationSeverity.Error, "No se pudo cargar la conciliación", ex.Message);
+        }
+        finally { busy = false; }
+    }
+
+    private async Task SearchIssuesAsync(string value)
+    {
+        search = value;
+        dashboardPage = 1;
+        await LoadDashboardAsync();
+    }
+
+    private async Task SelectCategoryAsync(string value)
+    {
+        categoryFilter = string.IsNullOrWhiteSpace(value) ? null : value;
+        dashboardPage = 1;
+        await LoadDashboardAsync();
+    }
+
+    private async Task SelectStatusAsync(string value)
+    {
+        statusFilter = string.IsNullOrWhiteSpace(value) ? null : value;
+        dashboardPage = 1;
+        await LoadDashboardAsync();
+    }
+
+    private async Task ClearIssueFiltersAsync()
+    {
+        search = string.Empty;
+        categoryFilter = null;
+        statusFilter = null;
+        dashboardPage = 1;
+        await LoadDashboardAsync();
+    }
+
+    private async Task ChangeIssuePageAsync(int page)
+    {
+        dashboardPage = Math.Max(1, page);
+        await LoadDashboardAsync();
+    }
+
+    private async Task RefreshAsync()
+    {
+        refreshTick++;
+        await LoadDashboardAsync();
+        if (selectedEmployeeId is { } id) await OpenEmployeeAsync(id);
+    }
+
+    private async Task ReviewFindingAsync(VacationManagementFindingDto finding)
+    {
+        selectedEmployeeId = finding.EmployeeId;
+        busy = true;
+        try
+        {
+            var loadedCase = await Management.GetEmployeeCaseAsync(finding.EmployeeId);
+            if (loadedCase is null)
+            {
+                selectedFinding = null;
+                Notifications.Notify(NotificationSeverity.Warning, "Expediente no disponible", "No se encontró el expediente de este colaborador.");
+                return;
+            }
+            caseFile = loadedCase;
+            selectedFinding = finding;
+            selectedEmployee = new EmpleadoWorkbenchDto(
+                loadedCase.EmployeeId, loadedCase.DocumentNumber, loadedCase.Name, 0, loadedCase.Status);
+            targetLink = caseFile?.Links.SingleOrDefault(link => link.IsCurrent)?.VinculoLaboralId
+                         ?? caseFile?.Links.FirstOrDefault()?.VinculoLaboralId;
+            targetPeriod = finding.Period is not null && caseFile?.Periods.Any(period => period.Bag == "Legales"
+                && string.Equals(period.Period, finding.Period, StringComparison.OrdinalIgnoreCase)) == true
+                ? finding.Period : null;
+            simulation = null;
+            rightSimulation = null;
+            rightPeriod = finding.Type == "Diferencia de derecho adquirido" ? targetPeriod : null;
+            rightLink = targetLink;
+            rightEarningPeriod = rightPeriod ?? string.Empty;
+            rightTargetDays = loadedCase.Periods.FirstOrDefault(period => period.Bag == "Legales"
+                && string.Equals(period.Period, rightPeriod, StringComparison.OrdinalIgnoreCase))?.BukEarnedDays ?? 0m;
+            rightEvidence = string.Empty;
+            rightJustification = string.Empty;
+            selectedC4EvidenceMovementId = null;
+            evidenceReference = string.Empty;
+            justification = string.Empty;
+            recordAsPurchase = false;
+        }
+        catch (Exception ex)
+        {
+            selectedFinding = null;
+            Notifications.Notify(NotificationSeverity.Error, "No se pudo abrir la incidencia", ex.Message);
+        }
+        finally { busy = false; }
+    }
+
+    private void CloseFindingDrawer() => selectedFinding = null;
+
+    private void HandleDrawerKeyDown(Microsoft.AspNetCore.Components.Web.KeyboardEventArgs args)
+    {
+        if (args.Key == "Escape") CloseFindingDrawer();
+    }
+
+    private async Task OpenFullCaseAsync(int employeeId)
+    {
+        CloseFindingDrawer();
+        await OpenEmployeeAsync(employeeId);
+    }
+
+    private static string IssuePriorityClass(string value) => value switch
+    {
+        "Crítica" or "Alta" => "ops-badge--critical",
+        "Media" or "Advertencia" => "ops-badge--warning",
+        "Informativa" => "ops-badge--info",
+        _ => "ops-badge--neutral"
+    };
+
+    private static string IssueConfidenceClass(string value) => value switch
+    {
+        "Alta" => "ops-badge--success",
+        "Media" => "ops-badge--warning",
+        _ => "ops-badge--neutral"
+    };
+
+    private async Task SearchEmployeesAsync() => employeeOptions =
+        await Management.SearchEmployeesAsync(employeeSearch);
+
+    private async Task OnEmployeeSelected(object value)
+    {
+        if (value is int id) await OpenEmployeeAsync(id);
+    }
+
+    private async Task OpenEmployeeAsync(int id)
+    {
+        CloseFindingDrawer();
+        selectedEmployeeId = id;
+        caseFile = await Management.GetEmployeeCaseAsync(id);
+        selectedEmployee = caseFile is null ? null : new EmpleadoWorkbenchDto(
+            caseFile.EmployeeId, caseFile.DocumentNumber, caseFile.Name, 0, caseFile.Status);
+        targetLink = caseFile?.Links.SingleOrDefault(link => link.IsCurrent)?.VinculoLaboralId
+                     ?? caseFile?.Links.FirstOrDefault()?.VinculoLaboralId;
+        targetPeriod = null;
+        simulation = null;
+        rightSimulation = null;
+        tabIndex = 1;
+    }
+
+    private async Task SimulateAsync(int movementId)
+    {
+        if (caseFile is null || targetLink is null || targetPeriod is null)
+        {
+            Notifications.Notify(NotificationSeverity.Warning, "Completa vínculo y período", "Selecciona el período y vínculo contractual.");
+            return;
+        }
+        if (simulation?.MovementId != movementId)
+        {
+            selectedC4EvidenceMovementId = null;
+            recordAsPurchase = false;
+        }
+        busy = true;
+        try
+        {
+            var actor = (await AuthenticationStateTask).User.FindFirst(ClaimTypes.Name)?.Value
+                        ?? (await AuthenticationStateTask).User.Identity?.Name ?? "Remuneraciones";
+            simulation = await Management.SimulateAttributionAsync(new VacationCompensationAttributionInput(
+                caseFile.EmployeeId, movementId, targetPeriod, targetLink, justification,
+                evidenceReference, actor, string.Empty)
+            {
+                CreateHistoricalPurchaseAgreement = recordAsPurchase,
+                C4EvidenceMovementId = selectedC4EvidenceMovementId
+            });
+            if (!simulation.CanApply)
+                Notifications.Notify(NotificationSeverity.Warning, "No se puede confirmar", simulation.Detail);
+        }
+        catch (Exception ex) { Notifications.Notify(NotificationSeverity.Error, "Falló la simulación", ex.Message); }
+        finally { busy = false; }
+    }
+
+    private async Task ConfirmAttributionAsync()
+    {
+        if (caseFile is null || simulation is null) return;
+        busy = true;
+        try
+        {
+            var auth = await AuthenticationStateTask;
+            var actor = auth.User.FindFirst(ClaimTypes.Name)?.Value ?? auth.User.Identity?.Name ?? "Remuneraciones";
+            var finding = caseFile.Findings.First(row => row.Type == "Compensación sin atribución"
+                                                        && row.MovementId == simulation.MovementId);
+            var input = new VacationCompensationAttributionInput(caseFile.EmployeeId, simulation.MovementId,
+                simulation.TargetPeriod, simulation.VinculoLaboralId, justification, evidenceReference,
+                actor, simulation.SimulationKey)
+            {
+                CreateHistoricalPurchaseAgreement = recordAsPurchase,
+                C4EvidenceMovementId = selectedC4EvidenceMovementId
+            };
+            var result = await Management.ApplyAttributionAsync(input);
+            Notifications.Notify(result.Applied && result.CauseResolved ? NotificationSeverity.Success : NotificationSeverity.Warning,
+                result.Applied && result.CauseResolved ? "Regularización verificada" : "Regularización pendiente de verificación", result.Message);
+            await RefreshAsync();
+            if (!result.CauseResolved) Notifications.Notify(NotificationSeverity.Warning, "Hallazgo pendiente", finding.Title);
+        }
+        catch (Exception ex) { Notifications.Notify(NotificationSeverity.Error, "No se confirmó la atribución", ex.Message); }
+        finally { busy = false; }
+    }
+
+    private async Task SimulateRightAsync()
+    {
+        if (caseFile is null || string.IsNullOrWhiteSpace(rightPeriod) || string.IsNullOrWhiteSpace(rightLink))
+        {
+            Notifications.Notify(NotificationSeverity.Warning, "Completa período e identidad", "Selecciona el período y vínculo laboral.");
+            return;
+        }
+        busy = true;
+        try
+        {
+            var auth = await AuthenticationStateTask;
+            var actor = auth.User.FindFirst(ClaimTypes.Name)?.Value ?? auth.User.Identity?.Name ?? "Remuneraciones";
+            rightEarningPeriod = string.IsNullOrWhiteSpace(rightEarningPeriod) ? rightPeriod : rightEarningPeriod;
+            rightSimulation = await Management.SimulateRightAdjustmentAsync(new VacationRightAdjustmentInput(
+                caseFile.EmployeeId, rightPeriod, rightTargetDays, rightLink, rightEarningPeriod,
+                rightEvidence, rightJustification, actor, string.Empty));
+        }
+        catch (Exception ex) { Notifications.Notify(NotificationSeverity.Error, "Falló la simulación", ex.Message); }
+        finally { busy = false; }
+    }
+
+    private Task OnRightPeriodChanged(object value)
+    {
+        rightPeriod = value?.ToString();
+        if (caseFile is not null && rightPeriod is not null)
+        {
+            var period = caseFile.Periods.FirstOrDefault(row => row.Bag == "Legales"
+                && string.Equals(row.Period, rightPeriod, StringComparison.OrdinalIgnoreCase));
+            rightTargetDays = period?.BukEarnedDays ?? 0m;
+            rightEarningPeriod = rightPeriod;
+        }
+        rightSimulation = null;
+        return Task.CompletedTask;
+    }
+
+    private async Task ConfirmRightAsync()
+    {
+        if (caseFile is null || rightSimulation is null || rightPeriod is null || rightLink is null) return;
+        busy = true;
+        try
+        {
+            var auth = await AuthenticationStateTask;
+            var actor = auth.User.FindFirst(ClaimTypes.Name)?.Value ?? auth.User.Identity?.Name ?? "Remuneraciones";
+            var result = await Management.ApplyRightAdjustmentAsync(new VacationRightAdjustmentInput(
+                caseFile.EmployeeId, rightPeriod, rightTargetDays, rightLink, rightEarningPeriod,
+                rightEvidence, rightJustification, actor, rightSimulation.SimulationKey));
+            Notifications.Notify(result.Verified ? NotificationSeverity.Success : NotificationSeverity.Warning,
+                result.Verified ? "Derecho regularizado y verificado" : "Regularización pendiente", result.Message);
+            rightSimulation = null;
+            await RefreshAsync();
+        }
+        catch (Exception ex) { Notifications.Notify(NotificationSeverity.Error, "No se confirmó la regularización", ex.Message); }
+        finally { busy = false; }
+    }
+
+    private async Task RetryConsistencyAsync(string auditKey)
+    {
+        if (!auditKey.StartsWith("AUD:", StringComparison.Ordinal)
+            || !int.TryParse(auditKey.AsSpan(4), out var auditId)) return;
+        busy = true;
+        try
+        {
+            var completed = await Management.RetryPendingConsistencyAsync(auditId);
+            Notifications.Notify(completed ? NotificationSeverity.Success : NotificationSeverity.Warning,
+                completed ? "Consistencia actualizada" : "La actualización sigue pendiente",
+                completed ? "Se invalidó la caché del colaborador, se verificó el lector oficial y se actualizaron snapshots abiertos." :
+                    "La operación contable permanece auditada como pendiente; no se modificaron snapshots cerrados.");
+            await RefreshAsync();
+        }
+        catch (Exception ex) { Notifications.Notify(NotificationSeverity.Error, "No se pudo reintentar", ex.Message); }
+        finally { busy = false; }
+    }
 }

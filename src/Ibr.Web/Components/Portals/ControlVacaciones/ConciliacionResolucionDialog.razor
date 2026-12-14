@@ -1,8 +1,12 @@
 @inject IVacationConciliationService ConciliationService
+@inject IVacationTeamService TeamService
 @inject IImpersonationWriteGuard WriteGuard
 @inject DialogService DialogService
 @inject NotificationService NotificationService
 @inject ILogger<ConciliacionResolucionDialog> Logger
+@inject IJSRuntime JS
+@using Ibr.Application.Vacations.Fractionation
+@using Ibr.Application.Vacations
 
 <div class="pcon-dialog">
     <header class="pcon-dialog__head">
@@ -82,6 +86,56 @@
             </div>
         </section>
 
+        @if (NeedsAvailability)
+        {
+            <section class="pcon-availability" aria-label="Distribución disponible por bloques">
+                <h3>Alternativas de consumo</h3>
+                @if (availabilityLoading)
+                {
+                    <p>Consultando saldo y bloques efectivos…</p>
+                }
+                else if (availability is null || !availability.IsCovered)
+                {
+                    <p class="pcon-availability__reason">@(availability?.RejectionReason ?? "No se pudo simular el saldo disponible.")</p>
+                }
+                else
+                {
+                    <p>Saldo efectivo: <strong>@availability.AvailableDays días</strong>. La simulación respeta FIFO, asignaciones existentes y bloques 7/8/15.</p>
+                    @for (var index = 0; index < availability.Alternatives.Count; index++)
+                    {
+                        var optionIndex = index;
+                        var option = availability.Alternatives[index];
+                        <label class="pcon-availability__option">
+                            <input type="radio" name="pconAllocation" checked="@(selectedAlternativeIndex == optionIndex)"
+                                   disabled="@(saving || readOnly)" @onchange="@(() => selectedAlternativeIndex = optionIndex)" />
+                            <span>
+                                @if (RecommendedAlternativeIndex == optionIndex)
+                                {
+                                    <strong class="pcon-availability__recommended">Recomendada · menos descansos</strong>
+                                }
+                                <span>@AllocationDescription(option)</span>
+                                <small>Se guardarán @VacationPlanningAllocationPreference.CountRestBlocks(option.Legs) descansos · saldo restante: @VacationUi.Days(AlternativeRemaining(option)) d.</small>
+                            </span>
+                        </label>
+                    }
+                    @if (SelectedAlternative is null)
+                    {
+                        <p class="pcon-availability__reason">Selecciona la distribución que deseas consumir para continuar.</p>
+                    }
+                    @if (SelectedRequiresSplit)
+                    {
+                        <div class="pcon-availability__split" role="status">
+                            <strong>La solicitud necesita regularización antes de incorporarse.</strong>
+                            <span>@SelectedSplitReason</span>
+                            <button type="button" class="pcon-btn pcon-btn--ghost" disabled="@saving" @onclick="CopySplitInstructionsAsync">
+                                <RadzenIcon Icon="content_copy" /> Copiar instrucciones para el colaborador
+                            </button>
+                        </div>
+                    }
+                }
+            </section>
+        }
+
         <div class="pcon-field">
             <label for="pconJustificacion">
                 <span>Justificación / evidencia</span>
@@ -102,7 +156,7 @@
 
     <footer class="pcon-dialog__actions">
         <button type="button" class="pcon-btn pcon-btn--ghost" disabled="@saving" @onclick="Cancel">Cancelar</button>
-        <button type="button" class="pcon-btn pcon-btn--primary" disabled="@(saving || readOnly)" @onclick="ConfirmAsync">
+        <button type="button" class="pcon-btn pcon-btn--primary" disabled="@(saving || readOnly || !CanSubmitDecision)" @onclick="ConfirmAsync">
             @if (saving)
             {
                 <span class="pcon-spin"><RadzenIcon Icon="progress_activity" /></span>
@@ -127,6 +181,25 @@
     private string? error;
     private bool saving;
     private bool readOnly;
+    private bool availabilityLoading;
+    private int? selectedAlternativeIndex;
+    private VacationPlanningAvailabilityDto? availability;
+
+    private bool NeedsAvailability => Decision is PlanificacionConciliacionDecision.Incorporar or PlanificacionConciliacionDecision.Adaptar;
+    private bool CanSubmitDecision => !NeedsAvailability
+        || (availability?.IsCovered == true && !SelectedRequiresSplit && SelectedAllocation is { Count: > 0 });
+    private VacationPlanningAllocationAlternative? SelectedAlternative => availability is not null
+        && selectedAlternativeIndex is { } index && index >= 0 && index < availability.Alternatives.Count
+            ? availability.Alternatives[index]
+            : null;
+    private IReadOnlyList<VacationPlanningAllocationLeg>? SelectedAllocation => SelectedAlternative?.Legs;
+    private bool SelectedRequiresSplit => SelectedAlternative is { } selected
+        && (selected.Legs.Count != 1
+            || selected.Legs[0].StartDate != Item.RequestStart
+            || selected.Legs[0].EndDate != Item.RequestEnd);
+    private string SelectedSplitReason => SelectedAlternative is { } selected
+        ? string.Join("; ", selected.Legs.Select(leg => $"del {VacationUi.Date(leg.StartDate)} al {VacationUi.Date(leg.EndDate)}: {BlockLabel(leg.Block)} ({leg.Days} días)"))
+        : availability?.RejectionReason ?? "No existe una distribución válida.";
 
     protected override async Task OnInitializedAsync()
     {
@@ -137,6 +210,63 @@
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
             Logger.LogWarning(exception, "No se pudo verificar el modo de escritura del diálogo de conciliación.");
+        }
+
+        if (NeedsAvailability) await LoadAvailabilityAsync();
+    }
+
+    private async Task LoadAvailabilityAsync()
+    {
+        if (Item.RequestStart is not { } start || Item.RequestEnd is not { } end || Item.VacationId is not { } vacationId) return;
+        availabilityLoading = true;
+        try
+        {
+            availability = await TeamService.SimularDisponibilidadAsync(
+                BossEmployeeId, EmployeeId, start, end, unrestricted: false, excludePlanId: Item.PlanId,
+                cancellationToken: default, excludeVacationId: vacationId);
+            selectedAlternativeIndex = availability?.Alternatives.Count == 1 ? 0 : null;
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            Logger.LogWarning(exception, "No se pudo simular la distribución para la solicitud {VacationId}.", Item.VacationId);
+            availability = null;
+        }
+        finally
+        {
+            availabilityLoading = false;
+        }
+    }
+
+    private static string AllocationDescription(VacationPlanningAllocationAlternative option) =>
+        string.Join(" · ", option.Legs.Select(leg => $"{BlockLabel(leg.Block)}: {leg.Days} días ({VacationUi.Date(leg.StartDate)}–{VacationUi.Date(leg.EndDate)})"));
+
+    private int? RecommendedAlternativeIndex => availability is null
+        ? null
+        : VacationPlanningAllocationPreference.RecommendedIndex(availability.Alternatives);
+
+    private static decimal AlternativeRemaining(VacationPlanningAllocationAlternative alternative) =>
+        alternative.PeriodsAfter.Where(period => period.IsAvailableForPlanning).Sum(period => period.ExecutableDaysAvailable);
+
+    private static string BlockLabel(VacationFractionationBlock block) => block switch
+    {
+        VacationFractionationBlock.Fixed7 => "Bloque fijo de 7 días",
+        VacationFractionationBlock.Fixed8 => "Bloque fijo de 8 días",
+        _ => "Bloque flexible"
+    };
+
+    private async Task CopySplitInstructionsAsync()
+    {
+        if (!SelectedRequiresSplit || Item.RequestStart is not { } start || Item.RequestEnd is not { } end) return;
+        var text = $"Tu solicitud de vacaciones del {VacationUi.Date(start)} al {VacationUi.Date(end)} requiere regularizarse en Buk en estos tramos: {SelectedSplitReason}. La solicitud original permanece pendiente; por favor solicita su corrección y vuelve a avisarnos.";
+        try
+        {
+            await JS.InvokeVoidAsync("navigator.clipboard.writeText", text);
+            NotificationService.Notify(NotificationSeverity.Success, "Instrucciones copiadas", "La solicitud permanece pendiente de regularización.");
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            Logger.LogWarning(exception, "No se pudieron copiar instrucciones de fraccionamiento.");
+            error = "No se pudieron copiar las instrucciones. Puedes transcribir los tramos mostrados.";
         }
     }
 
@@ -239,7 +369,8 @@
                 Decision,
                 Item.PlanId,
                 Item.VacationId,
-                justification));
+                justification,
+                SelectedAllocation));
 
             if (result.Succeeded) DialogService.Close(result);
             else error = result.Error ?? "No se pudo registrar la decisión.";

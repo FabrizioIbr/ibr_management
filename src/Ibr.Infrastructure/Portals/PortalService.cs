@@ -34,6 +34,7 @@ public sealed class PortalService(
         }
 
         var portals = await LoadAsync(userId, cancellationToken);
+        Ibr.Infrastructure.Integrations.FunctionalCacheKeyRegistry.Track(cacheKey);
         cache.Set(cacheKey, portals, PortalCache.Duration);
         _log.LogInformation("Portales usuario {UserId}: carga sin caché en {ElapsedMs} ms.", userId, watch.ElapsedMilliseconds);
         return portals;

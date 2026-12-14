@@ -304,6 +304,30 @@
     font-size: 14px;
 }
 
+.pcon-availability {
+    display: grid;
+    gap: 8px;
+    padding: 12px;
+    border: 1px solid var(--ibr-border);
+    border-radius: 10px;
+    background: var(--ibr-surface-2);
+}
+
+.pcon-availability h3,
+.pcon-availability p { margin: 0; }
+.pcon-availability h3 { color: var(--ibr-text-strong); font-size: .8rem; }
+.pcon-availability p,
+.pcon-availability__option { color: var(--ibr-text-muted); font-size: .72rem; line-height: 1.45; }
+.pcon-availability__option { display: flex; align-items: flex-start; gap: 8px; padding: 8px; border: 1px solid var(--ibr-border); border-radius: 8px; background: var(--ibr-surface); cursor: pointer; }
+.pcon-availability__option input { flex: 0 0 auto; margin-top: 2px; accent-color: var(--ibr-blue); }
+.pcon-availability__option > span { display: grid; gap: 3px; min-width: 0; }
+.pcon-availability__option small { color: var(--ibr-text-muted); font-size: .66rem; }
+.pcon-availability__recommended { color: #1d4ed8; font-size: .66rem; }
+.pcon-availability__split { display: grid; gap: 8px; padding: 10px; border: 1px solid var(--ibr-warning-border); border-radius: 8px; background: var(--ibr-warning-soft); color: var(--ibr-text-strong); font-size: .72rem; }
+.pcon-availability__split strong { color: var(--ibr-warning); }
+.pcon-availability__split .pcon-btn { justify-self: start; }
+.pcon-availability__reason { color: var(--ibr-danger) !important; }
+
 /* ── Justificación ────────────────────────────────────────────────────── */
 .pcon-field {
     display: grid;

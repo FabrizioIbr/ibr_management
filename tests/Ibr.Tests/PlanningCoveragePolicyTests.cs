@@ -184,6 +184,47 @@ public sealed class PlanningCoveragePolicyTests
     }
 
     [Fact]
+    public void Solicitud_pasada_pendiente_conciliada_cuenta_la_cobertura_no_descontada()
+    {
+        var asOf = new DateOnly(2026, 12, 11);
+        var result = PlanningCoverageBuilder.Build(new PlanningCoverageInput(
+            10, asOf, 22m,
+            [
+                Plan(1, "2026-12-02", "2026-12-02", 1m, requestId: 101, origin: VacationPlanOrigin.BukIncorporado),
+                Plan(2, "2026-12-17", "2026-12-17", 1m, requestId: 102, origin: VacationPlanOrigin.BukIncorporado)
+            ],
+            [
+                Request(101, "2026-12-02", "2026-12-02", 1m, status: "submitted"),
+                Request(102, "2026-12-17", "2026-12-17", 1m, status: "submitted")
+            ]));
+
+        Assert.Equal(2m, result.ConciliatedBukDays);
+        Assert.Equal(2m, result.TotalPlanningCoverageDays);
+        Assert.Equal(20m, result.PendingPlanningDays);
+        Assert.Equal(0, result.PendingConciliations);
+    }
+
+    [Fact]
+    public void Solicitud_pasada_aprobada_ya_descontada_no_se_recuenta()
+    {
+        var asOf = new DateOnly(2026, 12, 11);
+        var result = PlanningCoverageBuilder.Build(new PlanningCoverageInput(
+            10, asOf, 22m,
+            [
+                Plan(1, "2026-12-02", "2026-12-02", 1m, requestId: 101, origin: VacationPlanOrigin.BukIncorporado),
+                Plan(2, "2026-12-17", "2026-12-17", 1m, requestId: 102, origin: VacationPlanOrigin.BukIncorporado)
+            ],
+            [
+                Request(101, "2026-12-02", "2026-12-02", 1m, status: "approved"),
+                Request(102, "2026-12-17", "2026-12-17", 1m, status: "submitted")
+            ]));
+
+        Assert.Equal(1m, result.ConciliatedBukDays);
+        Assert.Equal(1m, result.TotalPlanningCoverageDays);
+        Assert.Equal(21m, result.PendingPlanningDays);
+    }
+
+    [Fact]
     public void Historica_con_plan_original_en_descuadre_no_se_oculta()
     {
         var result = Build(

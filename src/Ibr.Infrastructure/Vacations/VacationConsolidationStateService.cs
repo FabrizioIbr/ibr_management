@@ -72,7 +72,88 @@ public sealed class VacationConsolidationStateService(
             .ToListAsync(cancellationToken);
         if (trackingIds is not null)
             trackings = trackings.Where(row => trackingIds.Contains(row.Id)).ToList();
-        if (trackings.Count == 0) return;
+        if (trackings.Count == 0)
+        {
+            // C3 se sincroniza también para ingresos recientes que todavía no requieren
+            // seguimiento de consolidación. No omitir el upsert cuando no hay tracking: el
+            // feed persistido debe conservar el mismo corte que los movimientos V2.
+            if (trackingIds is not null || preparePersistentFeed is null) return;
+            var employee = await db.Employees.AsNoTracking()
+                .SingleOrDefaultAsync(row => row.EmployeeId == employeeId, cancellationToken);
+            if (employee?.HireDate is not { } hireDate) return;
+            var periods = await db.EmployeePeriods.AsNoTracking()
+                .Where(row => row.EmployeeId == employeeId).ToListAsync(cancellationToken);
+            IReadOnlyList<VacationLaborLink> links;
+            try { links = VacationLaborLinkResolver.Resolve(employee, periods); }
+            catch (InvalidOperationException) { links = []; }
+            var link = VacationLaborLinkResolver.Current(links);
+            if (link is null) return;
+            var laborPeriod = VacationPeriodResolver.Resolve(clock.PeruToday(), link.HireDate);
+            if (laborPeriod is null) return;
+
+            var untrackedObservedAt = queriedAt ?? clock.UtcStamp();
+            var normalized = feed is null || feed.Count == 0 ? null : JsonSerializer.Serialize(feed);
+            var fingerprint = normalized is null ? null
+                : Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(normalized)));
+            var untrackedEvidence = new VacationConsolidationEvidence
+            {
+                EmployeeId = employeeId,
+                VinculoLaboralId = link.VinculoLaboralId,
+                EarningPeriodId = laborPeriod.Label,
+                IntegrationRunId = integrationRunId,
+                QueriedAt = untrackedObservedAt,
+                QueryResult = queryResult,
+                IsComplete = isComplete,
+                NormalizedEvidenceJson = normalized,
+                Fingerprint = fingerprint,
+                Evaluation = !isComplete || queryResult == VacationConsolidationEvidenceResult.QueryError
+                    ? VacationConsolidationEvidenceEvaluation.Error
+                    : queryResult == VacationConsolidationEvidenceResult.Ambiguous
+                        ? VacationConsolidationEvidenceEvaluation.Conflict
+                        : VacationConsolidationEvidenceEvaluation.NoEvidence,
+                Detail = errorDetail,
+                TrackingId = null,
+            };
+
+            async Task PersistUntrackedAsync()
+            {
+                if (db.Entry(untrackedEvidence).State == EntityState.Added)
+                    db.Entry(untrackedEvidence).State = EntityState.Detached;
+                foreach (var entry in db.ChangeTracker.Entries<VacationApiBuk>()
+                             .Where(candidate => candidate.Entity.EmployeeId == employeeId).ToList())
+                    entry.State = EntityState.Detached;
+                await preparePersistentFeed(db, cancellationToken);
+                var exists = await db.VacationConsolidationEvidences.AsNoTracking().AnyAsync(row =>
+                    row.EmployeeId == employeeId && row.VinculoLaboralId == link.VinculoLaboralId
+                    && row.EarningPeriodId == laborPeriod.Label && row.TrackingId == null
+                    && row.QueriedAt == untrackedObservedAt && row.QueryResult == queryResult
+                    && row.IsComplete == isComplete && row.Fingerprint == fingerprint, cancellationToken);
+                if (!exists) db.VacationConsolidationEvidences.Add(untrackedEvidence);
+                await db.SaveChangesAsync(cancellationToken);
+            }
+
+            if (db.Database.CurrentTransaction is not null)
+            {
+                await PersistUntrackedAsync();
+                return;
+            }
+            var untrackedStrategy = db.Database.CreateExecutionStrategy();
+            await untrackedStrategy.ExecuteAsync(async () =>
+            {
+                await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+                try
+                {
+                    await PersistUntrackedAsync();
+                    await transaction.CommitAsync(cancellationToken);
+                }
+                catch
+                {
+                    await transaction.RollbackAsync(CancellationToken.None);
+                    throw;
+                }
+            });
+            return;
+        }
 
         var definitions = await db.VacationDefinitions.AsNoTracking()
             .ToDictionaryAsync(row => row.DefinitionId, cancellationToken);

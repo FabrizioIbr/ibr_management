@@ -67,7 +67,7 @@ public sealed class PlanningSelectionStateTests
 
         Assert.Contains("¿Qué saldo deseas utilizar?", markup);
         Assert.Contains("<RadzenNumeric TValue=\"int\"", markup);
-        Assert.Contains("DistributionOption(selectedAlternative)", markup);
+        Assert.Contains("DistributionOption(alternative)", markup);
         Assert.Contains("DistributionIcon", markup);
         Assert.Contains("fractionationPending", markup);
         Assert.Contains("Verificando disponibilidad…", markup);
@@ -80,7 +80,7 @@ public sealed class PlanningSelectionStateTests
         Assert.DoesNotContain("SetQuickDaysAsync(8)", markup);
         Assert.DoesNotContain("SetQuickDaysAsync(15)", markup);
         Assert.DoesNotContain("SelectAlternative", markup);
-        Assert.Contains("matchingIndex ?? 0", markup);
+        Assert.Contains("matchingIndex ?? (simulation.Alternatives.Count == 1 ? 0 : null)", markup);
         Assert.Contains("PuedeDividir && !QuickPlanningMode", markup);
         Assert.Contains("private PeriodoVacacionalVm? PlanningPeriod => SelectedPeriod ?? DefaultPlanningPeriod;", markup);
     }
@@ -99,3 +99,4 @@ public sealed class PlanningSelectionStateTests
         throw new DirectoryNotFoundException("No se encontró la raíz del repositorio desde el directorio de pruebas.");
     }
 }
+

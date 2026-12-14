@@ -248,6 +248,7 @@ internal sealed class CatalogDefinition<TEntity> : CatalogDefinition where TEnti
             .OrderBy(option => option.Text)
             .ToList();
 
+        Ibr.Infrastructure.Integrations.FunctionalCacheKeyRegistry.Track(cacheKey);
         context.Cache.Set(cacheKey, (IReadOnlyList<LookupOption>)options, OptionsCacheDuration);
         return options;
     }

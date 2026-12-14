@@ -1,4 +1,4 @@
-# db/migrations
+﻿# db/migrations
 
 Scripts SQL idempotentes y transaccionales. Se ejecutan a mano, en orden, **antes** del build que los necesita. La app no migra sola.
 
@@ -98,3 +98,7 @@ Scripts SQL idempotentes y transaccionales. Se ejecutan a mano, en orden, **ante
 > **Lista roja (no ejecutar):** `40` está retirado y aborta por diseño. Ver [`RETIRADOS.md`](RETIRADOS.md) para el motivo, la evidencia y el reemplazo.
 >
 > Scripts destructivos (revisar antes de ejecutar sobre datos): 18, 19, 24, 44, 55 y 70–74 (estos últimos marcados «NO ejecutar todavía»). Eliminado de la lista el 40 por estar retirado. Los scripts 08, 12, 15, 21, 22, 39, 47, 49, 50, 68 y 69 son backfills/ajustes de datos, no solo esquema.
+
+| 100 | 100_2026-12-14_corte_definitivo_vacaciones.sql | Corte definitivo 14/12/2026: respaldo independiente, 252 derechos Buk en Ledger Y movimientos de apertura, reatribucion FIFO de todo el goce historico Macro/solicitudes, suspense imputado por evidencia Buk, 17245/17344 corregidos, Temp anterior preservada + fotografia nueva. Validacion 13942: 98.9134 / 96 / 2.9134; negativos activos 173 -> 0 (4 negativos solo inactivos preexistentes); dashboard 283 -> 0; reproyeccion oficial 955 colaboradores: 0 diferencias, 0 filas solo almacenadas con datos, 0 bloqueos. Resueltos los 13 periodos Buk sin identidad (mayoria unica y vinculo historico), 4 periodos abiertos no devengados, bloqueos 17093/17480 y clasificacion AC-VN (6 casos, preservando convenios, acumuladas y compras). Cuatro activos (6887/6951/6959/14067) reconstruidos sin negativos y con Ganadas 0 en 2026-2027. No recalcula saldos con SQL: valida la reproyeccion oficial e idempotencia. Transaccional con COMMIT condicionado y ROLLBACK total. **Ejecutar a mano, con sync Buk pausado; no reejecutar sin renombrar el respaldo.** |
+
+

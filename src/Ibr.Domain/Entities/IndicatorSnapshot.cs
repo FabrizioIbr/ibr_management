@@ -19,6 +19,12 @@ public class IndicatorSnapshot
     /// <summary>Versión del cálculo preservada en el histórico.</summary>
     public short VersionCalculo { get; set; } = 1;
 
+    /// <summary>Versión de la captura/fotografía para permitir más de una evaluación auditable.</summary>
+    public short CapturaVersion { get; set; } = 1;
+
+    /// <summary>True cuando la fotografía se publicó con excepciones explícitas.</summary>
+    public bool EsProvisional { get; set; }
+
     /// <summary>Fecha local peruana de referencia del hito.</summary>
     public DateOnly? FechaReferencia { get; set; }
 

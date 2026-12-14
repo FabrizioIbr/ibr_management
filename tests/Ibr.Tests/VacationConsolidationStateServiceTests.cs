@@ -110,6 +110,40 @@ public sealed class VacationConsolidationStateServiceTests : IAsyncLifetime
         Assert.Equal(2, await CountAsync(db => db.VacationConsolidationEvidences.CountAsync()));
     }
 
+    [Fact]
+    public async Task Sin_tracking_persiste_el_feed_C3_y_evidencia_de_respuesta_vacia_en_una_unidad()
+    {
+        var factory = new TestFactory(_options);
+        var service = new VacationConsolidationStateService(factory, _clock);
+        await using (var db = await factory.CreateDbContextAsync())
+        {
+            db.PeriodosApiBuk.Add(new VacationApiBuk
+            {
+                EmployeeId = 17245, PeriodStartDate = new DateOnly(2026, 12, 7),
+                EarnedDays = 29m, SyncedAt = _clock.GetUtcNow().UtcDateTime,
+            });
+            await db.SaveChangesAsync();
+        }
+
+        await using (var db = await factory.CreateDbContextAsync())
+        {
+            await service.RecordQueryAsync(db, 17245, [], VacationConsolidationEvidenceResult.Empty,
+                true, null, null, preparePersistentFeed: (context, _) =>
+                {
+                    context.PeriodosApiBuk.RemoveRange(context.PeriodosApiBuk.Where(row => row.EmployeeId == 17245));
+                    return Task.CompletedTask;
+                });
+        }
+
+        Assert.Equal(0, await CountAsync(db => db.PeriodosApiBuk.CountAsync()));
+        var evidence = await ReadUntrackedEvidenceAsync(factory);
+        Assert.Null(evidence.TrackingId);
+        Assert.Equal(VacationConsolidationEvidenceResult.Empty, evidence.QueryResult);
+        Assert.True(evidence.IsComplete);
+        Assert.Equal("BUK:17245:2020-12-07", evidence.VinculoLaboralId);
+        Assert.Equal("2027-2028", evidence.EarningPeriodId);
+    }
+
     private static BukEarnedVacation Evidence(decimal days) => new()
     {
         VacationDefinitionId = 8,
@@ -138,6 +172,12 @@ public sealed class VacationConsolidationStateServiceTests : IAsyncLifetime
     {
         await using var db = await factory.CreateDbContextAsync();
         return await db.VacationConsolidationTrackings.SingleAsync();
+    }
+
+    private static async Task<VacationConsolidationEvidence> ReadUntrackedEvidenceAsync(TestFactory factory)
+    {
+        await using var db = await factory.CreateDbContextAsync();
+        return await db.VacationConsolidationEvidences.SingleAsync(row => row.TrackingId == null);
     }
 
     private sealed class TestFactory(DbContextOptions<IbrDbContext> options) : IDbContextFactory<IbrDbContext>

@@ -9,7 +9,12 @@ public sealed record VacationLedgerRegularizationApplyCommand(
     bool DryRun = true,
     bool CandidateApproved = false,
     string? ApprovedSimulationKey = null,
-    string? Actor = null);
+    string? Actor = null)
+{
+    public string? EvidenceReference { get; init; }
+    public string? Justification { get; init; }
+    public bool AuditRightAdjustment { get; init; }
+}
 
 public sealed record VacationLedgerRegularizationApplyResult(
     string Status,

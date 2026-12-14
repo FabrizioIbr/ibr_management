@@ -55,7 +55,8 @@ public sealed record FraccionamientoPeriodoVm(
     bool IsInAccrual,
     VacationFractionationBlockState Fixed7,
     VacationFractionationBlockState Fixed8,
-    VacationFractionationBlockState Flexible);
+    VacationFractionationBlockState Flexible,
+    IReadOnlyList<VacationFractionationPlanned>? Planned = null);
 
 public sealed record PeriodoVacacionalVm(
     string Label,
@@ -297,7 +298,7 @@ public sealed class PlanningCenterPresenter(
             {
                 fractionation = (await fractionationService.BuildAsync([employeeId], today, includePersistedMetadata: true, cancellationToken: cancellationToken))
                     .Select(item => new FraccionamientoPeriodoVm(item.Period, item.ExpirationDate ?? item.PeriodEnd, item.Policy,
-                        item.FunctionalState, item.IsInAccrual, item.Fixed7, item.Fixed8, item.Flexible))
+                        item.FunctionalState, item.IsInAccrual, item.Fixed7, item.Fixed8, item.Flexible, item.Planned))
                     .ToArray();
             }
             catch (Exception exception) when (exception is not OperationCanceledException)

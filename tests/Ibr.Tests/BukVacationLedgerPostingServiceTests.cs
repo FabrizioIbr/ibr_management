@@ -374,6 +374,77 @@ public sealed class BukVacationLedgerPostingServiceTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Reasignacion_genera_trazabilidad_y_el_reintento_es_idempotente()
+    {
+        await SeedAccrualAsync(10m, "2026-2027");
+        await SeedRequestAsync(RequestId, new DateOnly(2026, 2, 1), new DateOnly(2026, 2, 5), 5m);
+        var clock = new DateTimeOffset(2026, 3, 1, 12, 0, 0, TimeSpan.Zero);
+        await CreateService(clock, enabled: true, dryRun: false).ProcessAsync();
+
+        var input = new VacationReassignmentInput(
+            "Reasignación autorizada", "tester", new DateOnly(2026, 3, 1),
+            [new VacationReassignmentAllocationInput(VacationMovementBag.Legales, "2026-2027", 5m)]);
+        var movementService = CreateMovementService(clock);
+        var first = await movementService.ReasignarGoceAsync(RequestId, input);
+        _db.ChangeTracker.Clear();
+
+        var stored = await _db.VacationMovements.AsNoTracking().SingleAsync(row =>
+            row.Id == first.MovementId);
+        Assert.Equal(-5m, stored.Days);
+        Assert.NotNull(stored.PreviousMovementId);
+        Assert.StartsWith("ReasignacionGoce:", stored.PostingKey);
+        Assert.Equal(VacationMovementSource.Ibr, stored.SourceSystem);
+        Assert.StartsWith("ReasignacionGoce:", stored.SourceRecordKey);
+        Assert.NotNull(stored.SourceHash);
+
+        var retry = await movementService.ReasignarGoceAsync(RequestId, input);
+        Assert.Equal(first.MovementId, retry.MovementId);
+        _db.ChangeTracker.Clear();
+        Assert.Equal(1, await _db.VacationMovements.CountAsync(row =>
+            row.EmployeeId == EmployeeId && row.Type == VacationMovementType.Goce
+            && row.State == VacationMovementState.Vigente));
+
+        var sync = await CreateService(clock, enabled: true, dryRun: false).ProcessAsync();
+        Assert.Equal(VacationBukPostingAction.Skipped, Assert.Single(sync.Items).Action);
+        _db.ChangeTracker.Clear();
+        Assert.Equal(-5m, await _db.VacationMovements
+            .Where(row => row.EmployeeId == EmployeeId && row.Type == VacationMovementType.Goce
+                          && row.State == VacationMovementState.Vigente)
+            .SumAsync(row => row.Days));
+    }
+
+    [Fact]
+    public async Task Reasignacion_en_goce_progresivo_conserva_trazabilidad_y_no_duplica()
+    {
+        await SeedAccrualAsync(20m, "2026-2027");
+        await SeedRequestAsync(RequestId, new DateOnly(2026, 2, 1), new DateOnly(2026, 2, 10), 10m);
+        var firstClock = new DateTimeOffset(2026, 2, 5, 12, 0, 0, TimeSpan.Zero);
+        await CreateService(firstClock, enabled: true, dryRun: false).ProcessAsync();
+
+        var reassigned = await CreateMovementService(firstClock).ReasignarGoceAsync(RequestId,
+            new VacationReassignmentInput(
+                "Reasignación durante goce progresivo", "tester", new DateOnly(2026, 2, 5),
+                [new VacationReassignmentAllocationInput(VacationMovementBag.Legales, "2026-2027", 5m)]));
+        _db.ChangeTracker.Clear();
+        var reassignedRow = await _db.VacationMovements.AsNoTracking().SingleAsync(row =>
+            row.Id == reassigned.MovementId);
+        Assert.StartsWith("ReasignacionGoce:", reassignedRow.PostingKey);
+        Assert.NotNull(reassignedRow.PreviousMovementId);
+
+        var laterClock = new DateTimeOffset(2026, 2, 7, 12, 0, 0, TimeSpan.Zero);
+        var sync = await CreateService(laterClock, enabled: true, dryRun: false).ProcessAsync();
+        Assert.Equal(VacationBukPostingAction.Posted, Assert.Single(sync.Items).Action);
+        _db.ChangeTracker.Clear();
+        Assert.Equal(-7m, await _db.VacationMovements
+            .Where(row => row.EmployeeId == EmployeeId && row.Type == VacationMovementType.Goce
+                          && row.State == VacationMovementState.Vigente)
+            .SumAsync(row => row.Days));
+        Assert.True(await _db.VacationMovements.AnyAsync(row =>
+            row.ReversalOfMovementId == reassigned.MovementId
+            && row.State == VacationMovementState.Vigente));
+    }
+
+    [Fact]
     public async Task Solicitud_anulada_tras_reasignacion_manual_revierte_solo_ese_goce()
     {
         await SeedAccrualAsync(10m, "2026-2027");
@@ -438,6 +509,45 @@ public sealed class BukVacationLedgerPostingServiceTests : IAsyncLifetime
         Assert.True(await _db.VacationMovements.AnyAsync(row =>
             row.ReversalOfMovementId == reassigned.MovementId
             && row.State == VacationMovementState.Vigente));
+    }
+
+    [Fact]
+    public async Task Reasignacion_A_B_A_distingue_reintento_de_nueva_operacion()
+    {
+        await SeedAccrualAsync(10m, "2025-2026");
+        await SeedAccrualAsync(10m, "2026-2027");
+        await SeedRequestAsync(RequestId, new DateOnly(2026, 2, 1), new DateOnly(2026, 2, 5), 5m);
+        var clock = new DateTimeOffset(2026, 3, 1, 12, 0, 0, TimeSpan.Zero);
+        await CreateService(clock, enabled: true, dryRun: false).ProcessAsync();
+
+        var service = CreateMovementService(clock);
+        var allocationA = new VacationReassignmentAllocationInput(
+            VacationMovementBag.Legales, "2026-2027", 5m);
+        var allocationB = new VacationReassignmentAllocationInput(
+            VacationMovementBag.Legales, "2025-2026", 5m);
+        var inputA = new VacationReassignmentInput(
+            "Reasignacion A", "tester", new DateOnly(2026, 3, 1), [allocationA]);
+        var inputB = new VacationReassignmentInput(
+            "Reasignacion B", "tester", new DateOnly(2026, 3, 2), [allocationB]);
+        var firstA = await service.ReasignarGoceAsync(RequestId, inputA);
+        var retryA = await service.ReasignarGoceAsync(RequestId, inputA);
+        Assert.Equal(firstA.MovementId, retryA.MovementId);
+
+        var reassignedB = await service.ReasignarGoceAsync(RequestId, inputB);
+        var secondA = await service.ReasignarGoceAsync(RequestId, inputA);
+        Assert.NotEqual(firstA.MovementId, reassignedB.MovementId);
+        Assert.NotEqual(firstA.MovementId, secondA.MovementId);
+        Assert.NotEqual(reassignedB.MovementId, secondA.MovementId);
+
+        _db.ChangeTracker.Clear();
+        Assert.Equal(1, await _db.VacationMovements.CountAsync(row =>
+            row.EmployeeId == EmployeeId && row.Type == VacationMovementType.Goce
+            && row.State == VacationMovementState.Vigente));
+        var keys = await _db.VacationMovements.AsNoTracking()
+            .Where(row => row.EmployeeId == EmployeeId && row.Type == VacationMovementType.Goce)
+            .Select(row => row.PostingKey)
+            .ToListAsync();
+        Assert.Equal(keys.Count, keys.Distinct(StringComparer.Ordinal).Count());
     }
 
     private async Task SeedAccrualAsync(decimal days, string period)

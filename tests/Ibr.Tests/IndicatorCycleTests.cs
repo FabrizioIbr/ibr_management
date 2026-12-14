@@ -304,10 +304,27 @@ public sealed class IndicatorCycleTests : IAsyncLifetime
         var reader = new FakePlanningLedgerReader([Ledger(50000, 10m, new DateOnly(2027, 2, 28))], new HashSet<int> { 50000 });
         var result = await Service(new DateOnly(2026, 12, 10), reader).CaptureOpeningPendingAsync(manual: true);
 
-        Assert.Contains(result, capture => capture.MotivoOmission == "ledger_bloquea_necesidad_critica");
+        Assert.Contains(result, capture => capture.EsProvisional && capture.UniversoIndeterminado == 1);
         await using var verify = new IbrDbContext(_options);
-        Assert.Empty(await verify.IndicatorCaptureManifests.ToListAsync());
+        var manifest = await verify.IndicatorCaptureManifests.SingleAsync(x => x.CicloHito == "apertura");
+        Assert.True(manifest.Finalizada);
+        Assert.Equal("ConExcepciones", manifest.Estado);
+        Assert.Equal(1, manifest.UniversoEsperado);
+        Assert.Equal(0, manifest.FilasCapturadas);
+        Assert.Equal(1, manifest.UniversoIndeterminado);
         Assert.Empty(await verify.IndicatorSnapshots.Where(x => x.CicloHito == "apertura" && x.VersionCalculo == 2).ToListAsync());
+        var exception = await verify.IndicatorCaptureExceptions.SingleAsync();
+        Assert.Equal(50000, exception.EmployeeId);
+        Assert.Equal(10m, exception.DiasConocidos);
+        Assert.True(exception.DiasIndeterminados);
+
+        Assert.Equal(0, await Service(new DateOnly(2026, 12, 10), reader)
+            .ResolveEmployeeExceptionsAsync(50000, "QA"));
+        var resolved = await Service(new DateOnly(2026, 12, 10))
+            .ResolveEmployeeExceptionsAsync(50000, "QA");
+        Assert.Equal(1, resolved);
+        await using var after = new IbrDbContext(_options);
+        Assert.Equal("Resuelta", (await after.IndicatorCaptureExceptions.SingleAsync()).Estado);
     }
 
     [Fact]
@@ -324,9 +341,66 @@ public sealed class IndicatorCycleTests : IAsyncLifetime
         var reader = new FakePlanningLedgerReader([], new HashSet<int> { 50000 });
         var result = await Service(new DateOnly(2026, 12, 10), reader).CaptureOpeningPendingAsync(manual: true);
 
-        Assert.Contains(result, capture => capture.MotivoOmission == "obligacion_en_horizonte_indeterminable");
+        Assert.Contains(result, capture => capture.EsProvisional && capture.UniversoIndeterminado == 1);
         await using var verify = new IbrDbContext(_options);
-        Assert.Empty(await verify.IndicatorCaptureManifests.ToListAsync());
+        var manifest = await verify.IndicatorCaptureManifests.SingleAsync(x => x.CicloHito == "apertura");
+        Assert.True(manifest.Finalizada);
+        Assert.Equal("ConExcepciones", manifest.Estado);
+        Assert.Equal(1, manifest.UniversoIndeterminado);
+        var exception = await verify.IndicatorCaptureExceptions.SingleAsync();
+        Assert.Equal(50000, exception.EmployeeId);
+        Assert.Null(exception.DiasConocidos);
+        Assert.True(exception.DiasIndeterminados);
+    }
+
+    [Fact]
+    public async Task Resolucion_manual_crea_nueva_version_sin_reescribir_la_fotografia_anterior()
+    {
+        var reader = new FakePlanningLedgerReader(
+            [Ledger(50000, 10m, new DateOnly(2027, 2, 28))], new HashSet<int> { 50000 });
+        var date = new DateOnly(2026, 12, 10);
+        await Service(date, reader).CaptureAsync(2026, 12, SnapshotMode.Apertura,
+            captureDate: date, allowOffSchedule: true, captureVersion: 1);
+
+        Assert.Equal(1, await Service(date).ResolveEmployeeExceptionsAsync(50000, "QA"));
+        var second = await Service(date).CaptureAsync(2026, 12, SnapshotMode.Apertura,
+            captureDate: date, allowOffSchedule: true, captureVersion: 2);
+        Assert.False(second.EsProvisional);
+
+        await using var db = new IbrDbContext(_options);
+        var manifests = await db.IndicatorCaptureManifests
+            .Where(x => x.CicloHito == "apertura").OrderBy(x => x.CapturaVersion).ToListAsync();
+        Assert.Equal(2, manifests.Count);
+        Assert.Equal(0, manifests[0].UniversoEvaluado);
+        Assert.Equal(1, manifests[0].UniversoIndeterminado);
+        Assert.Equal("ConExcepciones", manifests[0].Estado);
+        Assert.Equal(1, manifests[1].UniversoEvaluado);
+        Assert.Equal(0, manifests[1].UniversoIndeterminado);
+        Assert.Empty(await db.IndicatorSnapshots.Where(x => x.CicloHito == "apertura"
+            && x.CapturaVersion == 1).ToListAsync());
+        Assert.Single(await db.IndicatorSnapshots.Where(x => x.CicloHito == "apertura"
+            && x.CapturaVersion == 2).ToListAsync());
+        Assert.Equal("Resuelta", (await db.IndicatorCaptureExceptions.SingleAsync()).Estado);
+    }
+
+    [Fact]
+    public async Task Version_de_captura_conserva_fotografia_y_reutiliza_need_key()
+    {
+        var service = Service(new DateOnly(2026, 12, 10));
+        await service.CaptureAsync(2026, 12, SnapshotMode.Apertura,
+            captureDate: new DateOnly(2026, 12, 10), allowOffSchedule: true, captureVersion: 1);
+        await service.CaptureAsync(2026, 12, SnapshotMode.Apertura,
+            captureDate: new DateOnly(2026, 12, 10), allowOffSchedule: true, captureVersion: 2);
+
+        await using var db = new IbrDbContext(_options);
+        Assert.Equal(2, await db.IndicatorCaptureManifests.CountAsync(x => x.CicloHito == "apertura"));
+        Assert.Equal(2, await db.IndicatorSnapshots.CountAsync(x => x.CicloHito == "apertura"));
+        Assert.Equal(new short[] { 1, 2 }, await db.IndicatorCaptureManifests
+            .OrderBy(x => x.CapturaVersion).Select(x => x.CapturaVersion).ToArrayAsync());
+        var keys = await db.IndicatorSnapshotNeedDetails.AsNoTracking()
+            .Select(x => x.NeedKey).Distinct().ToListAsync();
+        Assert.Single(keys);
+        Assert.False(string.IsNullOrWhiteSpace(keys[0]));
     }
 
     private IndicatorSnapshotService Service(DateOnly today, IPlanningLedgerReader? reader = null) =>

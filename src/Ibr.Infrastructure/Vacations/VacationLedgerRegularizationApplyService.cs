@@ -4,6 +4,7 @@ using Ibr.Application.Vacations;
 using Ibr.Domain.Entities;
 using Ibr.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 
 namespace Ibr.Infrastructure.Vacations;
 
@@ -28,7 +29,9 @@ public sealed class VacationLedgerRegularizationApplyService(
         }
 
         if (!command.CandidateApproved || string.IsNullOrWhiteSpace(command.ApprovedSimulationKey)
-            || string.IsNullOrWhiteSpace(command.Actor))
+            || string.IsNullOrWhiteSpace(command.Actor)
+            || (command.AuditRightAdjustment && command.RightTargets.Count > 0 && (string.IsNullOrWhiteSpace(command.EvidenceReference)
+                || string.IsNullOrWhiteSpace(command.Justification))))
             throw new InvalidOperationException("La persistencia exige aprobación explícita del candidato, huella revisada y actor.");
         if (command.ApprovedSimulationKey!.Length != 64
             || command.ApprovedSimulationKey.Any(character => !Uri.IsHexDigit(character)))
@@ -38,6 +41,7 @@ public sealed class VacationLedgerRegularizationApplyService(
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
         await using var transaction = await db.Database.BeginTransactionAsync(
             System.Data.IsolationLevel.Serializable, cancellationToken);
+        await AcquireEmployeeLockAsync(db, command.EmployeeId, cancellationToken);
 
         var alreadyApplied = await db.VacationMovements.AsNoTracking()
             .AnyAsync(movement => movement.EmployeeId == command.EmployeeId
@@ -63,6 +67,7 @@ public sealed class VacationLedgerRegularizationApplyService(
             return new VacationLedgerRegularizationApplyResult("YaAplicada", current, 0, 0, 0);
         }
 
+        await VerifyBukEvidenceAsync(db, command.EmployeeId, command.RightTargets, cancellationToken);
         var simulation = await simulator.SimulateAsync(db, command.EmployeeId, command.RightTargets,
             command.RequestTargets, command.AggregateTargets, cancellationToken);
         if (simulation.Status != "Regularizable"
@@ -116,7 +121,9 @@ public sealed class VacationLedgerRegularizationApplyService(
                         ? VacationMovementReference.Apertura
                         : proposal.ClosureId.HasValue ? VacationMovementReference.Cierre : VacationMovementReference.Manual,
                     ReferenceId = proposal.ClosureId,
-                    Reason = $"Regularización aprobada {simulation.SimulationKey}",
+                    Reason = proposal.Kind == "AjusteDerecho" && command.AuditRightAdjustment
+                        ? Truncate($"Regularización de derecho. Evidencia: {command.EvidenceReference?.Trim()}. Motivo: {command.Justification?.Trim()}. Simulación: {simulation.SimulationKey}", 500)
+                        : $"Regularización aprobada {simulation.SimulationKey}",
                     State = VacationMovementState.Vigente,
                     CreatedBy = command.Actor!.Trim(),
                     CreatedAt = now,
@@ -179,6 +186,27 @@ public sealed class VacationLedgerRegularizationApplyService(
         }
 
         await db.SaveChangesAsync(cancellationToken);
+        if (command.AuditRightAdjustment && command.RightTargets.Count > 0)
+        {
+            var rightKeys = simulation.MovementProposals.Where(item => item.Kind == "AjusteDerecho")
+                .Select(item => item.PostingKey).ToArray();
+            var rightMovements = await db.VacationMovements
+                .Where(item => item.EmployeeId == command.EmployeeId && rightKeys.Contains(item.PostingKey!))
+                .ToListAsync(cancellationToken);
+            foreach (var movement in rightMovements)
+            {
+                db.HistoricalIncorporationAudits.Add(new HistoricalIncorporationAudit
+                {
+                    Action = "REG_DERECHO_PENDIENTE", Actor = command.Actor!.Trim(), Tipo = "DERECHO",
+                    SourceRecordKey = $"Regularizacion:Derecho:{movement.PostingKey}",
+                    EmployeeId = command.EmployeeId, Period = movement.Period ?? string.Empty,
+                    Days = movement.Days, MovementId = movement.Id,
+                    Detail = $"Evidencia: {command.EvidenceReference!.Trim()}. JustificaciÃ³n: {command.Justification!.Trim()}. SimulaciÃ³n: {simulation.SimulationKey}",
+                    Date = now,
+                });
+            }
+            await db.SaveChangesAsync(cancellationToken);
+        }
         await VacationOfficialLedgerProjection.SynchronizeAsync(
             db, [command.EmployeeId], today, clock, cancellationToken, throwOnBlocked: true);
         var postApplyAggregateTargets = command.AggregateTargets?.Select(item => item with
@@ -223,4 +251,72 @@ public sealed class VacationLedgerRegularizationApplyService(
 
     private static bool Same(string? left, string? right) => string.Equals(left?.Trim(), right?.Trim(),
         StringComparison.OrdinalIgnoreCase);
+
+    private static string Truncate(string value, int maxLength) => value.Length <= maxLength ? value : value[..maxLength];
+
+    private static async Task VerifyBukEvidenceAsync(
+        IbrDbContext db, int employeeId, IReadOnlyList<VacationRegularizationRightTarget> targets,
+        CancellationToken cancellationToken)
+    {
+        var employee = await db.Employees.AsNoTracking().Where(row => row.EmployeeId == employeeId)
+            .Select(row => new { row.HireDate, row.FechaCese }).SingleOrDefaultAsync(cancellationToken)
+            ?? throw new InvalidOperationException("El colaborador ya no está disponible.");
+        var employeePeriods = await db.EmployeePeriods.AsNoTracking()
+            .Where(row => row.EmployeeId == employeeId).ToListAsync(cancellationToken);
+        var links = VacationLaborLinkResolver.Resolve(employeeId, employee.HireDate, employee.FechaCese, employeePeriods);
+        var allBukRows = await db.PeriodosApiBuk.AsNoTracking()
+            .Where(row => row.EmployeeId == employeeId)
+            .OrderBy(row => row.Id)
+            .Select(row => new { row.Id, row.VacationDefinitionId, row.IsProportional,
+                row.PeriodStartDate, row.PeriodEndDate, row.EarnedDays, row.Compensated, row.SyncedAt })
+            .ToListAsync(cancellationToken);
+        var allDefinitionIds = allBukRows.Where(row => row.VacationDefinitionId.HasValue)
+            .Select(row => row.VacationDefinitionId!.Value).Distinct().ToArray();
+        var allDefinitions = allDefinitionIds.Length == 0 ? new Dictionary<int, VacationDefinition>()
+            : await db.VacationDefinitions.AsNoTracking()
+                .Where(row => allDefinitionIds.Contains(row.DefinitionId))
+                .ToDictionaryAsync(row => row.DefinitionId, cancellationToken);
+
+        foreach (var target in targets.Where(item => !string.IsNullOrWhiteSpace(item.BukEvidenceKey)))
+        {
+            if (!string.Equals(target.Period, target.EarningPeriodId, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("El período contable y el período de devengo dejaron de coincidir.");
+            var targetLink = links.SingleOrDefault(link => string.Equals(link.VinculoLaboralId,
+                target.VinculoLaboralId, StringComparison.OrdinalIgnoreCase))
+                ?? throw new InvalidOperationException("El vínculo laboral dejó de existir durante la confirmación.");
+            _ = VacationBukPeriodResolver.ResolveContractPeriod(targetLink, target.EarningPeriodId)
+                ?? throw new InvalidOperationException("El período de devengo dejó de corresponder al vínculo.");
+            var evidence = allBukRows.Where(row => VacationBukPeriodResolver.IsAnnualLegal(
+                    row.VacationDefinitionId, row.IsProportional, row.Compensated, row.EarnedDays, allDefinitions)
+                && VacationBukPeriodResolver.FindMatches(row.PeriodStartDate, row.PeriodEndDate, links,
+                    target.VinculoLaboralId, target.EarningPeriodId).Count == 1).ToList();
+            var fingerprint = string.Join(';', evidence.Select(row =>
+                $"{row.Id}:{row.VacationDefinitionId}:{row.IsProportional}:{row.PeriodStartDate:yyyy-MM-dd}:{row.PeriodEndDate:yyyy-MM-dd}:{row.EarnedDays:0.####}:{row.Compensated}:{row.SyncedAt.Ticks}"));
+            if (evidence.Count == 0 || !string.Equals(fingerprint, target.BukEvidenceKey, StringComparison.Ordinal)
+                || Math.Abs(evidence.Sum(row => row.EarnedDays) - target.EarnedDays) > 0.005m)
+                throw new InvalidOperationException("La evidencia de devengo Buk cambió durante la confirmación; vuelve a simular.");
+            var evidenceLinks = evidence.Select(_ => targetLink.VinculoLaboralId)
+                .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            if (evidenceLinks.Count != 1 || !string.Equals(evidenceLinks[0], target.VinculoLaboralId, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("El vínculo laboral cambió o dejó de ser inequívoco durante la confirmación.");
+        }
+    }
+
+    private static async Task AcquireEmployeeLockAsync(
+        IbrDbContext db, int employeeId, CancellationToken cancellationToken)
+    {
+        if (!db.Database.IsSqlServer()) return;
+        var transaction = db.Database.CurrentTransaction?.GetDbTransaction()
+            ?? throw new InvalidOperationException("La regularización requiere una transacción activa.");
+        await using var command = db.Database.GetDbConnection().CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = "DECLARE @result INT; EXEC @result = sp_getapplock @Resource=@resource, @LockMode='Exclusive', @LockOwner='Transaction', @LockTimeout=30000; SELECT @result;";
+        var parameter = command.CreateParameter();
+        parameter.ParameterName = "@resource";
+        parameter.Value = $"Remuneraciones:Vacaciones:Regularizacion:{employeeId}";
+        command.Parameters.Add(parameter);
+        var result = await command.ExecuteScalarAsync(cancellationToken);
+        if (result is null || result == DBNull.Value || Convert.ToInt32(result) < 0)
+            throw new InvalidOperationException("El expediente está siendo regularizado. Vuelve a simular la operación.");
+    }
 }

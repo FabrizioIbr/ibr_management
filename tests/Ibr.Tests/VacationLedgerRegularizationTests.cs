@@ -264,8 +264,8 @@ public sealed class VacationLedgerRegularizationTests : IAsyncLifetime
 
         var service = CreateService();
         var input = new VacationRegularizedCompensation(
-            EmployeeId, Vinculo, "2024-2025", "2024-2025", VacationMovementBag.LegalesVencidas,
-            10m, _clock.PeruToday(), "Compensación histórica omitida", "Acta RRHH 2024",
+            EmployeeId, Vinculo, "2025-2026", "2025-2026", VacationMovementBag.Legales,
+            10m, new DateOnly(2026, 8, 30), "Compensación histórica omitida", "Acta RRHH 2024",
             "remuneraciones@example.test", "op-comp-16902");
 
         var movement = await service.RegistrarCompensacionAsync(input);
@@ -277,10 +277,10 @@ public sealed class VacationLedgerRegularizationTests : IAsyncLifetime
                 .Where(row => row.EmployeeId == EmployeeId && row.IsCurrent
                               && row.BagType == VacationLedgerCategory.LegalesVencidas && row.Period == "2024-2025")
                 .ToListAsync();
-            Assert.Equal(10m, decimal.Round(vencidas.Sum(row => row.PendingBalance), 4));
+            Assert.Equal(20m, decimal.Round(vencidas.Sum(row => row.PendingBalance), 4));
             Assert.Equal(1, await db.VacationMovements.CountAsync(row =>
                 row.EmployeeId == EmployeeId && row.Type == VacationMovementType.Compensacion
-                && row.Bag == VacationMovementBag.LegalesVencidas));
+                && row.Bag == VacationMovementBag.Legales));
             var compensation = await db.VacationMovements.AsNoTracking().SingleAsync(row =>
                 row.EmployeeId == EmployeeId && row.Type == VacationMovementType.Compensacion);
             Assert.Equal("remuneraciones@example.test", compensation.CreatedBy);

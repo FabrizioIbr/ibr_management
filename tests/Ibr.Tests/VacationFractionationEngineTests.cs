@@ -187,6 +187,22 @@ public sealed class VacationFractionationEngineTests
     }
 
     [Fact]
+    public void Simula_9_dias_tanto_en_flexible_como_en_8_fijos_mas_1_flexible()
+    {
+        var input = Input(9001, recognized: 30m, taken: 0m);
+
+        var simulation = VacationFractionationEngine.Simulate(input, 9);
+
+        Assert.Contains(simulation.ValidDistributions, distribution =>
+            distribution.Legs.Count == 1
+            && distribution.Legs[0].Block == VacationFractionationBlock.Flexible
+            && distribution.Legs[0].Days == 9);
+        Assert.Contains(simulation.ValidDistributions, distribution =>
+            distribution.Legs.Any(leg => leg.Block == VacationFractionationBlock.Fixed8 && leg.Days == 8)
+            && distribution.Legs.Any(leg => leg.Block == VacationFractionationBlock.Flexible && leg.Days == 1));
+    }
+
+    [Fact]
     public void Simula_solicitud_de_20_dias_como_7_mas_8_mas_5()
     {
         var input = Input(3, recognized: 30m, taken: 0m);

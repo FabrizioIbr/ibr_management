@@ -139,21 +139,18 @@ public sealed class VacationMovementServiceTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Compensacion_sobre_Legales_Vencidas_reduce_el_saldo_de_esa_bolsa()
+    public async Task Compensacion_sobre_Legales_Vencidas_es_rechazada()
     {
         await _service.RegistrarDevengoAsync(new VacationAccrualInput(
             ErickId, 8m, VacationMovementBag.LegalesVencidas, "2025-2026", D(2026, 1, 1),
             VinculoLaboralId: "V", EarningPeriodId: "2025-2026", PostingKey: "Dev:venc:1"));
 
-        var movement = await _service.RegistrarCompensacionAsync(new VacationCompensationInput(
+        await Assert.ThrowsAsync<InvalidOperationException>(() => _service.RegistrarCompensacionAsync(new VacationCompensationInput(
             ErickId, 5m, VacationMovementBag.LegalesVencidas, D(2026, 6, 1), "2025-2026",
-            VinculoLaboralId: "V", EarningPeriodId: "2025-2026", PostingKey: "Comp:venc:1"));
-
-        Assert.Equal(VacationMovementBag.LegalesVencidas, movement.Bag);
-        Assert.Equal(-5m, movement.Days);
+            VinculoLaboralId: "V", EarningPeriodId: "2025-2026", PostingKey: "Comp:venc:1")));
 
         _db.ChangeTracker.Clear();
-        Assert.Equal(-5m, await _db.VacationMovements
+        Assert.Equal(0m, await _db.VacationMovements
             .Where(row => row.EmployeeId == ErickId
                           && row.Type == VacationMovementType.Compensacion
                           && row.Bag == VacationMovementBag.LegalesVencidas)

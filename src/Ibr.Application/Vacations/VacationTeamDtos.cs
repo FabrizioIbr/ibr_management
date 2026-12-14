@@ -877,7 +877,7 @@ public interface IVacationTeamService
     Task<IReadOnlyList<VacationLedgerRowDto>> GetLedgerSaldoPeriodosAsync(int bossEmployeeId, int targetEmployeeId, bool unrestricted, CancellationToken cancellationToken = default);
 
     /// <summary>Diagnóstico C4/fraccionamiento y alternativas sin persistencia, limitado al colaborador autorizado.</summary>
-    Task<VacationPlanningAvailabilityDto?> SimularDisponibilidadAsync(int bossEmployeeId, int targetEmployeeId, DateOnly start, DateOnly end, bool unrestricted, int? excludePlanId = null, CancellationToken cancellationToken = default);
+    Task<VacationPlanningAvailabilityDto?> SimularDisponibilidadAsync(int bossEmployeeId, int targetEmployeeId, DateOnly start, DateOnly end, bool unrestricted, int? excludePlanId = null, CancellationToken cancellationToken = default, int? excludeVacationId = null);
 
     /// <summary>
     /// Registra un plan del jefe en Planificacion_Vacaciones (estado "Pendiente") para un colaborador del equipo.
@@ -912,7 +912,8 @@ public interface IVacationTeamService
         int planId,
         int vacationId,
         bool unrestricted,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        IReadOnlyList<VacationPlanningAllocationLeg>? allocation = null);
 
     /// <summary>
     /// Asocia un plan y una solicitud con fechas idénticas sin recalcular ni mover el plan.
@@ -934,7 +935,8 @@ public interface IVacationTeamService
         int vacationId,
         bool unrestricted,
         string? createdByEmail = null,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        IReadOnlyList<VacationPlanningAllocationLeg>? allocation = null);
 
     /// <summary>Matriz de planificación: empleado × próximos 4 meses con bloques Buk/Plan/Consolidado y vencimientos.</summary>
     /// <param name="targetEmployeeId">

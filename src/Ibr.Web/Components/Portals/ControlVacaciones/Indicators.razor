@@ -21,6 +21,33 @@
     <PageHeader Eyebrow="Control de vacaciones" Title="Indicadores de cumplimiento vacacional" Subtitle="Necesidad crítica, planificación preventiva y registro válido en Buk." />
 </div>
 
+@if (!loading && data is not null && data.EsProvisional)
+{
+    <div class="ibr-card" style="margin-bottom:1rem;border-left:4px solid #f59e0b">
+        <strong>Captura provisional con excepciones</strong>
+        <div style="margin-top:.35rem">
+            Universo esperado: <strong>@data.UniversoEsperado</strong> ·
+            evaluado: <strong>@data.UniversoEvaluado</strong> ·
+            indeterminado: <strong>@data.UniversoIndeterminado</strong> ·
+            excluido justificado: <strong>@data.UniversoExcluidoJustificado</strong>.
+            Cobertura del universo: <strong>@data.CoberturaUniverso.ToString("0.#", CultureInfo.InvariantCulture)%</strong>.
+        </div>
+        <div style="margin-top:.35rem">
+            Los porcentajes de planificación, registro y goce se calculan sobre días del universo evaluado.
+            Las necesidades indeterminadas no equivalen a cero.
+        </div>
+        @if (data.Excepciones.Count > 0)
+        {
+            <div style="margin-top:.5rem">
+                <strong>@data.Excepciones.Count excepción(es) para regularizar en Remuneraciones:</strong>
+                @foreach (var exception in data.Excepciones.Take(4))
+                {
+                    <div>@exception.EmployeeName · @exception.Motivo · @(exception.DiasConocidos is { } days ? $"{VacationUi.Days(days)} conocidos" : "días indeterminados")</div>
+                }
+            </div>
+        }
+    </div>
+}
 
 @if (loading)
 {

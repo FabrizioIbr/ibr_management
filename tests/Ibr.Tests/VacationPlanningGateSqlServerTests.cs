@@ -1,3 +1,4 @@
+using Ibr.Application.Vacations;
 using Ibr.Infrastructure.Persistence;
 using Ibr.Infrastructure.Vacations;
 using Microsoft.Data.SqlClient;
@@ -31,6 +32,30 @@ public sealed class VacationPlanningGateSqlServerTests
             var gateB = new VacationPlanningGate(new TestDbContextFactory(optionsB), Clock);
             var leaseB = await gateB.EnterVacationSyncAsync(VacationPlanningGate.VacationEndpointId);
             await leaseB.DisposeAsync();
+        }
+        finally
+        {
+            await ExecuteAsync(master.ConnectionString,
+                $"IF DB_ID(N'{databaseName}') IS NOT NULL BEGIN ALTER DATABASE [{databaseName}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [{databaseName}]; END");
+        }
+    }
+
+    [SqlServerFact]
+    public async Task Sync_Buk_exclusivo_rechaza_escritura_de_planificacion_concurrente()
+    {
+        var baseConnection = Environment.GetEnvironmentVariable("IBR_SQLSERVER_TEST_CONNECTION")!;
+        var databaseName = $"ibr_gate_plan_sync_{Guid.NewGuid():N}";
+        var master = new SqlConnectionStringBuilder(baseConnection) { InitialCatalog = "master" };
+        var test = new SqlConnectionStringBuilder(baseConnection) { InitialCatalog = databaseName };
+        await ExecuteAsync(master.ConnectionString, $"CREATE DATABASE [{databaseName}];");
+        try
+        {
+            var gateA = new VacationPlanningGate(new TestDbContextFactory(Options(test.ConnectionString, "GateSync")), Clock);
+            var gateB = new VacationPlanningGate(new TestDbContextFactory(Options(test.ConnectionString, "GatePlan")), Clock);
+            await using var syncLease = await gateA.EnterVacationSyncAsync(VacationPlanningGate.VacationEndpointId);
+
+            await Assert.ThrowsAsync<VacationPlanningSyncRunningException>(
+                () => gateB.EnterPlanningWriteAsync());
         }
         finally
         {

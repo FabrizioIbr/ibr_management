@@ -208,7 +208,7 @@ public static class PlanningCoverageBuilder
             if (isConciliated) conciliated.Add(plan);
             else plansWithout.Add(plan);
 
-            if (plan.EndDate >= input.AsOf)
+            if (CountsAsCoverage(plan, isConciliated, input.AsOf, activeById))
             {
                 coverageCandidates.Add(new PlanningCoverageItem(
                     isConciliated ? PlanningCoverageKind.Conciliated : PlanningCoverageKind.Local,
@@ -280,8 +280,29 @@ public static class PlanningCoverageBuilder
         };
     }
 
+    /// <summary>
+    /// Un plan cuenta como cobertura cuando termina hoy o en el futuro. Un plan ya finalizado solo
+    /// sigue contando si está formalmente conciliado con una solicitud que aún no fue aprobada: las
+    /// solicitudes aprobadas ya fueron publicadas al Ledger (goce o reserva) y volver a contarlas
+    /// duplicaría el descuento. Una solicitud pendiente, en cambio, todavía no descuenta saldo, por
+    /// lo que su plan debe contarse aunque su fecha haya pasado.
+    /// </summary>
+    private static bool CountsAsCoverage(
+        PlanningCoveragePlanInput plan,
+        bool isConciliated,
+        DateOnly asOf,
+        IReadOnlyDictionary<int, PlanningCoverageRequestInput> activeById) =>
+        plan.EndDate >= asOf
+        || (isConciliated
+            && plan.RequestId is { } requestId
+            && activeById.TryGetValue(requestId, out var request)
+            && !IsApprovedStatus(request.Status));
+
     public static bool IsActive(PlanningCoverageRequestInput request) =>
         !request.RequiresAudit && !IsClosedStatus(request.Status);
+
+    private static bool IsApprovedStatus(string? status) =>
+        string.Equals((status ?? string.Empty).Trim(), "approved", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// Estados de BUK que ya no representan cobertura vigente. Es la regla única que comparten

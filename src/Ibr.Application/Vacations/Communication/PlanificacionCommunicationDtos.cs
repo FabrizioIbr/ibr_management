@@ -202,7 +202,8 @@ public sealed record PlanificacionConciliacionResolveRequest(
     string Decision,
     int? PlanId,
     int? VacationId,
-    string? Justificacion = null);
+    string? Justificacion = null,
+    IReadOnlyList<VacationPlanningAllocationLeg>? Allocation = null);
 
 public sealed record PlanificacionConciliacionResolveResult(
     bool Succeeded,

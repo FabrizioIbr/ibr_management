@@ -93,7 +93,8 @@ public sealed record VacationFractionationPlanned(
     VacationFractionationAttribution Attribution = VacationFractionationAttribution.Inferred,
     bool HasCompleteIdentity = true,
     bool IsContinuous = true,
-    bool IsCompleteInPeriod = true);
+    bool IsCompleteInPeriod = true,
+    string? LinkedRequestStatus = null);
 
 public sealed record VacationFractionationPeriodInput(
     int EmployeeId,

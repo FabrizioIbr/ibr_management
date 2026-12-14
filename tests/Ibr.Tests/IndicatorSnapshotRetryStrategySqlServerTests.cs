@@ -1,4 +1,4 @@
-using Ibr.Application.Time;
+﻿using Ibr.Application.Time;
 using Ibr.Application.Integrations;
 using Ibr.Application.Vacations;
 using Ibr.Application.Vacations.Indicators;
@@ -18,7 +18,7 @@ using Xunit;
 namespace Ibr.Tests;
 
 /// <summary>
-/// Reproduce la configuraciÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â³n de Azure SQL (EnableRetryOnFailure) y valida que la unidad
+/// Reproduce la configuraciÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â³n de Azure SQL (EnableRetryOnFailure) y valida que la unidad
 /// transaccional de apertura se ejecute dentro de la estrategia de reintentos, con idempotencia,
 /// rollback y reintento sobre SQL Server real.
 /// </summary>
@@ -128,7 +128,7 @@ public sealed class IndicatorSnapshotRetryStrategySqlServerTests
     }
 
     [Fact]
-    public async Task Endpoint_manual_reporta_ledger_bloqueado_como_fallo_y_no_fabrica_manifiesto()
+    public async Task Endpoint_manual_publica_captura_provisional_con_excepcion_del_ledger_bloqueado()
     {
         var (master, options, database) = await CreateDatabaseAsync();
         try
@@ -160,16 +160,20 @@ public sealed class IndicatorSnapshotRetryStrategySqlServerTests
                 clock, NullLogger<IntegrationRunner>.Instance);
             var result = await runner.RunAsync(endpointId, IntegrationTrigger.Manual);
 
-            Assert.Equal(IntegrationRunStatus.Failed, result.Status);
-            Assert.Equal(1, result.Counts.Failed);
-            Assert.Contains("ledger_bloquea_necesidad_critica", result.ErrorMessage ?? string.Empty);
+            Assert.Equal(IntegrationRunStatus.Success, result.Status);
+            Assert.Equal(0, result.Counts.Failed);
             await using var verify = new IbrDbContext(options);
-            Assert.Empty(await verify.IndicatorCaptureManifests.AsNoTracking().ToListAsync());
+            var manifest = await verify.IndicatorCaptureManifests.AsNoTracking()
+                .SingleAsync(x => x.CicloHito == "apertura");
+            Assert.True(manifest.Finalizada);
+            Assert.Equal("ConExcepciones", manifest.Estado);
+            Assert.Equal(1, manifest.UniversoIndeterminado);
             Assert.Empty(await verify.IndicatorSnapshots.AsNoTracking().Where(x => x.VersionCalculo == 2).ToListAsync());
+            Assert.Single(await verify.IndicatorCaptureExceptions.AsNoTracking().ToListAsync());
             var storedRun = await verify.IntegrationRuns.AsNoTracking().SingleAsync(x => x.EndpointId == endpointId);
             Assert.Equal(IntegrationTrigger.Manual, storedRun.TriggerType);
-            Assert.Equal(IntegrationRunStatus.Failed, storedRun.Status);
-            Assert.Equal(1, storedRun.Failed);
+            Assert.Equal(IntegrationRunStatus.Success, storedRun.Status);
+            Assert.Equal(0, storedRun.Failed);
         }
         finally
         {
@@ -464,6 +468,95 @@ public sealed class IndicatorSnapshotRetryStrategySqlServerTests
         }
     }
 
+    [Fact]
+    public async Task Migration_99_rollback_reintento_idempotente_y_backfill_de_universo()
+    {
+        var (master, options, database) = await CreateDatabaseAsync();
+        try
+        {
+            await using (var setup = new IbrDbContext(options))
+            {
+                await VacationFractionationSqlServerFixture.CreateSchemaAsync(setup);
+            }
+
+            await ExecuteAsync(ConnectionFor(database), """
+                DROP TABLE IF EXISTS dbo.Indicadores_Ciclo_Excepcion;
+                DROP INDEX IF EXISTS UX_Indicadores_Necesidad_Snapshot_NeedKey_Clase ON dbo.Indicadores_Ciclo_Necesidad_Detalle;
+                DROP INDEX IF EXISTS IX_Indicadores_Necesidad_NeedKey ON dbo.Indicadores_Ciclo_Necesidad_Detalle;
+                DROP INDEX IF EXISTS UX_Indicadores_Ciclo_Empleado ON dbo.Indicadores_Snapshot_Mensual;
+                DROP INDEX IF EXISTS UX_Indicadores_Captura_Ciclo_Hito_Version ON dbo.Indicadores_Ciclo_Captura;
+                DECLARE @dropDefaults nvarchar(max) = N'';
+                SELECT @dropDefaults += N'ALTER TABLE ' + QUOTENAME(OBJECT_SCHEMA_NAME(dc.parent_object_id)) + N'.'
+                    + QUOTENAME(OBJECT_NAME(dc.parent_object_id)) + N' DROP CONSTRAINT ' + QUOTENAME(dc.name) + N';'
+                FROM sys.default_constraints dc
+                JOIN sys.columns c ON c.object_id = dc.parent_object_id AND c.column_id = dc.parent_column_id
+                WHERE c.name IN ('UniversoEsperado','UniversoEvaluado','UniversoIndeterminado',
+                    'UniversoExcluidoJustificado','CapturaVersion','EsProvisional')
+                  AND dc.parent_object_id IN (OBJECT_ID('dbo.Indicadores_Ciclo_Captura'),
+                    OBJECT_ID('dbo.Indicadores_Snapshot_Mensual'));
+                EXEC sys.sp_executesql @dropDefaults;
+                ALTER TABLE dbo.Indicadores_Ciclo_Necesidad_Detalle DROP COLUMN NeedKey;
+                ALTER TABLE dbo.Indicadores_Snapshot_Mensual DROP COLUMN CapturaVersion, EsProvisional;
+                ALTER TABLE dbo.Indicadores_Ciclo_Captura DROP COLUMN UniversoEsperado, UniversoEvaluado,
+                    UniversoIndeterminado, UniversoExcluidoJustificado, CapturaVersion;
+                """);
+
+            var migration = await File.ReadAllTextAsync(FindMigration99());
+            var target = new SqlConnectionStringBuilder(ConnectionFor(database)) { Pooling = false };
+            await using (var connection = new SqlConnection(target.ConnectionString))
+            {
+                await connection.OpenAsync();
+                await ExecuteOnAsync(connection, "BEGIN TRANSACTION;");
+                await ExecuteOnAsync(connection, migration);
+                await ExecuteOnAsync(connection, "ROLLBACK TRANSACTION;");
+            }
+
+            await using (var afterRollback = new IbrDbContext(options))
+            {
+                Assert.Equal(0, await afterRollback.Database.SqlQueryRaw<int>(
+                    "SELECT COUNT(*) AS [Value] FROM sys.columns WHERE object_id=OBJECT_ID('dbo.Indicadores_Ciclo_Captura') AND name='UniversoEvaluado'").SingleAsync());
+                Assert.Equal(0, await afterRollback.Database.SqlQueryRaw<int>(
+                    "SELECT COUNT(*) AS [Value] FROM sys.tables WHERE name='Indicadores_Ciclo_Excepcion'").SingleAsync());
+            }
+
+            await ExecuteAsync(ConnectionFor(database), migration);
+            await using (var seedLegacy = new IbrDbContext(options))
+            {
+                seedLegacy.IndicatorCaptureManifests.Add(new IndicatorCaptureManifest
+                {
+                    Anio = 2026, Mes = 12, CicloHito = "apertura", VersionCalculo = 2,
+                    CapturaVersion = 1, FechaFotografia = null,
+                    InicioHorizonte = new DateOnly(2026, 12, 1),
+                    FinHorizonte = new DateOnly(2027, 2, 28),
+                    FechaProgramada = new DateOnly(2026, 12, 5),
+                    FechaReferencia = new DateOnly(2026, 12, 5),
+                    Estado = "Capturada", UniversoEsperado = 0, FilasCapturadas = 1,
+                    UniversoEvaluado = 0, Finalizada = true
+                });
+                await seedLegacy.SaveChangesAsync();
+            }
+            await ExecuteAsync(ConnectionFor(database), migration);
+            await ExecuteAsync(ConnectionFor(database), migration);
+
+            await using (var verify = new IbrDbContext(options))
+            {
+                var manifest = await verify.IndicatorCaptureManifests.AsNoTracking()
+                    .SingleAsync(x => x.Anio == 2026 && x.Mes == 12);
+                Assert.Equal(1, manifest.UniversoEvaluado);
+                Assert.Equal(1, manifest.UniversoEsperado);
+                Assert.Equal(0, manifest.UniversoIndeterminado);
+                Assert.Equal(1, await verify.Database.SqlQueryRaw<int>(
+                    "SELECT COUNT(*) AS [Value] FROM sys.indexes WHERE object_id=OBJECT_ID('dbo.Indicadores_Snapshot_Mensual') AND name='UX_Indicadores_Ciclo_Empleado' AND is_unique=1").SingleAsync());
+                Assert.Equal(1, await verify.Database.SqlQueryRaw<int>(
+                    "SELECT COUNT(*) AS [Value] FROM sys.tables WHERE name='Indicadores_Ciclo_Excepcion'").SingleAsync());
+            }
+        }
+        finally
+        {
+            await VacationFractionationSqlServerFixture.DropDatabaseAsync(master.ConnectionString, database);
+        }
+    }
+
     private static async Task<(SqlConnectionStringBuilder Master, DbContextOptions<IbrDbContext> Options, string Database)> CreateDatabaseAsync(
         bool retryProbe = false,
         DbCommandInterceptor? interceptor = null)
@@ -527,9 +620,18 @@ public sealed class IndicatorSnapshotRetryStrategySqlServerTests
             var candidate = Path.Combine(directory.FullName, "db", "migrations", "96_2026-12-12_indicadores_fotos_objetivos.sql");
             if (File.Exists(candidate)) return candidate;
         }
-        throw new FileNotFoundException("No se encuentra la migración SQL 96 de Indicadores.");
+        throw new FileNotFoundException("No se encuentra la migraciÃ³n SQL 96 de Indicadores.");
     }
 
+    private static string FindMigration99()
+    {
+        for (var directory = new DirectoryInfo(AppContext.BaseDirectory); directory is not null; directory = directory.Parent)
+        {
+            var candidate = Path.Combine(directory.FullName, "db", "migrations", "99_2026-12-12_indicadores_excepciones_versionado.sql");
+            if (File.Exists(candidate)) return candidate;
+        }
+        throw new FileNotFoundException("No se encontro la migracion SQL 99 de Indicadores.");
+    }
     private sealed class FakeLedgerReader(int employeeId, bool blocked = false) : IPlanningLedgerReader
     {
         public Task<PlanningLedgerSnapshot> LoadAsync(
@@ -574,7 +676,7 @@ public sealed class IndicatorSnapshotRetryStrategySqlServerTests
 
     private sealed class RetryProbeException : Exception;
 
-    /// <summary>Envuelve la estrategia real y aÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â±ade un reintento ante la excepciÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â³n marcadora del test.</summary>
+    /// <summary>Envuelve la estrategia real y aÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â±ade un reintento ante la excepciÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â³n marcadora del test.</summary>
     private sealed class RetryProbeExecutionStrategy(ExecutionStrategyDependencies dependencies) : IExecutionStrategy
     {
         private readonly SqlServerRetryingExecutionStrategy _inner = new(dependencies);
@@ -689,8 +791,10 @@ public sealed class IndicatorSnapshotRetryStrategySqlServerTests
                     || command.CommandText.Contains("MERGE", StringComparison.OrdinalIgnoreCase))
                 && Interlocked.Exchange(ref _armed, 0) == 1)
             {
-                throw new InvalidOperationException("Fallo sintÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â©tico no transitorio para validar rollback.");
+                throw new InvalidOperationException("Fallo sintÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â©tico no transitorio para validar rollback.");
             }
         }
     }
 }
+
+

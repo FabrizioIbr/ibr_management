@@ -190,9 +190,9 @@ else if (model is not null)
                      or VacationFractionationFunctionalState.ExpiredFreeze))
             {
                 <div class="pcol-fractionation-progress">
-                    <VacationFractionationProgress Label="Descanso de 7 días" State="fractionation.Fixed7" Capacity="7m" />
-                    <VacationFractionationProgress Label="Descanso de 8 días" State="fractionation.Fixed8" Capacity="8m" />
-                    <VacationFractionationProgress Label="Días flexibles" State="fractionation.Flexible" Capacity="15m" />
+                    <VacationFractionationProgress Label="Descanso de 7 días" State="fractionation.Fixed7" Capacity="7m" Planned="fractionation.Planned" />
+                    <VacationFractionationProgress Label="Descanso de 8 días" State="fractionation.Fixed8" Capacity="8m" Planned="fractionation.Planned" />
+                    <VacationFractionationProgress Label="Días flexibles" State="fractionation.Flexible" Capacity="15m" Planned="fractionation.Planned" />
                 </div>
             }
         </div>
@@ -440,11 +440,31 @@ else if (model is not null)
                                                 {
                                                     <div class="pdrawer-error">@(simulation.RejectionReason ?? "No hay una distribución válida para estas fechas.")</div>
                                                 }
-                                                else if (SelectedAlternative is { } selectedAlternative)
+                                                else if (availabilitySimulation is { } validSimulation)
                                                 {
-                                                    <article class="pdrawer-option pdrawer-option--selected" aria-label="Distribución seleccionada">
-                                                        @DistributionOption(selectedAlternative)
-                                                    </article>
+                                                    @if (SelectedAlternative is null && validSimulation.Alternatives.Count > 1)
+                                                    {
+                                                        <p class="pdrawer-option__selection-note">Elige la distribución que deseas consumir para habilitar el guardado.</p>
+                                                    }
+                                                    <div class="pdrawer-options" role="radiogroup" aria-label="Alternativas de consumo">
+                                                        @for (var index = 0; index < validSimulation.Alternatives.Count; index++)
+                                                        {
+                                                            var optionIndex = index;
+                                                            var alternative = validSimulation.Alternatives[index];
+                                                            <label class="pdrawer-option @(selectedAlternativeIndex == optionIndex ? "pdrawer-option--selected" : null)">
+                                                                <input class="pdrawer-option__radio" type="radio" name="planningAllocation"
+                                                                       checked="@(selectedAlternativeIndex == optionIndex)"
+                                                                       disabled="@saving" @onchange="@(() => selectedAlternativeIndex = optionIndex)" />
+                                                                <div class="pdrawer-option__choice">
+                                                                    @if (RecommendedAlternativeIndex == optionIndex)
+                                                                    {
+                                                                        <small class="pdrawer-option__recommended">Recomendada · menos descansos</small>
+                                                                    }
+                                                                    @DistributionOption(alternative)
+                                                                </div>
+                                                            </label>
+                                                        }
+                                                    </div>
                                                 }
                                                 @if (SelectedAlternative is { } contextualAlternative
                                                     && contextualAlternative.TemporalAssessment?.ContextMessages is { Count: > 0 } contextMessages)
@@ -843,7 +863,7 @@ else if (model is not null)
             : 0m;
 
     private int DurationInput => Math.Max(1, (int)QuickDays);
-    private int DurationMax => Math.Max(1, (int)Math.Floor(MaxSelectableDays));
+    private int DurationMax => Math.Max(DurationInput, Math.Max(1, (int)Math.Floor(MaxSelectableDays)));
     private VacationPlanningAllocationAlternative? SelectedAlternative =>
         availabilitySimulation is { } simulation
         && selectedAlternativeIndex is { } index
@@ -929,10 +949,7 @@ else if (model is not null)
             {
                 <span>@VacationUi.Date(leg.StartDate) – @VacationUi.Date(leg.EndDate) · @VacationUi.Days(leg.Days) d · @FractionationBlockLabel(leg.Block)</span>
             }
-            @if (GeneratedRestCount(alternative) > 1)
-            {
-                <small>Se guardarán <strong>@GeneratedRestCount(alternative)</strong> descansos.</small>
-            }
+            <small><strong>@GeneratedRestCount(alternative)</strong> @(GeneratedRestCount(alternative) == 1 ? "descanso" : "descansos") · saldo restante <strong>@VacationUi.Days(AlternativeRemaining(alternative)) d</strong>.</small>
             @if (FlexibleRemaining(alternative) is { } remaining)
             {
                 <small>Quedan <strong>@VacationUi.Days(remaining)</strong> @(remaining == 1m ? "día flexible" : "días flexibles").</small>
@@ -994,25 +1011,14 @@ else if (model is not null)
             : "view_week";
 
     private static int GeneratedRestCount(VacationPlanningAllocationAlternative alternative)
-    {
-        var rests = 0;
-        DateOnly? flexibleEnd = null;
-        foreach (var leg in alternative.Legs.OrderBy(leg => leg.StartDate).ThenBy(leg => leg.EndDate))
-        {
-            if (leg.Block == VacationFractionationBlock.Flexible)
-            {
-                if (flexibleEnd is null || flexibleEnd.Value.AddDays(1) != leg.StartDate)
-                    rests++;
-                flexibleEnd = leg.EndDate;
-                continue;
-            }
+        => VacationPlanningAllocationPreference.CountRestBlocks(alternative.Legs);
 
-            flexibleEnd = null;
-            rests++;
-        }
+    private int? RecommendedAlternativeIndex => availabilitySimulation is { } simulation
+        ? VacationPlanningAllocationPreference.RecommendedIndex(simulation.Alternatives)
+        : null;
 
-        return rests;
-    }
+    private static decimal AlternativeRemaining(VacationPlanningAllocationAlternative alternative) =>
+        alternative.PeriodsAfter.Where(period => period.IsAvailableForPlanning).Sum(period => period.ExecutableDaysAvailable);
 
     private static decimal SimulationBalanceBefore(VacationPlanningAvailabilityDto simulation) =>
         simulation.Periods.Where(period => period.IsAvailableForPlanning).Sum(period => period.ExecutableDaysAvailable);
@@ -1682,14 +1688,10 @@ else if (model is not null)
         var oldAllocation = SelectedAlternative?.Legs ?? availabilitySimulation?.ExistingAllocation;
         fractionationPending = shouldSimulateFractionation;
         fractionationError = null;
-        availabilitySimulation = null;
-        selectedAlternativeIndex = null;
-        knownExecutableCapacity = null;
-        impacto = null;
 
         try
         {
-            if (debounce) await Task.Delay(280, token);
+            if (debounce) await Task.Delay(250, token);
             var planId = EsEdicion ? panelBlock?.PlanId : null;
             var resultTask = tipoPlan == "Conjunto"
                 ? MeasurePlanningStageAsync("impact_simulation", () => Presenter.SimularImpactoAsync(
@@ -1718,10 +1720,10 @@ else if (model is not null)
                 }
             }
             availabilitySimulation = simulation;
-            if (simulation is not null) knownExecutableCapacity = simulation.AvailableDays;
+            knownExecutableCapacity = simulation?.AvailableDays;
             selectedAlternativeIndex = simulation is null || simulation.Alternatives.Count == 0
                 ? null
-                : matchingIndex ?? 0;
+                : matchingIndex ?? (simulation.Alternatives.Count == 1 ? 0 : null);
             var result = await resultTask;
             if (!simulationRequestGate.IsCurrent(requestVersion) || token.IsCancellationRequested) return;
             impacto = result is null ? null : PlanningImpactPresentation.Crear(SelectedCalendarMonth, result, model?.PorPlanificar);
@@ -1747,6 +1749,7 @@ else if (model is not null)
             availabilitySimulation = null;
             fractionationPending = false;
             fractionationError = "No se pudo validar la disponibilidad. Intenta nuevamente.";
+            knownExecutableCapacity = null;
         }
     }
 

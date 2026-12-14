@@ -309,6 +309,23 @@ public sealed class VacationMovementPersistenceTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Convenio_no_consume_dias_de_Legales_Vencidas()
+    {
+        await _service.RegistrarDevengoAsync(new VacationAccrualInput(
+            EmployeeId, 10m, VacationMovementBag.LegalesVencidas, Period, D(2025, 12, 31),
+            VinculoLaboralId: Vinculo, EarningPeriodId: Period, PostingKey: "Accrual:expired-only"));
+
+        var command = new VacationConventionCommand(
+            EmployeeId, Vinculo, Period, DocumentedDays: 4m, AvailableNonConsumedDays: 6m,
+            ExpirationDate: D(2027, 12, 31), Date: D(2026, 12, 31), Actor: "tester",
+            PostingKey: "Convention:expired-only");
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => _service.RegistrarConvenioAsync(command));
+        Assert.DoesNotContain(await _db.VacationMovements.AsNoTracking().ToListAsync(), row =>
+            row.PostingKey is "Convention:expired-only:out" or "Convention:expired-only:in");
+    }
+
+    [Fact]
     public async Task Un_historico_sin_vinculo_no_financia_un_consumo_nuevo()
     {
         _db.VacationMovements.Add(new VacationMovement

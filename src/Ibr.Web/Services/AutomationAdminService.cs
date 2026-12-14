@@ -140,6 +140,10 @@ internal sealed class AutomationAdminService(
         }
 
         var cron = NormalizeCron(request.CronExpression);
+        if (IsCacheRefreshCode(request.Code) && cron is not null)
+        {
+            return SaveAutomationResult.Fail("Actualizar caché general solo permite ejecución manual.");
+        }
         if (cron is not null && !TryValidateCron(cron, out var cronError))
         {
             return SaveAutomationResult.Fail(cronError!);
@@ -425,6 +429,11 @@ internal sealed class AutomationAdminService(
             .FirstOrDefaultAsync(item => item.EndpointId == endpointId, cancellationToken);
         if (endpoint is null) return SaveAutomationResult.Fail("El proceso ya no existe. Recarga la lista.");
 
+        if (IsCacheRefreshCode(endpoint.Code) && (NormalizeCron(update.CronExpression) is not null || update.AutoRunEnabled))
+        {
+            return SaveAutomationResult.Fail("Actualizar caché general solo permite ejecución manual.");
+        }
+
         var job = FindJob(endpoint.Connection.Provider, endpoint.Code);
         var communicationBlocked = job?.SendsEmail == true && !CommunicationsEnabled;
         var autoRun = update.AutoRunEnabled && cron is not null && !communicationBlocked;
@@ -478,6 +487,11 @@ internal sealed class AutomationAdminService(
             .Include(item => item.Connection)
             .FirstOrDefaultAsync(item => item.EndpointId == endpointId, cancellationToken);
         if (endpoint is null) return SaveAutomationResult.Fail("El proceso ya no existe. Recarga la lista.");
+
+        if (IsCacheRefreshCode(endpoint.Code) && enabled)
+        {
+            return SaveAutomationResult.Fail("Actualizar caché general solo permite ejecución manual.");
+        }
 
         if (enabled)
         {
@@ -658,6 +672,9 @@ internal sealed class AutomationAdminService(
 
     private static string? NormalizeCron(string? value) =>
         string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+
+    private static bool IsCacheRefreshCode(string code) =>
+        string.Equals(code, "cache-refresh", StringComparison.OrdinalIgnoreCase);
 
     private static bool TryValidateMetadata(
         string? displayName,

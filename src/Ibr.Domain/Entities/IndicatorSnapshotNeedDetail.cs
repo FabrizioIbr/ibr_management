@@ -16,4 +16,7 @@ public sealed class IndicatorSnapshotNeedDetail
     public decimal DiasNecesarios { get; set; }
     public DateOnly InicioHorizonte { get; set; }
     public DateOnly FinHorizonte { get; set; }
+
+    /// <summary>Identidad determinista de la necesidad; no depende de la foto ni del ciclo.</summary>
+    public string? NeedKey { get; set; }
 }

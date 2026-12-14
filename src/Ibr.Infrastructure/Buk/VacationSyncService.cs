@@ -3,6 +3,7 @@ using Ibr.Application.Ceses;
 using Ibr.Application.Time;
 using Ibr.Application.Vacations;
 using Ibr.Domain.Entities;
+using Ibr.Infrastructure.Integrations;
 using Ibr.Infrastructure.Persistence;
 using Ibr.Infrastructure.Vacations;
 using Microsoft.EntityFrameworkCore;
@@ -24,7 +25,8 @@ internal sealed class VacationSyncService(
     IVacationBukLedgerPostingService? bukPosting = null,
     IVacationBukFeedCoordinator? feedCoordinator = null,
     VacationConsolidationStateService? consolidationState = null,
-    IVacationDefinitionCache? definitionCache = null) : IVacationSyncService
+    IVacationDefinitionCache? definitionCache = null,
+    FunctionalCacheRefreshSignal? cacheRefreshSignal = null) : IVacationSyncService
 {
     /// <summary>Solicitudes por transacción para no bloquear <c>Solicitudes_Vacaciones</c> toda la corrida.</summary>
     private const int SaveBatchSize = 100;
@@ -274,6 +276,8 @@ internal sealed class VacationSyncService(
             periods, requests, ledgerUpdated,
             reconciliation.Created, reconciliation.Adjusted, reconciliation.Confirmed, reconciliation.Deleted, reconciliation.Reopened,
             balances.Processed, balances.Updated, balances.Skipped, balances.Failed, balancesFailedIds, balances.OmittedFutureHire);
+        if (projectionTargets.Count > 0 || requests > 0 || ledgerUpdated > 0 || balances.Updated > 0)
+            cacheRefreshSignal?.NotifyRefreshed();
         return new VacationSyncResult(
             periods, requests, 0, ledgerUpdated, failed.Count, failedIds,
             balances.Processed, balances.Updated, balances.Skipped, balances.Failed,
@@ -1557,6 +1561,7 @@ internal sealed class VacationSyncService(
         // La escritura ya está confirmada: se invalida la caché para que la siguiente lectura
         // cargue los valores nuevos. Es el único punto de escritura de definiciones.
         definitionCache?.Invalidate();
+        cacheRefreshSignal?.NotifyRefreshed();
         logger.LogInformation("Definiciones de vacaciones sincronizadas: {Count}.", changed);
         return changed;
     }

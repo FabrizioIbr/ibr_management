@@ -102,6 +102,8 @@ internal static class VacationOpeningClassificationEvidence
         DateOnly asOf)
     {
         if (candidates.Count == 0) return null;
+        var withData = candidates.Where(row => !VacationLedgerProjector.IsEmpty(row)).ToList();
+        if (withData.Count > 0) candidates = withData;
 
         var wantsExpired = string.Equals(movementBag, VacationMovementBag.LegalesVencidas, StringComparison.OrdinalIgnoreCase)
             || string.Equals(movementBag, VacationMovementBag.LegalesVencidasAcumuladas, StringComparison.OrdinalIgnoreCase)

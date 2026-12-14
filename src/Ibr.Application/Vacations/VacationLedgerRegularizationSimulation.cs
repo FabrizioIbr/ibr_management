@@ -13,7 +13,10 @@ public sealed record VacationRegularizationRightTarget(
     bool HasDefinitiveEvidence,
     bool IdentityUnambiguous,
     int? ClosureId = null,
-    decimal CompensatedDays = 0m);
+    decimal CompensatedDays = 0m,
+    string? BukEvidenceKey = null,
+    DateOnly? PeriodStart = null,
+    DateOnly? PeriodEnd = null);
 
 public sealed record VacationRegularizationAssignmentTarget(
     string Bag,
@@ -64,7 +67,13 @@ public sealed record VacationLedgerRegularizationSimulationResult(
     IReadOnlyList<VacationLedgerProjectionRow> After,
     IReadOnlyList<VacationRegularizationMovementProposal> MovementProposals,
     IReadOnlyList<VacationRegularizationClosureProposal> ClosureProposals,
-    IReadOnlyList<string> ReviewReasons);
+    IReadOnlyList<string> ReviewReasons)
+{
+    public IReadOnlyDictionary<string, decimal> RecognizedRightsBefore { get; init; } =
+        new Dictionary<string, decimal>(StringComparer.OrdinalIgnoreCase);
+    public IReadOnlyDictionary<string, decimal> RecognizedRightsAfter { get; init; } =
+        new Dictionary<string, decimal>(StringComparer.OrdinalIgnoreCase);
+}
 
 /// <summary>
 /// Simula regularizaciones focalizadas sobre un snapshot inmutable. Usa el proyector Ledger V2
@@ -93,7 +102,7 @@ public static class VacationLedgerRegularizationSimulation
 
         var reasons = new List<string>();
         if (movements.Any(item => item.EmployeeId != employeeId))
-            reasons.Add("El snapshot contiene movimientos de más de un colaborador.");
+            reasons.Add("El snapshot contiene movimientos de m�s de un colaborador.");
 
         foreach (var target in rightTargets)
         {
@@ -103,12 +112,13 @@ public static class VacationLedgerRegularizationSimulation
                 reasons.Add($"{target.Period}: falta evidencia definitiva del derecho.");
             if (!target.IdentityUnambiguous || string.IsNullOrWhiteSpace(target.VinculoLaboralId)
                 || string.IsNullOrWhiteSpace(target.EarningPeriodId))
-                reasons.Add($"{target.Period}: identidad laboral o período de devengo ambiguo.");
+                reasons.Add($"{target.Period}: identidad laboral o per�odo de devengo ambiguo.");
             if (rightTargets.Count(item => Same(item.Period, target.Period)) > 1)
-                reasons.Add($"{target.Period}: hay más de un objetivo de derecho para el mismo período.");
+                reasons.Add($"{target.Period}: hay m�s de un objetivo de derecho para el mismo per�odo.");
 
             var periodIdentity = movements.Where(item => Same(item.Period, target.Period)
-                    && item.Bag == VacationMovementBag.Legales
+                    && item.Bag is VacationMovementBag.Legales or VacationMovementBag.LegalesVencidas
+                    && item.IsActive
                     && !string.IsNullOrWhiteSpace(item.VinculoLaboralId))
                 .Select(item => (item.VinculoLaboralId!.Trim(), item.EarningPeriodId?.Trim() ?? string.Empty))
                 .Distinct()
@@ -117,30 +127,42 @@ public static class VacationLedgerRegularizationSimulation
                 || (periodIdentity.Count == 1
                     && (!Same(periodIdentity[0].Item1, target.VinculoLaboralId)
                         || !Same(periodIdentity[0].Item2, target.EarningPeriodId))))
-                reasons.Add($"{target.Period}: los movimientos actuales no corresponden inequívocamente a la identidad objetivo.");
+                reasons.Add($"{target.Period}: los movimientos actuales no corresponden inequ�vocamente a la identidad objetivo.");
+            var expiredOpeningRights = movements.Where(item => item.IsActive
+                && (Same(item.Period, target.Period) || Same(item.EarningPeriodId, target.Period))
+                && item.Bag == VacationMovementBag.LegalesVencidas
+                && item.Type == VacationMovementType.Ajuste
+                && item.SourceRecordKey is VacationOpeningComponent.Derechos or "Regularizacion:Derecho"
+                && !VacationRightRecognition.IsExactlyReversed(item, movements))
+                .ToList();
+            if (expiredOpeningRights.Any(item => string.IsNullOrWhiteSpace(item.VinculoLaboralId)
+                    || string.IsNullOrWhiteSpace(item.EarningPeriodId)
+                    || !Same(item.VinculoLaboralId, target.VinculoLaboralId)
+                    || !Same(item.EarningPeriodId, target.EarningPeriodId)))
+                reasons.Add($"{target.Period}: el derecho de apertura vencido carece de v�nculo o per�odo de devengo coincidente.");
             if (movements.Any(item => Same(item.Period, target.Period)
                                       && item.ReferenceType == VacationMovementReference.Apertura
                                       && item.SourceRecordKey == VacationOpeningComponent.Derechos
                                       && !target.HasDefinitiveEvidence))
-                reasons.Add($"{target.Period}: el derecho proviene de una apertura histórica; requiere revisión individual y no se regulariza con este flujo focalizado.");
+                reasons.Add($"{target.Period}: el derecho proviene de una apertura hist�rica; requiere revisi�n individual y no se regulariza con este flujo focalizado.");
         }
 
         foreach (var target in requestTargets)
         {
             if (!target.HasDefinitiveEvidence)
-                reasons.Add($"Solicitud {target.VacationId}: falta evidencia definitiva de asignación.");
+                reasons.Add($"Solicitud {target.VacationId}: falta evidencia definitiva de asignaci�n.");
             if (!target.IdentityUnambiguous || string.IsNullOrWhiteSpace(target.VinculoLaboralId)
                 || string.IsNullOrWhiteSpace(target.EarningPeriodId))
                 reasons.Add($"Solicitud {target.VacationId}: identidad laboral o de devengo ambigua.");
             if (Math.Abs(target.Assignments.Sum(item => item.Days) - target.CalendarDays) > Tolerance)
-                reasons.Add($"Solicitud {target.VacationId}: las asignaciones objetivo no suman sus días calendario.");
+                reasons.Add($"Solicitud {target.VacationId}: las asignaciones objetivo no suman sus d�as calendario.");
             if (target.Assignments.Any(item => item.Days <= 0m
                                                || string.IsNullOrWhiteSpace(item.Period)
                                                || string.IsNullOrWhiteSpace(item.Bag)))
-                reasons.Add($"Solicitud {target.VacationId}: hay asignaciones objetivo inválidas.");
+                reasons.Add($"Solicitud {target.VacationId}: hay asignaciones objetivo inv�lidas.");
             if (target.Assignments.GroupBy(item => (item.Bag.Trim(), item.Period.Trim()),
                     new AssignmentKeyComparer()).Any(group => group.Count() > 1))
-                reasons.Add($"Solicitud {target.VacationId}: hay asignaciones objetivo duplicadas por bolsa y período.");
+                reasons.Add($"Solicitud {target.VacationId}: hay asignaciones objetivo duplicadas por bolsa y per�odo.");
 
             var source = movements.Where(item => item.Id == target.MovementId
                 && item.Type == VacationMovementType.Goce
@@ -150,7 +172,7 @@ public static class VacationLedgerRegularizationSimulation
                 && item.ReversalOfMovementId is null).ToList();
             if (source.Count != 1)
             {
-                reasons.Add($"Solicitud {target.VacationId}: no se identifica un único movimiento Goce vigente.");
+                reasons.Add($"Solicitud {target.VacationId}: no se identifica un �nico movimiento Goce vigente.");
                 continue;
             }
 
@@ -160,13 +182,13 @@ public static class VacationLedgerRegularizationSimulation
                     && !Same(sourceMovement.EarningPeriodId, target.EarningPeriodId)))
                 reasons.Add($"Solicitud {target.VacationId}: el movimiento no coincide con la identidad objetivo.");
             if (Math.Abs(Math.Abs(sourceMovement.Days) - target.CalendarDays) > Tolerance)
-                reasons.Add($"Solicitud {target.VacationId}: el movimiento no coincide con los días calendario.");
+                reasons.Add($"Solicitud {target.VacationId}: el movimiento no coincide con los d�as calendario.");
 
             var existing = effectiveAssignments.Where(item => item.MovementId == target.MovementId).ToList();
             if (Math.Abs(existing.Sum(item => item.Days) - target.CalendarDays) > Tolerance)
-                reasons.Add($"Solicitud {target.VacationId}: las asignaciones efectivas actuales están incompletas o ambiguas.");
+                reasons.Add($"Solicitud {target.VacationId}: las asignaciones efectivas actuales est�n incompletas o ambiguas.");
             if (existing.Any(item => string.IsNullOrWhiteSpace(item.Period) || string.IsNullOrWhiteSpace(item.Bag)))
-                reasons.Add($"Solicitud {target.VacationId}: una asignación efectiva no tiene bolsa o período.");
+                reasons.Add($"Solicitud {target.VacationId}: una asignaci�n efectiva no tiene bolsa o per�odo.");
         }
 
         foreach (var target in aggregateTargets)
@@ -178,7 +200,7 @@ public static class VacationLedgerRegularizationSimulation
                 reasons.Add($"{target.Period}: identidad del consumo agregado ambigua.");
             if (target.CurrentDays < 0m || target.TargetDays < 0m
                 || target.VerifiedRequestDays < 0m || target.OtherIdentifiedDays < 0m)
-                reasons.Add($"{target.Period}: los días del consumo agregado no pueden ser negativos.");
+                reasons.Add($"{target.Period}: los d�as del consumo agregado no pueden ser negativos.");
             if (Math.Abs(target.TargetDays - target.VerifiedRequestDays - target.OtherIdentifiedDays) > Tolerance)
                 reasons.Add($"{target.Period}: el consumo objetivo agregado no concilia con la evidencia.");
 
@@ -195,15 +217,20 @@ public static class VacationLedgerRegularizationSimulation
         foreach (var evidenceGroup in aggregateTargets.GroupBy(item => (item.VacationId, item.RequestCalendarDays)))
         {
             if (Math.Abs(evidenceGroup.Sum(item => item.VerifiedRequestDays) - evidenceGroup.Key.RequestCalendarDays) > Tolerance)
-                reasons.Add($"Solicitud {evidenceGroup.Key.VacationId}: la evidencia asignada no suma sus días calendario.");
+                reasons.Add($"Solicitud {evidenceGroup.Key.VacationId}: la evidencia asignada no suma sus d�as calendario.");
         }
 
         var before = VacationLedgerProjector.Build(movements, effectiveAssignments);
+        var recognizedRightsBefore = RecognizedRights(rightTargets, before, movements);
         var simulationKey = BuildSimulationKey(employeeId, movements, effectiveAssignments, rightTargets, requestTargets, aggregateTargets);
         if (reasons.Count > 0)
         {
             return new VacationLedgerRegularizationSimulationResult(
-                "PendienteRevision", simulationKey, before, before, [], [], reasons.Distinct().ToList());
+                "PendienteRevision", simulationKey, before, before, [], [], reasons.Distinct().ToList())
+            {
+                RecognizedRightsBefore = recognizedRightsBefore,
+                RecognizedRightsAfter = recognizedRightsBefore,
+            };
         }
 
         var afterMovements = movements.ToList();
@@ -215,9 +242,9 @@ public static class VacationLedgerRegularizationSimulation
 
         foreach (var target in rightTargets)
         {
-            var current = before.Where(row => Same(row.Period, target.Period)
-                                               && row.BagType == VacationLedgerCategory.Legales)
-                .Sum(row => row.Ganadas);
+            var current = VacationRightRecognition.SumRecognizedEarned(target.Period,
+                target.VinculoLaboralId, target.EarningPeriodId, before, movements,
+                target.PeriodStart, target.PeriodEnd);
             var delta = decimal.Round(target.EarnedDays - current, 4, MidpointRounding.AwayFromZero);
             if (delta != 0m)
             {
@@ -307,6 +334,7 @@ public static class VacationLedgerRegularizationSimulation
         }
 
         var after = VacationLedgerProjector.Build(afterMovements, afterAssignments);
+        var recognizedRightsAfter = RecognizedRights(rightTargets, after, afterMovements);
         foreach (var target in closureTargets)
         {
             var projected = after.FirstOrDefault(row => Same(row.Period, target.Period)
@@ -327,7 +355,11 @@ public static class VacationLedgerRegularizationSimulation
         {
             return new VacationLedgerRegularizationSimulationResult(
                 "PendienteRevision", simulationKey, before, after, movementProposals, closureProposals,
-                ["La proyección corregida genera un saldo negativo nuevo; requiere evidencia o revisión adicional."]);
+                ["La proyecci�n corregida genera un saldo negativo nuevo; requiere evidencia o revisi�n adicional."])
+            {
+                RecognizedRightsBefore = recognizedRightsBefore,
+                RecognizedRightsAfter = recognizedRightsAfter,
+            };
         }
 
         return new VacationLedgerRegularizationSimulationResult(
@@ -337,8 +369,23 @@ public static class VacationLedgerRegularizationSimulation
             after,
             movementProposals,
             closureProposals,
-            []);
+            [])
+        {
+            RecognizedRightsBefore = recognizedRightsBefore,
+            RecognizedRightsAfter = recognizedRightsAfter,
+        };
     }
+
+    private static IReadOnlyDictionary<string, decimal> RecognizedRights(
+        IReadOnlyList<VacationRegularizationRightTarget> targets,
+        IReadOnlyList<VacationLedgerProjectionRow> projection,
+        IReadOnlyList<VacationLedgerEntry> movements) =>
+        targets.GroupBy(target => target.Period, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(group => group.Key,
+                group => VacationRightRecognition.SumRecognizedEarned(group.Key,
+                    group.First().VinculoLaboralId, group.First().EarningPeriodId, projection, movements,
+                    group.First().PeriodStart, group.First().PeriodEnd),
+                StringComparer.OrdinalIgnoreCase);
 
     private static string BuildSimulationKey(
         int employeeId,
@@ -356,7 +403,7 @@ public static class VacationLedgerRegularizationSimulation
                      .ThenBy(item => item.Period, StringComparer.Ordinal))
             canonical.Append($"E|{assignment.MovementId}|{assignment.Bag}|{assignment.Period}|{Decimal(assignment.Days)}\n");
         foreach (var item in rights.OrderBy(item => item.Period, StringComparer.Ordinal))
-            canonical.Append($"R|{item.Period}|{Decimal(item.EarnedDays)}|{item.VinculoLaboralId}|{item.EarningPeriodId}|{item.ClosureId}\n");
+            canonical.Append($"R|{item.Period}|{Decimal(item.EarnedDays)}|{item.VinculoLaboralId}|{item.EarningPeriodId}|{item.ClosureId}|{item.BukEvidenceKey}\n");
         foreach (var request in requests.OrderBy(item => item.VacationId))
         {
             canonical.Append($"Q|{request.VacationId}|{request.MovementId}|{Decimal(request.CalendarDays)}|{request.VinculoLaboralId}|{request.EarningPeriodId}\n");
@@ -384,3 +431,6 @@ public static class VacationLedgerRegularizationSimulation
             StringComparer.OrdinalIgnoreCase.GetHashCode(value.Item2));
     }
 }
+
+
+

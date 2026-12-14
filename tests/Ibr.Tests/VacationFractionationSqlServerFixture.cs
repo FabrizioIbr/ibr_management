@@ -59,6 +59,8 @@ internal static class VacationFractionationSqlServerFixture
             var indicatorsMigration = await File.ReadAllTextAsync(LocateMigration96());
             await ExecuteBatchAsync(connection, indicatorsMigration);
             await ExecuteBatchAsync(connection, indicatorsMigration);
+            var exceptionMigration = await File.ReadAllTextAsync(LocateMigration99());
+            await ExecuteBatchAsync(connection, exceptionMigration);
         }
     }
 
@@ -150,4 +152,20 @@ internal static class VacationFractionationSqlServerFixture
 
         throw new FileNotFoundException("No se encontró la migración 96 de Indicadores para la prueba aislada.");
     }
+    private static string LocateMigration99()
+    {
+        foreach (var start in new[] { AppContext.BaseDirectory, Directory.GetCurrentDirectory() })
+        {
+            var directory = new DirectoryInfo(start);
+            while (directory is not null)
+            {
+                var candidate = Path.Combine(directory.FullName, "db", "migrations", "99_2026-12-12_indicadores_excepciones_versionado.sql");
+                if (File.Exists(candidate)) return candidate;
+                directory = directory.Parent;
+            }
+        }
+
+        throw new FileNotFoundException("No se encontro la migracion 99 de Indicadores para la prueba aislada.");
+    }
 }
+

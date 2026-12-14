@@ -17,7 +17,36 @@ public static class VacationConfidenceReevaluation
         DateOnly End,
         decimal Days,
         decimal AttributedDays,
-        string Status);
+        string Status)
+    {
+        /// <summary>Indica si todas las asignaciones efectivas tienen vínculo y período contractual.</summary>
+        public bool IdentityComplete { get; init; } = true;
+
+        /// <summary>Distribución efectiva conservada por bolsa y período contractual.</summary>
+        public IReadOnlyList<RequestAttributionSlice> AttributionSlices { get; init; } = [];
+    }
+
+    public sealed record RequestAttributionSlice(
+        string Bag,
+        string? Period,
+        string? EarningPeriodId,
+        string? VinculoLaboralId,
+        decimal Days);
+
+    public static class RequestAttributionStatus
+    {
+        public const string Completa = "Completa";
+        public const string Insuficiente = "Insuficiente";
+        public const string Excesiva = "Excesiva";
+        public const string IdentidadIncompleta = "IdentidadIncompleta";
+    }
+
+    public sealed record RequestAttribution(
+        int VacationId,
+        decimal ExpectedDays,
+        decimal AttributedDays,
+        string Status,
+        bool IdentityComplete);
 
     public sealed record Input(
         int EmployeeId,
@@ -55,7 +84,13 @@ public static class VacationConfidenceReevaluation
         decimal SaldoFuncional,
         decimal TruncasPendientes,
         IReadOnlyList<int> RequestsWithoutAttribution,
-        bool RequiresManual);
+        bool RequiresManual)
+    {
+        public IReadOnlyList<RequestAttribution> RequestAttributions { get; init; } = [];
+        public IReadOnlyList<int> RequestsWithCompleteAttribution { get; init; } = [];
+        public IReadOnlyList<int> RequestsWithExcessiveAttribution { get; init; } = [];
+        public IReadOnlyList<int> RequestsWithIncompleteIdentity { get; init; } = [];
+    }
 
     private const decimal Tolerance = 0.005m;
 
@@ -81,9 +116,30 @@ public static class VacationConfidenceReevaluation
         var saldoFuncional = Round(ganadas + truncas - gozadas);
         var truncasPendientes = Round(truncas - reconocidas);
 
-        var sinAtribucion = requests
-            .Where(request => request.AttributedDays + Tolerance < request.Days)
-            .Select(request => request.VacationId)
+        var attributions = requests
+            .Select(request => Classify(request, input.Cutoff))
+            .ToList();
+        var sinAtribucion = attributions
+            .Where(row => row.Status == RequestAttributionStatus.Insuficiente)
+            .Select(row => row.VacationId)
+            .Distinct()
+            .OrderBy(id => id)
+            .ToList();
+        var excesivas = attributions
+            .Where(row => row.Status == RequestAttributionStatus.Excesiva)
+            .Select(row => row.VacationId)
+            .Distinct()
+            .OrderBy(id => id)
+            .ToList();
+        var identidadIncompleta = attributions
+            .Where(row => row.Status == RequestAttributionStatus.IdentidadIncompleta)
+            .Select(row => row.VacationId)
+            .Distinct()
+            .OrderBy(id => id)
+            .ToList();
+        var completas = attributions
+            .Where(row => row.Status == RequestAttributionStatus.Completa)
+            .Select(row => row.VacationId)
             .Distinct()
             .OrderBy(id => id)
             .ToList();
@@ -107,17 +163,22 @@ public static class VacationConfidenceReevaluation
                     ? $"Derechos C3 ({ganadas:0.####}) difieren de C4 ({input.GanadasC4:0.####}); requiere revisión."
                     : "Inconsistencia contable demostrable.";
         }
-        else if (input.AttributionPending || input.AdelantoPending || sinAtribucion.Count > 0
-                 || enCurso.Count > 0 || futuras.Count > 0)
+        else if (input.AttributionPending || input.AdelantoPending
+                 || excesivas.Count > 0 || identidadIncompleta.Count > 0
+                 || sinAtribucion.Count > 0 || enCurso.Count > 0 || futuras.Count > 0)
         {
             propuesta = Media;
             motivo = input.AdelantoPending
                 ? "Derechos C3 sustentados; solicitud previa al aniversario: adelanto/regularización pendiente."
                 : input.AttributionPending
                     ? "Derechos C3 sustentados; atribución histórica (macro) pendiente de confirmar sin duplicar goce."
-                    : sinAtribucion.Count > 0
-                        ? "Derechos C3 sustentados; hay solicitudes con atribución incompleta."
-                        : "Derechos C3 sustentados; existen reservas futuras o solicitudes en curso.";
+                    : excesivas.Count > 0
+                        ? "Derechos C3 sustentados; hay solicitudes con atribución superior a sus días exigibles."
+                        : identidadIncompleta.Count > 0
+                            ? "Derechos C3 sustentados; hay asignaciones con identidad laboral o período incompleto."
+                            : sinAtribucion.Count > 0
+                                ? "Derechos C3 sustentados; hay solicitudes con atribución efectiva insuficiente."
+                                : "Derechos C3 sustentados; existen reservas futuras o solicitudes en curso.";
         }
         else
         {
@@ -128,6 +189,8 @@ public static class VacationConfidenceReevaluation
         var requiereManual = propuesta == Baja
                              || input.AdelantoPending
                              || input.AttributionPending
+                             || excesivas.Count > 0
+                             || identidadIncompleta.Count > 0
                              || sinAtribucion.Count > 0
                              || enCurso.Count > 0
                              || futuras.Count > 0;
@@ -147,7 +210,13 @@ public static class VacationConfidenceReevaluation
             saldoFuncional,
             truncasPendientes,
             sinAtribucion,
-            requiereManual);
+            requiereManual)
+        {
+            RequestAttributions = attributions,
+            RequestsWithCompleteAttribution = completas,
+            RequestsWithExcessiveAttribution = excesivas,
+            RequestsWithIncompleteIdentity = identidadIncompleta,
+        };
     }
 
     /// <summary>Dry-run: evalúa un lote sin escribir.</summary>
@@ -156,6 +225,39 @@ public static class VacationConfidenceReevaluation
             .OrderBy(result => result.EmployeeId)
             .ToList();
 
+    private static RequestAttribution Classify(RequestEvidence request, DateOnly cutoff)
+    {
+        var expected = ExpectedDays(request, cutoff);
+        var status = !request.IdentityComplete
+            ? RequestAttributionStatus.IdentidadIncompleta
+            : request.AttributedDays + Tolerance < expected
+                ? RequestAttributionStatus.Insuficiente
+                : request.AttributedDays > expected + Tolerance
+                    ? RequestAttributionStatus.Excesiva
+                    : RequestAttributionStatus.Completa;
+        return new RequestAttribution(
+            request.VacationId,
+            expected,
+            Round(request.AttributedDays),
+            status,
+            request.IdentityComplete);
+    }
+
+    /// <summary>
+    /// Días exigibles a la fecha de corte. Una solicitud completada exige todos sus días; una
+    /// solicitud en curso exige la fracción proporcional ya transcurrida, igual que la semántica
+    /// de goce progresivo usada por la sincronización. Una solicitud futura exige cero.
+    /// </summary>
+    private static decimal ExpectedDays(RequestEvidence request, DateOnly cutoff)
+    {
+        if (request.Start > cutoff) return 0m;
+        if (request.End <= cutoff) return Round(request.Days);
+
+        var total = request.End.DayNumber - request.Start.DayNumber + 1;
+        if (total <= 0) return 0m;
+        var elapsed = cutoff.DayNumber - request.Start.DayNumber + 1;
+        return decimal.Round(request.Days * elapsed / total, 2, MidpointRounding.AwayFromZero);
+    }
     private static decimal Round(decimal value) =>
         decimal.Round(value, 4, MidpointRounding.AwayFromZero);
 }

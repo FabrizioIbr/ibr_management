@@ -239,8 +239,8 @@ internal static class VacationPeriodCloseV2
         var persisted = await db.PeriodosApiBuk
             .AsNoTracking()
             .Where(row => row.EmployeeId == employeeId
-                          && row.PeriodStartDate >= period.Start.AddDays(-1)
-                          && row.PeriodStartDate <= period.Start.AddDays(1)
+                          && row.PeriodStartDate >= period.Start.AddMonths(-1)
+                          && row.PeriodStartDate <= period.Start.AddMonths(1)
                           && !row.IsProportional
                           && !row.Compensated
                           && row.EarnedDays > 0m)
@@ -250,8 +250,8 @@ internal static class VacationPeriodCloseV2
             .Entries<VacationApiBuk>()
             .Where(entry => entry.State == EntityState.Added
                             && entry.Entity.EmployeeId == employeeId
-                            && entry.Entity.PeriodStartDate >= period.Start.AddDays(-1)
-                            && entry.Entity.PeriodStartDate <= period.Start.AddDays(1)
+                            && entry.Entity.PeriodStartDate >= period.Start.AddMonths(-1)
+                            && entry.Entity.PeriodStartDate <= period.Start.AddMonths(1)
                             && !entry.Entity.IsProportional
                             && !entry.Entity.Compensated
                             && entry.Entity.EarnedDays > 0m)
@@ -270,14 +270,10 @@ internal static class VacationPeriodCloseV2
         // truncas son bolsas separadas y no pueden sumarse como un segundo derecho anual.
         var rows = source.ToList();
         var candidates = rows
-            .Where(row => row.PeriodStartDate >= period.Start.AddDays(-1)
-                          && row.PeriodStartDate <= period.Start.AddDays(1)
-                          && IsAnnualLegal(row.VacationDefinitionId, row.IsProportional, row.Compensated, row.EarnedDays, definitions)
-                          && (row.PeriodEndDate is null
-                              || (row.PeriodEndDate >= period.End.AddDays(-1)
-                                  && row.PeriodEndDate <= period.End.AddDays(1))))
+            .Where(row => VacationBukPeriodResolver.IsAnnualLegal(
+                    row.VacationDefinitionId, row.IsProportional, row.Compensated, row.EarnedDays, definitions)
+                && VacationAnnualWindowMatcher.Matches(row.PeriodStartDate, row.PeriodEndDate, period))
             .ToList();
-
         // earned_vacations no expone VinculoLaboralId. Para no asignar evidencia a dos
         // aniversarios cercanos, aceptamos una sola fila ordinaria dentro de la ventana
         // explícita ±1 día; duplicidad o dos definiciones candidatas es conflicto.
@@ -289,25 +285,6 @@ internal static class VacationPeriodCloseV2
 
         return new VacationTargetRightEvidence(target > 0m ? Round(target) : 0m, target > 0m);
     }
-
-    private static bool IsAnnualLegal(
-        int? definitionId,
-        bool isProportional,
-        bool compensated,
-        decimal earnedDays,
-        IReadOnlyDictionary<int, VacationDefinition> definitions) =>
-        earnedDays > 0m
-        && !isProportional
-        && !compensated
-        && (definitionId is not { } definitionKey
-            || definitions.GetValueOrDefault(definitionKey)?.EsNoVencible != true)
-        && string.Equals(
-            BukDefinitionBag.Of(
-                definitionId,
-                isProportional,
-                definitionId is { } id ? definitions.GetValueOrDefault(id) : null),
-            BukDefinitionBag.Legales,
-            StringComparison.Ordinal);
 
     private static async Task EnsureCurrentPeriodRowsAsync(
         IbrDbContext db,

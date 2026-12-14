@@ -48,6 +48,50 @@ public sealed class VacationLedgerV2SqlServerTests
     private static readonly DateTimeOffset Now = new(2026, 11, 19, 17, 0, 0, TimeSpan.Zero);
 
     [SqlServerFact]
+    public async Task Compensacion_sobre_bolsa_vencida_es_rechazada_y_se_conserva_el_check_legal()
+    {
+        var baseConnection = Environment.GetEnvironmentVariable("IBR_SQLSERVER_TEST_CONNECTION")!;
+        var databaseName = $"ibr_expired_comp_it_{Guid.NewGuid():N}";
+        var master = new SqlConnectionStringBuilder(baseConnection) { InitialCatalog = "master" };
+        var isolated = new SqlConnectionStringBuilder(baseConnection) { InitialCatalog = databaseName };
+        await ExecuteAsync(master.ConnectionString, $"CREATE DATABASE [{databaseName}];");
+        try
+        {
+            var options = new DbContextOptionsBuilder<IbrDbContext>().UseSqlServer(isolated.ConnectionString).Options;
+            await using (var db = new IbrDbContext(options))
+            {
+                await CreateSchemaAsync(db);
+                await SeedAsync(db);
+                await db.Database.ExecuteSqlRawAsync("ALTER TABLE dbo.Vacaciones_Movimientos WITH CHECK ADD CONSTRAINT CK_Mov_Compensacion_Legales CHECK (TipoMovimiento NOT IN ('Compensacion', 'Compensadas') OR Bolsa = 'Legales');");
+            }
+
+            var factory = new TestDbContextFactory(options);
+            var service = new VacationMovementService(factory, new AllowAllWriteGuard(), new FixedClock(Now));
+            await service.RegistrarDevengoAsync(new VacationAccrualInput(
+                EmployeeId, 12m, VacationMovementBag.LegalesVencidas, "2020-2021", new DateOnly(2020, 8, 1),
+                VinculoLaboralId: Vinculo, EarningPeriodId: "2020-2021", PostingKey: "Expired:earned"));
+            await Assert.ThrowsAsync<InvalidOperationException>(() => service.RegistrarCompensacionAsync(new VacationCompensationInput(
+                EmployeeId, 4m, VacationMovementBag.LegalesVencidas, Today, "2020-2021",
+                Reason: "Documento histórico válido", CreatedBy: "rrhh@test.local", VinculoLaboralId: Vinculo,
+                EarningPeriodId: "2020-2021", PostingKey: "Expired:compensation")));
+            var legal = await service.RegistrarDevengoAsync(new VacationAccrualInput(
+                EmployeeId, 5m, VacationMovementBag.Legales, "2026-2027", HireDate,
+                VinculoLaboralId: Vinculo, EarningPeriodId: "2026-2027", PostingKey: "Legal:earned"));
+            Assert.Equal(VacationMovementBag.Legales, legal.Bag);
+            var legalCompensation = await service.RegistrarCompensacionAsync(new VacationCompensationInput(
+                EmployeeId, 2m, VacationMovementBag.Legales, Today, "2026-2027",
+                CreatedBy: "rrhh@test.local", VinculoLaboralId: Vinculo,
+                EarningPeriodId: "2026-2027", PostingKey: "Legal:compensation"));
+            Assert.Equal(VacationMovementBag.Legales, legalCompensation.Bag);
+        }
+        finally
+        {
+            await ExecuteAsync(master.ConnectionString,
+                $"IF DB_ID(N'{databaseName}') IS NOT NULL BEGIN ALTER DATABASE [{databaseName}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [{databaseName}]; END");
+        }
+    }
+
+    [SqlServerFact]
     public async Task Truncas_y_solicitudes_Buk_son_idempotentes_en_sqlserver()
     {
         var baseConnection = Environment.GetEnvironmentVariable("IBR_SQLSERVER_TEST_CONNECTION")!;
@@ -355,7 +399,7 @@ public sealed class VacationLedgerV2SqlServerTests
             var migrationTargets = ParseMigration90Targets(migrationScript);
             Assert.Equal(56, migrationTargets.Count);
             await EnsureMigration90TargetsAsync(testConnection.ConnectionString, migrationTargets);
-            await CopyLedgerChecksFromTestDatabaseAsync(baseConnection, testConnection.ConnectionString);
+            await ApplyCanonicalLedgerChecksAsync(testConnection.ConnectionString);
             await ExecuteAsync(testConnection.ConnectionString, Regex.Replace(
                 migrationScript, @"^\s*GO\s*$", string.Empty,
                 RegexOptions.Multiline | RegexOptions.IgnoreCase));
@@ -658,7 +702,7 @@ public sealed class VacationLedgerV2SqlServerTests
 
         // El esquema efímero se genera desde el modelo ya actualizado; no se repite la
         // validación de la migración 90 que ya quedó aprobada en 6.S.3.E.
-        await CopyLedgerChecksFromTestDatabaseAsync(baseConnection, isolatedConnection);
+        await ApplyCanonicalLedgerChecksAsync(isolatedConnection);
         Assert.Equal(4, await ReadScaleAsync(isolatedConnection, "Vacaciones_ApiBuk", "EarnedDays"));
         Assert.Equal(4, await ReadScaleAsync(isolatedConnection, "Vacaciones_Movimientos", "Dias"));
 
@@ -1552,7 +1596,10 @@ public sealed class VacationLedgerV2SqlServerTests
             Assert.Equal(5, await CountMovementsAsync(factory, [employeeId]));
 
             var accepted = approved with { ApprovedSimulationKey = refreshedDryRun.Simulation.SimulationKey };
-            var applied = await service.ExecuteAsync(accepted);
+            var concurrent = await Task.WhenAll(service.ExecuteAsync(accepted), service.ExecuteAsync(accepted));
+            Assert.Contains(concurrent, result => result.Status == "Aplicada");
+            Assert.Contains(concurrent, result => result.Status == "YaAplicada");
+            var applied = concurrent.Single(result => result.Status == "Aplicada");
             Assert.Equal("Aplicada", applied.Status);
             Assert.Equal(3, applied.MovementsInserted);
             Assert.Equal(8, await CountMovementsAsync(factory, [employeeId]));
@@ -2461,40 +2508,18 @@ public sealed class VacationLedgerV2SqlServerTests
         await ExecuteAsync(connectionString, string.Join("\n", statements));
     }
 
-    private static async Task CopyLedgerChecksFromTestDatabaseAsync(string sourceConnection, string targetConnection)
+    private static Task ApplyCanonicalLedgerChecksAsync(string targetConnection)
     {
-        var checks = new List<(string Table, string Name, string Definition, bool Disabled, bool NotTrusted)>();
-        await using (var source = new SqlConnection(sourceConnection))
-        {
-            await source.OpenAsync();
-            await using var command = new SqlCommand("""
-                SELECT t.name, cc.name, cc.definition, cc.is_disabled, cc.is_not_trusted
-                FROM sys.check_constraints cc
-                JOIN sys.tables t ON t.object_id=cc.parent_object_id
-                WHERE (t.name=N'Vacaciones_Movimientos' AND cc.name=N'CK_Mov_Dias_NoCero')
-                   OR (t.name=N'Solicitud_Asignaciones' AND cc.name=N'CK_Asig_Dias_Positivo')
-                   OR (t.name=N'Vacaciones_LedgerFinal' AND cc.name=N'CK_Ledger_Tipo')
-                ORDER BY t.name, cc.name;
-                """, source);
-            await using var reader = await command.ExecuteReaderAsync();
-            while (await reader.ReadAsync())
-                checks.Add((reader.GetString(0), reader.GetString(1), reader.GetString(2),
-                    reader.GetBoolean(3), reader.GetBoolean(4)));
-        }
-
-        Assert.Equal(3, checks.Count);
-        foreach (var check in checks)
-        {
-            var table = check.Table.Replace("]", "]]", StringComparison.Ordinal);
-            var name = check.Name.Replace("]", "]]", StringComparison.Ordinal);
-            var trustClause = check.NotTrusted || check.Disabled ? "WITH NOCHECK" : "WITH CHECK";
-            var definition = check.Definition;
-            var sql = $"IF NOT EXISTS (SELECT 1 FROM sys.check_constraints WHERE parent_object_id=OBJECT_ID(N'dbo.{check.Table}') AND name=N'{check.Name}') " +
-                      $"ALTER TABLE dbo.[{table}] {trustClause} ADD CONSTRAINT [{name}] CHECK {definition};";
-            if (check.Disabled)
-                sql += $" ALTER TABLE dbo.[{table}] NOCHECK CONSTRAINT [{name}];";
-            await ExecuteAsync(targetConnection, sql);
-        }
+        // Predicados canónicos reproducidos literalmente de las migraciones 36 y 18.
+        // El fixture no depende de que IBR_SQLSERVER_TEST_CONNECTION apunte a una base con esquema.
+        return ExecuteAsync(targetConnection, """
+            IF NOT EXISTS (SELECT 1 FROM sys.check_constraints WHERE parent_object_id=OBJECT_ID(N'dbo.Vacaciones_Movimientos') AND name=N'CK_Mov_Dias_NoCero')
+                ALTER TABLE dbo.Vacaciones_Movimientos WITH CHECK ADD CONSTRAINT CK_Mov_Dias_NoCero CHECK (Dias <> 0);
+            IF NOT EXISTS (SELECT 1 FROM sys.check_constraints WHERE parent_object_id=OBJECT_ID(N'dbo.Solicitud_Asignaciones') AND name=N'CK_Asig_Dias_Positivo')
+                ALTER TABLE dbo.Solicitud_Asignaciones WITH CHECK ADD CONSTRAINT CK_Asig_Dias_Positivo CHECK (Dias > 0);
+            IF NOT EXISTS (SELECT 1 FROM sys.check_constraints WHERE parent_object_id=OBJECT_ID(N'dbo.Vacaciones_LedgerFinal') AND name=N'CK_Ledger_Tipo')
+                ALTER TABLE dbo.Vacaciones_LedgerFinal WITH CHECK ADD CONSTRAINT CK_Ledger_Tipo CHECK (Tipo IN ('Legales', 'Legales_Vencidas', 'Legales_Acumuladas'));
+            """);
     }
 
     private static async Task<int> CountMigration90TargetsAsync(

@@ -252,7 +252,7 @@ public sealed class VacationFractionationService(
 
             var periodPlans = BuildPlans(
                 plans, row.EmployeeId, vinculo, earningPeriodId, period,
-                row.PeriodStartDate, row.PeriodEndDate, hasIdentity).ToList();
+                row.PeriodStartDate, row.PeriodEndDate, hasIdentity, requestById).ToList();
 
             policyByKey.TryGetValue(Key(row.EmployeeId, vinculo, earningPeriodId), out var persistedPolicy);
 
@@ -364,21 +364,27 @@ public sealed class VacationFractionationService(
             cancellationToken: cancellationToken,
             excludePlanIds: excludePlanIds);
 
-        var diagnostic = diagnostics.FirstOrDefault(row =>
-                             row.PeriodStart is { } periodStart
-                             && row.PeriodEnd is { } periodEnd
-                             && startDate >= periodStart
-                             && endDate <= periodEnd)
-                         ?? diagnostics.FirstOrDefault(row =>
-                             row.PeriodStart is { } periodStart
-                             && row.PeriodEnd is { } periodEnd
-                             && startDate >= periodStart
-                             && startDate <= periodEnd);
+        var diagnostic = FindDiagnostic(diagnostics, startDate, endDate);
 
         if (diagnostic is null) return null;
         var days = endDate.DayNumber - startDate.DayNumber + 1;
         return VacationFractionationEngine.Simulate(diagnostic, days);
     }
+
+    private static VacationFractionationDiagnostic? FindDiagnostic(
+        IReadOnlyList<VacationFractionationDiagnostic> diagnostics,
+        DateOnly startDate,
+        DateOnly endDate) =>
+        diagnostics.FirstOrDefault(row =>
+            row.PeriodStart is { } periodStart
+            && row.PeriodEnd is { } periodEnd
+            && startDate >= periodStart
+            && endDate <= periodEnd)
+        ?? diagnostics.FirstOrDefault(row =>
+            row.PeriodStart is { } periodStart
+            && row.PeriodEnd is { } periodEnd
+            && startDate >= periodStart
+            && startDate <= periodEnd);
 
     public async Task<IReadOnlyList<VacationFractionationSimulationResult>> SimulatePlansAsync(
         int employeeId,
@@ -388,11 +394,18 @@ public sealed class VacationFractionationService(
         CancellationToken cancellationToken = default)
     {
         if (employeeId <= 0 || ranges.Count == 0 || ranges.Any(range => range.End < range.Start)) return [];
-        var perRange = new List<((DateOnly Start, DateOnly End) Range, VacationFractionationSimulationResult? Result)>();
+        var diagnostics = await BuildAsync(
+            [employeeId], asOf, transitionCutoff: null,
+            excludePlanId: excludePlanIds?.FirstOrDefault(), includePersistedMetadata: true,
+            cancellationToken: cancellationToken, excludePlanIds: excludePlanIds);
+        var perRange = new List<((DateOnly Start, DateOnly End) Range, VacationFractionationSimulationResult? Result)>(ranges.Count);
         foreach (var range in ranges)
         {
-            var result = await SimulatePlanAsync(employeeId, range.Start, range.End, asOf,
-                excludePlanIds?.FirstOrDefault(), cancellationToken, excludePlanIds);
+            var diagnostic = FindDiagnostic(diagnostics, range.Start, range.End);
+            var days = range.End.DayNumber - range.Start.DayNumber + 1;
+            var result = diagnostic is null
+                ? null
+                : VacationFractionationEngine.Simulate(diagnostic, days);
             perRange.Add((range, result));
         }
         var results = new List<VacationFractionationSimulationResult>();
@@ -401,11 +414,7 @@ public sealed class VacationFractionationService(
         {
             var first = group.First();
             var days = group.Sum(item => item.Range.End.DayNumber - item.Range.Start.DayNumber + 1);
-            var start = first.Range.Start;
-            var syntheticEnd = start.AddDays(days - 1);
-            var simulation = await SimulatePlanAsync(employeeId, start, syntheticEnd, asOf,
-                excludePlanIds?.FirstOrDefault(), cancellationToken, excludePlanIds);
-            if (simulation is not null) results.Add(simulation);
+            results.Add(VacationFractionationEngine.Simulate(first.Result!.Diagnostic, days));
         }
         return results;
     }
@@ -461,7 +470,7 @@ public sealed class VacationFractionationService(
                 var matching = planned.Select((row, index) => (row, index))
                     .Where(item => item.row.VacationId == origin.Key.OriginId).ToList();
                 var baselineDays = matching.Sum(item => item.row.Days);
-                var attributedLegs = effective.SelectMany(row => MapPersistedPlanLegs(row, plans, period)).ToList();
+                var attributedLegs = effective.SelectMany(row => MapPersistedPlanLegs(row, plans, period, requests)).ToList();
                 if (Math.Abs(attributedLegs.Sum(row => row.Days) - effectiveDays) <= 0.01m
                     && (matching.Count == 0 || Math.Abs(effectiveDays - baselineDays) <= 0.01m))
                 {
@@ -531,7 +540,8 @@ public sealed class VacationFractionationService(
     private static IReadOnlyList<VacationFractionationPlanned> MapPersistedPlanLegs(
         VacationFractionationPersistedAttribution attribution,
         IReadOnlyDictionary<int, VacationPlan> plans,
-        string period)
+        string period,
+        IReadOnlyDictionary<int, VacationRequest> requests)
     {
         if (!plans.TryGetValue(attribution.OriginId, out var plan)) return [];
         try
@@ -552,7 +562,10 @@ public sealed class VacationFractionationService(
                 result.Add(new VacationFractionationPlanned(
                     plan.Id, attribution.VinculoLaboralId, attribution.EarningPeriodId, period,
                     attribution.Block, days, start, end, attribution.Attribution,
-                    HasCompleteIdentity: true, IsContinuous: true, IsCompleteInPeriod: true));
+                    HasCompleteIdentity: true, IsContinuous: true, IsCompleteInPeriod: true,
+                    LinkedRequestStatus: plan.SolicitudId is { } requestId
+                        ? requests.GetValueOrDefault(requestId)?.Status
+                        : null));
             }
             return result;
         }
@@ -689,7 +702,8 @@ public sealed class VacationFractionationService(
         string period,
         DateOnly? periodStart,
         DateOnly? periodEnd,
-        bool hasIdentity)
+        bool hasIdentity,
+        IReadOnlyDictionary<int, VacationRequest> requests)
     {
         return plans
             .Where(plan => plan.EmployeeId == employeeId
@@ -712,7 +726,10 @@ public sealed class VacationFractionationService(
                     VacationFractionationAttribution.Inferred,
                     hasIdentity,
                     continuous,
-                    hasIdentity && continuous);
+                    hasIdentity && continuous,
+                    LinkedRequestStatus: plan.SolicitudId is { } requestId
+                        ? requests.GetValueOrDefault(requestId)?.Status
+                        : null);
             })
             .ToList();
     }

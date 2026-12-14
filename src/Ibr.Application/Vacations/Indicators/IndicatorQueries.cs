@@ -312,6 +312,19 @@ public sealed record IndicatorProjectionDto(
         total <= 0 ? 0 : decimal.Round(part / total * 100, 1);
 }
 
+public sealed record IndicatorCaptureExceptionDto(
+    long ExceptionId,
+    int EmployeeId,
+    string EmployeeName,
+    string TipoExcepcion,
+    string Estado,
+    string Motivo,
+    decimal? DiasConocidos,
+    bool DiasIndeterminados,
+    string? Periodo,
+    string? Bolsa,
+    DateOnly? FechaVencimiento);
+
 /// <summary>Todo lo que la vista necesita para un mes.</summary>
 public sealed record VacationIndicatorsDto(
     int Anio,
@@ -331,8 +344,17 @@ public sealed record VacationIndicatorsDto(
     public IndicatorGoalsDto Objetivos { get; init; } = new(new DateOnly(2026, 12, 1), 100m, 95m, 50m);
     /// <summary>La vista está mostrando un ciclo (apertura/cierre/avance) en lugar del operativo.</summary>
     public bool CycleView { get; init; }
-    /// <summary>El ciclo consultado ya tiene su fotografía de cierre.</summary>
+    /// <summary>El ciclo consultado ya tiene su fotograf��a de cierre.</summary>
     public bool CycleClosed { get; init; }
+    public int UniversoEsperado { get; init; }
+    public int UniversoEvaluado { get; init; }
+    public int UniversoIndeterminado { get; init; }
+    public int UniversoExcluidoJustificado { get; init; }
+    public bool EsProvisional { get; init; }
+    public IReadOnlyList<IndicatorCaptureExceptionDto> Excepciones { get; init; } = [];
+    public decimal CoberturaUniverso => UniversoEsperado <= 0
+        ? 0
+        : decimal.Round(UniversoEvaluado / (decimal)UniversoEsperado * 100, 1);
     public decimal PorcentajeConversion => Totales.PorcentajeEjecutado;
 
     /// <summary>

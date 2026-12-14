@@ -17,6 +17,17 @@ internal sealed class DenyWriteGuard : IImpersonationWriteGuard
         throw new ImpersonationWriteDeniedException();
 }
 
+internal sealed class AllowHistoricalWriteGuard : IRemuneracionesHistoricalWriteGuard
+{
+    public Task EnsureCanWriteAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
+}
+
+internal sealed class DenyHistoricalWriteGuard : IRemuneracionesHistoricalWriteGuard
+{
+    public Task EnsureCanWriteAsync(CancellationToken cancellationToken = default) =>
+        throw new UnauthorizedAccessException("Rol insuficiente.");
+}
+
 internal sealed class StubImpersonationService(bool active) : IImpersonationService
 {
     public Task<ImpersonationStartResult> StartAsync(

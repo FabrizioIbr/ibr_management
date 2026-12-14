@@ -25,7 +25,8 @@ public sealed class IndicatorCaptureManifestConfiguration : IEntityTypeConfigura
         builder.Property(x => x.FechaReferencia).HasColumnType("date");
         builder.Property(x => x.FechaCapturaUtc).HasColumnType("datetime2");
         builder.Property(x => x.Estado).HasMaxLength(20).IsUnicode(false);
-        builder.HasIndex(x => new { x.Anio, x.Mes, x.CicloHito, x.VersionCalculo, x.FechaFotografia })
+        builder.Property(x => x.CapturaVersion).HasDefaultValue((short)1);
+        builder.HasIndex(x => new { x.Anio, x.Mes, x.CicloHito, x.VersionCalculo, x.FechaFotografia, x.CapturaVersion })
             .IsUnique().HasDatabaseName("UX_Indicadores_Captura_Ciclo_Hito_Version");
     }
 }

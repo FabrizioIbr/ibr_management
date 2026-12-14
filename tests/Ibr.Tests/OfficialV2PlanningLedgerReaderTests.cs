@@ -13,6 +13,181 @@ public sealed class OfficialV2PlanningLedgerReaderTests
     private static readonly DateOnly AsOf = new(2026, 12, 4);
 
     [Fact]
+    public async Task Ingreso_sin_historico_con_feed_vacio_completo_se_evalua_sin_bloqueo()
+    {
+        await using var connection = new SqliteConnection("DataSource=:memory:");
+        await connection.OpenAsync();
+        connection.CreateFunction("getdate", () => new DateTime(2026, 12, 4));
+        connection.CreateFunction("sysutcdatetime", () => new DateTime(2026, 12, 4, 0, 0, 0, DateTimeKind.Utc));
+        var options = new DbContextOptionsBuilder<IbrDbContext>().UseSqlite(connection).Options;
+        await using var db = new IbrDbContext(options);
+        await db.Database.EnsureCreatedAsync();
+        db.Companies.Add(new Company { CompanyId = 2, Name = "IBR", IsActive = true });
+        const int employeeId = 8800;
+        db.Employees.Add(Employee(employeeId, new DateOnly(2026, 1, 1)));
+        db.VacationConsolidationEvidences.Add(new VacationConsolidationEvidence
+        {
+            EmployeeId = employeeId,
+            VinculoLaboralId = "BUK:8800:2026-01-01",
+            EarningPeriodId = "2026-2027",
+            QueriedAt = new DateTime(2026, 12, 5, 4, 0, 0, DateTimeKind.Utc),
+            QueryResult = VacationConsolidationEvidenceResult.Empty,
+            IsComplete = true,
+            Evaluation = VacationConsolidationEvidenceEvaluation.NoEvidence,
+        });
+        await db.SaveChangesAsync();
+
+        var snapshot = await new OfficialV2PlanningLedgerReader(TimeProvider.System)
+            .LoadAsync(db, [employeeId], AsOf);
+
+        Assert.Empty(snapshot.BlockedEmployees);
+        Assert.Contains(employeeId, snapshot.NoCurrentNeedEmployees);
+        Assert.Empty(snapshot.Rows);
+        Assert.Empty(snapshot.Holds);
+    }
+
+    [Fact]
+    public async Task Ingreso_sin_historico_con_observacion_vacia_previa_y_saldos_cero_sincronizados_hoy_no_se_bloquea()
+    {
+        await using var connection = new SqliteConnection("DataSource=:memory:");
+        await connection.OpenAsync();
+        connection.CreateFunction("getdate", () => new DateTime(2026, 12, 4));
+        connection.CreateFunction("sysutcdatetime", () => new DateTime(2026, 12, 4, 0, 0, 0, DateTimeKind.Utc));
+        var options = new DbContextOptionsBuilder<IbrDbContext>().UseSqlite(connection).Options;
+        await using var db = new IbrDbContext(options);
+        await db.Database.EnsureCreatedAsync();
+        db.Companies.Add(new Company { CompanyId = 2, Name = "IBR", IsActive = true });
+        const int employeeId = 8803;
+        var employee = Employee(employeeId, new DateOnly(2026, 1, 1));
+        employee.SaldoActualBuk = 0m;
+        employee.SaldoLegalesBuk = 0m;
+        employee.SaldoLegalesVencidasBuk = 0m;
+        employee.SaldosBukSyncAt = new DateTime(2026, 12, 4, 12, 0, 0, DateTimeKind.Utc);
+        db.Employees.Add(employee);
+        db.VacationConsolidationEvidences.Add(new VacationConsolidationEvidence
+        {
+            EmployeeId = employeeId,
+            VinculoLaboralId = "BUK:8803:2026-01-01",
+            EarningPeriodId = "2026-2027",
+            QueriedAt = new DateTime(2026, 12, 2, 12, 0, 0, DateTimeKind.Utc),
+            QueryResult = VacationConsolidationEvidenceResult.Empty,
+            IsComplete = true,
+            Evaluation = VacationConsolidationEvidenceEvaluation.NoEvidence,
+        });
+        await db.SaveChangesAsync();
+
+        var snapshot = await new OfficialV2PlanningLedgerReader(TimeProvider.System)
+            .LoadAsync(db, [employeeId], AsOf);
+
+        Assert.Empty(snapshot.BlockedEmployees);
+        Assert.Contains(employeeId, snapshot.NoCurrentNeedEmployees);
+    }
+
+    [Fact]
+    public async Task Filas_vacias_de_baja_confianza_no_bloquean_al_colaborador()
+    {
+        await using var connection = new SqliteConnection("DataSource=:memory:");
+        await connection.OpenAsync();
+        connection.CreateFunction("getdate", () => new DateTime(2026, 12, 4));
+        connection.CreateFunction("sysutcdatetime", () => new DateTime(2026, 12, 4, 0, 0, 0, DateTimeKind.Utc));
+        var options = new DbContextOptionsBuilder<IbrDbContext>().UseSqlite(connection).Options;
+        await using var db = new IbrDbContext(options);
+        await db.Database.EnsureCreatedAsync();
+        db.Companies.Add(new Company { CompanyId = 2, Name = "IBR", IsActive = true });
+        const int employeeId = 8804;
+        db.Employees.Add(Employee(employeeId, new DateOnly(2026, 12, 1)));
+        db.LedgerFinales.AddRange(
+            new VacationLedgerFinal
+            {
+                EmployeeId = employeeId, Period = "2025-2026", BagType = VacationLedgerCategory.Legales,
+                IsCurrent = true, Confidence = VacationOpeningReviewPolicy.LowConfidence,
+                VinculoLaboralId = "BUK:8804:2026-12-01", EarningPeriodId = "2025-2026",
+                CalculatedAt = new DateTime(2026, 12, 4, 0, 0, 0, DateTimeKind.Utc),
+            },
+            new VacationLedgerFinal
+            {
+                EmployeeId = employeeId, Period = "2026-2027", BagType = VacationLedgerCategory.Legales,
+                IsCurrent = true, Confidence = VacationOpeningReviewPolicy.LowConfidence,
+                VinculoLaboralId = "BUK:8804:2026-12-01", EarningPeriodId = "2026-2027",
+                CalculatedAt = new DateTime(2026, 12, 4, 0, 0, 0, DateTimeKind.Utc),
+            });
+        await db.SaveChangesAsync();
+
+        var snapshot = await new OfficialV2PlanningLedgerReader(TimeProvider.System)
+            .LoadAsync(db, [employeeId], AsOf);
+
+        Assert.Empty(snapshot.BlockedEmployees);
+    }
+
+    [Fact]
+    public async Task Clasificacion_ACVN_prefiere_la_fila_con_datos_sobre_un_placeholder_vacio()
+    {
+        await using var connection = new SqliteConnection("DataSource=:memory:");
+        await connection.OpenAsync();
+        var options = new DbContextOptionsBuilder<IbrDbContext>().UseSqlite(connection).Options;
+        await using var db = new IbrDbContext(options);
+        await db.Database.EnsureCreatedAsync();
+        var now = new DateTime(2026, 12, 1, 0, 0, 0, DateTimeKind.Utc);
+        const int employeeId = 8805;
+        db.Companies.Add(new Company { CompanyId = 2, Name = "IBR", IsActive = true, CreatedAt = now, UpdatedAt = now });
+        db.Employees.Add(Employee(employeeId, new DateOnly(2019, 2, 4)));
+        db.VacationMovements.AddRange(
+            OpeningAdjustment(employeeId, "2024-2025", VacationOpeningComponent.Derechos, 30m),
+            OpeningAdjustment(employeeId, "2024-2025", VacationOpeningComponent.Goce, -29m));
+        db.LedgerFinales.Add(Ledger(employeeId, "2024-2025", VacationLedgerCategory.Legales,
+            earned: 30m, taken: 29m, pending: 1m, accumulated: 1m, maxUse: new DateOnly(2026, 2, 3)));
+        db.LedgerFinales.Add(new VacationLedgerFinal
+        {
+            EmployeeId = employeeId, Period = "2024-2025", BagType = VacationLedgerCategory.LegalesVencidas,
+            IsCurrent = true, OpeningRunId = 847, MaxUseDate = new DateOnly(2026, 2, 3),
+            CalculatedAt = now.AddDays(1),
+        });
+        await db.SaveChangesAsync();
+
+        var snapshot = await new OfficialV2PlanningLedgerReader(TimeProvider.System)
+            .LoadAsync(db, [employeeId], AsOf);
+
+        var row = Assert.Single(snapshot.Rows, item => item.EmployeeId == employeeId
+            && item.Period == "2024-2025" && item.BagType == VacationLedgerCategory.LegalesVencidas);
+        Assert.Equal(30m, row.EarnedDays);
+        Assert.Equal(29m, row.TakenDays);
+        Assert.Equal(1m, row.AccumulatedDays);
+    }
+
+    [Fact]
+    public async Task Ingreso_sin_historico_con_error_o_sin_sincronizacion_sigue_bloqueado()
+    {
+        await using var connection = new SqliteConnection("DataSource=:memory:");
+        await connection.OpenAsync();
+        connection.CreateFunction("getdate", () => new DateTime(2026, 12, 4));
+        connection.CreateFunction("sysutcdatetime", () => new DateTime(2026, 12, 4, 0, 0, 0, DateTimeKind.Utc));
+        var options = new DbContextOptionsBuilder<IbrDbContext>().UseSqlite(connection).Options;
+        await using var db = new IbrDbContext(options);
+        await db.Database.EnsureCreatedAsync();
+        db.Companies.Add(new Company { CompanyId = 2, Name = "IBR", IsActive = true });
+        const int employeeId = 8801;
+        db.Employees.Add(Employee(employeeId, new DateOnly(2026, 1, 1)));
+        db.VacationConsolidationEvidences.Add(new VacationConsolidationEvidence
+        {
+            EmployeeId = employeeId,
+            VinculoLaboralId = "BUK:8801:2026-01-01",
+            EarningPeriodId = "2026-2027",
+            QueriedAt = new DateTime(2026, 12, 5, 4, 0, 0, DateTimeKind.Utc),
+            QueryResult = VacationConsolidationEvidenceResult.QueryError,
+            IsComplete = false,
+            Evaluation = VacationConsolidationEvidenceEvaluation.Error,
+        });
+        await db.SaveChangesAsync();
+
+        var snapshot = await new OfficialV2PlanningLedgerReader(TimeProvider.System)
+            .LoadAsync(db, [employeeId, 8802], AsOf);
+
+        Assert.Contains(employeeId, snapshot.BlockedEmployees);
+        Assert.Contains(8802, snapshot.BlockedEmployees);
+        Assert.Empty(snapshot.NoCurrentNeedEmployees);
+    }
+
+    [Fact]
     public async Task Recupera_de_c4_la_bolsa_vencida_y_el_derecho_ac_vn_de_la_apertura()
     {
         await using var connection = new SqliteConnection("DataSource=:memory:");
@@ -397,6 +572,62 @@ public sealed class OfficialV2PlanningLedgerReaderTests
         Assert.Contains(employeeId, snapshot.BlockedEmployees);
         Assert.DoesNotContain(snapshot.Rows, item =>
             string.Equals(item.VinculoLaboralId, oldVinculo, StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public async Task Reverso_exacto_de_c4_sin_periodo_no_bloquea_lector_ni_duplica_compensacion_atribuida()
+    {
+        await using var connection = new SqliteConnection("DataSource=:memory:");
+        await connection.OpenAsync();
+        connection.CreateFunction("getdate", () => DateTime.UtcNow);
+        connection.CreateFunction("sysutcdatetime", () => DateTime.UtcNow);
+        var options = new DbContextOptionsBuilder<IbrDbContext>().UseSqlite(connection).Options;
+        await using var db = new IbrDbContext(options);
+        await db.Database.EnsureCreatedAsync();
+        var now = new DateTime(2026, 12, 4, 0, 0, 0, DateTimeKind.Utc);
+        const int employeeId = 94101;
+        const string link = "BUK:94101:2020-01-01";
+        db.Companies.Add(new Company { CompanyId = 2, Name = "IBR", IsActive = true });
+        db.Employees.Add(Employee(employeeId, new DateOnly(2020, 1, 1)));
+        db.VacationMovements.AddRange(
+            OpeningAdjustment(employeeId, "2024-2025", VacationOpeningComponent.Derechos, 30m),
+            new VacationMovement
+            {
+                EmployeeId = employeeId, Type = VacationMovementType.Ajuste, Bag = VacationMovementBag.Legales,
+                Period = " ", EarningPeriodId = null, Date = new DateOnly(2024, 6, 1), Days = -3m,
+                ReferenceType = VacationMovementReference.Apertura, State = VacationMovementState.Vigente,
+                SourceSystem = VacationMovementSource.Opening, SourceRecordKey = "C4Evidence:Neto",
+                VinculoLaboralId = link, PostingKey = "Test:C4:SinPeriodo", CreatedBy = "test", CreatedAt = now
+            },
+            new VacationMovement
+            {
+                EmployeeId = employeeId, Type = VacationMovementType.Compensacion, Bag = VacationMovementBag.Legales,
+                Period = "2024-2025", EarningPeriodId = "2024-2025", Date = new DateOnly(2026, 12, 4),
+                Days = -3m, ReferenceType = "Regularizacion", State = VacationMovementState.Vigente,
+                SourceSystem = VacationMovementSource.Ibr, SourceRecordKey = "Regularizacion:Suspense:original",
+                VinculoLaboralId = link, PostingKey = "Test:Compensacion:Atribuida", CreatedBy = "test", CreatedAt = now
+            });
+        await db.SaveChangesAsync();
+        var c4 = await db.VacationMovements.SingleAsync(row => row.PostingKey == "Test:C4:SinPeriodo");
+        db.VacationMovements.Add(new VacationMovement
+        {
+            EmployeeId = employeeId, Type = c4.Type, Bag = c4.Bag, Period = c4.Period,
+            EarningPeriodId = c4.EarningPeriodId, Date = new DateOnly(2026, 12, 4), Days = 3m,
+            ReferenceType = c4.ReferenceType, State = VacationMovementState.Vigente,
+            SourceSystem = VacationMovementSource.Ibr, SourceRecordKey = c4.SourceRecordKey,
+            VinculoLaboralId = c4.VinculoLaboralId, PostingKey = "Test:C4:Reverso",
+            ReversalOfMovementId = c4.Id, CreatedBy = "test", CreatedAt = now
+        });
+        await db.SaveChangesAsync();
+
+        var snapshot = await new OfficialV2PlanningLedgerReader(TimeProvider.System)
+            .LoadAsync(db, [employeeId], AsOf);
+
+        Assert.DoesNotContain(employeeId, snapshot.BlockedEmployees);
+        var row = Assert.Single(snapshot.Rows, item => item.EmployeeId == employeeId
+            && item.Period == "2024-2025" && item.BagType == VacationLedgerCategory.Legales);
+        Assert.Equal(27m, row.PendingBalance);
+        Assert.Equal(3m, row.CompensatedDays);
     }
 
     private static VacationMovement MovementFor(int employeeId, string vinculo, decimal days) =>

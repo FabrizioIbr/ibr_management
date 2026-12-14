@@ -1,12 +1,14 @@
 ﻿@page "/control-vacaciones/planificacion"
 @layout PortalLayout
 @attribute [Authorize]
+@implements IDisposable
 <VacationPlanningSyncNotice StateChanged="OnPlanningSyncStateChanged" />
 @using System.Globalization
 @using System.Text
 @using Ibr.Application.Time
 @using Ibr.Application.Vacations
 @using Ibr.Application.Vacations.Planning
+@using Ibr.Infrastructure.Integrations
 @using Microsoft.Extensions.Logging
 @inject IVacationTeamService TeamService
 @inject ILogger<VacationBalances> Logger
@@ -15,6 +17,7 @@
 @inject NotificationService NotificationService
 @inject DialogService DialogService
 @inject NavigationManager Navigation
+@inject FunctionalCacheRefreshSignal CacheRefreshSignal
 
 <PageTitle>Planificación de vacaciones</PageTitle>
 
@@ -516,6 +519,7 @@
 
     protected override async Task OnInitializedAsync()
     {
+        CacheRefreshSignal.Refreshed += OnFunctionalCacheRefreshed;
         if (!string.IsNullOrWhiteSpace(Buscar))
         {
             matrixSearch = Buscar;
@@ -542,6 +546,17 @@
         if (activeTab == 1) await LoadMatrixAsync();
         if (activeTab == 2) pendingTabOpened = true;
     }
+
+    private void OnFunctionalCacheRefreshed() => _ = InvokeAsync(() =>
+    {
+        matrixLoaded = false;
+        pendingTabOpened = false;
+        matriz = null;
+        matrixError = null;
+        StateHasChanged();
+    });
+
+    public void Dispose() => CacheRefreshSignal.Refreshed -= OnFunctionalCacheRefreshed;
 
     private async Task LoadAsync()
     {

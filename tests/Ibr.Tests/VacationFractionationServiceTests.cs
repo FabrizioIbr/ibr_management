@@ -11,6 +11,8 @@ using Ibr.Infrastructure.Vacations;
 using Ibr.Infrastructure.Vacations.Mpav;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
+using System.Data.Common;
 using System.Reflection;
 
 namespace Ibr.Tests;
@@ -19,6 +21,42 @@ public sealed class VacationFractionationServiceTests
 {
     private static readonly DateTimeOffset Now = new(2026, 11, 1, 15, 0, 0, TimeSpan.Zero);
     private static readonly DateOnly AsOf = new(2026, 11, 1);
+
+    [Fact]
+    public async Task Simulacion_de_varias_alternativas_reutiliza_un_solo_diagnostico()
+    {
+        var counter = new CountingCommandInterceptor();
+        await using var fixture = await Fixture.CreateAsync(employeeId: 104, interceptor: counter);
+        await fixture.AddPolicyAsync();
+        var ranges = new[]
+        {
+            (new DateOnly(2026, 11, 2), new DateOnly(2026, 11, 8)),
+            (new DateOnly(2026, 11, 9), new DateOnly(2026, 11, 16))
+        };
+
+        counter.Reset();
+        var first = await fixture.Fractionation.SimulatePlanAsync(
+            fixture.EmployeeId, ranges[0].Item1, ranges[0].Item2, AsOf);
+        var second = await fixture.Fractionation.SimulatePlanAsync(
+            fixture.EmployeeId, ranges[1].Item1, ranges[1].Item2, AsOf);
+        Assert.NotNull(first);
+        Assert.NotNull(second);
+        var oldAggregated = await fixture.Fractionation.SimulatePlanAsync(
+            fixture.EmployeeId, ranges[0].Item1, ranges[0].Item1.AddDays(14), AsOf);
+        var repeatedDiagnosticCommands = counter.Count;
+        Assert.True(repeatedDiagnosticCommands > 0);
+
+        counter.Reset();
+        var simulations = await fixture.Fractionation.SimulatePlansAsync(
+            fixture.EmployeeId, ranges, AsOf);
+
+        Assert.Equal(repeatedDiagnosticCommands / 3, counter.Count);
+        var simulation = Assert.Single(simulations);
+        Assert.Equal(15, simulation.RequestedDays);
+        Assert.Equal(oldAggregated!.RequestedDays, simulation.RequestedDays);
+        Assert.Equal(oldAggregated.ValidDistributions.SelectMany(item => item.Legs),
+            simulation.ValidDistributions.SelectMany(item => item.Legs));
+    }
 
     [Fact]
     public async Task Asesor_mpav_recomienda_cantidad_valida_mas_cercana_y_expone_alternativas()
@@ -550,6 +588,92 @@ public sealed class VacationFractionationServiceTests
         Assert.Equal(0m, after.Flexible.Pending);
         Assert.Equal(15m, after.Fixed7.Pending + after.Fixed8.Pending);
         Assert.Equal(0, await fixture.Db.VacationPlans.CountAsync());
+    }
+
+    [Fact]
+    public async Task Disponibilidad_con_db_de_escritura_conserva_alternativas_del_motor()
+    {
+        await using var fixture = await Fixture.CreateAsync(employeeId: 6789);
+        await fixture.AddPolicyAsync();
+        var service = new VacationPlanningAvailabilityService(fixture.Fractionation);
+        var start = new DateOnly(2026, 12, 10);
+        var end = new DateOnly(2026, 12, 24);
+        var asOf = new DateOnly(2026, 12, 8);
+
+        var standalone = await service.SimulateAsync(fixture.EmployeeId, start, end, asOf);
+        var sharedContext = await service.SimulateAsync(fixture.Db, fixture.EmployeeId, start, end, asOf);
+
+        Assert.Equal(standalone.IsCovered, sharedContext.IsCovered);
+        Assert.Equal(standalone.AvailableDays, sharedContext.AvailableDays);
+        Assert.Equal(standalone.RejectionReason, sharedContext.RejectionReason);
+        Assert.Equal(standalone.Alternatives.Select(Shape), sharedContext.Alternatives.Select(Shape));
+
+        static string Shape(VacationPlanningAllocationAlternative alternative) => string.Join(";",
+            alternative.Legs.OrderBy(leg => leg.StartDate).ThenBy(leg => leg.EndDate)
+                .Select(leg => $"{leg.Block}:{leg.Days}:{leg.StartDate:yyyyMMdd}:{leg.EndDate:yyyyMMdd}"));
+    }
+
+    [Fact]
+    public async Task Planificacion_y_conciliacion_comparten_distribuciones_validas_de_10_dias()
+    {
+        await using var fixture = await Fixture.CreateAsync(employeeId: 6808);
+        await fixture.AddPolicyAsync();
+        var service = new VacationPlanningAvailabilityService(fixture.Fractionation);
+        var start = new DateOnly(2027, 1, 5);
+        var end = start.AddDays(9);
+
+        // La pantalla de planificación y la previsualización de conciliación consultan el mismo motor.
+        var planning = await service.SimulateAsync(fixture.EmployeeId, start, end, new DateOnly(2026, 12, 8));
+        var conciliation = await service.SimulateAsync(fixture.EmployeeId, start, end, new DateOnly(2026, 12, 8));
+        static string[] Shape(VacationPlanningAvailabilityDto result) => result.Alternatives
+            .Select(option => string.Join(";", option.Legs.OrderBy(leg => leg.StartDate)
+                .Select(leg => $"{leg.Block}:{leg.Days}:{leg.StartDate:yyyyMMdd}:{leg.EndDate:yyyyMMdd}")))
+            .OrderBy(value => value, StringComparer.Ordinal)
+            .ToArray();
+        Assert.Equal(Shape(planning), Shape(conciliation));
+        Assert.Contains(planning.Alternatives, alternative => alternative.Legs.Count == 1
+            && alternative.Legs[0].Block == VacationFractionationBlock.Flexible
+            && alternative.Legs[0].Days == 10);
+
+        // Agota el bloque de 7 y deja ocho días fijos más dos flexibles: 10 días exigen fraccionar 8 + 2.
+        var usedDates = new DateOnly(2026, 12, 10);
+        var consumedPlan = fixture.Plan(20, usedDates);
+        var consumedAllocation = new[]
+        {
+            new VacationPlanningAllocationLeg("2025-2026", $"BUK:{fixture.EmployeeId}:2020-01-01", "2025-2026",
+                VacationFractionationPolicy.FixedFlexible7815, VacationFractionationBlock.Fixed7, 7, usedDates, usedDates.AddDays(6)),
+            new VacationPlanningAllocationLeg("2025-2026", $"BUK:{fixture.EmployeeId}:2020-01-01", "2025-2026",
+                VacationFractionationPolicy.FixedFlexible7815, VacationFractionationBlock.Flexible, 13, usedDates.AddDays(7), usedDates.AddDays(19))
+        };
+        var writer = new VacationFractionationAttributionService(fixture.Factory, new AllowAllWriteGuard(),
+            new FixedClock(Now), fixture.Fractionation);
+        await PersistAsync(fixture, writer, consumedPlan, consumedAllocation);
+
+        var split = await service.SimulateAsync(fixture.EmployeeId, start, end, new DateOnly(2026, 12, 8));
+        var proposal = Assert.Single(split.Alternatives);
+        Assert.Collection(proposal.Legs.OrderBy(leg => leg.StartDate),
+            fixedLeg =>
+            {
+                Assert.Equal(VacationFractionationBlock.Fixed8, fixedLeg.Block);
+                Assert.Equal(8, fixedLeg.Days);
+                Assert.Equal(start, fixedLeg.StartDate);
+                Assert.Equal(start.AddDays(7), fixedLeg.EndDate);
+            },
+            flexibleLeg =>
+            {
+                Assert.Equal(VacationFractionationBlock.Flexible, flexibleLeg.Block);
+                Assert.Equal(2, flexibleLeg.Days);
+                Assert.Equal(start.AddDays(8), flexibleLeg.StartDate);
+                Assert.Equal(end, flexibleLeg.EndDate);
+            });
+
+        // Al consumir el saldo restante, el motor bloquea nuevas solicitudes: no hay doble asignación.
+        var consumeRest = fixture.Plan(10, start);
+        var restWriter = new VacationFractionationAttributionService(fixture.Factory, new AllowAllWriteGuard(),
+            new FixedClock(Now), fixture.Fractionation);
+        await PersistAsync(fixture, restWriter, consumeRest, proposal.Legs);
+        var depleted = await service.SimulateAsync(fixture.EmployeeId, end.AddDays(1), end.AddDays(1), new DateOnly(2026, 12, 8));
+        Assert.False(depleted.IsCovered);
     }
 
     [Fact]
@@ -1219,6 +1343,7 @@ public sealed class VacationFractionationServiceTests
 
         Assert.Equal(0m, diagnostic.Fixed7.Planned);
         Assert.Equal(7m, diagnostic.Fixed7.Reserved);
+        Assert.Empty(diagnostic.Planned!);
     }
 
     [Fact]
@@ -1247,6 +1372,29 @@ public sealed class VacationFractionationServiceTests
 
         Assert.Equal(7m, diagnostic.Fixed7.Planned);
         Assert.Equal(0m, diagnostic.Fixed7.Reserved);
+        Assert.Equal("submitted", Assert.Single(diagnostic.Planned!).LinkedRequestStatus);
+    }
+
+    [Fact]
+    public async Task Disponibilidad_de_9_dias_expone_flexible_y_8_mas_1()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        await fixture.AddPolicyAsync();
+        var ledger = await fixture.Db.LedgerFinales.SingleAsync();
+        ledger.PeriodEndDate = new DateOnly(2026, 10, 31);
+        await fixture.Db.SaveChangesAsync();
+        fixture.Db.ChangeTracker.Clear();
+        var start = new DateOnly(2026, 10, 10);
+        var availability = await new VacationPlanningAvailabilityService(fixture.Fractionation)
+            .SimulateAsync(fixture.EmployeeId, start, start.AddDays(8), AsOf);
+
+        Assert.True(availability.IsCovered);
+        Assert.Contains(availability.Alternatives, option => option.Legs.Count == 1
+            && option.Legs[0].Block == VacationFractionationBlock.Flexible
+            && option.Legs[0].Days == 9);
+        Assert.Contains(availability.Alternatives, option => option.Legs.Any(leg =>
+                leg.Block == VacationFractionationBlock.Fixed8 && leg.Days == 8)
+            && option.Legs.Any(leg => leg.Block == VacationFractionationBlock.Flexible && leg.Days == 1));
     }
 
     [Fact]
@@ -1353,14 +1501,17 @@ public sealed class VacationFractionationServiceTests
         public static async Task<Fixture> CreateAsync(
             decimal recognized = 30m,
             decimal pending = 30m,
-            int employeeId = 100)
+            int employeeId = 100,
+            DbCommandInterceptor? interceptor = null)
         {
             var connection = new SqliteConnection("Data Source=:memory:");
             await connection.OpenAsync();
             connection.CreateFunction("getdate", () => DateTime.UtcNow);
             connection.CreateFunction("sysutcdatetime", () => DateTime.UtcNow);
 
-            var options = new DbContextOptionsBuilder<IbrDbContext>().UseSqlite(connection).Options;
+            var optionsBuilder = new DbContextOptionsBuilder<IbrDbContext>().UseSqlite(connection);
+            if (interceptor is not null) optionsBuilder.AddInterceptors(interceptor);
+            var options = optionsBuilder.Options;
             var db = new IbrDbContext(options);
             await db.Database.EnsureCreatedAsync();
 
@@ -1429,6 +1580,43 @@ public sealed class VacationFractionationServiceTests
     {
         public ExpiredDaysPolicy GetForMonth(YearMonth month) => policy;
         public void Invalidate() { }
+    }
+
+    private sealed class CountingCommandInterceptor : DbCommandInterceptor
+    {
+        private int _count;
+        public int Count => Volatile.Read(ref _count);
+        public void Reset() => Interlocked.Exchange(ref _count, 0);
+
+        public override InterceptionResult<DbDataReader> ReaderExecuting(
+            DbCommand command, CommandEventData eventData, InterceptionResult<DbDataReader> result)
+        {
+            Interlocked.Increment(ref _count);
+            return result;
+        }
+
+        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+            DbCommand command, CommandEventData eventData, InterceptionResult<DbDataReader> result,
+            CancellationToken cancellationToken = default)
+        {
+            Interlocked.Increment(ref _count);
+            return ValueTask.FromResult(result);
+        }
+
+        public override InterceptionResult<int> NonQueryExecuting(
+            DbCommand command, CommandEventData eventData, InterceptionResult<int> result)
+        {
+            Interlocked.Increment(ref _count);
+            return result;
+        }
+
+        public override ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(
+            DbCommand command, CommandEventData eventData, InterceptionResult<int> result,
+            CancellationToken cancellationToken = default)
+        {
+            Interlocked.Increment(ref _count);
+            return ValueTask.FromResult(result);
+        }
     }
 }
 

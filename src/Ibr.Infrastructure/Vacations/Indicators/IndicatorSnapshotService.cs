@@ -7,6 +7,7 @@ using Ibr.Infrastructure.Persistence;
 using Ibr.Infrastructure.Vacations;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using System.Globalization;
 
 namespace Ibr.Infrastructure.Vacations.Indicators;
@@ -23,7 +24,8 @@ internal sealed class IndicatorSnapshotService(
     IExpiredDaysPolicyService? policyService = null,
     IPlanningLedgerReader? planningLedgerReader = null,
     IVacationDefinitionCache? definitionCache = null,
-    ILogger<IndicatorSnapshotService>? logger = null) : IIndicatorSnapshotService
+    ILogger<IndicatorSnapshotService>? logger = null,
+    IOptions<IndicatorCaptureOptions>? captureOptions = null) : IIndicatorSnapshotService
 {
     /// <summary>Empresa cuyos colaboradores entran al indicador.</summary>
     private const int CompanyId = 2;
@@ -45,7 +47,8 @@ internal sealed class IndicatorSnapshotService(
         DateOnly? captureDate = null,
         bool allowOffSchedule = false,
         DateOnly? photoDate = null,
-        DateOnly? scheduledDate = null)
+        DateOnly? scheduledDate = null,
+        short? captureVersion = null)
     {
         if (anio is < 2000 or > 2100) throw new ArgumentOutOfRangeException(nameof(anio));
         if (mes is < 1 or > 12) throw new ArgumentOutOfRangeException(nameof(mes));
@@ -58,7 +61,57 @@ internal sealed class IndicatorSnapshotService(
         return await strategy.ExecuteAsync(async () =>
         {
             await using var attemptDb = await dbContextFactory.CreateDbContextAsync(cancellationToken);
-            return await CaptureCoreAsync(attemptDb, anio, mes, mode, captureDate, allowOffSchedule, photoDate, scheduledDate, cancellationToken);
+            return await CaptureCoreAsync(attemptDb, anio, mes, mode, captureDate, allowOffSchedule, photoDate, scheduledDate, cancellationToken, captureVersion);
+        });
+    }
+
+    private async Task<IndicatorFactContext> LoadFactsAsync(
+        IbrDbContext db,
+        CancellationToken cancellationToken)
+    {
+        var employees = await db.Employees
+            .AsNoTracking()
+            .Where(employee => employee.CompanyId == CompanyId)
+            .Select(employee => new EmployeeFact(employee.EmployeeId, employee.AreaId,
+                employee.CargoId, employee.HireDate, employee.BossIdMap ?? employee.BossId,
+                employee.Status == "activo"))
+            .ToListAsync(cancellationToken);
+        var employeeIds = employees.Select(employee => employee.EmployeeId).ToArray();
+        var planningLedger = await (planningLedgerReader ?? new OfficialV2PlanningLedgerReader(clock))
+            .LoadAsync(db, employeeIds, clock.PeruToday(), cancellationToken);
+        var definitions = definitionCache is not null
+            ? await definitionCache.GetAsync(cancellationToken)
+            : await db.VacationDefinitions.AsNoTracking()
+                .ToDictionaryAsync(definition => definition.DefinitionId, cancellationToken);
+        var plans = await db.VacationPlans.AsNoTracking()
+            .Where(plan => employeeIds.Contains(plan.EmployeeId))
+            .ToListAsync(cancellationToken);
+        var requests = await db.VacationRequests.AsNoTracking()
+            .Where(request => employeeIds.Contains(request.EmployeeId) && request.RequiereAuditoria != true)
+            .ToListAsync(cancellationToken);
+        var cutoff = await VacationMasterCutoff.GetAsync(db, cancellationToken);
+        return new IndicatorFactContext(employees, planningLedger.Rows, plans, requests,
+            definitions, cutoff, planningLedger);
+    }
+
+    private async Task<SnapshotResult> CaptureWithFactsAsync(
+        int anio,
+        int mes,
+        SnapshotMode mode,
+        DateOnly? captureDate,
+        bool allowOffSchedule,
+        DateOnly? photoDate,
+        DateOnly? scheduledDate,
+        IndicatorFactContext facts,
+        CancellationToken cancellationToken)
+    {
+        await using var strategyDb = await dbContextFactory.CreateDbContextAsync(cancellationToken);
+        var strategy = strategyDb.Database.CreateExecutionStrategy();
+        return await strategy.ExecuteAsync(async () =>
+        {
+            await using var attemptDb = await dbContextFactory.CreateDbContextAsync(cancellationToken);
+            return await CaptureCoreAsync(attemptDb, anio, mes, mode, captureDate, allowOffSchedule,
+                photoDate, scheduledDate, cancellationToken, facts: facts);
         });
     }
 
@@ -71,7 +124,9 @@ internal sealed class IndicatorSnapshotService(
         bool allowOffSchedule,
         DateOnly? photoDate,
         DateOnly? scheduledDateOverride,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        short? captureVersionOverride = null,
+        IndicatorFactContext? facts = null)
     {
         var reportMonth = new YearMonth(anio, mes);
         if (reportMonth < PrimerMes)
@@ -84,6 +139,7 @@ internal sealed class IndicatorSnapshotService(
         var milestone = ResolveMilestone(mode);
         var calculationVersion = (short)(mode is SnapshotMode.Apertura or SnapshotMode.CierreCiclo
             or SnapshotMode.AvanceCiclo or SnapshotMode.SeguimientoCiclo ? 2 : 1);
+        var capturaVersion = captureVersionOverride ?? 1;
         var scheduledDate = scheduledDateOverride ?? ScheduledDate(reportMonth, mode, photoDate);
         var effectivePhotoDate = mode == SnapshotMode.SeguimientoCiclo ? photoDate ?? today : (DateOnly?)null;
         using var captureScope = logger?.BeginScope(new Dictionary<string, object?>
@@ -131,14 +187,28 @@ internal sealed class IndicatorSnapshotService(
             return new SnapshotResult(anio, mes, 0, 0, 0, cerrado, "linea_base_no_encontrada");
         }
 
-        var employees = await db.Employees
-            .AsNoTracking()
-            .Where(employee => employee.CompanyId == CompanyId
-                && (frozenEmployeeIds == null
-                    ? employee.Status == "activo"
-                    : frozenEmployeeIds.Contains(employee.EmployeeId)))
-            .Select(employee => new { employee.EmployeeId, employee.AreaId, employee.CargoId, employee.HireDate, BossId = employee.BossIdMap ?? employee.BossId })
-            .ToListAsync(cancellationToken);
+        IReadOnlyList<EmployeeFact> employees;
+        if (facts is not null)
+        {
+            employees = facts.Employees
+                .Where(employee => frozenEmployeeIds == null
+                    ? employee.IsActive
+                    : frozenEmployeeIds.Contains(employee.EmployeeId))
+                .ToList();
+        }
+        else
+        {
+            employees = await db.Employees
+                .AsNoTracking()
+                .Where(employee => employee.CompanyId == CompanyId
+                    && (frozenEmployeeIds == null
+                        ? employee.Status == "activo"
+                        : frozenEmployeeIds.Contains(employee.EmployeeId)))
+                .Select(employee => new EmployeeFact(employee.EmployeeId, employee.AreaId,
+                    employee.CargoId, employee.HireDate, employee.BossIdMap ?? employee.BossId,
+                    employee.Status == "activo"))
+                .ToListAsync(cancellationToken);
+        }
 
         var employeeIds = employees.Select(employee => employee.EmployeeId).ToArray();
         logger?.LogInformation("Universo Indicadores seleccionado: ciclo={Cycle}, hito={Milestone}, companyId={CompanyId}, universoEsperado={Universe}, empleados={EmployeeIds}.", $"{anio:D4}-{mes:D2}", milestone, CompanyId, employeeIds.Length, employeeIds);
@@ -149,41 +219,44 @@ internal sealed class IndicatorSnapshotService(
         }
 
         // El saldo vigente sale de Vacaciones_LedgerFinal: es la única fuente completa después del corte.
-        var planningLedger = await (planningLedgerReader ?? new OfficialV2PlanningLedgerReader(clock))
-            .LoadAsync(db, employeeIds, today, cancellationToken);
-        var ledger = planningLedger.Rows;
+        var planningLedger = facts?.PlanningLedger
+            ?? await (planningLedgerReader ?? new OfficialV2PlanningLedgerReader(clock))
+                .LoadAsync(db, employeeIds, today, cancellationToken);
+        var ledger = facts?.Ledger ?? planningLedger.Rows;
 
-        var definitions = definitionCache is not null
+        var definitions = facts?.Definitions ?? (definitionCache is not null
             ? await definitionCache.GetAsync(cancellationToken)
             : await db.VacationDefinitions
                 .AsNoTracking()
-                .ToDictionaryAsync(definition => definition.DefinitionId, cancellationToken);
+                .ToDictionaryAsync(definition => definition.DefinitionId, cancellationToken));
 
         // El snapshot NO reconcilia planes: el sync de Buk ya dejó Planificacion_Vacaciones alineada.
         // Leer y calcular sin escribir en la tabla de planes evita bloquear la Matriz cuando el
         // usuario la tiene abierta. Si Buk no corrió, el snapshot refleja el último estado conocido.
-        var plans = await db.VacationPlans
+        var plans = facts?.Plans ?? await db.VacationPlans
             .AsNoTracking()
             .Where(plan => employeeIds.Contains(plan.EmployeeId))
             .ToListAsync(cancellationToken);
 
         // Las solicitudes borradas en Buk (RequiereAuditoria) no cuentan para el embudo, igual que en la matriz.
-        var requests = await db.VacationRequests
+        var requests = facts?.Requests ?? await db.VacationRequests
             .AsNoTracking()
             .Where(request => employeeIds.Contains(request.EmployeeId) && request.RequiereAuditoria != true)
             .ToListAsync(cancellationToken);
 
-        var cutoff = await VacationMasterCutoff.GetAsync(db, cancellationToken);
+        var cutoff = facts?.Cutoff ?? await VacationMasterCutoff.GetAsync(db, cancellationToken);
         var masterEmployeeIds = new HashSet<int>(); // Vacaciones_MasterState eliminada (reset 4 capas)
 
         var existing = await db.IndicatorSnapshots
             .Where(snapshot => snapshot.Anio == (short)anio && snapshot.Mes == (byte)mes
                                && snapshot.CicloHito == milestone && snapshot.VersionCalculo == calculationVersion
+                               && snapshot.CapturaVersion == capturaVersion
                                && snapshot.FechaFotografia == effectivePhotoDate)
             .ToDictionaryAsync(snapshot => snapshot.EmployeeId, cancellationToken);
 
         var completedCapture = await db.IndicatorCaptureManifests.AsNoTracking().FirstOrDefaultAsync(x =>
             x.Anio == anio && x.Mes == mes && x.CicloHito == milestone && x.VersionCalculo == calculationVersion
+            && x.CapturaVersion == capturaVersion
             && x.FechaFotografia == effectivePhotoDate
             && x.Finalizada, cancellationToken);
         if (completedCapture is not null)
@@ -260,6 +333,7 @@ internal sealed class IndicatorSnapshotService(
             manifest = new IndicatorCaptureManifest
             {
                 Anio = (short)anio, Mes = (byte)mes, CicloHito = milestone, VersionCalculo = calculationVersion,
+                CapturaVersion = capturaVersion,
                 FechaFotografia = effectivePhotoDate,
                 InicioHorizonte = reportMonth.FirstDay, FinHorizonte = reportMonth.FirstDay.AddMonths(3).AddDays(-1),
                 FechaProgramada = manifestScheduledDate, FechaReferencia = today,
@@ -286,9 +360,10 @@ internal sealed class IndicatorSnapshotService(
         var plansByEmployee = plans.GroupBy(plan => plan.EmployeeId).ToDictionary(group => group.Key, group => group.ToList());
         var requestsByEmployee = requests.GroupBy(request => request.EmployeeId).ToDictionary(group => group.Key, group => group.ToList());
 
-        // El lector sigue siendo estricto para planificación. Indicadores solo bloquea por un
-        // problema que afecte una obligación gerencial del horizonte, o cuando la evidencia no
-        // permite demostrar que esa obligación no existe.
+        // El lector sigue siendo estricto para planificación. Indicadores no detiene el universo:
+        // una inconsistencia individual se publica como excepci�n provisional y los dem�s se eval�an.
+        var exceptionDrafts = new List<ExceptionDraft>();
+        var blockedForCapture = new HashSet<int>();
         if (calculationVersion == 2 && planningLedger.BlockedEmployees.Count > 0)
         {
             var horizonEnd = reportMonth.FirstDay.AddMonths(3).AddDays(-1);
@@ -298,7 +373,6 @@ internal sealed class IndicatorSnapshotService(
                     && movement.State == VacationMovementState.Vigente)
                 .Select(movement => new { movement.EmployeeId, movement.Period, movement.Type, movement.Days })
                 .ToListAsync(cancellationToken);
-            var relevant = new List<(int EmployeeId, decimal Need, string Reason)>();
             foreach (var employee in employees.Where(item => planningLedger.BlockedEmployees.Contains(item.EmployeeId)))
             {
                 var employeeLedger = ledgerByEmployee.GetValueOrDefault(employee.EmployeeId, []);
@@ -314,20 +388,27 @@ internal sealed class IndicatorSnapshotService(
                     || NeedScopeIsUnresolved(employeeLedger, employee.HireDate, horizonEnd);
                 if (usesFrozenBaseline)
                     need = frozenNeed.GetValueOrDefault(employee.EmployeeId).DiasNecesarios;
-                if (need > 0m)
-                    relevant.Add((employee.EmployeeId, need, "obligacion_critica_afectada"));
-                else if (unresolved)
-                    relevant.Add((employee.EmployeeId, 0m, "obligacion_en_horizonte_indeterminable"));
+                if (need <= 0m && !unresolved) continue;
+
+                var reason = need > 0m ? "obligacion_critica_afectada" : "obligacion_en_horizonte_indeterminable";
+                var type = unresolved ? "IdentidadPendiente" : "ObligacionAfectada";
+                exceptionDrafts.Add(new ExceptionDraft(
+                    employee.EmployeeId, need > 0m ? need : null, true, type, reason,
+                    employeeLedger.FirstOrDefault()?.VinculoLaboralId,
+                    employeeLedger.FirstOrDefault()?.EarningPeriodId,
+                    employeeLedger.FirstOrDefault()?.Period,
+                    employeeLedger.FirstOrDefault()?.BagType,
+                    employeeLedger.FirstOrDefault()?.MaxUseDate,
+                    employeeLedger.FirstOrDefault() is { } row
+                        ? IndicatorNeedProjector.BuildKey(employee.EmployeeId, row.VinculoLaboralId,
+                            row.EarningPeriodId, row.Period, row.BagType, row.MaxUseDate ?? today, row.Id)
+                        : null));
+                blockedForCapture.Add(employee.EmployeeId);
             }
 
-            if (relevant.Count > 0)
-            {
-                logger?.LogError("Captura Indicadores omitida: bloqueos Ledger que afectan o impiden determinar necesidad crítica. Ciclo={Cycle}, empleados={Employees}.",
-                    $"{anio:D4}-{mes:D2}", relevant);
-                return new SnapshotResult(anio, mes, 0, 0, relevant.Count, cerrado,
-                    relevant.Any(item => item.Reason == "obligacion_en_horizonte_indeterminable")
-                        ? "obligacion_en_horizonte_indeterminable" : "ledger_bloquea_necesidad_critica");
-            }
+            if (exceptionDrafts.Count > 0)
+                logger?.LogWarning("Captura Indicadores provisional: excepciones por colaborador. Ciclo={Cycle}, empleados={Employees}.",
+                    $"{anio:D4}-{mes:D2}", exceptionDrafts);
         }
 
         var capturados = 0;
@@ -341,6 +422,12 @@ internal sealed class IndicatorSnapshotService(
 
         foreach (var employee in employees)
         {
+            if (blockedForCapture.Contains(employee.EmployeeId))
+            {
+                omitidos++;
+                continue;
+            }
+
             var employeePlans = plansByEmployee.GetValueOrDefault(employee.EmployeeId, []);
             var employeeRequests = requestsByEmployee.GetValueOrDefault(employee.EmployeeId, []);
 
@@ -363,6 +450,7 @@ internal sealed class IndicatorSnapshotService(
                     EmployeeId = employee.EmployeeId,
                     CicloHito = milestone,
                     VersionCalculo = calculationVersion,
+                    CapturaVersion = capturaVersion,
                     FechaFotografia = effectivePhotoDate
                 };
                 db.IndicatorSnapshots.Add(snapshot);
@@ -437,6 +525,8 @@ internal sealed class IndicatorSnapshotService(
                 diasTruncosExcluidos: prepared.ExcludedTruncas);
             snapshot.CicloHito = milestone;
             snapshot.VersionCalculo = calculationVersion;
+            snapshot.CapturaVersion = capturaVersion;
+            snapshot.EsProvisional = exceptionDrafts.Count > 0;
             snapshot.FechaFotografia = effectivePhotoDate;
             snapshot.FechaReferencia = milestone == "operativo" ? null : today;
 
@@ -476,26 +566,36 @@ internal sealed class IndicatorSnapshotService(
         {
             manifest.FilasCapturadas = await db.IndicatorSnapshots.AsNoTracking().CountAsync(x =>
                 x.Anio == (short)anio && x.Mes == (byte)mes && x.CicloHito == milestone
-                && x.VersionCalculo == calculationVersion && x.FechaFotografia == effectivePhotoDate, cancellationToken);
+                && x.VersionCalculo == calculationVersion && x.CapturaVersion == capturaVersion
+                && x.FechaFotografia == effectivePhotoDate, cancellationToken);
             manifest.FechaCapturaUtc = capturedAt;
-            manifest.Finalizada = manifest.FilasCapturadas == manifest.UniversoEsperado;
+            manifest.UniversoEvaluado = manifest.FilasCapturadas;
+            manifest.UniversoIndeterminado = exceptionDrafts.Count;
+            manifest.UniversoExcluidoJustificado = 0;
+            manifest.Finalizada = manifest.FilasCapturadas + manifest.UniversoIndeterminado
+                == manifest.UniversoEsperado;
             manifest.Estado = !manifest.Finalizada ? "Incompleta"
+                : manifest.UniversoIndeterminado > 0 ? "ConExcepciones"
                 : today > manifest.FechaProgramada ? "Tardia" : "Capturada";
             if (!manifest.Finalizada)
-                throw new InvalidOperationException($"Captura Indicadores incompleta: {manifest.FilasCapturadas}/{manifest.UniversoEsperado}.");
+                throw new InvalidOperationException($"Captura Indicadores incompleta: {manifest.FilasCapturadas}+{manifest.UniversoIndeterminado}/{manifest.UniversoEsperado}.");
             await db.SaveChangesAsync(cancellationToken);
-            logger?.LogInformation("Manifiesto Indicadores finalizado: manifestId={ManifestId}, ciclo={Cycle}, hito={Milestone}, universoEsperado={Universe}, filasPersistidas={Rows}, detallesNecesidad={NeedDetails}, fechaReferencia={ReferenceDate}, fechaEfectivaUtc={CapturedAt}, estado={Status}.", manifest.CaptureId, $"{anio:D4}-{mes:D2}", milestone, manifest.UniversoEsperado, manifest.FilasCapturadas, needDetailsPending.Count, today, capturedAt, manifest.Estado);
+            logger?.LogInformation("Manifiesto Indicadores finalizado: manifestId={ManifestId}, ciclo={Cycle}, hito={Milestone}, universoEsperado={Universe}, evaluado={Evaluated}, indeterminado={Indeterminate}, detallesNecesidad={NeedDetails}, fechaReferencia={ReferenceDate}, fechaEfectivaUtc={CapturedAt}, estado={Status}.", manifest.CaptureId, $"{anio:D4}-{mes:D2}", milestone, manifest.UniversoEsperado, manifest.UniversoEvaluado, manifest.UniversoIndeterminado, needDetailsPending.Count, today, capturedAt, manifest.Estado);
         }
 
-        logger?.LogInformation("Resultado de cálculo Indicadores: ciclo={Cycle}, hito={Milestone}, universo={Universe}, necesidadAcumulada={Need}, filasProcesadas={Processed}, omitidos={Omitted}, filasDetalle={NeedDetailRows}.",
-            $"{anio:D4}-{mes:D2}", milestone, employees.Count, necesidadAcumulada, capturados, omitidos, needDetailsPending.Count);
+        await PersistExceptionsAsync(db, manifest, anio, mes, milestone, calculationVersion,
+            capturaVersion, effectivePhotoDate, exceptionDrafts, capturedAt, cancellationToken);
+
+        logger?.LogInformation("Resultado de cálculo Indicadores: ciclo={Cycle}, hito={Milestone}, universo={Universe}, necesidadAcumulada={Need}, filasProcesadas={Processed}, omitidos={Omitted}, excepciones={Exceptions}, filasDetalle={NeedDetailRows}.",
+            $"{anio:D4}-{mes:D2}", milestone, employees.Count, necesidadAcumulada, capturados, omitidos, exceptionDrafts.Count, needDetailsPending.Count);
 
         if (officialCaptureTransaction is not null)
         {
             await officialCaptureTransaction.CommitAsync(cancellationToken);
         }
 
-        return new SnapshotResult(anio, mes, capturados, goceNormal, omitidos, cerrado, null, insertados, actualizados);
+        return new SnapshotResult(anio, mes, capturados, goceNormal, omitidos, cerrado, null,
+            insertados, actualizados, capturados, exceptionDrafts.Count, 0, exceptionDrafts.Count > 0);
     }
 
     public async Task<bool> RecalcularEmpleadoAsync(
@@ -505,112 +605,166 @@ internal sealed class IndicatorSnapshotService(
         CancellationToken cancellationToken = default,
         bool overwriteClosed = false)
     {
-        if (anio is < 2000 or > 2100) throw new ArgumentOutOfRangeException(nameof(anio));
-        if (mes is < 1 or > 12) throw new ArgumentOutOfRangeException(nameof(mes));
+        var results = await RecalcularEmpleadoMesesCoreAsync(
+            employeeId, [(anio, mes)], cancellationToken, overwriteClosed, continueOnMonthFailure: false);
+        return results[0];
+    }
+
+    public async Task<int> ResolveEmployeeExceptionsAsync(
+        int employeeId,
+        string resolvedBy,
+        CancellationToken cancellationToken = default)
+    {
+        await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
+        var official = await (planningLedgerReader ?? new OfficialV2PlanningLedgerReader(clock))
+            .LoadAsync(db, [employeeId], clock.PeruToday(), cancellationToken);
+        if (official.BlockedEmployees.Contains(employeeId)) return 0;
+        var exceptions = await db.IndicatorCaptureExceptions
+            .Where(row => row.EmployeeId == employeeId && row.Estado != "Resuelta")
+            .ToListAsync(cancellationToken);
+        if (exceptions.Count == 0) return 0;
+        var resolvedAt = clock.UtcStamp();
+        foreach (var exception in exceptions)
+        {
+            exception.Estado = "Resuelta";
+            exception.ResueltoEnUtc = resolvedAt;
+            exception.ResueltoPor = string.IsNullOrWhiteSpace(resolvedBy) ? "Remuneraciones" : resolvedBy.Trim();
+        }
+        await db.SaveChangesAsync(cancellationToken);
+        return exceptions.Count;
+    }
+
+    public Task<IReadOnlyList<bool>> RecalcularEmpleadoMesesAsync(
+        int employeeId,
+        IReadOnlyList<(int Anio, int Mes)> meses,
+        CancellationToken cancellationToken = default,
+        bool overwriteClosed = false) =>
+        RecalcularEmpleadoMesesCoreAsync(employeeId, meses, cancellationToken, overwriteClosed,
+            continueOnMonthFailure: true);
+
+    private async Task<IReadOnlyList<bool>> RecalcularEmpleadoMesesCoreAsync(
+        int employeeId,
+        IReadOnlyList<(int Anio, int Mes)> meses,
+        CancellationToken cancellationToken,
+        bool overwriteClosed,
+        bool continueOnMonthFailure)
+    {
+        ArgumentNullException.ThrowIfNull(meses);
+        foreach (var (anio, mes) in meses)
+        {
+            if (anio is < 2000 or > 2100) throw new ArgumentOutOfRangeException(nameof(meses));
+            if (mes is < 1 or > 12) throw new ArgumentOutOfRangeException(nameof(meses));
+        }
+        if (meses.Count == 0) return Array.Empty<bool>();
+
+        var results = new bool[meses.Count];
+        var reportMonths = meses.Select(month => new YearMonth(month.Anio, month.Mes)).ToArray();
+        if (reportMonths.All(month => month < PrimerMes)) return results;
 
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
-        var reportMonth = new YearMonth(anio, mes);
-        if (reportMonth < PrimerMes) return false;
-
         var today = clock.PeruToday();
         var currentMonth = YearMonth.Of(today);
-        var cerrado = reportMonth < currentMonth;
-
-        // Solo empleados de la empresa del portal y activos: mismo universo que CaptureAsync.
-        var employee = await db.Employees
-            .AsNoTracking()
+        var employee = await db.Employees.AsNoTracking()
             .Where(candidate => candidate.EmployeeId == employeeId
                 && candidate.CompanyId == CompanyId && candidate.Status == "activo")
             .Select(candidate => new { candidate.EmployeeId, candidate.AreaId, candidate.CargoId, BossId = candidate.BossIdMap ?? candidate.BossId })
             .FirstOrDefaultAsync(cancellationToken);
-        if (employee is null) return false;
+        if (employee is null) return results;
 
-        // Se evalúa el estado del snapshot antes de cargar ledger, reservas, FIFO, definiciones,
-        // planes y solicitudes. Un mes cerrado no se reescribe en el refresco operativo; solo un
-        // recálculo histórico explícito (overwriteClosed) continúa.
-        var snapshot = await db.IndicatorSnapshots
-            .FirstOrDefaultAsync(candidate => candidate.Anio == (short)anio
-                && candidate.Mes == (byte)mes && candidate.EmployeeId == employeeId
-                && candidate.CicloHito == "operativo" && candidate.VersionCalculo == 1, cancellationToken);
-
-        // El refresco operativo (guardar/editar/cancelar plan, sync BUK) nunca reescribe un mes
-        // cerrado. Solo un recálculo histórico autorizado puede hacerlo.
-        if (snapshot is { Cerrado: true } && !overwriteClosed) return false;
-
-        var planningLedger = await (planningLedgerReader ?? new OfficialV2PlanningLedgerReader(clock))
-            .LoadAsync(db, [employeeId], today, cancellationToken);
-        if (planningLedger.BlockedEmployees.Contains(employeeId)) return false;
-        var ledger = planningLedger.Rows;
-
-        var definitions = definitionCache is not null
-            ? await definitionCache.GetAsync(cancellationToken)
-            : await db.VacationDefinitions
-                .AsNoTracking()
-                .ToDictionaryAsync(definition => definition.DefinitionId, cancellationToken);
-
-        // Sin reconciliación: el plan que dispara este recálculo ya lo guardó VacationTeamService.
-        var plans = await db.VacationPlans
-            .AsNoTracking()
-            .Where(plan => plan.EmployeeId == employeeId)
+        var requestedKeys = reportMonths.Where(month => month >= PrimerMes)
+            .Select(month => (Anio: (short)month.Year, Mes: (byte)month.Month)).Distinct().ToArray();
+        var years = requestedKeys.Select(key => key.Anio).Distinct().ToArray();
+        var monthsOfYear = requestedKeys.Select(key => key.Mes).Distinct().ToArray();
+        var existingSnapshots = await db.IndicatorSnapshots.AsNoTracking()
+            .Where(candidate => candidate.EmployeeId == employeeId
+                && candidate.CicloHito == "operativo" && candidate.VersionCalculo == 1
+                && years.Contains(candidate.Anio) && monthsOfYear.Contains(candidate.Mes))
             .ToListAsync(cancellationToken);
+        var closedKeys = existingSnapshots.Where(snapshot => snapshot.Cerrado)
+            .Select(snapshot => (snapshot.Anio, snapshot.Mes)).ToHashSet();
+        var eligibleIndexes = Enumerable.Range(0, meses.Count)
+            .Where(index => reportMonths[index] >= PrimerMes
+                && (overwriteClosed || !closedKeys.Contains(((short)reportMonths[index].Year, (byte)reportMonths[index].Month))))
+            .ToArray();
+        if (eligibleIndexes.Length == 0) return results;
 
-        var requests = await db.VacationRequests
-            .AsNoTracking()
+        // Read employee facts once for the entire affected month set.
+        var plans = await db.VacationPlans.AsNoTracking()
+            .Where(plan => plan.EmployeeId == employeeId).ToListAsync(cancellationToken);
+        var requests = await db.VacationRequests.AsNoTracking()
             .Where(request => request.EmployeeId == employeeId && request.RequiereAuditoria != true)
             .ToListAsync(cancellationToken);
-
+        var planningLedger = await (planningLedgerReader ?? new OfficialV2PlanningLedgerReader(clock))
+            .LoadAsync(db, [employeeId], today, requests, cancellationToken);
+        if (planningLedger.BlockedEmployees.Contains(employeeId)) return results;
+        var ledger = planningLedger.Rows;
+        var definitions = definitionCache is not null
+            ? await definitionCache.GetAsync(cancellationToken)
+            : await db.VacationDefinitions.AsNoTracking()
+                .ToDictionaryAsync(definition => definition.DefinitionId, cancellationToken);
         var cutoff = await VacationMasterCutoff.GetAsync(db, cancellationToken);
-        var hasMasterLedger = false; // Vacaciones_MasterState eliminada (reset 4 capas)
+        const bool hasMasterLedger = false;
 
-        var isNew = snapshot is null;
-        if (snapshot is null)
+        foreach (var index in eligibleIndexes)
         {
-            snapshot = new IndicatorSnapshot
+            var reportMonth = reportMonths[index];
+            var anio = meses[index].Anio;
+            var mes = meses[index].Mes;
+            var cerrado = reportMonth < currentMonth;
+            try
             {
-                Anio = (short)anio,
-                Mes = (byte)mes,
-                EmployeeId = employeeId,
-                CicloHito = "operativo",
-                VersionCalculo = 1
-            };
-            db.IndicatorSnapshots.Add(snapshot);
+                var snapshot = await db.IndicatorSnapshots.FirstOrDefaultAsync(candidate =>
+                    candidate.Anio == (short)anio && candidate.Mes == (byte)mes
+                    && candidate.EmployeeId == employeeId && candidate.CicloHito == "operativo"
+                    && candidate.VersionCalculo == 1, cancellationToken);
+                if (snapshot is { Cerrado: true } && !overwriteClosed) continue;
+
+                var isNew = snapshot is null;
+                if (snapshot is null)
+                {
+                    snapshot = new IndicatorSnapshot
+                    {
+                        Anio = (short)anio, Mes = (byte)mes, EmployeeId = employeeId,
+                        CicloHito = "operativo", VersionCalculo = 1
+                    };
+                    db.IndicatorSnapshots.Add(snapshot);
+                }
+
+                var policy = ResolvePolicy(reportMonth, cancellationToken);
+                var prepared = BuildInput(reportMonth, today, ledger, plans, requests, definitions,
+                    settings.Current.AlertDays, policy, cutoff, hasMasterLedger);
+                var rawEntry = IndicatorFunnelCalculator.Compute(prepared.Input);
+                var entry = ApplyOpeningNeed(rawEntry, reportMonth, currentMonth, prepared.NewEarnedRisk);
+                var necesidadDiasGanados = OpeningDiasGanadosNeed(rawEntry, reportMonth, currentMonth, prepared.NewEarnedTotal);
+                if (isNew && SinDatos(entry) && rawEntry.SaldoElegible <= 0m)
+                {
+                    db.Entry(snapshot).State = EntityState.Detached;
+                    continue;
+                }
+
+                AplicarEntrada(snapshot, employee.AreaId, employee.CargoId, employee.BossId, entry, cerrado,
+                    clock.UtcStamp(), SnapshotMode.Recalculo,
+                    saldoRiesgo: rawEntry.Necesario, necesidadDiasGanados: necesidadDiasGanados,
+                    saldoDiasGanados: rawEntry.SaldoElegible, policy: policy,
+                    diasExcluidosPolitica: prepared.ExcludedPolicy, diasTruncosExcluidos: prepared.ExcludedTruncas);
+                await db.SaveChangesAsync(cancellationToken);
+                results[index] = true;
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception exception)
+            {
+                if (!continueOnMonthFailure) throw;
+                logger?.LogError(exception,
+                    "No se pudo recalcular snapshot del empleado {EmployeeId} para {Anio}-{Mes}; se contin�a con el resto del rango.",
+                    employeeId, anio, mes);
+                db.ChangeTracker.Clear();
+            }
         }
-
-        var policy = ResolvePolicy(reportMonth, cancellationToken);
-        var prepared = BuildInput(
-            reportMonth,
-            today,
-            ledger,
-            plans,
-            requests,
-            definitions,
-            settings.Current.AlertDays,
-            policy,
-            cutoff,
-            hasMasterLedger);
-        var rawEntry = IndicatorFunnelCalculator.Compute(prepared.Input);
-        var entry = ApplyOpeningNeed(rawEntry, reportMonth, currentMonth, prepared.NewEarnedRisk);
-        var necesidadDiasGanados = OpeningDiasGanadosNeed(
-            rawEntry, reportMonth, currentMonth, prepared.NewEarnedTotal);
-
-        // Misma regla que el barrido: no se inventan filas vacías.
-        if (isNew && SinDatos(entry) && rawEntry.SaldoElegible <= 0m)
-        {
-            db.IndicatorSnapshots.Remove(snapshot);
-            return false;
-        }
-
-        AplicarEntrada(snapshot, employee.AreaId, employee.CargoId, employee.BossId, entry, cerrado, clock.UtcStamp(), SnapshotMode.Recalculo,
-            saldoRiesgo: rawEntry.Necesario,
-            necesidadDiasGanados: necesidadDiasGanados,
-            saldoDiasGanados: rawEntry.SaldoElegible,
-            policy: policy,
-            diasExcluidosPolitica: prepared.ExcludedPolicy,
-            diasTruncosExcluidos: prepared.ExcludedTruncas);
-        await db.SaveChangesAsync(cancellationToken);
-        return true;
+        return results;
     }
-
     /// <summary>
     /// Para un mes ya iniciado (cerrado o en curso), la necesidad de riesgo es el saldo que
     /// había al inicio: el riesgo actual más el goce efectivo ya aplicado, menos los días
@@ -828,10 +982,14 @@ internal sealed class IndicatorSnapshotService(
 
         // Alcance: Admin/RRHH ve todo; un jefe solo su árbol (mismo CTE que la matriz).
         var requestedVersion = requestedHito == "operativo" ? (short)1 : (short)2;
-        var snapshots = db.IndicatorSnapshots.AsNoTracking()
-            .Where(snapshot => snapshot.CicloHito == requestedHito && snapshot.VersionCalculo == requestedVersion);
+        var versionQuery = db.IndicatorSnapshots.AsNoTracking()
+            .Where(snapshot => snapshot.Anio == (short)requested.Year && snapshot.Mes == (byte)requested.Month
+                && snapshot.CicloHito == requestedHito && snapshot.VersionCalculo == requestedVersion);
         if (cycleView)
-            snapshots = snapshots.Where(snapshot => snapshot.FechaFotografia == query.FechaFotografia);
+            versionQuery = versionQuery.Where(snapshot => snapshot.FechaFotografia == query.FechaFotografia);
+        var latestCaptureVersion = await versionQuery.MaxAsync(
+            snapshot => (short?)snapshot.CapturaVersion, cancellationToken) ?? 1;
+        var snapshots = versionQuery.Where(snapshot => snapshot.CapturaVersion == latestCaptureVersion);
         IReadOnlyCollection<int>? scopedEmployeeIds = null;
         if (!unrestricted)
         {
@@ -942,6 +1100,7 @@ internal sealed class IndicatorSnapshotService(
             {
                 snapshot.EmployeeId,
                 snapshot.CicloHito,
+                snapshot.CapturaVersion,
                 snapshot.FechaFotografia,
                 snapshot.FechaReferencia,
                 snapshot.DiasNecesarios,
@@ -953,6 +1112,11 @@ internal sealed class IndicatorSnapshotService(
         if (scopedEmployeeIds is not null)
             cycleSnapshots = cycleSnapshots.Where(snapshot => scopedEmployeeIds.Contains(snapshot.EmployeeId));
         var milestoneRows = await cycleSnapshots.ToListAsync(cancellationToken);
+        var latestMilestoneVersion = milestoneRows.GroupBy(row => row.CicloHito)
+            .ToDictionary(group => group.Key, group => group.Max(row => row.CapturaVersion));
+        milestoneRows = milestoneRows
+            .Where(row => row.CapturaVersion == latestMilestoneVersion[row.CicloHito])
+            .ToList();
         var manifestRows = await db.IndicatorCaptureManifests.AsNoTracking()
             .Where(x => x.Anio == requested.Year && x.Mes == requested.Month && x.VersionCalculo == 2)
             .ToListAsync(cancellationToken);
@@ -968,6 +1132,7 @@ internal sealed class IndicatorSnapshotService(
             var aperturaRows = milestoneRows.Where(row => row.CicloHito == "apertura").ToList();
             var manifest = manifestRows.Where(row => row.CicloHito == spec.Code)
                 .OrderByDescending(row => row.FechaFotografia ?? DateOnly.MinValue)
+                .ThenByDescending(row => row.CapturaVersion)
                 .FirstOrDefault(row => spec.Code != "seguimiento" || row.FechaFotografia == query.FechaFotografia);
             var scheduled = manifest?.FechaProgramada ?? ScheduledDate(requested, spec.Mode);
             var state = manifest is null
@@ -987,16 +1152,22 @@ internal sealed class IndicatorSnapshotService(
                 state);
         }).ToList();
 
-        var cycleHistoryRows = await db.IndicatorSnapshots.AsNoTracking()
-            .Where(snapshot => snapshot.CicloHito == "apertura" && snapshot.VersionCalculo == 2)
+        var cycleHistoryRows = (await db.IndicatorSnapshots.AsNoTracking()
+                .Where(snapshot => snapshot.CicloHito == "apertura" && snapshot.VersionCalculo == 2)
+                .Select(snapshot => new { snapshot.Anio, snapshot.Mes, snapshot.CapturaVersion, snapshot.DiasNecesarios })
+                .ToListAsync(cancellationToken))
             .GroupBy(snapshot => new { snapshot.Anio, snapshot.Mes })
-            .Select(group => new
+            .Select(group =>
             {
-                group.Key.Anio,
-                group.Key.Mes,
-                Necesidad = group.Sum(row => row.DiasNecesarios)
+                var latest = group.Max(row => row.CapturaVersion);
+                return new
+                {
+                    group.Key.Anio,
+                    group.Key.Mes,
+                    Necesidad = group.Where(row => row.CapturaVersion == latest).Sum(row => row.DiasNecesarios)
+                };
             })
-            .ToListAsync(cancellationToken);
+            .ToList();
         var closedHistory = (await db.IndicatorCaptureManifests.AsNoTracking()
             .Where(x => x.CicloHito == "cierre" && x.VersionCalculo == 2 && x.Finalizada)
             .Select(x => new { x.Anio, x.Mes })
@@ -1127,8 +1298,22 @@ internal sealed class IndicatorSnapshotService(
                 row.DiasNecesarios))
             .ToList();
 
-        var selectedManifest = manifestRows.FirstOrDefault(row => row.CicloHito == requestedHito
-            && row.FechaFotografia == query.FechaFotografia);
+        var selectedManifest = manifestRows
+            .Where(row => row.CicloHito == requestedHito
+                && (row.FechaFotografia == query.FechaFotografia || !query.FechaFotografia.HasValue))
+            .OrderByDescending(row => row.CapturaVersion)
+            .FirstOrDefault();
+        var selectedCaptureVersion = selectedManifest?.CapturaVersion ?? 1;
+        var exceptions = await db.IndicatorCaptureExceptions.AsNoTracking()
+            .Where(row => row.Anio == (short)requested.Year && row.Mes == (byte)requested.Month
+                && row.CicloHito == requestedHito && row.CapturaVersion == selectedCaptureVersion
+                && row.FechaFotografia == query.FechaFotografia && row.Estado != "Resuelta")
+            .OrderBy(row => row.EmployeeId)
+            .Select(row => new IndicatorCaptureExceptionDto(
+                row.ExceptionId, row.EmployeeId, row.Employee.FullName, row.TipoExcepcion,
+                row.Estado, row.Motivo, row.DiasConocidos, row.DiasIndeterminados,
+                row.Periodo, row.Bolsa, row.FechaVencimiento))
+            .ToListAsync(cancellationToken);
         var hasSelectedPhoto = data.Count > 0 || selectedManifest?.Finalizada == true;
         var photos = manifestRows
             .OrderByDescending(row => row.FechaCapturaUtc)
@@ -1162,7 +1347,17 @@ internal sealed class IndicatorSnapshotService(
             FotografiaSeleccionada = PhotoKey(requestedHito, query.FechaFotografia),
             Objetivos = goalsDto,
             CycleView = cycleView,
-            CycleClosed = cycleClosed
+            CycleClosed = cycleClosed,
+            UniversoEsperado = selectedManifest is { UniversoEsperado: > 0 }
+                ? selectedManifest.UniversoEsperado
+                : selectedManifest?.FilasCapturadas ?? data.Count,
+            UniversoEvaluado = selectedManifest is { UniversoEvaluado: > 0 }
+                ? selectedManifest.UniversoEvaluado
+                : selectedManifest?.FilasCapturadas ?? data.Count,
+            UniversoIndeterminado = selectedManifest?.UniversoIndeterminado ?? exceptions.Count,
+            UniversoExcluidoJustificado = selectedManifest?.UniversoExcluidoJustificado ?? 0,
+            EsProvisional = selectedManifest?.UniversoIndeterminado > 0 || exceptions.Count > 0,
+            Excepciones = exceptions
         };
     }
 
@@ -1296,6 +1491,9 @@ internal sealed class IndicatorSnapshotService(
         var today = clock.PeruToday();
         var currentMonth = YearMonth.Of(today);
         var results = new List<SnapshotResult>();
+        IndicatorFactContext facts;
+        await using (var factDb = await dbContextFactory.CreateDbContextAsync(cancellationToken))
+            facts = await LoadFactsAsync(factDb, cancellationToken);
 
         if (manual)
         {
@@ -1303,8 +1501,9 @@ internal sealed class IndicatorSnapshotService(
             foreach (var cycle in openCycles)
             {
                 logger?.LogInformation("Trigger Manual actualiza avance: ciclo={Cycle}, fechaEfectiva={EffectiveDate}.", cycle, today);
-                results.Add(await CaptureAsync(cycle.Year, cycle.Month, SnapshotMode.AvanceCiclo,
-                    cancellationToken, captureDate: today));
+                results.Add(await CaptureWithFactsAsync(cycle.Year, cycle.Month, SnapshotMode.AvanceCiclo,
+                    captureDate: today, allowOffSchedule: false, photoDate: null, scheduledDate: null,
+                    facts: facts, cancellationToken: cancellationToken));
             }
 
         }
@@ -1323,14 +1522,16 @@ internal sealed class IndicatorSnapshotService(
                 closeDate = new DateOnly(closeDate.Year, closeDate.Month, 5);
                 if (today >= closeDate)
                 {
-                    results.Add(await CaptureAsync(cycle.Year, cycle.Month, SnapshotMode.CierreCiclo,
-                        cancellationToken, captureDate: today, allowOffSchedule: today > closeDate.AddDays(1)));
+                    results.Add(await CaptureWithFactsAsync(cycle.Year, cycle.Month, SnapshotMode.CierreCiclo,
+                        captureDate: today, allowOffSchedule: today > closeDate.AddDays(1), photoDate: null,
+                        scheduledDate: null, facts: facts, cancellationToken: cancellationToken));
                 }
                 else if (cycle != currentMonth && !await HasPhotoInMonthAsync(cycle, today, cancellationToken))
                 {
-                    results.Add(await CaptureAsync(cycle.Year, cycle.Month, SnapshotMode.SeguimientoCiclo,
-                        cancellationToken, captureDate: today, allowOffSchedule: today > scheduledPhotoDate.AddDays(1),
-                        photoDate: today, scheduledDate: scheduledPhotoDate));
+                    results.Add(await CaptureWithFactsAsync(cycle.Year, cycle.Month, SnapshotMode.SeguimientoCiclo,
+                        captureDate: today, allowOffSchedule: today > scheduledPhotoDate.AddDays(1),
+                        photoDate: today, scheduledDate: scheduledPhotoDate, facts: facts,
+                        cancellationToken: cancellationToken));
                 }
             }
 
@@ -1340,16 +1541,23 @@ internal sealed class IndicatorSnapshotService(
         if (manual || !monthlyPhotoDue || results.Count == 0)
         {
             foreach (var cycle in await GetOpenCyclesAsync(cancellationToken))
-                results.Add(await CaptureAsync(cycle.Year, cycle.Month, SnapshotMode.AvanceCiclo,
-                    cancellationToken, captureDate: today));
+                results.Add(await CaptureWithFactsAsync(cycle.Year, cycle.Month, SnapshotMode.AvanceCiclo,
+                    captureDate: today, allowOffSchedule: false, photoDate: null, scheduledDate: null,
+                    facts: facts, cancellationToken: cancellationToken));
         }
 
         // Mantiene V1 operativo para la matriz y consumidores legados; no participa en V2.
-        for (var offset = 0; offset < 4; offset++)
+        // El interruptor permite retirarlo despu�s de validar equivalencia y consumidores.
+        if (captureOptions?.Value.WriteLegacyOperationalSnapshots ?? true)
         {
-            var month = currentMonth.AddMonths(offset);
-            if (month < PrimerMes) continue;
-            results.Add(await CaptureAsync(month.Year, month.Month, SnapshotMode.Diario, cancellationToken));
+            for (var offset = 0; offset < 4; offset++)
+            {
+                var month = currentMonth.AddMonths(offset);
+                if (month < PrimerMes) continue;
+                results.Add(await CaptureWithFactsAsync(month.Year, month.Month, SnapshotMode.Diario,
+                    captureDate: null, allowOffSchedule: false, photoDate: null, scheduledDate: null,
+                    facts: facts, cancellationToken: cancellationToken));
+            }
         }
 
         return results;
@@ -1434,8 +1642,21 @@ internal sealed class IndicatorSnapshotService(
         CancellationToken cancellationToken)
     {
         if (pending.Count == 0) return;
-        foreach (var item in pending)
+        foreach (var group in pending.GroupBy(item => new
+                 {
+                     item.Snapshot.SnapshotId,
+                     item.Classification,
+                     NeedKey = IndicatorNeedProjector.BuildKey(
+                         item.Snapshot.EmployeeId,
+                         item.Need.EmploymentLinkId,
+                         item.Need.EarningPeriodId,
+                         item.Need.Period,
+                         item.Need.BagType,
+                         item.Need.Expiration,
+                         item.Need.LedgerId)
+                 }))
         {
+            var item = group.First();
             db.IndicatorSnapshotNeedDetails.Add(new IndicatorSnapshotNeedDetail
             {
                 SnapshotId = item.Snapshot.SnapshotId,
@@ -1447,14 +1668,78 @@ internal sealed class IndicatorSnapshotService(
                 Bolsa = item.Need.BagType,
                 FechaVencimiento = item.Need.Expiration,
                 Clasificacion = item.Classification,
-                DiasNecesarios = item.Days,
+                DiasNecesarios = group.Sum(row => row.Days),
                 InicioHorizonte = horizonStart,
-                FinHorizonte = horizonEnd
+                FinHorizonte = horizonEnd,
+                NeedKey = group.Key.NeedKey
             });
         }
         pending.Clear();
         await db.SaveChangesAsync(cancellationToken);
     }
+
+    private static async Task PersistExceptionsAsync(
+        IbrDbContext db,
+        IndicatorCaptureManifest? manifest,
+        int anio,
+        int mes,
+        string milestone,
+        short calculationVersion,
+        short capturaVersion,
+        DateOnly? photoDate,
+        IReadOnlyList<ExceptionDraft> drafts,
+        DateTime capturedAt,
+        CancellationToken cancellationToken)
+    {
+        if (drafts.Count == 0) return;
+        foreach (var draft in drafts)
+        {
+            var alreadyOpen = await db.IndicatorCaptureExceptions.AsNoTracking().AnyAsync(row =>
+                row.Anio == (short)anio && row.Mes == (byte)mes && row.CicloHito == milestone
+                && row.CapturaVersion == capturaVersion && row.FechaFotografia == photoDate
+                && row.EmployeeId == draft.EmployeeId
+                && row.TipoExcepcion == draft.TipoExcepcion
+                && row.Estado != "Resuelta", cancellationToken);
+            if (alreadyOpen) continue;
+            db.IndicatorCaptureExceptions.Add(new IndicatorCaptureException
+            {
+                CaptureId = manifest?.CaptureId,
+                Anio = (short)anio,
+                Mes = (byte)mes,
+                CicloHito = milestone,
+                VersionCalculo = calculationVersion,
+                CapturaVersion = capturaVersion,
+                FechaFotografia = photoDate,
+                EmployeeId = draft.EmployeeId,
+                TipoExcepcion = draft.TipoExcepcion,
+                Estado = "Indeterminada",
+                Motivo = draft.Motivo,
+                VinculoLaboralId = draft.VinculoLaboralId,
+                EarningPeriodId = draft.EarningPeriodId,
+                Periodo = draft.Periodo,
+                Bolsa = draft.Bolsa,
+                FechaVencimiento = draft.FechaVencimiento,
+                NeedKey = draft.NeedKey,
+                DiasConocidos = draft.DiasConocidos,
+                DiasIndeterminados = true,
+                DetectadoEnUtc = capturedAt
+            });
+        }
+        await db.SaveChangesAsync(cancellationToken);
+    }
+
+    private sealed record ExceptionDraft(
+        int EmployeeId,
+        decimal? DiasConocidos,
+        bool DiasIndeterminados,
+        string TipoExcepcion,
+        string Motivo,
+        string? VinculoLaboralId,
+        string? EarningPeriodId,
+        string? Periodo,
+        string? Bolsa,
+        DateOnly? FechaVencimiento,
+        string? NeedKey);
 
     private static PreparedInput BuildInput(
         YearMonth reportMonth,
@@ -1692,4 +1977,26 @@ internal sealed class IndicatorSnapshotService(
         "cierre" => "Cierre",
         _ => milestone
     };
+
+    private sealed record EmployeeFact(
+        int EmployeeId,
+        int? AreaId,
+        int? CargoId,
+        DateOnly? HireDate,
+        int? BossId,
+        bool IsActive);
+
+    private sealed record IndicatorFactContext(
+        IReadOnlyList<EmployeeFact> Employees,
+        IReadOnlyList<VacationLedgerFinal> Ledger,
+        IReadOnlyList<VacationPlan> Plans,
+        IReadOnlyList<VacationRequest> Requests,
+        IReadOnlyDictionary<int, VacationDefinition> Definitions,
+        DateOnly? Cutoff,
+        PlanningLedgerSnapshot PlanningLedger);
 }
+
+
+
+
+

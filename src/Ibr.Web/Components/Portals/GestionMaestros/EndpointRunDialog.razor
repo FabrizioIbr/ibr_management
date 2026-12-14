@@ -1,5 +1,6 @@
 @using Ibr.Application.Auth
 @using Ibr.Application.Integrations
+@using Ibr.Application.Portals
 @using Ibr.Application.Time
 @using Ibr.Application.Vacations.Alerts
 @using Ibr.Domain.Entities
@@ -10,6 +11,7 @@
 @inject TimeProvider Clock
 @inject DialogService DialogService
 @inject NotificationService NotificationService
+@inject Microsoft.AspNetCore.Authorization.IAuthorizationService Authorization
 
 <div class="auto-dialog">
     <div class="auto-run-head">
@@ -103,6 +105,7 @@
     private bool loadingPreview;
     private bool running;
     private bool confirmed;
+    private bool cacheRefreshAuthorized;
 
     private AutomationProcessCatalog.ProcessInfo Info =>
         AutomationProcessCatalog.For(Process.Code, Process.Provider);
@@ -113,12 +116,19 @@
     private bool CanExecute =>
         Process.IsEnabled
         && Process.AllowManualRun
+        && (!IsCacheRefresh || cacheRefreshAuthorized)
         && !running
         && !string.Equals(Process.EffectiveState, AutomationEffectiveState.ConnectionDisabled, StringComparison.Ordinal)
         && (!requiresConfirmation || confirmed);
 
     protected override async Task OnInitializedAsync()
     {
+        if (IsCacheRefresh && AuthState is not null)
+        {
+            var auth = await AuthState;
+            cacheRefreshAuthorized = (await Authorization.AuthorizeAsync(auth.User, PortalPolicies.IntegrationsAdmin)).Succeeded;
+        }
+
         loadingPreview = true;
         try
         {
@@ -149,8 +159,15 @@
         }
     }
 
+    private bool IsCacheRefresh => string.Equals(Process.Code, "cache-refresh", StringComparison.OrdinalIgnoreCase);
+
     private async Task RunAsync()
     {
+        if (IsCacheRefresh && !cacheRefreshAuthorized)
+        {
+            NotificationService.Notify(NotificationSeverity.Error, "Acceso denegado", "Solo System Admin puede actualizar la caché general.");
+            return;
+        }
         running = true;
         try
         {

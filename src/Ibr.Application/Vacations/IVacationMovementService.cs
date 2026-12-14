@@ -30,7 +30,7 @@ public interface IVacationMovementService
     /// <summary>Registra el vencimiento Legales -> Legales_Vencidas como par de filas (neto cero).</summary>
     Task<VacationMovementPairDto> RegistrarVencimientoAsync(VacationExpirationInput input, CancellationToken cancellationToken = default);
 
-    /// <summary>Registra una compensación (resta). Solo se admite en la bolsa Legales.</summary>
+    /// <summary>Registra una compensación (resta) exclusivamente en Legales.</summary>
     Task<VacationMovementDto> RegistrarCompensacionAsync(VacationCompensationInput input, CancellationToken cancellationToken = default);
 
     /// <summary>
@@ -291,7 +291,10 @@ public sealed record VacationReassignmentInput(
     string Motivo,
     string ReasignadoPor,
     DateOnly Date,
-    IReadOnlyList<VacationReassignmentAllocationInput> Asignaciones);
+    IReadOnlyList<VacationReassignmentAllocationInput> Asignaciones,
+    string? PostingKey = null,
+    string? SourceSystem = null,
+    string? SourceRecordKey = null);
 
 public sealed record VacationReassignmentAllocationInput(
     string Bag,
@@ -408,3 +411,4 @@ public sealed record VacationReplaceGoceInput(
     string Actor,
     DateOnly Date,
     VacationAssignedGoceInput Replacement);
+

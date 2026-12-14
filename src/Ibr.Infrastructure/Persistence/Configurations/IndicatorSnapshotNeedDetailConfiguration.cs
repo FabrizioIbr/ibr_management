@@ -23,8 +23,15 @@ public sealed class IndicatorSnapshotNeedDetailConfiguration : IEntityTypeConfig
         builder.Property(x => x.DiasNecesarios).HasColumnType("decimal(12,4)");
         builder.Property(x => x.InicioHorizonte).HasColumnType("date");
         builder.Property(x => x.FinHorizonte).HasColumnType("date");
+        builder.Property(x => x.NeedKey).HasMaxLength(64).IsUnicode(false);
         builder.HasIndex(x => new { x.SnapshotId, x.LedgerId, x.Clasificacion })
             .IsUnique().HasDatabaseName("UX_Indicadores_Necesidad_Snapshot_Ledger_Clase");
+        builder.HasIndex(x => new { x.SnapshotId, x.NeedKey, x.Clasificacion })
+            .IsUnique()
+            .HasFilter("[NeedKey] IS NOT NULL")
+            .HasDatabaseName("UX_Indicadores_Necesidad_Snapshot_NeedKey_Clase");
+        builder.HasIndex(x => x.NeedKey)
+            .HasDatabaseName("IX_Indicadores_Necesidad_NeedKey");
         builder.HasOne<IndicatorSnapshot>().WithMany().HasForeignKey(x => x.SnapshotId)
             .OnDelete(DeleteBehavior.Restrict).HasConstraintName("FK_Indicadores_Necesidad_Snapshot");
         builder.HasOne<Employee>().WithMany().HasForeignKey(x => x.EmployeeId)

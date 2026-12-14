@@ -1,5 +1,7 @@
 # Deuda conocida
 
+- Invalidación centralizada temporal (`cache-refresh`): elimina cachés funcionales en memoria y marca estados de carga de vistas solo dentro de la instancia que ejecuta el proceso. En despliegues con varias instancias, las demás conservan sus entradas hasta expirar o refrescarse localmente; la bitácora de ejecución sí queda compartida en `IntegrationRuns`. Pendiente: invalidación versionada distribuida, sin incluir sesiones, autenticación ni credenciales.
+
 - Componentes >300 líneas: `VacationBalances` (1205), `Indicators` (938), `VacationDashboard` (593),
   `VacationPeriods` (421), `VacacionesLedgerPanel` (376), `PortalLayout` (373), `VacacionesConveniosPanel` (346),
   `CollaboratorDetailDialog` (339), `SchemaDetailDialog` (328), `SchemaDataGrid` (323), `VacacionesConciliacionPanel` (311).

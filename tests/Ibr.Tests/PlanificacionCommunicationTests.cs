@@ -29,6 +29,8 @@ public sealed class PlanificacionCommunicationTests : IAsyncLifetime
     private PlanificacionEnvioService _envio = null!;
     private VacationConciliationService _conciliacion = null!;
     private VacationTeamService _team = null!;
+    private VacationFractionationService _fractionation = null!;
+    private VacationFractionationAttributionService _attributionService = null!;
 
     public async Task InitializeAsync()
     {
@@ -81,6 +83,8 @@ public sealed class PlanificacionCommunicationTests : IAsyncLifetime
             BagType = VacationLedgerCategory.Legales,
             EarnedDays = 30m,
             PendingBalance = 30m,
+            VinculoLaboralId = "BUK:10:2020-01-01",
+            EarningPeriodId = "2026-2027",
             CalculatedAt = Now.UtcDateTime,
         });
         _db.IntegrationConnections.Add(new IntegrationConnection
@@ -108,14 +112,22 @@ public sealed class PlanificacionCommunicationTests : IAsyncLifetime
 
         var clock = new FixedClock(Now);
         var scopeFactory = new ServiceCollection().BuildServiceProvider().GetRequiredService<IServiceScopeFactory>();
+        var factory = new TestFactory(_options);
+        var writeGuard = new AllowAllWriteGuard();
+        var policyService = new VacationFractionationPolicyService(factory, writeGuard, clock);
+        var attributionReader = new VacationFractionationAttributionReader(factory);
+        _fractionation = new VacationFractionationService(factory, clock, null, policyService, attributionReader);
+        _attributionService = new VacationFractionationAttributionService(factory, writeGuard, clock, _fractionation);
         _team = new VacationTeamService(
-            new TestFactory(_options),
+            factory,
             new FakeSettings(),
             new FakeAdminService(),
             clock,
             new MemoryCache(new MemoryCacheOptions()),
             scopeFactory,
-            NullLogger<VacationTeamService>.Instance);
+            NullLogger<VacationTeamService>.Instance,
+            fractionationService: _fractionation,
+            attributionService: _attributionService);
         _mail = new RecordingMailService();
         _envio = new PlanificacionEnvioService(
             new TestFactory(_options),
@@ -249,6 +261,82 @@ public sealed class PlanificacionCommunicationTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Solicitud_aprobada_sin_plan_queda_para_revision_y_no_se_ofrece_para_incorporacion()
+    {
+        await AddRequest(5093, 10, D(12, 10), D(12, 12), "approved");
+
+        var page = await _conciliacion.GetAsync(1, 10, false);
+        var item = Assert.Single(page!.Items);
+
+        Assert.True(item.RequiresReview);
+        Assert.False(item.CanIncorporate);
+        Assert.Contains("revisión", item.Detalle, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task Solicitud_pendiente_no_se_incorpora_sin_distribucion_validada()
+    {
+        await AddRequest(5094, 10, D(12, 10), D(12, 19), "submitted");
+
+        var result = await _team.VincularSolicitudAMatrizAsync(1, 5094, unrestricted: false);
+
+        Assert.False(result.Succeeded);
+        Assert.Contains("distribución", result.Error, StringComparison.OrdinalIgnoreCase);
+        Assert.Empty(await _db.VacationPlans.Where(plan => plan.EmployeeId == 10).ToListAsync());
+    }
+
+    [Fact]
+    public async Task Solicitud_de_10_dias_con_solo_bloque_8_y_dos_flexibles_permanece_pendiente()
+    {
+        const int vacationId = 5095;
+        await AddRequest(vacationId, 10, D(12, 10), D(12, 19), "submitted");
+        await EnsureAvailabilityPolicyAsync();
+
+        var usedDates = new DateOnly(2026, 11, 15);
+        var consumedPlan = new VacationPlan
+        {
+            EmployeeId = 10,
+            FechaInicioPropuesta = usedDates,
+            FechaFinPropuesta = usedDates.AddDays(19),
+            DiasPropuestos = 20,
+            Estado = VacationPlanStatus.Pendiente,
+            Origen = VacationPlanOrigin.Aprobador,
+            CreatedAt = Now.UtcDateTime,
+            UpdatedAt = Now.UtcDateTime,
+        };
+        var consumedAllocation = new[]
+        {
+            new VacationPlanningAllocationLeg("2026-2027", "BUK:10:2020-01-01", "2026-2027",
+                VacationFractionationPolicy.FixedFlexible7815, VacationFractionationBlock.Fixed7, 7, usedDates, usedDates.AddDays(6)),
+            new VacationPlanningAllocationLeg("2026-2027", "BUK:10:2020-01-01", "2026-2027",
+                VacationFractionationPolicy.FixedFlexible7815, VacationFractionationBlock.Flexible, 13, usedDates.AddDays(7), usedDates.AddDays(19))
+        };
+        await using (var transaction = await _db.Database.BeginTransactionAsync())
+        {
+            _db.VacationPlans.Add(consumedPlan);
+            await _db.SaveChangesAsync();
+            await _attributionService.ReplacePlanDistributionAsync(_db, consumedPlan, consumedAllocation, 1, "jefa@ibr.com.pe");
+            await transaction.CommitAsync();
+        }
+
+        var simulation = await _team.SimularDisponibilidadAsync(1, 10, D(12, 10), D(12, 19), false,
+            excludeVacationId: vacationId);
+        Assert.NotNull(simulation);
+        var proposal = Assert.Single(simulation!.Alternatives);
+        Assert.Equal(new[] { VacationFractionationBlock.Fixed8, VacationFractionationBlock.Flexible },
+            proposal.Legs.OrderBy(leg => leg.StartDate).Select(leg => leg.Block).ToArray());
+        Assert.Equal(new[] { 8, 2 }, proposal.Legs.OrderBy(leg => leg.StartDate).Select(leg => leg.Days).ToArray());
+
+        var result = await _team.VincularSolicitudAMatrizAsync(
+            1, vacationId, unrestricted: false, allocation: proposal.Legs);
+
+        Assert.False(result.Succeeded);
+        Assert.Contains("regularización", result.Error, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal("submitted", (await _db.VacationRequests.SingleAsync(row => row.VacationId == vacationId)).Status);
+        Assert.Empty(await _db.VacationPlans.Where(plan => plan.SolicitudId == vacationId).ToListAsync());
+    }
+
+    [Fact]
     public async Task Plan_sin_solicitud_sigue_disponible_para_enviar()
     {
         await AddPlan(10, D(12, 15), D(12, 18));
@@ -336,7 +424,8 @@ public sealed class PlanificacionCommunicationTests : IAsyncLifetime
 
         var result = await _conciliacion.ResolveAsync(new PlanificacionConciliacionResolveRequest(
             1, 10, false, PlanificacionConciliacionDecision.Adaptar, item.PlanId, item.VacationId,
-            "Se adapta a la solicitud oficial."));
+            "Se adapta a la solicitud oficial.",
+            await AllocationFor(item.PlanId, item.VacationId, D(12, 3), D(12, 7))));
 
         Assert.True(result.Succeeded, result.Error);
         _db.ChangeTracker.Clear();
@@ -595,10 +684,11 @@ public sealed class PlanificacionCommunicationTests : IAsyncLifetime
     {
         await AddRequest(5014, 10, D(12, 10), D(12, 12), "submitted");
         var item = Assert.Single((await _conciliacion.GetAsync(1, 10, false))!.Items);
+        var allocation = await AllocationFor(item.PlanId, item.VacationId, D(12, 10), D(12, 12));
 
         var result = await _conciliacion.ResolveAsync(new PlanificacionConciliacionResolveRequest(
             1, 10, false, PlanificacionConciliacionDecision.Incorporar, item.PlanId, item.VacationId,
-            "Solicitud reconocida por el aprobador."));
+            "Solicitud reconocida por el aprobador.", allocation));
 
         Assert.True(result.Succeeded, result.Error);
         _db.ChangeTracker.Clear();
@@ -606,7 +696,20 @@ public sealed class PlanificacionCommunicationTests : IAsyncLifetime
         Assert.Equal(5014, plan.SolicitudId);
         Assert.Equal(VacationPlanOrigin.BukIncorporado, plan.Origen);
         Assert.Contains(VacationPlanOrigin.IncorporadoPrefix, plan.Observaciones);
+        var attribution = Assert.Single(await _db.VacationFractionationAttributions
+            .Where(row => row.OriginType == VacationFractionationOriginType.Plan && row.OriginId == plan.Id)
+            .ToListAsync());
+        Assert.Equal("Flexible", attribution.Block);
+        Assert.Equal(3m, attribution.Days);
+        var diagnostic = Assert.Single(await _fractionation.BuildAsync(
+            [10], DateOnly.FromDateTime(Now.DateTime), includePersistedMetadata: true));
+        Assert.Equal(3m, diagnostic.Flexible.Planned);
         Assert.Equal(PlanificacionConciliacionDecision.Incorporar, (await _db.PlanificacionConciliacionLogs.SingleAsync()).Accion);
+
+        var duplicate = await _team.VincularSolicitudAMatrizAsync(
+            1, 5014, unrestricted: false, allocation: await AllocationFor(plan.Id, 5014, D(12, 10), D(12, 12)));
+        Assert.False(duplicate.Succeeded);
+        Assert.Single(await _db.VacationPlans.Where(row => row.SolicitudId == 5014).ToListAsync());
     }
 
     [Fact]
@@ -782,6 +885,40 @@ public sealed class PlanificacionCommunicationTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Solicitud_pasada_pendiente_incorporada_cuenta_junto_a_la_futura()
+    {
+        await SetRiskBase22Async();
+        await AddPlan(10, D(11, 10), D(11, 10));
+        await AddPlan(10, D(12, 3), D(12, 3));
+        await AddRequest(5030, 10, D(11, 10), D(11, 10), "submitted");
+        await AddRequest(5031, 10, D(12, 3), D(12, 3), "submitted");
+
+        var row = (await _team.GetMatrizAsync(1, false)).Rows.Single(item => item.EmployeeId == 10);
+
+        Assert.Equal(0m, row.LocalUnconciliatedDays);
+        Assert.Equal(2m, row.ConciliatedBukDays);
+        Assert.Equal(2m, row.PlanningCoveredDays);
+        Assert.Equal(20m, row.PendingPlanningDays);
+        Assert.Equal(0, row.PendingConciliations);
+    }
+
+    [Fact]
+    public async Task Solicitud_pasada_aprobada_no_duplica_la_cobertura_de_la_futura()
+    {
+        await SetRiskBase22Async();
+        await AddPlan(10, D(11, 10), D(11, 10));
+        await AddPlan(10, D(12, 3), D(12, 3));
+        await AddRequest(5032, 10, D(11, 10), D(11, 10), "approved");
+        await AddRequest(5033, 10, D(12, 3), D(12, 3), "submitted");
+
+        var row = (await _team.GetMatrizAsync(1, false)).Rows.Single(item => item.EmployeeId == 10);
+
+        Assert.Equal(1m, row.ConciliatedBukDays);
+        Assert.Equal(1m, row.PlanningCoveredDays);
+        Assert.Equal(21m, row.PendingPlanningDays);
+    }
+
+    [Fact]
     public async Task Escenario_B_solicitud_parcial_no_cambia_la_cobertura_original()
     {
         await SetRiskBase27Async();
@@ -837,7 +974,8 @@ public sealed class PlanificacionCommunicationTests : IAsyncLifetime
         var item = Assert.Single((await _conciliacion.GetAsync(1, 10, false))!.Items);
 
         var result = await _conciliacion.ResolveAsync(new PlanificacionConciliacionResolveRequest(
-            1, 10, false, PlanificacionConciliacionDecision.Adaptar, planId, 5023, "Adaptación aprobada."));
+            1, 10, false, PlanificacionConciliacionDecision.Adaptar, planId, 5023, "Adaptación aprobada.",
+            await AllocationFor(planId, 5023, D(12, 4), D(12, 7))));
 
         Assert.True(result.Succeeded, result.Error);
         var row = (await _team.GetMatrizAsync(1, false)).Rows.Single(item => item.EmployeeId == 10);
@@ -1041,11 +1179,21 @@ public sealed class PlanificacionCommunicationTests : IAsyncLifetime
         Assert.All(page.Items, item => Assert.True(item.RequiresReview));
     }
 
-private async Task SetRiskBase27Async()
+    private async Task SetRiskBase27Async()
     {
         _db.ChangeTracker.Clear();
         var ledger = await _db.LedgerFinales.SingleAsync(row => row.EmployeeId == 10);
         ledger.PendingBalance = 27m;
+        ledger.MaxUseDate = D(12, 31);
+        await _db.SaveChangesAsync();
+        _db.ChangeTracker.Clear();
+    }
+
+    private async Task SetRiskBase22Async()
+    {
+        _db.ChangeTracker.Clear();
+        var ledger = await _db.LedgerFinales.SingleAsync(row => row.EmployeeId == 10);
+        ledger.PendingBalance = 22m;
         ledger.MaxUseDate = D(12, 31);
         await _db.SaveChangesAsync();
         _db.ChangeTracker.Clear();
@@ -1093,6 +1241,49 @@ private async Task SetRiskBase27Async()
         });
         await _db.SaveChangesAsync();
         _db.ChangeTracker.Clear();
+    }
+
+    private async Task<IReadOnlyList<VacationPlanningAllocationLeg>> AllocationFor(
+        int? planId, int? vacationId, DateOnly start, DateOnly end)
+    {
+        await EnsureAvailabilityPolicyAsync();
+        var simulation = await _team.SimularDisponibilidadAsync(
+            1, 10, start, end, unrestricted: false, excludePlanId: planId,
+            excludeVacationId: vacationId);
+        Assert.NotNull(simulation);
+        Assert.True(simulation!.IsCovered, simulation.RejectionReason + " " + string.Join(" | ", simulation.Periods.Select(period =>
+            $"{period.EarningPeriodId}:{period.FunctionalState}/{period.IsAvailableForPlanning}/{period.ExecutableDaysAvailable}/{period.Fixed7.Pending}/{period.Fixed8.Pending}/{period.Flexible.Pending} [{string.Join(',', period.Issues.Select(issue => issue.Detail))}]")));
+        var option = Assert.Single(simulation.Alternatives, alternative => alternative.Legs.Count == 1);
+        return option.Legs;
+    }
+
+    private async Task EnsureAvailabilityPolicyAsync()
+    {
+        var ledger = await _db.LedgerFinales.SingleAsync(row => row.EmployeeId == 10);
+        ledger.PeriodStartDate = new DateOnly(2025, 8, 1);
+        ledger.PeriodEndDate = new DateOnly(2026, 7, 31);
+        await _db.SaveChangesAsync();
+        _db.ChangeTracker.Clear();
+        if (!await _db.VacationFractionationPolicies.AnyAsync(policy => policy.EmployeeId == 10
+                && policy.VinculoLaboralId == "BUK:10:2020-01-01" && policy.EarningPeriodId == "2026-2027"))
+        {
+            _db.VacationFractionationPolicies.Add(new VacationFractionationPolicyRecord
+            {
+                EmployeeId = 10,
+                VinculoLaboralId = "BUK:10:2020-01-01",
+                EarningPeriodId = "2026-2027",
+                Policy = nameof(VacationFractionationPolicy.FixedFlexible7815),
+                PolicyVersion = "test-v1",
+                AdoptedAt = Now.UtcDateTime,
+                Reason = "Política de prueba",
+                Origin = VacationFractionationPolicyOrigin.Confirmed,
+                ResponsibleEmployeeId = 1,
+                ResponsibleEmail = "jefa@ibr.com.pe",
+                CreatedAt = Now.UtcDateTime,
+            });
+            await _db.SaveChangesAsync();
+            _db.ChangeTracker.Clear();
+        }
     }
 
     private static DateOnly D(int month, int day) => new(2026, month, day);

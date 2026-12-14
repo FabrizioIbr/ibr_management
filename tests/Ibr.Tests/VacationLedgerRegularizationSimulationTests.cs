@@ -112,6 +112,81 @@ public sealed class VacationLedgerRegularizationSimulationTests
     }
 
     [Fact]
+    public void Derecho_de_apertura_en_legales_vencidas_no_se_duplica_en_regularizacion()
+    {
+        var opening = Entry(90, VacationMovementType.Ajuste, VacationMovementBag.LegalesVencidas,
+            "2023-2024", 30m, VacationMovementReference.Apertura,
+            sourceRecordKey: VacationOpeningComponent.Derechos);
+        var target = new VacationRegularizationRightTarget(
+            "2023-2024", 30m, Link, "2023-2024", true, true);
+
+        var result = VacationLedgerRegularizationSimulation.Simulate(
+            EmployeeId, [opening], [], [target], []);
+
+        Assert.Equal("Correcto", result.Status);
+        Assert.Empty(result.MovementProposals);
+        Assert.Equal(30m, Assert.Single(result.Before).Ganadas);
+        Assert.Equal(30m, Assert.Single(result.After).Ganadas);
+
+        var increase = VacationLedgerRegularizationSimulation.Simulate(
+            EmployeeId, [opening], [], [target with { EarnedDays = 31m }], []);
+        Assert.Equal("Regularizable", increase.Status);
+        Assert.Equal(30m, increase.RecognizedRightsBefore["2023-2024"]);
+        Assert.Equal(31m, increase.RecognizedRightsAfter["2023-2024"]);
+        Assert.Equal(1m, Assert.Single(increase.MovementProposals).Days);
+    }
+
+    [Fact]
+    public void Opening_y_ganadas_con_distinta_representacion_no_se_suman_dos_veces()
+    {
+        var expiredOpening = Entry(91, VacationMovementType.Ajuste, VacationMovementBag.LegalesVencidas,
+            "2023-2024", 30m, VacationMovementReference.Apertura,
+            sourceRecordKey: VacationOpeningComponent.Derechos);
+        var ordinaryRight = Entry(92, VacationMovementType.Devengo, VacationMovementBag.Legales,
+            "2023-2024", 30m);
+        var target = new VacationRegularizationRightTarget(
+            "2023-2024", 30m, Link, "2023-2024", true, true);
+
+        var result = VacationLedgerRegularizationSimulation.Simulate(
+            EmployeeId, [expiredOpening, ordinaryRight], [], [target], []);
+
+        Assert.Equal("Correcto", result.Status);
+        Assert.Empty(result.MovementProposals);
+        Assert.Equal(30m, VacationRightRecognition.SumRecognizedEarned(
+            "2023-2024", result.Before, [expiredOpening, ordinaryRight]));
+
+        var unlinked = expiredOpening with { Id = 93, VinculoLaboralId = null, EarningPeriodId = null };
+        var needsReview = VacationLedgerRegularizationSimulation.Simulate(
+            EmployeeId, [unlinked], [], [target], []);
+        Assert.Equal("PendienteRevision", needsReview.Status);
+        Assert.Empty(needsReview.MovementProposals);
+    }
+
+    [Fact]
+    public void Derecho_de_apertura_revertido_no_se_considera_vigente_ni_se_vuelve_a_agregar()
+    {
+        var original = Entry(94, VacationMovementType.Ajuste, VacationMovementBag.LegalesVencidas,
+            "2023-2024", 30m, VacationMovementReference.Apertura,
+            sourceRecordKey: VacationOpeningComponent.Derechos);
+        var reversal = original with
+        {
+            Id = 95,
+            Days = -30m,
+            ReversalOfMovementId = original.Id,
+            SourceRecordKey = "Regularizacion:ReversoDerecho",
+        };
+        var target = new VacationRegularizationRightTarget(
+            "2023-2024", 0m, Link, "2023-2024", true, true);
+
+        var result = VacationLedgerRegularizationSimulation.Simulate(
+            EmployeeId, [original, reversal], [], [target], []);
+
+        Assert.Equal("Correcto", result.Status);
+        Assert.Empty(result.MovementProposals);
+        Assert.Equal(0m, result.RecognizedRightsBefore["2023-2024"]);
+    }
+
+    [Fact]
     public void Sonia_con_apertura_derechos_y_gocemacro_simula_delta_sin_asignaciones_inventadas()
     {
         var (movements, assignments) = SoniaSnapshot();

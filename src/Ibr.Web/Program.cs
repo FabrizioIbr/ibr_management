@@ -108,6 +108,7 @@ var security = builder.Configuration.GetSection(SecurityOptions.SectionName).Get
 builder.Services.Configure<SecurityOptions>(builder.Configuration.GetSection(SecurityOptions.SectionName));
 builder.Services.AddMemoryCache();
 builder.Services.AddScoped<ConfiguredCookieEvents>();
+builder.Services.AddScoped<IRemuneracionesHistoricalWriteGuard, RemuneracionesHistoricalWriteGuard>();
 
 // Microsoft Entra ID es el único proveedor de identidad. Los valores no secretos viven en
 // appsettings y el ClientSecret en User Secrets (o Key Vault en producción). Un mismo App
@@ -247,6 +248,12 @@ builder.Services.AddAuthorization(options =>
 
     options.AddPolicy(PortalPolicies.RemuneracionesWrite, policy =>
         policy.Requirements.Add(new Ibr.Web.Auth.PortalAccessRequirement(PortalArea.Remuneraciones)));
+
+    options.AddPolicy(PortalPolicies.RemuneracionesHistoricalWrite, policy =>
+    {
+        policy.Requirements.Add(new Ibr.Web.Auth.PortalAccessRequirement(PortalArea.Remuneraciones));
+        policy.Requirements.Add(new Ibr.Web.Auth.EffectiveRoleRequirement(["System_Admin", "RRHH"]));
+    });
 
     options.AddPolicy(PortalPolicies.IntegrationsAdmin, policy =>
     {

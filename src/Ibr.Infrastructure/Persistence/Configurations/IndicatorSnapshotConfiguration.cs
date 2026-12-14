@@ -15,6 +15,8 @@ public class IndicatorSnapshotConfiguration : IEntityTypeConfiguration<Indicator
         builder.Property(snapshot => snapshot.Mes).HasColumnType("tinyint");
         builder.Property(snapshot => snapshot.CicloHito).HasMaxLength(20).IsUnicode(false).HasDefaultValue("operativo");
         builder.Property(snapshot => snapshot.VersionCalculo).HasDefaultValue((short)1);
+        builder.Property(snapshot => snapshot.CapturaVersion).HasDefaultValue((short)1);
+        builder.Property(snapshot => snapshot.EsProvisional).HasDefaultValue(false);
         builder.Property(snapshot => snapshot.FechaReferencia).HasColumnType("date");
         builder.Property(snapshot => snapshot.FechaFotografia).HasColumnType("date");
         builder.Property(snapshot => snapshot.EmployeeId).HasColumnName("EmployeeID");
@@ -48,7 +50,7 @@ public class IndicatorSnapshotConfiguration : IEntityTypeConfiguration<Indicator
 
         builder.Property(snapshot => snapshot.OrigenCalculo).HasMaxLength(20).IsUnicode(false).HasDefaultValue("cron");
 
-        builder.HasIndex(snapshot => new { snapshot.Anio, snapshot.Mes, snapshot.EmployeeId, snapshot.CicloHito, snapshot.VersionCalculo, snapshot.FechaFotografia })
+        builder.HasIndex(snapshot => new { snapshot.Anio, snapshot.Mes, snapshot.EmployeeId, snapshot.CicloHito, snapshot.VersionCalculo, snapshot.FechaFotografia, snapshot.CapturaVersion })
             .IsUnique()
             .HasDatabaseName("UX_Indicadores_Ciclo_Empleado");
 

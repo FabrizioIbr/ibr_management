@@ -18,7 +18,8 @@ public static class VacationReservationBuilder
         DateOnly asOf,
         string? vinculoLaboralId = null,
         int? excludeVacationId = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        IReadOnlyList<VacationRequest>? preloadedRequests = null)
     {
         if (employeeIds.Count == 0) return [];
 
@@ -71,25 +72,27 @@ public static class VacationReservationBuilder
             .GroupBy(row => row.ReferenceId!.Value)
             .ToDictionary(group => group.Key, group => group.Sum(row => -row.Days));
 
-        var requests = await db.VacationRequests
+        var requestRows = preloadedRequests ?? await db.VacationRequests
             .AsNoTracking()
+            .Where(request => ids.Contains(request.EmployeeId) && request.RequiereAuditoria != true)
+            .ToListAsync(cancellationToken);
+        var requests = requestRows
             .Where(request => ids.Contains(request.EmployeeId)
-                              && request.Status == "approved"
+                              && string.Equals(request.Status, "approved", StringComparison.OrdinalIgnoreCase)
                               && request.RequiereAuditoria != true
                               && request.EndDate >= asOf
                               && (excludeVacationId == null || request.VacationId != excludeVacationId))
-            .ToListAsync(cancellationToken);
+            .ToList();
 
-        var proposalRequests = await db.VacationRequests
-            .AsNoTracking()
+        var proposalRequests = requestRows
             .Where(request => ids.Contains(request.EmployeeId)
-                              && request.Status == "approved"
+                              && string.Equals(request.Status, "approved", StringComparison.OrdinalIgnoreCase)
                               && request.EstadoMapeo != VacationRequestMapeoEstado.Corte
                               && request.EstadoMapeo != VacationRequestMapeoEstado.MapeadaTemp
                               && request.RequiereAuditoria != true)
             .OrderBy(request => request.StartDate)
             .ThenBy(request => request.VacationId)
-            .ToListAsync(cancellationToken);
+            .ToList();
         var reviewsByEmployee = await VacationOpeningReviewPolicy.GetPendingReviewScopesAsync(
             db, ids, cancellationToken);
         var expiredPolicy = await VacationFractionationConcurrencyLocks.GetExpiredPolicyAsync(

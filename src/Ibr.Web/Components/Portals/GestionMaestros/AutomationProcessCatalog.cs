@@ -27,6 +27,12 @@ internal static class AutomationProcessCatalog
             "Buk", "Actualiza las empresas disponibles para reportes y filtros.",
             false, false, "Menos de 1 minuto"),
 
+        ["cache-refresh"] = new(
+            "cache-refresh", "Actualizar caché general", "refresh",
+            "Invalida cachés funcionales locales; los datos se vuelven a cargar cuando una vista los solicita.",
+            "Cachés funcionales de esta instancia", "No sincroniza ni recalcula información masivamente.",
+            false, false, "Segundos"),
+
         ["employees"] = new(
             "employees", "Colaboradores y organización", "groups",
             "Sincroniza áreas, cargos, empleados y usuarios nuevos desde Buk. Detecta inactivos e inexistentes sin confirmar el cese ni revocar accesos; esa confirmación queda en Remuneraciones.",

@@ -16,6 +16,14 @@ public sealed class OfficialV2PlanningLedgerReader(TimeProvider clock) : IPlanni
         IbrDbContext db,
         IReadOnlyCollection<int> employeeIds,
         DateOnly asOf,
+        CancellationToken cancellationToken = default) =>
+        await LoadAsync(db, employeeIds, asOf, preloadedRequests: null, cancellationToken);
+
+    public async Task<PlanningLedgerSnapshot> LoadAsync(
+        IbrDbContext db,
+        IReadOnlyCollection<int> employeeIds,
+        DateOnly asOf,
+        IReadOnlyList<VacationRequest>? preloadedRequests,
         CancellationToken cancellationToken = default)
     {
         if (employeeIds.Count == 0) return PlanningLedgerSnapshot.Empty;
@@ -26,6 +34,9 @@ public sealed class OfficialV2PlanningLedgerReader(TimeProvider clock) : IPlanni
             .Where(movement => ids.Contains(movement.EmployeeId)
                                && movement.State == VacationMovementState.Vigente)
             .ToListAsync(cancellationToken);
+        var neutralizedMovementIds = FindExactlyReversedMovementIds(movements);
+        if (neutralizedMovementIds.Count > 0)
+            movements = movements.Where(movement => !neutralizedMovementIds.Contains(movement.Id)).ToList();
         var effectiveAssignments = await VacationEffectiveAssignments
             .LoadAsync(db, ids, cancellationToken);
         var assignments = effectiveAssignments.ToAllocations();
@@ -39,18 +50,21 @@ public sealed class OfficialV2PlanningLedgerReader(TimeProvider clock) : IPlanni
             .AsNoTracking()
             .Where(row => ids.Contains(row.EmployeeId) && row.IsCurrent)
             .ToListAsync(cancellationToken);
+        var ledgerByEmployee = ledger.GroupBy(row => row.EmployeeId)
+            .ToDictionary(group => group.Key, group => (IReadOnlyList<VacationLedgerFinal>)group.ToList());
 
         var enrichedEntries = VacationOpeningClassificationEvidence.EnrichEntries(movements, ledger, asOf);
         var enrichedAssignments = VacationOpeningClassificationEvidence.EnrichAllocations(
             assignments, movements, ledger, asOf);
 
         var reservations = await VacationReservationBuilder.BuildAsync(
-            db, ids, asOf, cancellationToken: cancellationToken);
+            db, ids, asOf, cancellationToken: cancellationToken, preloadedRequests: preloadedRequests);
         var blockedEmployees = movements
             .Where(movement => movement.ReviewState == VacationOpeningReviewPolicy.ReviewState)
             .Select(movement => movement.EmployeeId)
             .Concat(ledger
-                .Where(row => row.Confidence == VacationOpeningReviewPolicy.LowConfidence)
+                .Where(row => row.Confidence == VacationOpeningReviewPolicy.LowConfidence
+                              && !VacationLedgerProjector.IsEmpty(row))
                 .Select(row => row.EmployeeId))
             .ToHashSet();
         // La proyección vigente se identifica por empleado/período/bolsa. Si hay más de una
@@ -76,6 +90,17 @@ public sealed class OfficialV2PlanningLedgerReader(TimeProvider clock) : IPlanni
             .AsNoTracking()
             .Where(period => ids.Contains(period.EmployeeId))
             .ToListAsync(cancellationToken);
+        var peruCutoffStartUtc = asOf.ToDateTime(TimeOnly.MinValue).AddHours(5);
+        var peruCutoffEndUtc = asOf.AddDays(1).ToDateTime(TimeOnly.MinValue).AddHours(5);
+        var untrackedBukEvidence = await db.VacationConsolidationEvidences.AsNoTracking()
+            .Where(row => ids.Contains(row.EmployeeId) && row.TrackingId == null
+                && row.QueriedAt >= peruCutoffStartUtc.AddDays(-30)
+                && row.QueriedAt < peruCutoffEndUtc)
+            .OrderByDescending(row => row.QueriedAt)
+            .ToListAsync(cancellationToken);
+        var latestUntrackedEvidence = untrackedBukEvidence
+            .GroupBy(row => row.EmployeeId)
+            .ToDictionary(group => group.Key, group => group.First());
         var periodsByEmployee = employeePeriods.ToLookup(period => period.EmployeeId);
         var linksByEmployee = new Dictionary<int, IReadOnlyList<VacationLaborLink>>();
         foreach (var employee in employeeEntities)
@@ -275,6 +300,7 @@ public sealed class OfficialV2PlanningLedgerReader(TimeProvider clock) : IPlanni
         }
 
         var suspenseByEmployee = new Dictionary<int, decimal>();
+        var noCurrentNeedEmployees = new HashSet<int>();
         foreach (var hold in summary.Holds.Where(hold => hold.Suspense > 0m))
         {
             suspenseByEmployee[hold.EmployeeId] = suspenseByEmployee.GetValueOrDefault(hold.EmployeeId) + hold.Suspense;
@@ -297,8 +323,7 @@ public sealed class OfficialV2PlanningLedgerReader(TimeProvider clock) : IPlanni
         var employeesWithMovements = projectionEntries.Select(entry => entry.EmployeeId).ToHashSet();
         foreach (var employeeId in ids.Where(id => !employeesWithMovements.Contains(id)))
         {
-            var evidence = ledger
-                .Where(row => row.EmployeeId == employeeId)
+            var evidence = (ledgerByEmployee.GetValueOrDefault(employeeId) ?? [])
                 .GroupBy(row => (row.Period, row.BagType))
                 .Select(group => group
                     .OrderByDescending(row => row.CalculatedAt)
@@ -323,12 +348,41 @@ public sealed class OfficialV2PlanningLedgerReader(TimeProvider clock) : IPlanni
 
             if (evidence.Count == 0)
             {
-                blockedEmployees.Add(employeeId);
+                var employee = employeeEntities.FirstOrDefault(row => row.EmployeeId == employeeId);
+                var currentLink = VacationLaborLinkResolver.Current(evidenceLinks);
+                var currentPeriod = currentLink is null ? null : VacationPeriodResolver.Resolve(asOf, currentLink.HireDate);
+                latestUntrackedEvidence.TryGetValue(employeeId, out var bukObservation);
+                var observedToday = bukObservation is not null
+                    && bukObservation.QueriedAt >= peruCutoffStartUtc
+                    && bukObservation.QueriedAt < peruCutoffEndUtc;
+                var syncedZeroToday = employee is not null
+                    && employee.SaldosBukSyncAt is { } syncedAt
+                    && syncedAt >= peruCutoffStartUtc && syncedAt < peruCutoffEndUtc
+                    && (employee.SaldoActualBuk ?? 0m) == 0m
+                    && (employee.SaldoLegalesBuk ?? 0m) == 0m
+                    && (employee.SaldoLegalesVencidasBuk ?? 0m) == 0m;
+                var validEmptyObservation = string.Equals(employee?.Status, "activo", StringComparison.OrdinalIgnoreCase)
+                    && currentLink is not null && currentPeriod is not null
+                    && bukObservation is not null
+                    && SameText(bukObservation.VinculoLaboralId, currentLink.VinculoLaboralId)
+                    && SameText(bukObservation.EarningPeriodId, currentPeriod.Label)
+                    && bukObservation.QueryResult == VacationConsolidationEvidenceResult.Empty
+                    && bukObservation.IsComplete
+                    && bukObservation.Evaluation == VacationConsolidationEvidenceEvaluation.NoEvidence
+                    && bukObservation.NormalizedEvidenceJson is null
+                    && (observedToday || (currentPeriod.IsFirst && syncedZeroToday))
+                    && !reservations.Any(row => row.EmployeeId == employeeId)
+                    && !summary.Holds.Any(row => row.EmployeeId == employeeId);
+                if (validEmptyObservation)
+                    noCurrentNeedEmployees.Add(employeeId);
+                else
+                    blockedEmployees.Add(employeeId);
                 continue;
             }
 
             if (evidence.Any(row =>
-                    string.Equals(row.Confidence, VacationOpeningReviewPolicy.LowConfidence, StringComparison.OrdinalIgnoreCase)))
+                    !VacationLedgerProjector.IsEmpty(row)
+                    && string.Equals(row.Confidence, VacationOpeningReviewPolicy.LowConfidence, StringComparison.OrdinalIgnoreCase)))
             {
                 blockedEmployees.Add(employeeId);
             }
@@ -343,6 +397,7 @@ public sealed class OfficialV2PlanningLedgerReader(TimeProvider clock) : IPlanni
         return new PlanningLedgerSnapshot(rows, suspenseByEmployee)
         {
             BlockedEmployees = blockedEmployees,
+            NoCurrentNeedEmployees = noCurrentNeedEmployees,
             Holds = summary.Holds,
         };
     }
@@ -355,6 +410,39 @@ public sealed class OfficialV2PlanningLedgerReader(TimeProvider clock) : IPlanni
 
     private static string IdentityKey(VacationLedgerFinal row) =>
         $"{row.VinculoLaboralId?.Trim() ?? string.Empty}\u001f{row.EarningPeriodId?.Trim() ?? string.Empty}";
+
+    private static HashSet<int> FindExactlyReversedMovementIds(IReadOnlyList<VacationMovement> movements)
+    {
+        var byId = movements.ToDictionary(movement => movement.Id);
+        var neutralized = new HashSet<int>();
+        foreach (var reversal in movements.Where(movement => movement.ReversalOfMovementId is not null))
+        {
+            if (!byId.TryGetValue(reversal.ReversalOfMovementId!.Value, out var original)
+                || reversal.EmployeeId != original.EmployeeId
+                || reversal.Days != -original.Days
+                || !SameValue(reversal.Type, original.Type)
+                || !SameValue(reversal.Bag, original.Bag)
+                || !SameValue(reversal.Period, original.Period)
+                || !SameValue(reversal.EarningPeriodId, original.EarningPeriodId)
+                || !SameValue(reversal.VinculoLaboralId, original.VinculoLaboralId)
+                || reversal.EsAcumulada != original.EsAcumulada)
+                continue;
+
+            // Las contrapartidas con identidad completa ya se proyectan normalmente y pueden
+            // ser necesarias para reconciliar snapshots históricos. Solo retiramos del lector
+            // el par neutro que, por dimensión incompleta, produciría un bloqueo aunque su neto
+            // contable sea exactamente cero.
+            if (!string.IsNullOrWhiteSpace(original.Period)) continue;
+
+            neutralized.Add(original.Id);
+            neutralized.Add(reversal.Id);
+        }
+        return neutralized;
+    }
+
+    private static bool SameValue(string? left, string? right) =>
+        string.Equals(left?.Trim() ?? string.Empty, right?.Trim() ?? string.Empty,
+            StringComparison.OrdinalIgnoreCase);
 
     private static bool IsSuspenseCompensation(VacationLedgerEntry entry) =>
         (entry.Type == VacationMovementType.Compensacion || entry.Type == VacationMovementType.Compensadas)

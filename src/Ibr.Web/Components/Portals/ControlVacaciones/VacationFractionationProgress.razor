@@ -5,31 +5,25 @@
 <section class="pcol-fractionation-item" aria-label="@CompactLabel">
     <div class="pcol-fractionation-item__head">
         <span>@CompactLabel</span>
-        <strong>@VacationUi.Days(CoveredDays) / @VacationUi.Days(Capacity) <small>días</small></strong>
+        <strong>@VacationUi.Days(Composition.Committed) / @VacationUi.Days(Capacity) <small>comprometidos</small></strong>
     </div>
     <div class="pcol-fractionation-item__track" role="img" aria-label="@ProgressLabel">
         @if (Capacity > 0m)
         {
-            <span class="is-taken" style="width:@Width(State.Taken)%"></span>
-            <span class="is-buk" style="width:@Width(State.ConfirmedReserved)%"></span>
-            <span class="is-planned" style="width:@Width(State.ConfirmedPlanned)%"></span>
+            @if (Composition.Taken > 0m) { <span class="is-taken" style="width:@Width(Composition.Taken)%"></span> }
+            @if (Composition.ConfirmedInBuk > 0m) { <span class="is-confirmed" style="width:@Width(Composition.ConfirmedInBuk)%"></span> }
+            @if (Composition.RequestedInBuk > 0m) { <span class="is-requested" style="width:@Width(Composition.RequestedInBuk)%"></span> }
+            @if (Composition.Planned > 0m) { <span class="is-planned" style="width:@Width(Composition.Planned)%"></span> }
+            @if (Composition.Available > 0m) { <span class="is-available" style="width:@Width(Composition.Available)%"></span> }
         }
     </div>
     <div class="pcol-fractionation-item__summary">
-        @if (State.Block == VacationFractionationBlock.Fixed7)
-        {
-            <span class="@(IsComplete ? "is-complete" : "is-available")">@(IsComplete ? "Cumplido" : $"Faltan {VacationUi.Days(Math.Max(0m, Capacity - CoveredDays))} días")</span>
-        }
-        else if (State.Block == VacationFractionationBlock.Fixed8)
-        {
-            <span class="is-available">@VacationUi.Days(State.Pending) disponibles</span>
-        }
-        else
-        {
-            <span><i class="is-taken"></i>@VacationUi.Days(State.Taken) gozado</span>
-            <span><i class="is-planned"></i>@VacationUi.Days(State.Planned) planificados</span>
-            <span><i class="is-available"></i>@VacationUi.Days(State.Pending) disponibles</span>
-        }
+        @if (Composition.Taken > 0m) { <span><i class="is-taken"></i>@VacationUi.Days(Composition.Taken) gozado</span> }
+        @if (Composition.ConfirmedInBuk > 0m) { <span><i class="is-confirmed"></i>@VacationUi.Days(Composition.ConfirmedInBuk) confirmado en Buk</span> }
+        @if (Composition.RequestedInBuk > 0m) { <span><i class="is-requested"></i>@VacationUi.Days(Composition.RequestedInBuk) solicitado en Buk</span> }
+        @if (Composition.Planned > 0m) { <span><i class="is-planned"></i>@VacationUi.Days(Composition.Planned) planificado</span> }
+        @if (Composition.Available > 0m) { <span><i class="is-available"></i>@VacationUi.Days(Composition.Available) disponible para planificar</span> }
+        @if (IsComplete) { <span class="is-complete">Goce cumplido</span> }
     </div>
 </section>
 
@@ -37,9 +31,10 @@
     [Parameter, EditorRequired] public string Label { get; set; } = "";
     [Parameter, EditorRequired] public VacationFractionationBlockState State { get; set; } = null!;
     [Parameter, EditorRequired] public decimal Capacity { get; set; }
+    [Parameter] public IReadOnlyList<VacationFractionationPlanned>? Planned { get; set; }
 
-    private decimal CoveredDays => Math.Min(Capacity, State.Taken + State.ConfirmedReserved + State.ConfirmedPlanned);
-    private bool IsComplete => State.Taken >= Capacity;
+    private VacationFractionationBlockComposition Composition => VacationFractionationBlockComposition.From(State, Planned);
+    private bool IsComplete => State.Block == VacationFractionationBlock.Fixed7 && State.Taken >= Capacity;
     private string CompactLabel => Label switch
     {
         "Descanso de 7 días" => "Bloque de 7 días",
@@ -47,6 +42,9 @@
         "Días flexibles" => "Bloque flexible",
         _ => Label
     };
-    private string ProgressLabel => $"{VacationUi.Days(CoveredDays)} de {VacationUi.Days(Capacity)} días; {VacationUi.Days(State.Taken)} gozados, {VacationUi.Days(State.ConfirmedReserved)} solicitados y {VacationUi.Days(State.ConfirmedPlanned)} planificados";
+    private string ProgressLabel => $"Cobertura comprometida {VacationUi.Days(Composition.Committed)} de {VacationUi.Days(Capacity)} días; " +
+        $"{VacationUi.Days(Composition.Taken)} gozados, {VacationUi.Days(Composition.ConfirmedInBuk)} confirmados en Buk, " +
+        $"{VacationUi.Days(Composition.RequestedInBuk)} solicitados en Buk, {VacationUi.Days(Composition.Planned)} planificados y " +
+        $"{VacationUi.Days(Composition.Available)} disponibles para planificar";
     private string Width(decimal value) => Capacity <= 0m ? "0" : Math.Clamp(value / Capacity * 100m, 0m, 100m).ToString("0.##", CultureInfo.InvariantCulture);
 }

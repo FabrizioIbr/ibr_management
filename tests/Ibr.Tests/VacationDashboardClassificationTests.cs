@@ -7,6 +7,8 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.EntityFrameworkCore.Diagnostics;
+using System.Data.Common;
 
 namespace Ibr.Tests;
 
@@ -17,6 +19,7 @@ public sealed class VacationDashboardClassificationTests : IAsyncLifetime
     private SqliteConnection _connection = null!;
     private IbrDbContext _db = null!;
     private VacationTeamService _service = null!;
+    private readonly CountingCommandInterceptor _interceptor = new();
 
     public async Task InitializeAsync()
     {
@@ -25,7 +28,10 @@ public sealed class VacationDashboardClassificationTests : IAsyncLifetime
         _connection.CreateFunction("getdate", () => DateTime.UtcNow);
         _connection.CreateFunction("sysutcdatetime", () => DateTime.UtcNow);
 
-        var options = new DbContextOptionsBuilder<IbrDbContext>().UseSqlite(_connection).Options;
+        var options = new DbContextOptionsBuilder<IbrDbContext>()
+            .UseSqlite(_connection)
+            .AddInterceptors(_interceptor)
+            .Options;
         _db = new IbrDbContext(options);
         await _db.Database.EnsureCreatedAsync();
 
@@ -37,7 +43,9 @@ public sealed class VacationDashboardClassificationTests : IAsyncLifetime
             Employee(4, "Alto Cuatro", bossId: 1),
             Employee(5, "Normal Cinco", bossId: 1),
             Employee(6, "Vencido con Por Vencer Seis", bossId: 1),
-            Employee(7, "Acumulado Siete", bossId: 1));
+            Employee(7, "Acumulado Siete", bossId: 1),
+            Employee(8, "Responsable Ocho", bossId: 2),
+            Employee(9, "Colaborador Nueve", bossId: 8));
 
         _db.LedgerFinales.AddRange(
             Ledger(2, "2025-2026", VacationLedgerCategory.Legales, pending: 22m, expires: new DateOnly(2026, 12, 31)),
@@ -132,6 +140,58 @@ public sealed class VacationDashboardClassificationTests : IAsyncLifetime
         Assert.Equal(3m, accumulated.DiasEnRiesgo);
     }
 
+    [Fact]
+    public async Task Dashboard_group_filter_preserves_the_full_authorized_descendant_tree()
+    {
+        var filters = await _service.GetDashboardFiltersAsync(1, unrestricted: false);
+
+        Assert.Equal([1, 2, 8], filters.Groups.Select(group => group.Id).Order().ToArray());
+
+        var dashboard = await _service.GetDashboardAsync(
+            1, unrestricted: false, new VacationDashboardFilterDto(GroupEmployeeId: 2));
+
+        Assert.Equal([2, 8, 9], dashboard.Members.Select(member => member.EmployeeId).Order().ToArray());
+    }
+
+    [Fact]
+    public async Task Concurrent_cold_balance_reads_share_one_calculation()
+    {
+		// Warm the team-scope cache so baseline and concurrent measurement have identical setup.
+		await _service.GetBalancesAsync(1, unrestricted: false);
+		_service.InvalidateBalances(1, unrestricted: false);
+        _interceptor.Reset();
+        await _service.GetBalancesAsync(1, unrestricted: false);
+        var singleReadCommands = _interceptor.Count;
+        Assert.True(singleReadCommands > 0);
+
+        _service.InvalidateBalances(1, unrestricted: false);
+        _interceptor.Reset();
+        var reads = Enumerable.Range(0, 10)
+            .Select(_ => _service.GetBalancesAsync(1, unrestricted: false));
+        var results = await Task.WhenAll(reads);
+
+        Assert.Equal(singleReadCommands, _interceptor.Count);
+        Assert.All(results, result => Assert.Equal(9, result.Count));
+    }
+
+    [Fact]
+    public async Task Invalidation_during_a_balance_load_prevents_stale_cache_publication()
+    {
+        _interceptor.BlockNextAsyncCommand();
+        var inFlight = _service.GetBalancesAsync(1, unrestricted: false);
+        await _interceptor.WaitUntilBlockedAsync();
+
+        _service.InvalidateBalances(1, unrestricted: false);
+        _interceptor.ReleaseBlockedCommand();
+        await inFlight;
+
+        _interceptor.Reset();
+        var refreshed = await _service.GetBalancesAsync(1, unrestricted: false);
+
+        Assert.Equal(9, refreshed.Count);
+        Assert.True(_interceptor.Count > 0, "La lectura en curso no debe volver a publicar su resultado tras la invalidación.");
+    }
+
     private static Employee Employee(int id, string name, int? bossId) => new()
     {
         EmployeeId = id,
@@ -168,5 +228,58 @@ public sealed class VacationDashboardClassificationTests : IAsyncLifetime
 
         public Task<VacationSettingsDto> SaveAsync(int alertDays, int criticalDays, CancellationToken cancellationToken = default) =>
             Task.FromResult(Current);
+    }
+
+    private sealed class CountingCommandInterceptor : DbCommandInterceptor
+    {
+        private int _count;
+        private int _blockNextAsync;
+        private TaskCompletionSource? _blocked;
+        private TaskCompletionSource? _release;
+        public int Count => Volatile.Read(ref _count);
+        public void Reset() => Interlocked.Exchange(ref _count, 0);
+        public void BlockNextAsyncCommand()
+        {
+            _blocked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            _release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            Interlocked.Exchange(ref _blockNextAsync, 1);
+        }
+        public Task WaitUntilBlockedAsync() => _blocked!.Task;
+        public void ReleaseBlockedCommand() => _release!.TrySetResult();
+
+        public override InterceptionResult<DbDataReader> ReaderExecuting(
+            DbCommand command, CommandEventData eventData, InterceptionResult<DbDataReader> result)
+        {
+            Interlocked.Increment(ref _count);
+            return result;
+        }
+
+        public override async ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+            DbCommand command, CommandEventData eventData, InterceptionResult<DbDataReader> result,
+            CancellationToken cancellationToken = default)
+        {
+            Interlocked.Increment(ref _count);
+            if (Interlocked.Exchange(ref _blockNextAsync, 0) == 1)
+            {
+                _blocked!.TrySetResult();
+                await _release!.Task.WaitAsync(cancellationToken);
+            }
+            return result;
+        }
+
+        public override InterceptionResult<int> NonQueryExecuting(
+            DbCommand command, CommandEventData eventData, InterceptionResult<int> result)
+        {
+            Interlocked.Increment(ref _count);
+            return result;
+        }
+
+        public override ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(
+            DbCommand command, CommandEventData eventData, InterceptionResult<int> result,
+            CancellationToken cancellationToken = default)
+        {
+            Interlocked.Increment(ref _count);
+            return ValueTask.FromResult(result);
+        }
     }
 }
