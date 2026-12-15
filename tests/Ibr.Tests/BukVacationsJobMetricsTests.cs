@@ -25,7 +25,7 @@ public sealed class BukVacationsJobMetricsTests
         Assert.Equal(2, result.Failed);
         Assert.Contains("Fallidos saldos Buk: 2", result.Notes);
         Assert.DoesNotContain("Fallidos earned_vacations", result.Notes);
-        Assert.Contains("Colaboradores únicos con fallo: 2", result.Notes);
+        Assert.Contains("Colaboradores únicos con incidencia: 2", result.Notes);
     }
 
     [Fact]
@@ -36,6 +36,8 @@ public sealed class BukVacationsJobMetricsTests
             Requests: 5,
             Failed: 1,
             FailedIds: "26213",
+            EmployeesFailed: 1,
+            EmployeeFailedIds: "26213",
             BalancesProcessed: 1,
             BalancesUpdated: 0,
             BalancesFailed: 1,
@@ -44,9 +46,9 @@ public sealed class BukVacationsJobMetricsTests
         var result = await new BukVacationsJob(sync).RunAsync(Context(), default);
 
         Assert.Equal(1, result.Failed);
-        Assert.Contains("Fallidos earned_vacations: 1", result.Notes);
+        Assert.Contains("Fallos al procesar earned_vacations: 1", result.Notes);
         Assert.Contains("Fallidos saldos Buk: 1", result.Notes);
-        Assert.Contains("Colaboradores únicos con fallo: 1", result.Notes);
+        Assert.Contains("Colaboradores únicos con incidencia: 1", result.Notes);
     }
 
     [Fact]
@@ -63,7 +65,7 @@ public sealed class BukVacationsJobMetricsTests
         var result = await new BukVacationsJob(sync).RunAsync(Context(), default);
 
         Assert.Equal(0, result.Failed);
-        Assert.DoesNotContain("Colaboradores únicos con fallo", result.Notes);
+        Assert.DoesNotContain("Colaboradores únicos con incidencia", result.Notes);
     }
 
     [Fact]
@@ -84,7 +86,30 @@ public sealed class BukVacationsJobMetricsTests
         Assert.Equal(2, result.Updated);
         Assert.Contains("Revisión requerida", result.Notes);
         Assert.Contains("se actualizaron 2 grupos independientes", result.Notes);
+        Assert.DoesNotContain("Fallos al procesar earned_vacations", result.Notes);
+    }
+
+    [Fact]
+    public async Task RunAsync_classifies_projection_holds_and_keeps_all_ids_under_run_note_limit()
+    {
+        var ids = Enumerable.Range(15000, 53).ToArray();
+        var idList = string.Join(", ", ids);
+        var sync = new FakeVacationSyncService(new VacationSyncResult(
+            Periods: 0,
+            Requests: 0,
+            Failed: ids.Length,
+            FailedIds: idList,
+            ProjectionBlocked: ids.Length,
+            ProjectionBlockedIds: idList));
+
+        var result = await new BukVacationsJob(sync).RunAsync(Context(), default);
+
+        Assert.Equal(ids.Length, result.Failed);
+        Assert.Contains("Ledger V2 bloqueado por evidencia/identidad/confianza: 53", result.Notes);
+        Assert.Contains($"IDs: {ids[0]}", result.Notes);
+        Assert.Contains(ids[^1].ToString(), result.Notes);
         Assert.DoesNotContain("Fallidos earned_vacations", result.Notes);
+        Assert.True(result.Notes!.Length <= 1000, $"Run note exceeds IntegrationRuns.ErrorMessage capacity: {result.Notes.Length}");
     }
 
     private static IntegrationJobContext Context() => new(

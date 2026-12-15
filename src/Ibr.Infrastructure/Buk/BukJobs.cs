@@ -154,9 +154,22 @@ internal sealed class BukVacationsJob(IVacationSyncService sync) : IIntegrationJ
             notes.Add($"Omitidos por ingreso futuro: {result.OmittedByEligibility}. IDs: {result.OmittedIds}");
         }
 
-        if (result.Failed > 0)
+        if (result.EmployeesFailed > 0)
         {
-            notes.Add($"Fallidos earned_vacations: {result.Failed}. IDs: {result.FailedIds}");
+            notes.Add($"Fallos al procesar earned_vacations: {result.EmployeesFailed}. IDs: {result.EmployeeFailedIds}");
+        }
+
+        if (result.ProjectionBlocked > 0)
+        {
+            notes.Add($"Ledger V2 bloqueado por evidencia/identidad/confianza: {result.ProjectionBlocked}. IDs: {result.ProjectionBlockedIds}");
+        }
+
+        var classifiedFailures = result.EmployeesFailed + result.ProjectionBlocked;
+        var unclassifiedFailures = Math.Max(0,
+            result.Failed - result.RequestSyncFailures - result.PlanReconciliationFailures - classifiedFailures);
+        if (unclassifiedFailures > 0)
+        {
+            notes.Add($"Incidencias vacacionales sin clasificar: {unclassifiedFailures}. IDs: {result.FailedIds}");
         }
 
         if (result.AmbiguousEmployees > 0)
@@ -190,6 +203,12 @@ internal sealed class BukVacationsJob(IVacationSyncService sync) : IIntegrationJ
                 $"IDs: {result.BalancesOmittedIds}");
         }
 
+        if (result.RequestSyncFailures > 0)
+            notes.Add("Falló la sincronización del feed de solicitudes Buk; revisa el detalle técnico de la corrida antes de reintentar.");
+
+        if (result.PlanReconciliationFailures > 0)
+            notes.Add("Falló la conciliación de planificación; revisa el detalle técnico de la corrida antes de reintentar.");
+
         notes.Add(
             $"Saldos Buk: {result.BalancesProcessed} procesados, {result.BalancesUpdated} actualizados, " +
             $"{result.BalancesSkipped} omitidos, {result.BalancesFailed} fallidos.");
@@ -201,9 +220,7 @@ internal sealed class BukVacationsJob(IVacationSyncService sync) : IIntegrationJ
             .ToList();
         if (uniqueFailedIds.Count > 0)
         {
-            notes.Add(
-                $"Colaboradores únicos con fallo: {uniqueFailedIds.Count}. " +
-                $"IDs: {string.Join(", ", uniqueFailedIds)}");
+            notes.Add($"Colaboradores únicos con incidencia: {uniqueFailedIds.Count}; identificadores en las categorías anteriores.");
         }
 
         var reviewIds = ParseIds(result.AmbiguousEmployeeIds)
@@ -211,11 +228,14 @@ internal sealed class BukVacationsJob(IVacationSyncService sync) : IIntegrationJ
             .Distinct()
             .OrderBy(id => id)
             .ToList();
-        var issueCount = uniqueFailedIds.Concat(reviewIds).Distinct().Count();
+        var issueCount = uniqueFailedIds.Concat(reviewIds).Distinct().Count()
+                         + result.RequestSyncFailures
+                         + result.PlanReconciliationFailures;
 
         return new IntegrationJobResult(
             Fetched: result.Periods + result.Requests,
             Updated: result.Periods + result.Requests + result.LedgerUpdated,
+            Unchanged: Math.Max(0, result.EmployeesProcessed - result.EmployeesFailed),
             Missing: result.Missing,
             Failed: issueCount,
             Notes: string.Join(" ", notes));

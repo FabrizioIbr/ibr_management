@@ -54,6 +54,7 @@ internal sealed class VacationSyncService(
         var eligibilityTimer = BeginStage("nómina local");
         var eligibility = await LoadLocalEligibilityAsync(db, today, cancellationToken);
         var targetIds = eligibility.Eligible;
+        var eligibleEmployeeIds = targetIds.ToHashSet();
         var omittedFutureHires = eligibility.OmittedFutureHires;
         EndStage(
             eligibilityTimer,
@@ -90,15 +91,20 @@ internal sealed class VacationSyncService(
         var periods = employeeSync.Periods;
         var ledgerUpdated = employeeSync.LedgerUpdated;
         var projectionIds = employeeSync.ProjectionIds;
-        var failed = employeeSync.FailedIds;
+        var failed = employeeSync.FailedIds.ToList();
+        var projectionBlockedIds = new HashSet<int>();
         var processed = employeeSync.Processed;
         var ambiguousEmployeeIds = employeeSync.AmbiguousEmployeeIds;
         var emptyWithHistoryIds = employeeSync.EmptyWithHistoryIds;
         var requests = 0;
 
         var reconciliation = default(PlanReconciliationResult);
+        var requestSyncFailures = 0;
+        var planReconciliationFailures = 0;
         var requestsTimer = BeginStage("solicitudes Buk");
         IReadOnlyCollection<int> requestEmployeeIds = [];
+        IReadOnlyCollection<int> reconciliationEmployeeIds = [];
+        var requestUpsertStarted = false;
         try
         {
             // La relevancia se decide por RequestedAt (últimos N meses) más las excepciones
@@ -117,6 +123,7 @@ internal sealed class VacationSyncService(
                 new BukVacationRequestFilter(Status: "approved"),
                 cancellationToken));
 
+            requestUpsertStarted = true;
             var upsert = await UpsertRequestsAsync(
                 db,
                 connectionId,
@@ -129,37 +136,23 @@ internal sealed class VacationSyncService(
                 cancellationToken);
             requests = upsert.Changed;
             requestEmployeeIds = upsert.EmployeeIds;
+            // El feed global de solicitudes incluye empleados inactivos y pendientes. Se pueden
+            // conservar sus solicitudes para auditoría, pero no disparar conciliación de planes
+            // ni proyección contable fuera del conjunto elegible del sincronizador.
+            reconciliationEmployeeIds = upsert.ReconciliationEmployeeIds
+                .Where(eligibleEmployeeIds.Contains)
+                .ToArray();
             EndStage(
                 requestsTimer,
                 $"cambiadas {upsert.Changed}; ausentes {upsert.Missing}; colaboradores {requestEmployeeIds.Count}.");
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
+            requestSyncFailures++;
+            if (requestUpsertStarted)
+                reconciliationEmployeeIds = localIds.Order().ToArray();
             EndStage(requestsTimer, $"error: {exception.Message}");
             logger.LogError(exception, "Error sincronizando solicitudes nuevas y sus planes.");
-        }
-
-        if (requestEmployeeIds.Count > 0)
-        {
-            var reconciliationTimer = BeginStage("conciliación de planes");
-            try
-            {
-                reconciliation = await VacationPlanReconciler.ReconcileAsync(
-                    db, requestEmployeeIds, clock, cancellationToken);
-                EndStage(
-                    reconciliationTimer,
-                    $"creados {reconciliation.Created}; confirmados {reconciliation.Confirmed}; " +
-                    $"eliminados {reconciliation.Deleted}; reabiertos {reconciliation.Reopened}.");
-            }
-            catch (Exception exception) when (exception is not OperationCanceledException)
-            {
-                EndStage(reconciliationTimer, $"error: {exception.Message}");
-                logger.LogError(exception, "Error conciliando planes de vacaciones.");
-            }
-        }
-        else
-        {
-            logger.LogInformation("Vacaciones: etapa «conciliación de planes» omitida (sin solicitudes cambiadas).");
         }
 
         IReadOnlyCollection<int> postingEmployeeIds = [];
@@ -179,6 +172,7 @@ internal sealed class VacationSyncService(
         var projectionTargets = projectionIds
             .Concat(requestEmployeeIds)
             .Concat(postingEmployeeIds)
+            .Where(eligibleEmployeeIds.Contains)
             .Where(employeeId => !emptyWithHistoryIds.Contains(employeeId))
             .Distinct()
             .ToList();
@@ -190,6 +184,8 @@ internal sealed class VacationSyncService(
                 var result = await VacationOfficialLedgerProjection.SynchronizeAsync(
                     db, projectionTargets, today, clock, cancellationToken);
                 LogProjectionBlocks(result.BlockedEmployees);
+                failed.AddRange(result.BlockedEmployees.Keys);
+                projectionBlockedIds.UnionWith(result.BlockedEmployees.Keys);
             }
             else
             {
@@ -205,6 +201,8 @@ internal sealed class VacationSyncService(
                         var result = await VacationOfficialLedgerProjection.SynchronizeAsync(
                             db, batch, today, clock, cancellationToken);
                         LogProjectionBlocks(result.BlockedEmployees);
+                        failed.AddRange(result.BlockedEmployees.Keys);
+                        projectionBlockedIds.UnionWith(result.BlockedEmployees.Keys);
                     }
                     finally
                     {
@@ -218,6 +216,32 @@ internal sealed class VacationSyncService(
         else
         {
             logger.LogInformation("Vacaciones: etapa «proyección V2 a LedgerFinal» omitida (sin cambios).");
+        }
+
+        // El desglose de planificación depende del Ledger V2 ya proyectado. Ejecutarlo antes
+        // de la proyección deja asignaciones FIFO obsoletas hasta la siguiente sincronización.
+        if (reconciliationEmployeeIds.Count > 0)
+        {
+            var reconciliationTimer = BeginStage("conciliación de planes");
+            try
+            {
+                reconciliation = await VacationPlanReconciler.ReconcileAsync(
+                    db, reconciliationEmployeeIds, clock, cancellationToken);
+                EndStage(
+                    reconciliationTimer,
+                    $"creados {reconciliation.Created}; confirmados {reconciliation.Confirmed}; " +
+                    $"eliminados {reconciliation.Deleted}; reabiertos {reconciliation.Reopened}.");
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                planReconciliationFailures++;
+                EndStage(reconciliationTimer, $"error: {exception.Message}");
+                logger.LogError(exception, "Error conciliando planes de vacaciones.");
+            }
+        }
+        else
+        {
+            logger.LogInformation("Vacaciones: etapa «conciliación de planes» omitida (sin solicitudes cambiadas).");
         }
 
         var balances = new BalanceSyncResult(0, 0, 0, 0);
@@ -253,6 +277,7 @@ internal sealed class VacationSyncService(
         }
 
         // Un fallido por empleado queda aislado: se registra, se cuenta y la corrida sigue.
+        failed = failed.Distinct().Order().ToList();
         var failedIds = failed.Count == 0
             ? null
             : string.Join(", ", failed.Take(100)) + (failed.Count > 100 ? $" . (+{failed.Count - 100} más)" : string.Empty);
@@ -279,7 +304,7 @@ internal sealed class VacationSyncService(
         if (projectionTargets.Count > 0 || requests > 0 || ledgerUpdated > 0 || balances.Updated > 0)
             cacheRefreshSignal?.NotifyRefreshed();
         return new VacationSyncResult(
-            periods, requests, 0, ledgerUpdated, failed.Count, failedIds,
+            periods, requests, 0, ledgerUpdated, failed.Count + requestSyncFailures + planReconciliationFailures, failedIds,
             balances.Processed, balances.Updated, balances.Skipped, balances.Failed,
             balances.OmittedFutureHire, balances.OmittedFutureHireIds,
             omittedFutureHires.Count, omittedIds, balancesFailedIds,
@@ -291,7 +316,14 @@ internal sealed class VacationSyncService(
             employeeSync.EmptyValidFeeds,
             emptyWithHistoryIds.Count,
             emptyWithHistoryIds.Count == 0 ? null : string.Join(", ", emptyWithHistoryIds.Order()),
-            employeeSync.AmbiguousGroupsPreserved);
+            employeeSync.AmbiguousGroupsPreserved,
+            requestSyncFailures,
+            planReconciliationFailures,
+            EmployeesProcessed: processed,
+            EmployeesFailed: employeeSync.FailedIds.Count,
+            EmployeeFailedIds: employeeSync.FailedIds.Count == 0 ? null : string.Join(", ", employeeSync.FailedIds.Order()),
+            ProjectionBlocked: projectionBlockedIds.Count,
+            ProjectionBlockedIds: projectionBlockedIds.Count == 0 ? null : string.Join(", ", projectionBlockedIds.Order()));
     }
 
     private async Task<EmployeeSyncOutcome> SyncEmployeesAsync(
@@ -825,7 +857,8 @@ internal sealed class VacationSyncService(
                 BalancesProcessed: 1,
                 BalancesUpdated: partialBalanceApplied ? 1 : 0,
                 BalancesFailed: partialBalanceApplied ? 0 : 1,
-                BalancesFailedIds: partialBalanceApplied ? null : employeeId.ToString());
+                BalancesFailedIds: partialBalanceApplied ? null : employeeId.ToString(),
+                EmployeesProcessed: 1);
         }
         await PersistFeedAndEvidenceAsync(db, employeeId, earned,
             earned.Count == 0 ? VacationConsolidationEvidenceResult.Empty : VacationConsolidationEvidenceResult.CompleteValid,
@@ -914,7 +947,8 @@ internal sealed class VacationSyncService(
             BalancesUpdated: balanceApplied ? 1 : 0,
             BalancesSkipped: 0,
             BalancesFailed: balanceApplied ? 0 : 1,
-            BalancesFailedIds: balanceApplied ? null : employeeId.ToString());
+            BalancesFailedIds: balanceApplied ? null : employeeId.ToString(),
+            EmployeesProcessed: 1);
     }
 
     /// <summary>
@@ -1621,6 +1655,7 @@ internal sealed class VacationSyncService(
         var changed = 0;
         var missing = 0;
         var employeeIds = new HashSet<int>();
+        var reconciliationEmployeeIds = new HashSet<int>();
         var months = new HashSet<(int Year, int Month)>();
         var pendientes = 0;
         var detectedAt = clock.UtcStamp();
@@ -1630,6 +1665,7 @@ internal sealed class VacationSyncService(
             var start = ParseDate(sourceRequest.StartDate);
             var end = ParseDate(sourceRequest.EndDate);
             if (start is null || end is null) continue;
+            reconciliationEmployeeIds.Add(sourceRequest.EmployeeId);
 
             if (!existing.TryGetValue(sourceRequest.Id, out var request))
             {
@@ -1669,6 +1705,7 @@ internal sealed class VacationSyncService(
             if (presentIds.Contains(local.VacationId)) continue;
             if (IsClosedStatus(local.Status)) continue;
             if (!IsRelevant(local, today, relevanceFrom)) continue;
+            reconciliationEmployeeIds.Add(local.EmployeeId);
 
             if (verifyMissingAgainstBuk)
             {
@@ -1741,7 +1778,7 @@ internal sealed class VacationSyncService(
 
         if (pendientes > 0) await db.SaveChangesAsync(cancellationToken);
 
-        return new RequestUpsertResult(changed, missing, employeeIds, months);
+        return new RequestUpsertResult(changed, missing, employeeIds, months, reconciliationEmployeeIds);
     }
 
     private static bool IsPendingStatus(string? status) =>
@@ -2034,7 +2071,8 @@ internal sealed class VacationSyncService(
         int Changed,
         int Missing,
         IReadOnlyCollection<int> EmployeeIds,
-        IReadOnlyCollection<(int Year, int Month)> Months);
+        IReadOnlyCollection<(int Year, int Month)> Months,
+        IReadOnlyCollection<int> ReconciliationEmployeeIds);
 
     private readonly record struct BalanceSyncResult(
         int Processed,

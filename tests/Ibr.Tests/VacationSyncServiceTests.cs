@@ -107,6 +107,40 @@ public sealed class VacationSyncServiceTests : IAsyncLifetime
     public async Task DisposeAsync() => await _connection.DisposeAsync();
 
     [Fact]
+    public async Task SyncAsync_does_not_project_requests_for_inactive_employees()
+    {
+        const int inactiveEmployeeId = 15237;
+        await using (var db = new IbrDbContext(_options))
+        {
+            db.Employees.Add(new Employee
+            {
+                EmployeeId = inactiveEmployeeId,
+                CompanyId = 2,
+                FullName = "Colaborador inactivo",
+                Email = "inactivo@example.test",
+                Status = "inactivo",
+                HireDate = new DateOnly(2024, 7, 1),
+                FechaCese = new DateOnly(2026, 10, 31),
+            });
+            await db.SaveChangesAsync();
+        }
+
+        _client.Requests = [BukRequest(
+            90152, inactiveEmployeeId, "2026-11-20", "2026-11-20", "approved", "2026-11-10")];
+        _client.Available[6887] = Available(6887);
+
+        var result = await CreateService().SyncAsync(connectionId: 1);
+
+        Assert.Equal(1, result.Requests);
+        Assert.Equal(0, result.ProjectionBlocked);
+        Assert.DoesNotContain(inactiveEmployeeId, _client.EarnedCalls);
+        Assert.Null(result.ProjectionBlockedIds);
+        await using var verification = new IbrDbContext(_options);
+        Assert.True(await verification.VacationRequests.AnyAsync(row => row.VacationId == 90152));
+        Assert.False(await verification.VacationMovements.AnyAsync(row => row.EmployeeId == inactiveEmployeeId));
+    }
+
+    [Fact]
     public async Task SyncAsync_full_pass_persists_regular_compensated_and_proportional_history()
     {
         await CreateService().SyncAsync(connectionId: 1);
@@ -796,6 +830,22 @@ public sealed class VacationSyncServiceTests : IAsyncLifetime
         Assert.Equal(new DateOnly(2026, 12, 7), plan.FechaInicioPropuesta);
         Assert.Equal(new DateOnly(2026, 12, 11), plan.FechaFinPropuesta);
         Assert.Equal(5m, plan.DiasPropuestos);
+
+        // Si una corrida previa persistió la solicitud y falló antes de crear el plan espejo,
+        // la siguiente corrida debe reconciliarla aunque Buk no reporte cambios en la solicitud.
+        await using (var cleanup = new IbrDbContext(_options))
+        {
+            cleanup.VacationPlans.RemoveRange(await cleanup.VacationPlans
+                .Where(candidate => candidate.EmployeeId == 6887).ToListAsync());
+            await cleanup.SaveChangesAsync();
+        }
+
+        await CreateService().SyncAsync(connectionId: 1);
+
+        await using var recovered = new IbrDbContext(_options);
+        var recoveredPlan = Assert.Single(await recovered.VacationPlans
+            .Where(candidate => candidate.EmployeeId == 6887).ToListAsync());
+        Assert.Equal(5001, recoveredPlan.SolicitudId);
     }
 
     [Fact]
@@ -1706,6 +1756,18 @@ public sealed class VacationSyncServiceTests : IAsyncLifetime
         await using var db = new IbrDbContext(_options);
         Assert.Empty(await db.LedgerFinales.Where(row => row.EmployeeId == futureHireId).ToListAsync());
         Assert.Empty(await db.PeriodosApiBuk.Where(row => row.EmployeeId == futureHireId).ToListAsync());
+    }
+
+    [Fact]
+    public async Task SyncAsync_reports_request_feed_failure_instead_of_success_without_warning()
+    {
+        _client.RequestsFailure = new HttpRequestException("fallo transitorio simulado de solicitudes");
+
+        var result = await CreateService().SyncAsync(connectionId: 1);
+
+        Assert.Equal(1, result.RequestSyncFailures);
+        Assert.Equal(0, result.PlanReconciliationFailures);
+        Assert.Equal(1, result.Failed);
     }
 
     [Fact]
@@ -2720,6 +2782,7 @@ public sealed class VacationSyncServiceTests : IAsyncLifetime
         public List<BukEarnedVacation> Earned { get; set; } = [];
 
         public List<BukVacationRequest> Requests { get; set; } = [];
+        public Exception? RequestsFailure { get; set; }
 
         public int EmployeesActiveCalls { get; private set; }
 
@@ -2792,6 +2855,7 @@ public sealed class VacationSyncServiceTests : IAsyncLifetime
         public Task<IReadOnlyList<BukVacationRequest>> GetRequestedVacationsAsync(
             int connectionId, BukVacationRequestFilter? filter, CancellationToken cancellationToken)
         {
+            if (RequestsFailure is { } failure) return Task.FromException<IReadOnlyList<BukVacationRequest>>(failure);
             LastFilter = filter;
             Filters.Add(filter);
             if (string.Equals(filter?.Status, "approved", StringComparison.OrdinalIgnoreCase))

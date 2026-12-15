@@ -34,4 +34,11 @@ public sealed record VacationSyncResult(
     int EmptyValidFeeds = 0,
     int EmptyFeedsWithHistory = 0,
     string? EmptyFeedsWithHistoryIds = null,
-    int AmbiguousGroupsPreserved = 0);
+    int AmbiguousGroupsPreserved = 0,
+    int RequestSyncFailures = 0,
+    int PlanReconciliationFailures = 0,
+    int EmployeesProcessed = 0,
+    int EmployeesFailed = 0,
+    string? EmployeeFailedIds = null,
+    int ProjectionBlocked = 0,
+    string? ProjectionBlockedIds = null);
