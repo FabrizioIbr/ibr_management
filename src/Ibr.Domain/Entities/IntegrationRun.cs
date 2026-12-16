@@ -1,4 +1,4 @@
-﻿namespace Ibr.Domain.Entities;
+namespace Ibr.Domain.Entities;
 
 /// <summary>Cómo se disparó una ejecución. Los valores están replicados en el CHECK de la tabla.</summary>
 public static class IntegrationTrigger
@@ -59,5 +59,5 @@ public class IntegrationRun
     public string? ErrorMessage { get; set; }
 
     public IntegrationEndpoint Endpoint { get; set; } = null!;
-    public User? TriggeredByUser { get; set; }
+    public AppUser? TriggeredByUser { get; set; }
 }

@@ -75,6 +75,10 @@ internal static class VacationEmployeeLedgerOnboarding
             .ToDictionaryAsync(definition => definition.DefinitionId, cancellationToken);
 
         var rows = BuildEvidenceRows(evidence, hireDate, today, definitions);
+        if (rows.Count == 0)
+            return VacationEmployeeLedgerOnboardingResult.Skipped(
+                "Sin evidencia earned_vacations válida para el vínculo actual");
+
         var periodsToCreate = rows
             .Select(row => row.Period)
             .Append(firstPeriod.Label)
@@ -179,11 +183,14 @@ internal static class VacationEmployeeLedgerOnboarding
                 _ => VacationMovementBag.Legales,
             };
 
+            var period = VacationPeriodResolver.Resolve(start, hireDate);
+            if (period is null) continue;
+
             var earnedAt = DateOnly.TryParse(item.EarnedAt, out var earned) ? earned : start;
             rows.Add(new EvidenceRow(
                 item.VacationDefinitionId,
                 start,
-                start.Year + "-" + (start.Year + 1),
+                period.Label,
                 bag,
                 item.EarnedDays,
                 earnedAt,

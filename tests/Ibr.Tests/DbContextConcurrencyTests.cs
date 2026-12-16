@@ -2,7 +2,6 @@ using Ibr.Application.Integrations;
 using Ibr.Application.Maestros;
 using Ibr.Application.Portals;
 using Ibr.Application.Remuneraciones;
-using Ibr.Application.Users;
 using Ibr.Application.Vacations;
 using Ibr.Application.Vacations.Indicators;
 using Ibr.Domain.Entities;
@@ -11,7 +10,6 @@ using Ibr.Infrastructure.Maestros;
 using Ibr.Infrastructure.Persistence;
 using Ibr.Infrastructure.Portals;
 using Ibr.Infrastructure.Remuneraciones;
-using Ibr.Infrastructure.Users;
 using Ibr.Infrastructure.Vacations;
 using Ibr.Infrastructure.Vacations.Indicators;
 using Microsoft.Data.Sqlite;
@@ -49,7 +47,6 @@ public sealed class DbContextConcurrencyTests : IAsyncLifetime
 
         services.AddSingleton<IVacationSettingsService>(new VacationSettingsService(AppContext.BaseDirectory));
         services.AddScoped<Ibr.Application.Auth.IImpersonationWriteGuard, AllowAllWriteGuard>();
-        services.AddScoped<IUserService, UserService>();
         services.AddScoped<IVacationAdminService, VacationAdminService>();
         services.AddScoped<IPortalService, PortalService>();
         services.AddScoped<IMaestrosService, MaestrosService>();
@@ -62,12 +59,6 @@ public sealed class DbContextConcurrencyTests : IAsyncLifetime
         await using (var db = _provider.GetRequiredService<IDbContextFactory<IbrDbContext>>().CreateDbContext())
         {
             await db.Database.EnsureCreatedAsync();
-            db.Positions.Add(new Position { PositionId = 1, PositionName = "Developer", Department = "TI" });
-            db.Users.Add(new User
-            {
-                UserId = 1, FirstName = "Ada", LastName = "Lovelace", Email = "ada@example.test",
-                PositionId = 1, IsActive = true, CreatedAt = DateTime.UtcNow
-            });
             db.IntegrationConnections.Add(new IntegrationConnection
             {
                 ConnectionId = 1, ConnectionName = "Buk Principal", Provider = IntegrationProvider.Buk,
@@ -113,7 +104,7 @@ public sealed class DbContextConcurrencyTests : IAsyncLifetime
 
                 try
                 {
-                    _ = await shared.Users.CountAsync();
+                    _ = await shared.AppUsers.CountAsync();
                     await first;
                 }
                 catch (InvalidOperationException exception) when (
@@ -154,7 +145,6 @@ public sealed class DbContextConcurrencyTests : IAsyncLifetime
     public async Task TwentyOverlappingOperations_FromOneScope_DoNotShareContext()
     {
         await using var scope = _provider.CreateAsyncScope();
-        var users = scope.ServiceProvider.GetRequiredService<IUserService>();
         var admin = scope.ServiceProvider.GetRequiredService<IVacationAdminService>();
         var portals = scope.ServiceProvider.GetRequiredService<IPortalService>();
         var maestros = scope.ServiceProvider.GetRequiredService<IMaestrosService>();
@@ -167,7 +157,7 @@ public sealed class DbContextConcurrencyTests : IAsyncLifetime
         {
             tasks.Add((i % 7) switch
             {
-                0 => Task.Run(async () => Assert.NotEmpty(await users.GetActiveAsync())),
+                0 => Task.Run(async () => await admin.GetKpisAsync()),
                 1 => Task.Run(async () => await admin.GetKpisAsync()),
                 2 => Task.Run(async () => await portals.GetPortalsAsync(1)),
                 3 => Task.Run(async () => await maestros.GetRecordsAsync("portales")),
@@ -220,11 +210,11 @@ public sealed class DbContextConcurrencyTests : IAsyncLifetime
             {
                 if (index % 2 == 0)
                 {
-                    await maestros.GetRecordsAsync("usuarios", cancellationToken);
+                    await maestros.GetRecordsAsync("usuarios-app", cancellationToken);
                 }
                 else
                 {
-                    await maestros.GetLookupsAsync("usuarios", cancellationToken);
+                    await maestros.GetLookupsAsync("usuarios-app", cancellationToken);
                 }
             });
         stopwatch.Stop();

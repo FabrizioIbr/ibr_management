@@ -20,17 +20,11 @@ public sealed class ApiAuthorizationMatrixTests : IAsyncLifetime
         ("GET", "/api/remuneraciones/empleados"),
         ("GET", "/api/remuneraciones/periodos"),
         ("GET", "/api/remuneraciones/empleados/40/detalle"),
-        ("GET", "/api/remuneraciones/empleados/40/conciliacion"),
-        ("GET", "/api/remuneraciones/conciliacion?concepto=C1"),
-        ("GET", "/api/remuneraciones/auditoria-global"),
         ("PUT", "/api/remuneraciones/ledger/999/celda"),
-        ("POST", "/api/remuneraciones/sync-empleado/40"),
-        ("DELETE", "/api/remuneraciones/auditoria/40"),
         ("GET", "/api/vacations/kpis"),
         ("GET", "/api/vacations/requests"),
         ("GET", "/api/vacations/employees"),
         ("GET", "/api/vacations/employees/40"),
-        ("GET", "/api/users")
     ];
 
     public async Task InitializeAsync()
@@ -91,14 +85,10 @@ public sealed class ApiAuthorizationMatrixTests : IAsyncLifetime
                      "/api/remuneraciones/empleados",
                      "/api/remuneraciones/periodos",
                      "/api/remuneraciones/empleados/40/detalle",
-                     "/api/remuneraciones/empleados/40/conciliacion",
-                     "/api/remuneraciones/conciliacion?concepto=C1",
-                     "/api/remuneraciones/auditoria-global",
                      "/api/vacations/kpis",
                      "/api/vacations/requests",
                      "/api/vacations/employees",
                      "/api/vacations/employees/40",
-                     "/api/users"
                  })
         {
             using var response = await client.GetAsync(path);
@@ -142,29 +132,10 @@ public sealed class ApiAuthorizationMatrixTests : IAsyncLifetime
         using var client = ClientFor(userId: 1, employeeId: 40);
 
         using var detail = await client.GetAsync("/api/remuneraciones/empleados/30/detalle");
-        using var conciliacion = await client.GetAsync("/api/remuneraciones/empleados/30/conciliacion");
-        using var sync = await client.PostAsync("/api/remuneraciones/sync-empleado/30", null);
-        using var delete = await client.DeleteAsync("/api/remuneraciones/auditoria/30");
         using var missing = await client.GetAsync("/api/remuneraciones/empleados/9999/detalle");
 
         Assert.Equal(HttpStatusCode.NotFound, detail.StatusCode);
-        Assert.Equal(HttpStatusCode.NotFound, conciliacion.StatusCode);
-        Assert.Equal(HttpStatusCode.NotFound, sync.StatusCode);
-        Assert.Equal(HttpStatusCode.NotFound, delete.StatusCode);
         Assert.Equal(HttpStatusCode.NotFound, missing.StatusCode);
-    }
-
-    [Fact]
-    public async Task Deleting_audit_requires_the_highest_role()
-    {
-        using var portalOnly = ClientFor(userId: 4, employeeId: 10);
-        using var admin = ClientFor(userId: 1, employeeId: 40);
-
-        using var denied = await portalOnly.DeleteAsync("/api/remuneraciones/auditoria/40");
-        using var allowed = await admin.DeleteAsync("/api/remuneraciones/auditoria/40");
-
-        Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
-        Assert.Equal(HttpStatusCode.OK, allowed.StatusCode);
     }
 
     [Fact]
@@ -195,31 +166,31 @@ public sealed class ApiAuthorizationMatrixTests : IAsyncLifetime
     {
         using var client = ClientFor(userId: 1, employeeId: 40);
 
-        using var before = await client.GetAsync("/api/users");
+        using var before = await client.GetAsync("/api/remuneraciones/empleados");
         Assert.Equal(HttpStatusCode.OK, before.StatusCode);
 
         // Editar la ruta de la sección (como en Gestión Maestros) no cambia la autorización.
         await _factory.SeedAsync(async db =>
         {
-            var section = await db.PortalSections.SingleAsync(item => item.Route == "/admin/secciones");
+            var section = await db.PortalSections.SingleAsync(item => item.Route == "/remuneraciones/vacaciones");
             section.Route = "/ruta-editada-por-admin";
             await db.SaveChangesAsync();
         });
         InvalidatePortalCache(1);
 
-        using var afterRoute = await client.GetAsync("/api/users");
+        using var afterRoute = await client.GetAsync("/api/remuneraciones/empleados");
         Assert.Equal(HttpStatusCode.OK, afterRoute.StatusCode);
 
         // Cambiar el código estable del portal sí cambia la autorización.
         await _factory.SeedAsync(async db =>
         {
-            var portal = await db.Portals.SingleAsync(item => item.Code == "gestion-maestros");
+            var portal = await db.Portals.SingleAsync(item => item.Code == "remuneraciones");
             portal.Code = "otro-codigo";
             await db.SaveChangesAsync();
         });
         InvalidatePortalCache(1);
 
-        using var afterCode = await client.GetAsync("/api/users");
+        using var afterCode = await client.GetAsync("/api/remuneraciones/empleados");
         Assert.Equal(HttpStatusCode.Forbidden, afterCode.StatusCode);
     }
 
@@ -399,9 +370,7 @@ public sealed class ApiAuthorizationMatrixTests : IAsyncLifetime
     }
 
     [Theory]
-    [InlineData("POST", "/api/remuneraciones/sync-empleado/10")]
     [InlineData("PUT", "/api/remuneraciones/ledger/1/celda")]
-    [InlineData("DELETE", "/api/remuneraciones/auditoria/10")]
     public async Task Writes_under_impersonation_are_403(string method, string path)
     {
         using var client = ImpersonatingClient(userId: 1, employeeId: 40, impersonatedEmployeeId: 40);

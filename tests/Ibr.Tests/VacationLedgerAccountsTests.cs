@@ -10,6 +10,26 @@ public sealed class VacationLedgerAccountsTests
     private const string Period = "2026-2027";
 
     [Fact]
+    public void Separa_saldo_total_reservas_y_disponible_sin_descontar_reservas_dos_veces()
+    {
+        var summary = VacationLedgerAccounts.Build(
+        [
+            Entry(1, VacationMovementType.Devengo, VacationMovementBag.Legales, 21m),
+            Entry(2, VacationMovementType.Truncas, VacationMovementBag.Truncas, 28.75m),
+        ],
+        reservations:
+        [
+            Reservation(901, D(2026, 12, 17), days: 1m),
+        ]);
+
+        Assert.Equal(49.75m, summary.Rows.Sum(row => row.SaldoPendiente));
+        Assert.Equal(1m, summary.TotalReservas);
+        Assert.Equal(48.75m, summary.TotalDisponible);
+        Assert.Equal(1m, summary.Rows.Sum(row => row.ReservasAprobadas));
+        Assert.Equal(48.75m, summary.Rows.Sum(row => row.SaldoDisponible));
+    }
+
+    [Fact]
     public void Separa_saldo_reserva_disponible_y_suspense()
     {
         var summary = VacationLedgerAccounts.Build(

@@ -258,7 +258,7 @@ public sealed class IndicatorCycleTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Captura_organizacional_no_se_bloquea_por_altas_recientes_saldos_cero_o_revision_historica()
+    public async Task Captura_excluye_como_excepciones_a_colaboradores_que_el_lector_no_puede_evaluar()
     {
         await using (var db = new IbrDbContext(_options))
         {
@@ -269,8 +269,7 @@ public sealed class IndicatorCycleTests : IAsyncLifetime
             await db.SaveChangesAsync();
         }
 
-        // El lector conserva bloqueos estrictos para los tres casos; Indicadores los evalúa
-        // contra obligaciones del ciclo: sin evidencia reciente, saldo cero, y saldo histórico cero.
+        // El lector conserva bloqueos estrictos; Indicadores registra esos colaboradores como excepciones.
         var rows = new[]
         {
             Ledger(50000, 0m, new DateOnly(2027, 3, 31)),
@@ -284,11 +283,56 @@ public sealed class IndicatorCycleTests : IAsyncLifetime
         var manifest = await verify.IndicatorCaptureManifests.SingleAsync(x => x.CicloHito == "apertura");
         Assert.True(manifest.Finalizada);
         Assert.Equal(4, manifest.UniversoEsperado);
-        Assert.Equal(4, manifest.FilasCapturadas);
-        Assert.Equal(4, await verify.IndicatorSnapshots.CountAsync(x => x.CicloHito == "apertura" && x.VersionCalculo == 2));
-        Assert.Equal(0m, await verify.IndicatorSnapshots.Where(x => x.EmployeeId == 50001).SumAsync(x => x.DiasNecesarios));
-        Assert.Equal(0m, await verify.IndicatorSnapshots.Where(x => x.EmployeeId == 50002).SumAsync(x => x.DiasNecesarios));
-        Assert.Equal(0m, await verify.IndicatorSnapshots.Where(x => x.EmployeeId == 50003).SumAsync(x => x.DiasNecesarios));
+        Assert.Equal(1, manifest.FilasCapturadas);
+        Assert.Equal(1, await verify.IndicatorSnapshots.CountAsync(x => x.CicloHito == "apertura" && x.VersionCalculo == 2));
+        Assert.Equal(new[] { 50001, 50002, 50003 }, await verify.IndicatorCaptureExceptions
+            .OrderBy(x => x.EmployeeId).Select(x => x.EmployeeId).ToArrayAsync());
+    }
+
+    [Fact]
+    public async Task Apertura_excluye_y_traza_ingresos_posteriores_sin_reducir_la_cobertura_evaluable()
+    {
+        await using (var db = new IbrDbContext(_options))
+        {
+            db.Employees.Add(Employee(50004, "Ingreso futuro", new DateOnly(2026, 12, 11)));
+            await db.SaveChangesAsync();
+        }
+
+        var reader = new FakePlanningLedgerReader([], new HashSet<int>());
+        var result = Assert.Single(await Service(new DateOnly(2026, 12, 10), reader)
+            .CaptureOpeningPendingAsync(manual: true));
+
+        Assert.False(result.EsProvisional);
+        await using var verify = new IbrDbContext(_options);
+        var manifest = await verify.IndicatorCaptureManifests.SingleAsync(x => x.CicloHito == "apertura");
+        Assert.True(manifest.Finalizada);
+        Assert.Equal(1, manifest.UniversoEsperado);
+        Assert.Equal(1, manifest.UniversoEvaluado);
+        Assert.Equal(1, manifest.FilasCapturadas);
+        var exclusion = await verify.IndicatorCaptureExceptions.SingleAsync();
+        Assert.Equal(50004, exclusion.EmployeeId);
+        Assert.Equal("IngresoFuturo", exclusion.TipoExcepcion);
+        Assert.Equal("Excluida", exclusion.Estado);
+        Assert.False(exclusion.DiasIndeterminados);
+    }
+
+    [Fact]
+    public async Task Colaborador_con_ingreso_vigente_y_solo_truncas_se_evalua_con_necesidad_critica_cero()
+    {
+        var truncaLedger = Ledger(50000, 1.25m, new DateOnly(2027, 3, 31));
+        truncaLedger.TruncatedDays = 1.25m;
+        truncaLedger.Confidence = "Media";
+        var reader = new FakePlanningLedgerReader([truncaLedger], new HashSet<int>());
+
+        await Service(new DateOnly(2026, 12, 10), reader).CaptureOpeningPendingAsync(manual: true);
+
+        await using var verify = new IbrDbContext(_options);
+        var snapshot = await verify.IndicatorSnapshots.SingleAsync(x => x.CicloHito == "apertura");
+        var manifest = await verify.IndicatorCaptureManifests.SingleAsync(x => x.CicloHito == "apertura");
+        Assert.Equal(0m, snapshot.DiasNecesarios);
+        Assert.Equal(1, manifest.UniversoEsperado);
+        Assert.Equal(1, manifest.UniversoEvaluado);
+        Assert.Equal(1, manifest.FilasCapturadas);
     }
 
     [Fact]
@@ -315,7 +359,7 @@ public sealed class IndicatorCycleTests : IAsyncLifetime
         Assert.Empty(await verify.IndicatorSnapshots.Where(x => x.CicloHito == "apertura" && x.VersionCalculo == 2).ToListAsync());
         var exception = await verify.IndicatorCaptureExceptions.SingleAsync();
         Assert.Equal(50000, exception.EmployeeId);
-        Assert.Equal(10m, exception.DiasConocidos);
+        Assert.Null(exception.DiasConocidos);
         Assert.True(exception.DiasIndeterminados);
 
         Assert.Equal(0, await Service(new DateOnly(2026, 12, 10), reader)

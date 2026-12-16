@@ -13,7 +13,8 @@ namespace Ibr.Api.Controllers;
 public sealed record IntegrationRunRequest(
     IReadOnlyList<string>? DocumentNumbers = null,
     int? EmployeeId = null,
-    IReadOnlyList<int>? EmployeeIds = null);
+    IReadOnlyList<int>? EmployeeIds = null,
+    IReadOnlyList<int>? NotificationIds = null);
 
 [ApiController]
 [Authorize(Policy = Ibr.Application.Auth.PortalPolicies.IntegrationsAdmin)]
@@ -54,7 +55,8 @@ public sealed class IntegrationsController(
                 request?.DocumentNumbers,
                 cancellationToken,
                 employeeId: request?.EmployeeId,
-                employeeIds: request?.EmployeeIds));
+                employeeIds: request?.EmployeeIds,
+                notificationIds: request?.NotificationIds));
         }
         catch (InvalidOperationException exception)
         {

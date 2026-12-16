@@ -440,7 +440,7 @@ public sealed class VacationFractionationServiceTests
     }
 
     [Fact]
-    public async Task Asesor_mpav_distingue_compatibilidad_potencial_de_prioridad_validada_por_fecha()
+    public async Task Asesor_mpav_valida_fecha_posterior_como_regularizacion_bajo_carry()
     {
         await using var fixture = await Fixture.CreateAsync(employeeId: 7141);
         await fixture.AddPolicyAsync();
@@ -458,9 +458,8 @@ public sealed class VacationFractionationServiceTests
 
         Assert.True(potential!.DistributionValid);
         Assert.False(potential.DatesValidated);
-        Assert.False(dated!.DistributionValid);
-        Assert.False(dated.DatesValidated);
-        Assert.Contains(dated.Warnings, warning => warning.Contains("30 días"));
+        Assert.True(dated!.DistributionValid);
+        Assert.True(dated.DatesValidated);
     }
 
     [Fact]
@@ -479,7 +478,7 @@ public sealed class VacationFractionationServiceTests
             EndDate = new DateOnly(2026, 11, 16),
             CalendarDays = 7m,
             WorkingDays = 7m,
-            Status = "submitted"
+            Status = "approved"
         });
         await fixture.Db.SaveChangesAsync();
         fixture.Db.ChangeTracker.Clear();
@@ -487,8 +486,14 @@ public sealed class VacationFractionationServiceTests
         var simulation = await new VacationPlanningAvailabilityService(fixture.Fractionation).SimulateAsync(
             fixture.EmployeeId, new DateOnly(2026, 12, 10), new DateOnly(2026, 12, 16), AsOf);
 
-        Assert.False(simulation.IsCovered);
-        Assert.Contains("30 días", simulation.RejectionReason);
+        Assert.True(simulation.IsCovered, simulation.RejectionReason);
+        Assert.Contains(simulation.TemporalAssessment!.ContextMessages, message =>
+            message.Contains("regularizar días pendientes"));
+        var preservedRequest = await fixture.Db.VacationRequests.SingleAsync();
+        Assert.Equal(88142, preservedRequest.VacationId);
+        Assert.Equal("approved", preservedRequest.Status);
+        Assert.Equal(new DateOnly(2026, 11, 10), preservedRequest.StartDate);
+        Assert.Equal(new DateOnly(2026, 11, 16), preservedRequest.EndDate);
     }
 
     [Fact]
@@ -588,6 +593,104 @@ public sealed class VacationFractionationServiceTests
         Assert.Equal(0m, after.Flexible.Pending);
         Assert.Equal(15m, after.Fixed7.Pending + after.Fixed8.Pending);
         Assert.Equal(0, await fixture.Db.VacationPlans.CountAsync());
+    }
+
+    [Fact]
+    public async Task Disponibilidad_Fifo_ofrece_regularizacion_enero_y_febrero_sin_consumir_truncas_futuras()
+    {
+        await using var fixture = await Fixture.CreateAsync(recognized: 30m, pending: 20m, employeeId: 6791);
+        await fixture.AddPolicyAsync();
+        var priorPeriod = await fixture.Db.LedgerFinales.SingleAsync();
+        priorPeriod.PeriodStartDate = new DateOnly(2025, 1, 1);
+        priorPeriod.PeriodEndDate = new DateOnly(2026, 11, 30);
+        priorPeriod.MaxUseDate = new DateOnly(2026, 12, 31);
+        fixture.Db.VacationRequests.Add(new VacationRequest
+        {
+            VacationId = 67910,
+            EmployeeId = fixture.EmployeeId,
+            StartDate = new DateOnly(2026, 12, 20),
+            EndDate = new DateOnly(2026, 12, 21),
+            CalendarDays = 2m,
+            WorkingDays = 2m,
+            Status = "submitted"
+        });
+        fixture.Db.LedgerFinales.Add(new VacationLedgerFinal
+        {
+            EmployeeId = fixture.EmployeeId,
+            Period = "2026-2027",
+            PeriodStartDate = new DateOnly(2026, 1, 1),
+            PeriodEndDate = new DateOnly(2027, 12, 31),
+            MaxUseDate = new DateOnly(2028, 12, 31),
+            BagType = VacationLedgerCategory.Legales,
+            EarnedDays = .5m,
+            PendingBalance = .5m,
+            TruncatedDays = .5m,
+            IsCurrent = true,
+            VinculoLaboralId = $"BUK:{fixture.EmployeeId}:2020-01-01",
+            EarningPeriodId = "2026-2027",
+            CalculatedAt = Now.UtcDateTime
+        });
+        await fixture.Db.SaveChangesAsync();
+        fixture.Db.ChangeTracker.Clear();
+
+        var service = new VacationPlanningAvailabilityService(fixture.Fractionation);
+        var asOf = new DateOnly(2026, 12, 15);
+        var january = await service.SimulateAsync(
+            fixture.EmployeeId, new DateOnly(2027, 1, 4), new DateOnly(2027, 1, 11), asOf);
+        var januaryTen = await service.SimulateAsync(
+            fixture.EmployeeId, new DateOnly(2027, 1, 1), new DateOnly(2027, 1, 10), asOf);
+        var february = await service.SimulateAsync(
+            fixture.EmployeeId, new DateOnly(2027, 2, 1), new DateOnly(2027, 2, 12), asOf);
+
+        Assert.True(january.IsCovered, january.RejectionReason);
+        Assert.True(januaryTen.IsCovered, januaryTen.RejectionReason);
+        Assert.Contains(januaryTen.Alternatives, alternative => alternative.Legs.Count == 1
+            && alternative.Legs[0].Period == "2025-2026"
+            && alternative.Legs[0].Block == VacationFractionationBlock.Flexible
+            && alternative.Legs[0].Days == 10);
+        Assert.Contains(januaryTen.Alternatives, alternative => alternative.Legs.Any(leg =>
+                leg.Period == "2025-2026" && leg.Block == VacationFractionationBlock.Fixed8 && leg.Days == 8)
+            && alternative.Legs.Any(leg =>
+                leg.Period == "2025-2026" && leg.Block == VacationFractionationBlock.Flexible && leg.Days == 2));
+        Assert.All(januaryTen.Alternatives, alternative =>
+            Assert.All(alternative.Legs, leg => Assert.Equal("2025-2026", leg.Period)));
+        Assert.True(january.AvailableDays == 20, string.Join(" | ", january.Periods.Select(period =>
+            $"{period.Period}:{period.PlanifiableBalance}/{period.ExecutableDaysAvailable}/{period.EffectiveCommitments}/{period.Reservations?.Count}")));
+        Assert.Contains(january.Alternatives, alternative => alternative.Legs.Any(leg =>
+            leg.Period == "2025-2026" && leg.Block == VacationFractionationBlock.Fixed8 && leg.Days == 8));
+        Assert.True(february.IsCovered, february.RejectionReason);
+        Assert.Contains(february.Alternatives, alternative => alternative.Legs.Any(leg =>
+            leg.Period == "2025-2026" && leg.Block == VacationFractionationBlock.Flexible && leg.Days == 12));
+        Assert.All(january.Alternatives.Concat(february.Alternatives), alternative =>
+            Assert.All(alternative.Legs, leg => Assert.Equal("2025-2026", leg.Period)));
+        Assert.Contains(january.TemporalAssessment!.ContextMessages, message =>
+            message == "Estás programando vacaciones para regularizar días pendientes del período 2025-2026, cuyo vencimiento es el 31/12/2026.");
+        var preservedRequest = await fixture.Db.VacationRequests.SingleAsync();
+        Assert.Equal(67910, preservedRequest.VacationId);
+        Assert.Equal("submitted", preservedRequest.Status);
+        Assert.Equal(2m, preservedRequest.CalendarDays);
+    }
+
+    [Fact]
+    public async Task Disponibilidad_bloquea_regularizacion_cuando_la_politica_vigente_es_freeze()
+    {
+        await using var fixture = await Fixture.CreateAsync(recognized: 30m, pending: 30m, employeeId: 6792);
+        await fixture.AddPolicyAsync();
+        var ledger = await fixture.Db.LedgerFinales.SingleAsync();
+        ledger.PeriodStartDate = new DateOnly(2025, 1, 1);
+        ledger.PeriodEndDate = new DateOnly(2026, 11, 30);
+        ledger.MaxUseDate = new DateOnly(2026, 12, 31);
+        await fixture.Db.SaveChangesAsync();
+        fixture.Db.ChangeTracker.Clear();
+        var freezeService = new VacationFractionationService(
+            fixture.Factory, new FixedClock(Now), new FreezeExpiredPolicy());
+
+        var result = await new VacationPlanningAvailabilityService(freezeService).SimulateAsync(
+            fixture.EmployeeId, new DateOnly(2027, 1, 4), new DateOnly(2027, 1, 11), new DateOnly(2026, 12, 15));
+
+        Assert.False(result.IsCovered);
+        Assert.Empty(result.Alternatives);
+        Assert.Contains("No quedan suficientes días calendario", result.RejectionReason, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]

@@ -45,11 +45,6 @@ public sealed class VacationPreviewService(
             .ThenBy(request => request.VacationId)
             .ToListAsync(cancellationToken);
 
-        var persistedDrafts = await db.VacationAssignmentDrafts
-            .AsNoTracking()
-            .Where(draft => draft.EmployeeId == input.EmployeeId)
-            .ToListAsync(cancellationToken);
-
         var employeePeriods = await db.EmployeePeriods
             .AsNoTracking()
             .Where(period => period.EmployeeId == input.EmployeeId)
@@ -74,11 +69,7 @@ public sealed class VacationPreviewService(
             .GroupBy(movement => movement.ReferenceId!.Value)
             .ToDictionary(group => group.Key, group => group.First());
 
-        var allocations = persistedDrafts
-            .Select(draft => new VacationPreviewAllocationInput(
-                draft.VacationId, draft.Bag, draft.Period, draft.EsAcumulada, draft.Days))
-            .Concat(input.Asignaciones)
-            .ToList();
+        var allocations = input.Asignaciones.ToList();
 
         var allocationTotals = allocations
             .GroupBy(item => (item.Period, item.Bag, item.EsAcumulada))

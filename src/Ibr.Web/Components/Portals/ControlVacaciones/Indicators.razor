@@ -1,4 +1,4 @@
-@page "/control-vacaciones/indicadores"
+﻿@page "/control-vacaciones/indicadores"
 @layout PortalLayout
 @attribute [Authorize]
 @using System.Globalization
@@ -21,30 +21,33 @@
     <PageHeader Eyebrow="Control de vacaciones" Title="Indicadores de cumplimiento vacacional" Subtitle="Necesidad crítica, planificación preventiva y registro válido en Buk." />
 </div>
 
-@if (!loading && data is not null && data.EsProvisional)
+@if (!loading && data is not null && (data.EsProvisional || data.IngresosFuturosExcluidos > 0))
 {
     <div class="ibr-card" style="margin-bottom:1rem;border-left:4px solid #f59e0b">
-        <strong>Captura provisional con excepciones</strong>
+        <strong>Estado: @(data.EsProvisional ? "Capturado con observaciones" : "Capturado")</strong>
         <div style="margin-top:.35rem">
-            Universo esperado: <strong>@data.UniversoEsperado</strong> ·
-            evaluado: <strong>@data.UniversoEvaluado</strong> ·
-            indeterminado: <strong>@data.UniversoIndeterminado</strong> ·
-            excluido justificado: <strong>@data.UniversoExcluidoJustificado</strong>.
-            Cobertura del universo: <strong>@data.CoberturaUniverso.ToString("0.#", CultureInfo.InvariantCulture)%</strong>.
+            Colaboradores registrados: <strong>@(data.UniversoEsperado + data.IngresosFuturosExcluidos)</strong> ·
+            ingresos futuros excluidos: <strong>@data.IngresosFuturosExcluidos</strong> ·
+            total aplicable: <strong>@data.UniversoEsperado</strong>.
         </div>
         <div style="margin-top:.35rem">
-            Los porcentajes de planificación, registro y goce se calculan sobre días del universo evaluado.
-            Las necesidades indeterminadas no equivalen a cero.
+            evaluados: <strong>@data.UniversoEvaluado</strong> ·
+            pendientes de revisión: <strong>@(data.UniversoIndeterminado + data.UniversoExcluidoJustificado)</strong> ·
+            cobertura evaluable: <strong>@data.CoberturaUniverso.ToString("0.#", CultureInfo.InvariantCulture)%</strong>.
+        </div>
+        <div style="margin-top:.35rem">
+            Los porcentajes de planificación, registro y goce corresponden a la población evaluada y se calculan sobre sus días.
+            Las necesidades pendientes de revisión no equivalen a cero.
         </div>
         @if (data.Excepciones.Count > 0)
         {
-            <div style="margin-top:.5rem">
-                <strong>@data.Excepciones.Count excepción(es) para regularizar en Remuneraciones:</strong>
-                @foreach (var exception in data.Excepciones.Take(4))
+            <details style="margin-top:.5rem">
+                <summary>Ver colaboradores excluidos o pendientes de revisión y sus motivos</summary>
+                @foreach (var exception in data.Excepciones)
                 {
-                    <div>@exception.EmployeeName · @exception.Motivo · @(exception.DiasConocidos is { } days ? $"{VacationUi.Days(days)} conocidos" : "días indeterminados")</div>
+                    <div>@exception.EmployeeName (ID @exception.EmployeeId) · @ExceptionReason(exception.TipoExcepcion, exception.Motivo)</div>
                 }
-            </div>
+            </details>
         }
     </div>
 }
@@ -87,7 +90,7 @@ else if (!data.HasData)
 else
 {
     <div class="ibr-cycle-heading">
-        <div><strong>Ciclo: @CycleLabel</strong><span>Horizonte: @MonthName(anio, mes) – @HorizonEndName</span></div>
+        <div><strong>Ciclo: @CycleLabel</strong><span>Trimestre evaluado: @MonthName(anio, mes) – @HorizonEndName</span></div>
         <div><span>Estado: @CycleState</span><span>Fotografía: @(data.ActualizadoEn?.ToString("dd/MM/yyyy", CultureInfo.GetCultureInfo("es-PE")) ?? "Pendiente")</span></div>
     </div>
 @if (tabIndex < 2)
@@ -108,15 +111,15 @@ else
                 {
                     <div class="ibr-card ibr-empty ibr-empty--success">
                         <RadzenIcon Icon="check_circle" />
-                        <strong>Sin necesidad crítica en @MonthName(anio, mes).</strong>
-                        <span>No hay deuda vencida pendiente ni vencimientos dentro del horizonte. Necesidad operativa Carry: @VacationUi.Days(data.Totales.NecesarioOperativoCarry), incluidas las acumulaciones protegidas.</span>
+                        <strong>Sin necesidad vacacional en @CycleLabel.</strong>
+                        <span>No hay días vencidos ni vencimientos pendientes dentro del horizonte @CycleLabel.</span>
                     </div>
                 }
                 else
                 {
-                    <div class="ibr-stats">
-                        <StatCard Title="Necesidad vacacional crítica" Value="@VacationUi.Days(NeedTotal)"
-                                  Label="@($"{VacationUi.Days(data.Totales.NecesarioVencido)} vencidos · {VacationUi.Days(data.Totales.NecesarioPorVencer)} por vencer · Carry operativo {VacationUi.Days(data.Totales.NecesarioOperativoCarry)}")"
+                    <div class="ibr-stats ibr-cycle-stats">
+                        <StatCard Title="Necesidad trimestral" Value="@VacationUi.Days(NeedTotal)"
+                                  Label="@($"{VacationUi.Days(data.Totales.NecesarioVencido)} vencidos · {VacationUi.Days(data.Totales.NecesarioPorVencer)} por vencer · trimestre {CycleLabel}")"
                                   Icon="event_upcoming" Tone="danger" />
                         <StatCard Title="Pendiente de planificación" Value="@VacationUi.Days(PendingPlanTotal)"
                                   Label="Días de necesidad sin cobertura válida" Icon="pending_actions" Tone="warning" />
@@ -140,7 +143,7 @@ else
                         {
                             <div class="ibr-cycle-timeline__step @(milestone.Capturado ? "is-done" : null)">
                                 <strong>@milestone.Label</strong>
-                                <span>@milestone.Estado · programada @milestone.FechaProgramada?.ToString("dd/MM/yyyy")</span>
+                                <span>@MilestoneState(milestone.Estado) · programada @milestone.FechaProgramada?.ToString("dd/MM/yyyy")</span>
                                 @if (milestone.FechaCapturaUtc is { } capturedAt)
                                 {
                                     <small>Referencia @milestone.FechaReferencia?.ToString("dd/MM/yyyy") · capturada @capturedAt.ToLocalTime().ToString("dd/MM/yyyy HH:mm")</small>
@@ -180,8 +183,8 @@ else
                     <div class="ibr-card">
                         <div class="ibr-card__head ibr-card__head--funnel">
                             <div class="ibr-card__head-text">
-                                <h2 class="ibr-section-title">Cumplimiento del ciclo · @MonthName(anio, mes)</h2>
-                                <p class="ibr-card__hint ibr-card__hint--explain">Necesidad y cobertura por colaborador, sin compensaciones entre personas.</p>
+                                <h2 class="ibr-section-title">Colaboradores con necesidad · @CycleLabel</h2>
+                                <p class="ibr-card__hint ibr-card__hint--explain">El total y la cobertura de esta tabla corresponden al trimestre móvil, sin compensar días entre personas.</p>
                             </div>
                             <span class="ibr-card__hint ibr-card__hint--status">
                                 @(data.Cerrado ? "Mes cerrado" : "Mes en curso") · actualizado @Hora(data.ActualizadoEn)
@@ -265,14 +268,40 @@ else
                     </div>
                 }
 
-                @if (!esDiasGanados && data.FutureRisk.Count > 0)
+                @if (!esDiasGanados && FutureRiskMonths.Count > 0)
                 {
-                    <div class="ibr-card ibr-future-risk">
-                        <div class="ibr-future-risk__icon"><RadzenIcon Icon="event_upcoming" /></div>
-                        <div class="ibr-future-risk__text">
-                            <strong>Riesgo en meses futuros</strong>
-                            <p><span class="ibr-future-risk__names">@FutureRiskSummary(data.FutureRisk)</span></p>
-                            <span>No desaparecieron: su riesgo es en otro mes. Aquí ves sus días por vencer más cercanos.</span>
+                    <div class="ibr-card ibr-future-risk-table">
+                        <div class="ibr-card__head">
+                            <div class="ibr-card__head-text">
+                                <h2 class="ibr-section-title">Próximos vencimientos por mes</h2>
+                                <p class="ibr-card__hint ibr-card__hint--explain">Cada colaborador aparece una vez, en su vencimiento más cercano. Los días ya pueden estar incluidos en la necesidad del horizonte @CycleLabel; este resumen no se suma aparte.</p>
+                            </div>
+                        </div>
+                        <div class="ibr-future-risk-table__scroll">
+                            <table class="ibr-future-risk-table__table">
+                                <thead><tr><th>Mes de vencimiento</th><th>Nivel</th><th>Personas</th><th>Días</th></tr></thead>
+                                <tbody>
+                                    @foreach (var monthGroup in FutureRiskMonths)
+                                    {
+                                        <tr>
+                                            <th scope="row">@MonthName(monthGroup.Anio, monthGroup.Mes)</th>
+                                            <td><span class="ibr-risk-tag ibr-risk-tag--@monthGroup.Tone">@monthGroup.Level</span></td>
+                                            <td>
+                                                <details class="ibr-future-risk-table__people">
+                                                    <summary>@monthGroup.Items.Count colaboradores</summary>
+                                                    <ul>
+                                                        @foreach (var person in monthGroup.Items)
+                                                        {
+                                                            <li><span>@person.FullName</span><strong>@VacationUi.Days(person.Dias) d</strong></li>
+                                                        }
+                                                    </ul>
+                                                </details>
+                                            </td>
+                                            <td class="ibr-num">@VacationUi.Days(monthGroup.Days)</td>
+                                        </tr>
+                                    }
+                                </tbody>
+                            </table>
                         </div>
                     </div>
                 }
@@ -966,8 +995,7 @@ else
         : data?.CycleMilestones.FirstOrDefault(item => item.Code == "apertura")?.Capturado == true
             ? "En curso"
             : "Pendiente";
-    private string CycleLabel => months.FirstOrDefault(option => option.Anio == anio && option.Mes == mes)?.Label
-        ?? $"{MonthName(anio, mes)} – {HorizonEndName}";
+    private string CycleLabel => $"{MonthName(anio, mes)} – {HorizonEndName}";
     private string HorizonEndName
     {
         get
@@ -1083,19 +1111,42 @@ else
         _ => "#DC2626"
     };
 
-    /// <summary>Ej. "Erick (21 d en Dic), Marcia (30 d en Feb)": no repite el año si es el mismo.</summary>
-    private string FutureRiskSummary(IReadOnlyList<FutureRiskItemDto> items) =>
-        string.Join(", ", items.Select(item =>
-            $"{item.FullName} ({VacationUi.Days(item.Dias)} d en {MonthShort(item.Mes, item.Anio)})"));
+    private sealed record FutureRiskMonth(int Anio, int Mes, string Level, string Tone, decimal Days,
+        IReadOnlyList<FutureRiskItemDto> Items);
 
-    private string MonthShort(int month, int year)
+    private IReadOnlyList<FutureRiskMonth> FutureRiskMonths => (data?.FutureRisk ?? [])
+        .GroupBy(item => (item.Anio, item.Mes))
+        .OrderBy(group => group.Key.Anio).ThenBy(group => group.Key.Mes)
+        .Select(group =>
+        {
+            var monthOffset = (group.Key.Anio - anio) * 12 + group.Key.Mes - mes;
+            var (level, tone) = monthOffset <= 2
+                ? ("Crítico", "critical")
+                : monthOffset <= 5
+                    ? ("Alto preventivo", "high")
+                    : ("Seguimiento", "monitor");
+            var items = group.OrderBy(item => item.FullName, StringComparer.CurrentCultureIgnoreCase).ToList();
+            return new FutureRiskMonth(group.Key.Anio, group.Key.Mes, level, tone,
+                items.Sum(item => item.Dias), items);
+        })
+        .ToList();
+
+    private static string ExceptionReason(string type, string reason) => type switch
     {
-        var name = Culture.DateTimeFormat.GetAbbreviatedMonthName(month).TrimEnd('.');
-        if (string.IsNullOrEmpty(name)) return year.ToString(CultureInfo.InvariantCulture);
+        "IngresoFuturo" => "Aún no inició labores en la fecha de referencia.",
+        _ => reason.Replace('_', ' ')
+    };
 
-        var label = $"{char.ToUpper(name[0], Culture)}{name[1..]}";
-        return year == anio ? label : $"{label} {year}";
-    }
+    private static string MilestoneState(string state) => state switch
+    {
+        "Tardía" or "Tardia" => "Capturada con retraso",
+        "Capturada" => "Capturada",
+        "ConExcepciones" => "Con observaciones",
+        "Incompleta" => "Incompleta",
+        "Pendiente" => "Pendiente",
+        "No disponible" => "No disponible",
+        _ => state
+    };
 
     private string MonthName(int year, int month) =>
         $"{char.ToUpper(Culture.DateTimeFormat.GetMonthName(month)[0], Culture)}{Culture.DateTimeFormat.GetMonthName(month)[1..]} {year}";

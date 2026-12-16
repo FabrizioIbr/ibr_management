@@ -30,5 +30,6 @@ public interface IIntegrationRunner
         Func<int, CancellationToken, Task>? onRunCreated = null,
         int? employeeId = null,
         IReadOnlyCollection<int>? employeeIds = null,
-        int? flowRunId = null);
+        int? flowRunId = null,
+        IReadOnlyCollection<int>? notificationIds = null);
 }

@@ -4,7 +4,7 @@ namespace Ibr.Tests;
 
 /// <summary>
 /// Los <c>CHECK</c> del modelo EF se derivan de las constantes del dominio, pero los scripts de
-/// <c>db/migrations/</c> los tienen escritos a mano. Sin esta prueba, agregar un valor nuevo al dominio
+/// <c>db/migrations/historical/</c> los tienen escritos a mano. Sin esta prueba, agregar un valor nuevo al dominio
 /// pasa en SQLite y en el modelo, y SQL Server lo rechaza recién en producción.
 /// </summary>
 public sealed class SqlCheckConstraintTests
@@ -59,7 +59,7 @@ public sealed class SqlCheckConstraintTests
 
         Assert.NotNull(directory);
 
-        return Directory.GetFiles(Path.Combine(directory!.FullName, "db", "migrations"), "*.sql")
+        return Directory.GetFiles(Path.Combine(directory!.FullName, "db", "migrations"), "*.sql", SearchOption.AllDirectories)
             .Select(path => (Path.GetFileName(path), File.ReadAllText(path)))
             .ToList();
     }

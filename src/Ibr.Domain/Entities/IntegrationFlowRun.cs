@@ -46,6 +46,6 @@ public class IntegrationFlowRun
     public string? ErrorMessage { get; set; }
 
     public IntegrationFlow Flow { get; set; } = null!;
-    public User? TriggeredByUser { get; set; }
+    public AppUser? TriggeredByUser { get; set; }
     public ICollection<IntegrationFlowRunStep> Steps { get; set; } = new List<IntegrationFlowRunStep>();
 }

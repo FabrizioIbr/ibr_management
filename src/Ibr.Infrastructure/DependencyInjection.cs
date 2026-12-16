@@ -5,30 +5,27 @@ using Ibr.Application.Integrations;
 using Ibr.Infrastructure.Integrations;
 using Ibr.Application.Maestros;
 using Ibr.Application.Mail;
-using Ibr.Application.MasterData;
 using Ibr.Application.Portals;
 using Ibr.Application.Remuneraciones;
-using Ibr.Application.Users;
 using Ibr.Application.Vacations;
 using Ibr.Application.Vacations.Alerts;
 using Ibr.Application.Vacations.Communication;
 using Ibr.Application.Vacations.Indicators;
 using Ibr.Application.Vacations.Mpav;
 using Ibr.Application.Vacations.Planning;
+using Ibr.Application.Vacations.ManagementGoals;
 using Ibr.Domain.Entities;
 using Ibr.Infrastructure.Auth;
 using Ibr.Infrastructure.Buk;
 using Ibr.Infrastructure.Persistence;
 using Ibr.Infrastructure.Portals;
 using Ibr.Infrastructure.Remuneraciones;
-using Ibr.Infrastructure.Users;
 using Ibr.Infrastructure.Vacations;
 using Ibr.Infrastructure.Vacations.Alerts;
 using Ibr.Infrastructure.Vacations.Indicators;
 using Ibr.Infrastructure.Vacations.Mpav;
 using Ibr.Infrastructure.Maestros;
 using Ibr.Infrastructure.Mail;
-using Ibr.Infrastructure.MasterData;
 using Ibr.Infrastructure.Zoho;
 using Ibr.Infrastructure.Ceses;
 using Ibr.Infrastructure.External.Ceses;
@@ -124,7 +121,6 @@ public static class DependencyInjection
         services.Configure<SecurityOptions>(configuration.GetSection(SecurityOptions.SectionName));
 
         // Argon2id para todo hash nuevo y migraci?n transparente de los PBKDF2 anteriores al iniciar sesi?n.
-        services.AddSingleton<IPasswordHasher<User>, Argon2PasswordHasher>();
         services.AddSingleton<IPasswordPolicy, PasswordPolicy>();
         services.AddSingleton<ILoginAttemptGuard, LoginAttemptGuard>();
         services.AddScoped<IUserSessionValidator, UserSessionValidator>();
@@ -132,7 +128,6 @@ public static class DependencyInjection
         services.AddScoped<IAppUserDirectory, AppUserDirectory>();
         services.AddScoped<ICurrentUserAccessor, CurrentUserAccessor>();
         services.AddScoped<IImpersonationService, ImpersonationService>();
-        services.AddScoped<IUserService, UserService>();
         services.AddScoped<IMaestrosService, MaestrosService>();
         services.AddScoped<IPortalService, PortalService>();
         services.AddScoped<IPortalAccessService, PortalAccessService>();
@@ -268,40 +263,40 @@ public static class DependencyInjection
         services.AddScoped<IVacationFifoProposalService, VacationFifoProposalService>();
         services.Configure<VacationBukLedgerOptions>(configuration.GetSection("Vacations:BukLedger"));
         services.AddScoped<IVacationBukLedgerPostingService, BukVacationLedgerPostingService>();
-        services.AddScoped<IVacationOpeningSimulationService, VacationOpeningSimulationService>();
-        services.AddScoped<IVacationOpeningScenarioBImporter, VacationOpeningScenarioBImporter>();
-        services.AddScoped<IVacationOpeningStagingWriter, VacationOpeningStagingWriter>();
-        services.AddScoped<IVacationOpeningPromotionService, VacationOpeningPromotionService>();
         services.AddScoped<IVacationMatrixService, VacationMatrixService>();
-        services.AddScoped<IVacationDraftService, VacationDraftService>();
         services.AddScoped<IVacationPreviewService, VacationPreviewService>();
         services.AddScoped<IVacationActionService, VacationActionService>();
         services.AddScoped<IVacationQueueService, VacationQueueService>();
         services.AddScoped<IVacationHistoryService, VacationHistoryService>();
+        services.AddScoped<IVacationHistoryReprojectionService, VacationHistoryReprojectionService>();
         services.AddScoped<IVacationLedgerReferenceService, VacationLedgerReferenceService>();
         services.AddScoped<IVacationPlanningGate, VacationPlanningGate>();
         services.AddScoped<IVacationC4RecoveryService, VacationC4RecoveryService>();
-        services.AddScoped<IVacationLedgerConsolidator, VacationLedgerConsolidatorService>();
-        // Capa 1 (reset 4 capas): guarda el Excel crudo en Vacaciones_ReporteExcel, sin transformar.
-        services.AddScoped<IReporteExcelImportService>(provider => new ReporteExcelImportService(
-            provider.GetRequiredService<IDbContextFactory<IbrDbContext>>(),
-            provider.GetRequiredService<TimeProvider>(),
-            provider.GetRequiredService<IConfiguration>(),
-            provider.GetService<IImpersonationWriteGuard>(),
-            contentRootPath));
-        // Snapshot mensual del embudo: lo dispara el cron (barrido diario) y el endpoint interno.
+// Snapshot mensual del embudo: lo dispara el cron (barrido diario) y el endpoint interno.
         services.Configure<IndicatorCaptureOptions>(configuration.GetSection("Indicators:Capture"));
+        services.AddScoped<IndicatorsVacationCaptureGate>();
         services.AddScoped<IIndicatorSnapshotService, IndicatorSnapshotService>();
         services.AddScoped<IIndicatorGoalsService, IndicatorGoalsService>();
+        services.AddSingleton<IVacationManagementGoalCalculator, VacationManagementGoalCalculator>();
         services.AddScoped<IIntegrationJob, IndicatorsSnapshotJob>();
         services.AddScoped<IIntegrationJob, IndicatorsOpeningJob>();
         services.Configure<VacationAlertsOptions>(configuration.GetSection(VacationAlertsOptions.SectionName));
+        services.PostConfigure<VacationAlertsOptions>(options =>
+        {
+            if (string.IsNullOrWhiteSpace(options.PortalUrl)
+                || !Uri.TryCreate(options.PortalUrl, UriKind.Absolute, out var portalUri)
+                || portalUri.Scheme != Uri.UriSchemeHttps
+                || portalUri.IsLoopback
+                || portalUri.Host.Equals("localhost", StringComparison.OrdinalIgnoreCase))
+                options.PortalUrl = "https://ibr.pe";
+        });
         services.AddScoped<VacationAlertReportBuilder>();
         services.AddScoped<IVacationAlertGenerationService, VacationAlertGenerationService>();
         services.AddScoped<IVacationAlertSimulationService, VacationAlertSimulationService>();
         services.AddScoped<IVacationAlertOrchestratorService, VacationAlertOrchestratorService>();
         services.AddScoped<IVacationAlertQueryService, VacationAlertQueryService>();
         services.AddScoped<IVacationAlertNotificationDispatcher, VacationAlertNotificationDispatcher>();
+        services.AddScoped<IVacationAlertOfficialBatchService, VacationAlertOfficialBatchService>();
         services.AddScoped<IIntegrationJob, VacationAlertsGenerateJob>();
         services.AddScoped<IIntegrationJob, VacationAlertsSendJob>();
         services.AddScoped<IIntegrationJob, CesesAutoSyncJob>();

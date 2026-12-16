@@ -334,7 +334,7 @@ public sealed class VacationDecimalPrecisionSqlServerTests
             var directory = new DirectoryInfo(start);
             while (directory is not null)
             {
-                var candidate = Path.Combine(directory.FullName, "db", "migrations", "90_2026-12-07_precision_decimal_vacacional.sql");
+                var candidate = Path.Combine(directory.FullName, "db", "migrations", "historical", "90_2026-12-07_precision_decimal_vacacional.sql");
                 if (File.Exists(candidate)) return await File.ReadAllTextAsync(candidate);
                 directory = directory.Parent;
             }
@@ -349,7 +349,7 @@ public sealed class VacationDecimalPrecisionSqlServerTests
             var directory = new DirectoryInfo(start);
             while (directory is not null)
             {
-                var candidate = Path.Combine(directory.FullName, "db", "migrations", fileName);
+                var candidate = Path.Combine(directory.FullName, "db", "migrations", "historical", fileName);
                 if (File.Exists(candidate)) return await File.ReadAllTextAsync(candidate);
                 directory = directory.Parent;
             }

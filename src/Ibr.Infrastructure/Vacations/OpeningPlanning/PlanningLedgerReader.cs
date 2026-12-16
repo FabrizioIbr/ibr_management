@@ -18,6 +18,12 @@ public sealed record PlanningLedgerSnapshot(
     /// <summary>Reservas/suspense que no pudieron imputarse a una fila C4 y restringen al vínculo.</summary>
     public IReadOnlyList<VacationVinculoHold> Holds { get; init; } = [];
 
+    /// <summary>Resultado por período y bolsa de VacationLedgerAccounts, incluido para lecturas funcionales.</summary>
+    public IReadOnlyList<VacationLedgerAccountRow> Accounts { get; init; } = [];
+
+    /// <summary>Reservas efectivas por solicitud construidas por VacationReservationBuilder.</summary>
+    public IReadOnlyList<VacationReservationDay> Reservations { get; init; } = [];
+
     public static PlanningLedgerSnapshot Empty { get; } =
         new([], new Dictionary<int, decimal>());
 }

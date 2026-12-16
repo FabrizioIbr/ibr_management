@@ -244,7 +244,8 @@ internal sealed class VacationAlertOrchestratorService(
                 notification.ProgramadaEl,
                 notification.EnviadaEl,
                 notification.Intentos,
-                notification.Error)).ToList());
+                notification.Error,
+                notification.ProximoIntentoEl)).ToList());
     }
 
     public async Task<VacationAlertReminderPreviewDto?> PrepareReminderAsync(
@@ -506,8 +507,17 @@ internal sealed class VacationAlertOrchestratorService(
     {
         try
         {
+            var payload = VacationAlertPdfPayloadCodec.Extract(body);
+            var attachments = new List<MailAttachment>();
+            if (payload.Pdf is { Length: > 0 } pdf)
+                attachments.Add(new MailAttachment("informe-gestion-vacacional.pdf", "application/pdf", pdf));
+            if (payload.Logo is { Length: > 0 } logo)
+                attachments.Add(new MailAttachment("ibr-ekos-logo.png", "image/png", logo, "ibr-ekos-logo", IsInline: true));
+            if (payload.Assistant is { Length: > 0 } assistant)
+                attachments.Add(new MailAttachment("ibri-guiding.png", "image/png", assistant, "ibri-assistant", IsInline: true));
             await mailService.SendAsync(
-                new MailRequest([recipient], subject, body, IsHtml: true, Cc: null, Bcc: null, Attachments: null),
+                new MailRequest([recipient], subject, payload.Html, IsHtml: true, Cc: null, Bcc: null,
+                    Attachments: attachments.Count == 0 ? null : attachments),
                 cancellationToken);
 
             logger.LogInformation(

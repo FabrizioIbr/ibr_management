@@ -1,0 +1,17 @@
+<div class="ekos-inline-alert ekos-inline-alert--@ResolvedTone" role="@Role" @attributes="AdditionalAttributes">
+    @if (!string.IsNullOrWhiteSpace(Icon)) { <EkosIcon Name="@Icon" /> }
+    <div>@ChildContent</div>
+</div>
+@code {
+    [Parameter] public RenderFragment? ChildContent { get; set; }
+    [Parameter] public string Tone { get; set; } = "info";
+    [Parameter] public object? AlertStyle { get; set; }
+    [Parameter] public object? Variant { get; set; }
+    [Parameter] public string Role { get; set; } = "status";
+    [Parameter] public string? Icon { get; set; }
+    [Parameter(CaptureUnmatchedValues = true)] public IReadOnlyDictionary<string, object>? AdditionalAttributes { get; set; }
+    private string ResolvedTone => (AlertStyle?.ToString() ?? Tone).ToLowerInvariant() switch
+    {
+        "warning" => "warning", "danger" or "error" => "danger", "success" => "success", _ => "info"
+    };
+}

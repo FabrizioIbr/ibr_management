@@ -94,7 +94,7 @@ else if (model is not null)
                     @foreach (var period in model.Periodos)
                     {
                         <option value="@period.Label" selected="@(SelectedPeriod?.Label == period.Label)">
-                            @PlanningPeriodPresentation.Badge(period) · @PeriodRange(period)
+                            @PeriodStatus(period) · @period.Label · @(period.Modo == "EnFormacion" ? $"{VacationUi.Days(period.Days)} d generados" : $"{VacationUi.Days(period.Faltante)} d pendientes") · vence @VacationUi.Date(period.VenceEl)
                         </option>
                     }
                 </select>
@@ -104,6 +104,7 @@ else if (model is not null)
         <div class="pcol-head__meta">
             @if (SelectedPeriod is { } selectedMetaPeriod)
             {
+                <span class="pcol-period-status pcol-period-status--@PeriodStatusClass(selectedMetaPeriod)">@PeriodStatus(selectedMetaPeriod) · @selectedMetaPeriod.Label</span>
                 <span><RadzenIcon Icon="event" /> @PeriodDeadlineText(selectedMetaPeriod)</span>
             }
             else
@@ -132,6 +133,12 @@ else if (model is not null)
                     <RadzenIcon Icon="rule" /> @model.PendingConciliations descuadre(s)
                 </button>
             }
+        </div>
+
+        <div class="pcol-balance-summary" aria-label="Resumen del saldo EKOS">
+            <div><span>Saldo total EKOS</span><strong>@VacationUi.Days(model.SaldoTotal) <small>días</small></strong></div>
+            <div><span>Reservas aprobadas</span><strong>@VacationUi.Days(model.ReservasAprobadas) <small>días</small></strong></div>
+            <div><span>Saldo disponible</span><strong>@VacationUi.Days(model.SaldoDisponible) <small>días</small></strong></div>
         </div>
 
         <div id="ibri-ps-indicators" class="pcol-indicators">
@@ -236,6 +243,9 @@ else if (model is not null)
                                                MostrarRecomendaciones="false"
                                                ExigirMinimo="false"
                                                PuedePlanificar="@(!PeriodoSinSaldo)" EsAdelantoPeriodo="@EsPeriodoAdelanto"
+                                               IsExpirationMonth="@(SelectedPeriod is { } displayPeriod && PlanningPeriodPresentation.IsExpirationMonth(displayPeriod, month))"
+                                               EsRegularizacion="@(SelectedPeriod is { } regularizationPeriod && PlanningPeriodPresentation.IsRegularizationMonth(regularizationPeriod, month))"
+                                               PeriodExpirationDate="@SelectedPeriod?.VenceEl"
                                                IsSelected="@IsSelectedMonth(month)" OnSelect="SelectMonth"
                                                OnSelectBlock="OpenBlockDetail" />
                             }
@@ -380,8 +390,24 @@ else if (model is not null)
                                 @if (PlanningPeriod is { } selectedPeriod && SelectedCalendarMonth is { } selectedMonth)
                                 {
                                     <div class="pdrawer-meta">
-                                        <div><span>Periodo vacacional</span><strong>@selectedPeriod.Label</strong></div>
-                                        <div><span>@(EsPeriodoAdelanto ? "Consolidación" : "Vencimiento")</span><strong>@VacationUi.Date(EsPeriodoAdelanto ? selectedPeriod.Limit : selectedPeriod.VenceEl)</strong></div>
+                                        @if (tipoPlan == "Individual")
+                                        {
+                                            @if (FifoPreviewAlternative is { } actualAllocation)
+                                            {
+                                                @foreach (var actualPeriod in actualAllocation.Legs.GroupBy(leg => new { leg.Period, leg.VinculoLaboralId, leg.EarningPeriodId }))
+                                                {
+                                                    <div class="pdrawer-meta__attribution"><span>FIFO @(SelectedAlternative is null ? "estimado" : "atribuido")</span><strong>@actualPeriod.Key.Period</strong></div>
+                                                }
+                                            }
+                                            else
+                                            {
+                                                <div><span>Atribución</span><strong>Se determinará por FIFO al validar</strong></div>
+                                            }
+                                        }
+                                        else
+                                        {
+                                            <div class="pdrawer-meta__attribution"><span>Período vacacional</span><strong>@selectedPeriod.Label</strong></div>
+                                        }
                                     </div>
                                     <section class="pdrawer-section">
                                         @if (PuedeDividir && !QuickPlanningMode)
@@ -423,7 +449,7 @@ else if (model is not null)
                                         @if (tipoPlan == "Individual")
                                         {
                                             <section class="pdrawer-distribution" aria-live="polite">
-                                                <h3>¿Qué saldo deseas utilizar?</h3>
+                                                <h3>Opciones de descanso disponibles</h3>
                                                 @if (fractionationPending)
                                                 {
                                                     <div class="pdrawer-validation" role="status"><span class="pdrawer-spinner"></span>Verificando disponibilidad…</div>
@@ -442,6 +468,12 @@ else if (model is not null)
                                                 }
                                                 else if (availabilitySimulation is { } validSimulation)
                                                 {
+                                                    @if (RegularizationNotice is { } regularizationNotice)
+                                                    {
+                                                        <div class="pdrawer-regularization" role="status">
+                                                            <span>@regularizationNotice</span>
+                                                        </div>
+                                                    }
                                                     @if (SelectedAlternative is null && validSimulation.Alternatives.Count > 1)
                                                     {
                                                         <p class="pdrawer-option__selection-note">Elige la distribución que deseas consumir para habilitar el guardado.</p>
@@ -456,11 +488,9 @@ else if (model is not null)
                                                                        checked="@(selectedAlternativeIndex == optionIndex)"
                                                                        disabled="@saving" @onchange="@(() => selectedAlternativeIndex = optionIndex)" />
                                                                 <div class="pdrawer-option__choice">
-                                                                    @if (RecommendedAlternativeIndex == optionIndex)
-                                                                    {
-                                                                        <small class="pdrawer-option__recommended">Recomendada · menos descansos</small>
-                                                                    }
-                                                                    @DistributionOption(alternative)
+                                                                    @DistributionOption(
+                                                                        alternative,
+                                                                        validSimulation.Alternatives.Count > 1 && RecommendedAlternativeIndex == optionIndex)
                                                                 </div>
                                                             </label>
                                                         }
@@ -469,7 +499,7 @@ else if (model is not null)
                                                 @if (SelectedAlternative is { } contextualAlternative
                                                     && contextualAlternative.TemporalAssessment?.ContextMessages is { Count: > 0 } contextMessages)
                                                 {
-                                                    @foreach (var message in contextMessages.Distinct(StringComparer.Ordinal))
+                                                    @foreach (var message in VisibleContextMessages(contextualAlternative, contextMessages))
                                                     {
                                                         <small class="pdrawer-option__context">@message</small>
                                                     }
@@ -492,39 +522,6 @@ else if (model is not null)
                                         }
                                     </section>
 
-                                    <section class="pdrawer-summary">
-                                        <h3>Resumen de planificación</h3>
-                                        <div class="pdrawer-summary__values">
-                                            <div>
-                                                <span>Saldo disponible</span>
-                                                <strong>@VacationUi.Days(ResumenPendiente) d</strong>
-                                                @if (fractionationPending && tipoPlan == "Individual")
-                                                {
-                                                    <small>Estimado</small>
-                                                }
-                                            </div>
-                                            <div><span>@(tipoPlan == "Individual" && SelectedAlternative is null ? "Duración seleccionada" : "Esta planificación")</span><strong>−@VacationUi.Days(ResumenDias) d</strong></div>
-                                            <div class="pdrawer-summary__remaining">
-                                                <span>Saldo restante</span>
-                                                <strong>@(tipoPlan == "Individual" && fractionationPending ? $"{VacationUi.Days(ResumenDespues)} d" : tipoPlan == "Individual" && SelectedAlternative is null ? "—" : $"{VacationUi.Days(ResumenDespues)} d")</strong>
-                                                @if (fractionationPending && tipoPlan == "Individual")
-                                                {
-                                                    <small>Estimado · se confirma al validar</small>
-                                                }
-                                            </div>
-                                        </div>
-                                        @if (!fractionationPending && SelectedAlternative is not null && !EsPeriodoAdelanto && ResumenTotal > 0m)
-                                        {
-                                            <div class="pdrawer-progress" role="progressbar" aria-label="Cobertura de planificación" aria-valuemin="0" aria-valuemax="100" aria-valuenow="@ResumenCoberturaPercent">
-                                                <span style="width:@ResumenCoberturaPercent%"></span>
-                                            </div>
-                                        }
-                                        @if (tipoPlan == "Conjunto" && ValidationMessage is { } jointValidation)
-                                        {
-                                            <div class="pdrawer-error">@jointValidation</div>
-                                        }
-                                    </section>
-
                                 }
                                 else
                                 {
@@ -534,9 +531,48 @@ else if (model is not null)
                         </div>
                         @if (panelMode is "create" or "edit" && PlanningPeriod is not null && SelectedCalendarMonth is not null)
                         {
+                            <section class="pdrawer-summary" aria-label="Resumen de planificación">
+                                <h3>Resumen de planificación</h3>
+                                <div class="pdrawer-summary__values">
+                                    <div>
+                                        <span>Saldo FIFO disponible</span>
+                                        <strong>@VacationUi.Days(ResumenPendiente) d</strong>
+                                        @if (fractionationPending && tipoPlan == "Individual")
+                                        {
+                                            <small>Estimado</small>
+                                        }
+                                    </div>
+                                    <div><span>Esta planificación</span><strong>@VacationUi.Days(ResumenDias) d</strong></div>
+                                    <div class="pdrawer-summary__remaining">
+                                        <span>Saldo restante</span>
+                                        <strong>@(tipoPlan == "Individual" && fractionationPending ? $"{VacationUi.Days(ResumenDespues)} d" : tipoPlan == "Individual" && SelectedAlternative is null ? "—" : $"{VacationUi.Days(ResumenDespues)} d")</strong>
+                                        @if (fractionationPending && tipoPlan == "Individual")
+                                        {
+                                            <small>Estimado · se confirma al validar</small>
+                                        }
+                                    </div>
+                                </div>
+                                @if (!fractionationPending && SelectedAlternative is not null && !EsPeriodoAdelanto && ResumenTotal > 0m)
+                                {
+                                    <div class="pdrawer-progress" role="progressbar" aria-label="Cobertura de planificación" aria-valuemin="0" aria-valuemax="100" aria-valuenow="@ResumenCoberturaPercent">
+                                        <span style="width:@ResumenCoberturaPercent%"></span>
+                                    </div>
+                                }
+                                @if (tipoPlan == "Conjunto" && ValidationMessage is { } jointValidation)
+                                {
+                                    <div class="pdrawer-error">@jointValidation</div>
+                                }
+                                @if (impersonationReadOnly)
+                                {
+                                    <div class="pdrawer-readonly-note" role="status">Modo de solo lectura: sal de la vista de suplantación para guardar la planificación.</div>
+                                }
+                            </section>
+                        }
+                        @if (panelMode is "create" or "edit" && PlanningPeriod is not null && SelectedCalendarMonth is not null)
+                        {
                             <footer class="pdrawer-footer">
                                 <button type="button" class="pcol-secondary-action" @onclick="CancelForm">Cancelar</button>
-                                <button type="button" class="pcol-primary-action" disabled="@(saving || ResumenBloqueado || planningSyncLocked)" @onclick="SavePanelAsync">@(saving ? "Guardando…" : panelMode == "edit" ? "Guardar cambios" : "Guardar planificación")</button>
+                                <button type="button" class="pcol-primary-action" disabled="@(saving || ResumenBloqueado || planningSyncLocked || impersonationReadOnly)" @onclick="SavePanelAsync">@(saving ? "Guardando…" : panelMode == "edit" ? "Guardar cambios" : "Guardar planificación")</button>
                             </footer>
                         }
                         @if (panelMode == "month" && !PeriodoSinSaldo)
@@ -659,6 +695,7 @@ else if (model is not null)
     private CentroPlanificacionVm? model;
     private bool loading = true;
     private bool saving;
+    private bool impersonationReadOnly;
     private bool planningSyncLocked = true;
     private string? error;
     private int bossEmployeeId;
@@ -778,6 +815,15 @@ else if (model is not null)
         return $"Vence el {VacationUi.Date(period.Limit)}";
     }
 
+    private string PeriodStatus(PeriodoVacacionalVm period) => PlanningPeriodPresentation.Status(period, Today);
+
+    private string PeriodStatusClass(PeriodoVacacionalVm period) => PeriodStatus(period) switch
+    {
+        "Vencido" => "expired",
+        "En formación" => "formation",
+        _ => "current"
+    };
+
     private async Task OnPeriodChanged(ChangeEventArgs args)
     {
         selectedPeriodLabel = args.Value?.ToString();
@@ -871,6 +917,34 @@ else if (model is not null)
             ? simulation.Alternatives[index]
             : null;
 
+    private VacationPlanningAllocationAlternative? FifoPreviewAlternative =>
+        SelectedAlternative ?? availabilitySimulation?.Alternatives.FirstOrDefault();
+
+    private IReadOnlyList<string> RegularizationMessages =>
+        FifoPreviewAlternative?.TemporalAssessment?.ContextMessages
+            .Where(message => message.StartsWith("Estás programando vacaciones para regularizar", StringComparison.Ordinal))
+            .Distinct(StringComparer.Ordinal)
+            .ToArray() ?? [];
+
+    private string? RegularizationNotice => RegularizationMessages.Count == 0
+        ? null
+        : "Regularización de días pendientes del período vencido.";
+
+    private IEnumerable<string> VisibleContextMessages(
+        VacationPlanningAllocationAlternative alternative,
+        IReadOnlyList<string> messages)
+    {
+        var fifoUsesSelectedPeriodOnly = PlanningPeriod is { } period
+            && alternative.Legs.Count > 0
+            && alternative.Legs.All(leg => string.Equals(leg.Period, period.Label, StringComparison.OrdinalIgnoreCase));
+
+        return messages
+            .Where(message => !message.StartsWith("Estás programando vacaciones para regularizar", StringComparison.Ordinal))
+            .Where(message => !fifoUsesSelectedPeriodOnly
+                || !message.Contains("disponibilidad proyectada", StringComparison.OrdinalIgnoreCase))
+            .Distinct(StringComparer.Ordinal);
+    }
+
     private string PlanificarTone =>
         model?.Priority is "critico" or "regularizacion" ? "pcol-ind--danger" : "pcol-ind--warning";
 
@@ -941,26 +1015,24 @@ else if (model is not null)
 
     private bool CanIncrease => QuickDays < MaxSelectableDays;
     private bool CanDecrease => QuickDays > 1m;
-    private RenderFragment DistributionOption(VacationPlanningAllocationAlternative alternative) => @<div class="pdrawer-option__content">
-        <span class="pdrawer-option__icon"><RadzenIcon Icon="@DistributionIcon(alternative)" /></span>
+    private RenderFragment DistributionOption(VacationPlanningAllocationAlternative alternative, bool recommended) => @<div class="pdrawer-option__content">
+        <span class="pdrawer-option__icon @(alternative.Legs.All(leg => leg.Block == VacationFractionationBlock.Flexible) ? "pdrawer-option__icon--flexible" : null)"><RadzenIcon Icon="@DistributionIcon(alternative)" /></span>
         <span class="pdrawer-option__main">
-            <strong>@DistributionTitle(alternative)</strong>
+            <span class="pdrawer-option__heading">
+                <strong>@DistributionTitle(alternative)</strong>
+                @if (recommended)
+                {
+                    <small class="pdrawer-option__recommended">Recomendada</small>
+                }
+            </span>
             @foreach (var leg in alternative.Legs.OrderBy(leg => leg.StartDate))
             {
-                <span>@VacationUi.Date(leg.StartDate) – @VacationUi.Date(leg.EndDate) · @VacationUi.Days(leg.Days) d · @FractionationBlockLabel(leg.Block)</span>
+                <span class="pdrawer-option__leg pdrawer-option__leg--@(leg.Block == VacationFractionationBlock.Flexible ? "flexible" : "fixed")">
+                    <span class="pdrawer-option__date">@VacationUi.Date(leg.StartDate) – @VacationUi.Date(leg.EndDate) · @VacationUi.Days(leg.Days) d</span>
+                    <span class="pdrawer-option__block">@FractionationBlockLabel(leg.Block)</span>
+                </span>
             }
-            <small><strong>@GeneratedRestCount(alternative)</strong> @(GeneratedRestCount(alternative) == 1 ? "descanso" : "descansos") · saldo restante <strong>@VacationUi.Days(AlternativeRemaining(alternative)) d</strong>.</small>
-            @if (FlexibleRemaining(alternative) is { } remaining)
-            {
-                <small>Quedan <strong>@VacationUi.Days(remaining)</strong> @(remaining == 1m ? "día flexible" : "días flexibles").</small>
-            }
-            @if (alternative.Legs.Select(leg => leg.Period).Distinct(StringComparer.OrdinalIgnoreCase).Skip(1).Any())
-            {
-                @foreach (var period in alternative.Legs.GroupBy(leg => leg.Period, StringComparer.OrdinalIgnoreCase))
-                {
-                    <small>@period.Key: @VacationUi.Days(period.Sum(leg => leg.Days)) d.</small>
-                }
-            }
+            <small>@GeneratedRestCount(alternative) @(GeneratedRestCount(alternative) == 1 ? "descanso" : "descansos")</small>
         </span>
         @if (SelectedAlternative is { } selected && ReferenceEquals(selected, alternative))
         {
@@ -973,16 +1045,11 @@ else if (model is not null)
         var blocks = alternative.Legs.Select(leg => leg.Block).Distinct().ToHashSet();
         if (blocks.SetEquals([VacationFractionationBlock.Flexible]))
         {
-            var flexibleDays = alternative.Legs.Sum(leg => leg.Days);
-            return $"Descanso flexible · {VacationUi.Days(flexibleDays)} {(flexibleDays == 1m ? "día" : "días")}";
+            return "Opción flexible";
         }
-        var parts = new List<string>();
-        foreach (var block in new[] { VacationFractionationBlock.Fixed7, VacationFractionationBlock.Fixed8, VacationFractionationBlock.Flexible })
-        {
-            var days = alternative.Legs.Where(leg => leg.Block == block).Sum(leg => leg.Days);
-            if (days > 0m) parts.Add($"{VacationUi.Days(days)} {(days == 1m ? "día" : "días")}");
-        }
-        return $"Descanso de {string.Join(" + ", parts)}";
+        return blocks.Contains(VacationFractionationBlock.Flexible)
+            ? "Opción combinada"
+            : "Opción de bloque fijo";
     }
 
     private static string FractionationBlockLabel(VacationFractionationBlock block) => block switch
@@ -992,18 +1059,6 @@ else if (model is not null)
         VacationFractionationBlock.Flexible => "Días flexibles",
         _ => "Días disponibles"
     };
-
-    private static decimal? FlexibleRemaining(VacationPlanningAllocationAlternative alternative)
-    {
-        var flexibleLegs = alternative.Legs.Where(leg => leg.Block == VacationFractionationBlock.Flexible).ToArray();
-        if (flexibleLegs.Length == 0) return null;
-        return flexibleLegs
-            .Select(leg => alternative.PeriodsAfter.FirstOrDefault(period =>
-                string.Equals(period.VinculoLaboralId, leg.VinculoLaboralId, StringComparison.OrdinalIgnoreCase)
-                && string.Equals(period.EarningPeriodId, leg.EarningPeriodId, StringComparison.OrdinalIgnoreCase))?.Flexible.Pending ?? 0m)
-            .Distinct()
-            .Sum();
-    }
 
     private static string DistributionIcon(VacationPlanningAllocationAlternative alternative) =>
         alternative.Legs.All(leg => leg.Block == VacationFractionationBlock.Flexible)
@@ -1016,9 +1071,6 @@ else if (model is not null)
     private int? RecommendedAlternativeIndex => availabilitySimulation is { } simulation
         ? VacationPlanningAllocationPreference.RecommendedIndex(simulation.Alternatives)
         : null;
-
-    private static decimal AlternativeRemaining(VacationPlanningAllocationAlternative alternative) =>
-        alternative.PeriodsAfter.Where(period => period.IsAvailableForPlanning).Sum(period => period.ExecutableDaysAvailable);
 
     private static decimal SimulationBalanceBefore(VacationPlanningAvailabilityDto simulation) =>
         simulation.Periods.Where(period => period.IsAvailableForPlanning).Sum(period => period.ExecutableDaysAvailable);
@@ -1342,22 +1394,10 @@ else if (model is not null)
         ApplyTabFromQuery();
         var user = (await AuthState).User;
         bossEmployeeId = user.GetCurrentEmployeeId() ?? 0;
+        impersonationReadOnly = user.IsImpersonating();
         await LoadAsync();
         if (QuickPlanningMode && model is not null)
         {
-            if (QuickPlanningMonth is { } requestedMonth)
-            {
-                var requestedEnd = requestedMonth.AddMonths(1).AddDays(-1);
-                var matchingPeriods = model.Periodos
-                    .Where(period => period.Start <= requestedEnd && period.Limit >= requestedMonth)
-                    .ToList();
-                if (matchingPeriods.Count > 0)
-                {
-                    selectedPeriodLabel = matchingPeriods.FirstOrDefault(period => period.Label == selectedPeriodLabel)?.Label
-                        ?? matchingPeriods[0].Label;
-                }
-            }
-
             var preferredMonth = QuickPlanningMonth is { } requested
                 ? PeriodMonths.FirstOrDefault(candidate => candidate.Year == requested.Year && candidate.Month == requested.Month)
                 : null;
@@ -1460,9 +1500,9 @@ else if (model is not null)
         {
             Logger.LogError(exception, "No se pudo cargar el planificador del empleado {EmployeeId}.", EmployeeId);
             error = exception.Message.Contains("Origen", StringComparison.OrdinalIgnoreCase)
-                ? "Falta aplicar la migración 69 de origen de planificación. Ejecuta db/migrations/69_2026-11-30_planificacion_origen.sql y vuelve a intentar."
+                ? "Falta aplicar la migración 69 de origen de planificación. Ejecuta db/migrations/historical/69_2026-11-30_planificacion_origen.sql y vuelve a intentar."
                 : exception.Message.Contains("Planificacion_Envios", StringComparison.OrdinalIgnoreCase)
-                    ? "Falta aplicar la migración 67 de envíos de planificación. Ejecuta db/migrations/67_2026-11-29_planificacion_envios.sql y vuelve a intentar."
+                    ? "Falta aplicar la migración 67 de envíos de planificación. Ejecuta db/migrations/historical/67_2026-11-29_planificacion_envios.sql y vuelve a intentar."
                     : $"No se pudo cargar la planificación. {exception.GetType().Name}: {exception.Message}";
         }
         finally
@@ -1819,7 +1859,7 @@ else if (model is not null)
         var monthEnd = monthStart.AddMonths(1).AddDays(-1);
         var floor = monthStart > Today ? monthStart : Today;
 
-        if (PlanningPeriod is { } period)
+        if (tipoPlan == "Conjunto" && PlanningPeriod is { } period)
         {
             if (floor < period.Start) floor = period.Start;
             if (monthEnd > period.Limit) monthEnd = period.Limit;
@@ -1841,7 +1881,7 @@ else if (model is not null)
         var start = FindFreeStart(floor, monthEnd, desired);
         var end = start.AddDays(desired - 1);
         if (end > monthEnd) end = monthEnd;
-        if (PlanningPeriod?.Limit is { } limit && end > limit) end = limit;
+        if (tipoPlan == "Conjunto" && PlanningPeriod?.Limit is { } limit && end > limit) end = limit;
 
         quickStart = start;
         quickEnd = end;
@@ -1944,6 +1984,12 @@ else if (model is not null)
     private async Task SavePanelAsync()
     {
         if (planningSyncLocked) return;
+        if (impersonationReadOnly)
+        {
+            NotificationService.Notify(NotificationSeverity.Warning, "Modo de solo lectura",
+                "Sal de la vista de suplantación para guardar la planificación.");
+            return;
+        }
         if (saving)
         {
             return;
@@ -2033,8 +2079,11 @@ else if (model is not null)
         var max = Math.Max(1, (int)Math.Floor(Math.Max(1m, MaxSelectableDays)));
         var safeDays = Math.Clamp(days, 1, max);
         quickStart = start;
-        quickEnd = PlanningSelectionState.EndForDuration(start, safeDays);
-        if (PlanningPeriod?.Limit is { } limit && quickEnd > limit) quickEnd = limit;
+        quickEnd = PlanningSelectionState.EndForDuration(
+            start,
+            safeDays,
+            PlanningPeriod?.Limit,
+            constrainToPeriod: tipoPlan == "Conjunto");
         if (tipoPlan == "Conjunto") AutoFillSecondTramo();
     }
 
@@ -2057,6 +2106,12 @@ else if (model is not null)
     private async Task SaveQuickPlanAsync()
     {
         if (saving) return;
+        if (impersonationReadOnly)
+        {
+            NotificationService.Notify(NotificationSeverity.Warning, "Modo de solo lectura",
+                "Sal de la vista de suplantación para guardar la planificación.");
+            return;
+        }
         if (SecondaryRefreshBusy()) return;
 
         if (model is null)
@@ -2110,6 +2165,11 @@ else if (model is not null)
             {
                 NotificationService.Notify(NotificationSeverity.Error, "No se pudo guardar", result.Error ?? "Puedes reintentar.");
             }
+        }
+        catch (ImpersonationWriteDeniedException)
+        {
+            NotificationService.Notify(NotificationSeverity.Warning, "Modo de solo lectura",
+                "Sal de la vista de suplantación para guardar la planificación.");
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {

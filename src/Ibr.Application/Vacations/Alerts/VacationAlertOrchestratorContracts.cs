@@ -113,7 +113,8 @@ public sealed record VacationAlertNotificationHistoryDto(
     DateTime ProgramadaEl,
     DateTime? EnviadaEl,
     int Intentos,
-    string? Error);
+    string? Error,
+    DateTime? ProximoIntentoEl = null);
 
 public sealed record VacationAlertNotificationsPageDto(
     DateOnly? Periodo,

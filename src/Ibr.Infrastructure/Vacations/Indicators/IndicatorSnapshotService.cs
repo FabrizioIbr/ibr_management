@@ -210,6 +210,15 @@ internal sealed class IndicatorSnapshotService(
                 .ToListAsync(cancellationToken);
         }
 
+        var futureHireExclusions = calculationVersion == 2 && mode == SnapshotMode.Apertura
+            ? employees.Where(employee => employee.HireDate is { } hireDate && hireDate > today).ToList()
+            : [];
+        if (futureHireExclusions.Count > 0)
+        {
+            var excludedIds = futureHireExclusions.Select(employee => employee.EmployeeId).ToHashSet();
+            employees = employees.Where(employee => !excludedIds.Contains(employee.EmployeeId)).ToList();
+        }
+
         var employeeIds = employees.Select(employee => employee.EmployeeId).ToArray();
         logger?.LogInformation("Universo Indicadores seleccionado: ciclo={Cycle}, hito={Milestone}, companyId={CompanyId}, universoEsperado={Universe}, empleados={EmployeeIds}.", $"{anio:D4}-{mes:D2}", milestone, CompanyId, employeeIds.Length, employeeIds);
         if (employeeIds.Length == 0 && calculationVersion == 1)
@@ -290,7 +299,8 @@ internal sealed class IndicatorSnapshotService(
                 : (100m, 95m, 50m);
         if (usesFrozenBaseline && (baselineManifest is null
             || frozenEmployeeIds!.Length != baselineManifest.FilasCapturadas
-            || baselineManifest.FilasCapturadas != baselineManifest.UniversoEsperado))
+            || baselineManifest.FilasCapturadas + baselineManifest.UniversoIndeterminado
+                + baselineManifest.UniversoExcluidoJustificado != baselineManifest.UniversoEsperado))
         {
             logger?.LogError("Captura omitida: ciclo={Cycle}, hito={Milestone}, motivo=linea_base_incompleta, snapshots={Snapshots}, filas={Rows}, esperados={Expected}.", $"{anio:D4}-{mes:D2}", milestone, frozenEmployeeIds!.Length, baselineManifest?.FilasCapturadas, baselineManifest?.UniversoEsperado);
             return new SnapshotResult(anio, mes, 0, 0, 0, cerrado, "linea_base_incompleta");
@@ -339,7 +349,8 @@ internal sealed class IndicatorSnapshotService(
                 FechaProgramada = manifestScheduledDate, FechaReferencia = today,
                 ObjetivoPlanificacion = goals.Item1, ObjetivoRegistroBuk = goals.Item2, ObjetivoGoce = goals.Item3,
                 Estado = today > manifestScheduledDate ? "Tardia" : "EnCurso",
-                UniversoEsperado = employees.Count, FilasCapturadas = 0, Finalizada = false
+                UniversoEsperado = baselineManifest?.UniversoEsperado ?? employees.Count,
+                FilasCapturadas = 0, Finalizada = false
             };
             db.IndicatorCaptureManifests.Add(manifest);
         }
@@ -363,37 +374,24 @@ internal sealed class IndicatorSnapshotService(
         // El lector sigue siendo estricto para planificación. Indicadores no detiene el universo:
         // una inconsistencia individual se publica como excepci�n provisional y los dem�s se eval�an.
         var exceptionDrafts = new List<ExceptionDraft>();
+        var futureHireExclusionDrafts = futureHireExclusions.Select(employee => new ExceptionDraft(
+            employee.EmployeeId, null, false, "IngresoFuturo", "ingreso_posterior_fecha_referencia",
+            null, null, null, null, null, null)).ToList();
         var blockedForCapture = new HashSet<int>();
         if (calculationVersion == 2 && planningLedger.BlockedEmployees.Count > 0)
         {
-            var horizonEnd = reportMonth.FirstDay.AddMonths(3).AddDays(-1);
-            var blockedIds = planningLedger.BlockedEmployees.ToArray();
-            var movementScope = await db.VacationMovements.AsNoTracking()
-                .Where(movement => blockedIds.Contains(movement.EmployeeId)
-                    && movement.State == VacationMovementState.Vigente)
-                .Select(movement => new { movement.EmployeeId, movement.Period, movement.Type, movement.Days })
-                .ToListAsync(cancellationToken);
             foreach (var employee in employees.Where(item => planningLedger.BlockedEmployees.Contains(item.EmployeeId)))
             {
                 var employeeLedger = ledgerByEmployee.GetValueOrDefault(employee.EmployeeId, []);
-                var prepared = BuildInput(reportMonth, today, employeeLedger, [], [], definitions,
-                    settings.Current.AlertDays, policy, cutoff);
-                var need = IndicatorFunnelCalculator.Compute(prepared.Input).Necesario;
-                var hasUnmappedMovement = movementScope.Any(movement => movement.EmployeeId == employee.EmployeeId
-                    && string.IsNullOrWhiteSpace(movement.Period) && movement.Days != 0m
-                    && movement.Type != VacationMovementType.Compensacion
-                    && movement.Type != VacationMovementType.Compensadas);
-                var unresolved = hasUnmappedMovement
-                    || (employeeLedger.Count == 0 && movementScope.Any(movement => movement.EmployeeId == employee.EmployeeId))
-                    || NeedScopeIsUnresolved(employeeLedger, employee.HireDate, horizonEnd);
-                if (usesFrozenBaseline)
-                    need = frozenNeed.GetValueOrDefault(employee.EmployeeId).DiasNecesarios;
-                if (need <= 0m && !unresolved) continue;
-
-                var reason = need > 0m ? "obligacion_critica_afectada" : "obligacion_en_horizonte_indeterminable";
-                var type = unresolved ? "IdentidadPendiente" : "ObligacionAfectada";
+                var frozenNeedDays = usesFrozenBaseline
+                    ? frozenNeed.GetValueOrDefault(employee.EmployeeId).DiasNecesarios
+                    : 0m;
+                var reason = frozenNeedDays > 0m
+                    ? "obligacion_critica_afectada"
+                    : "obligacion_en_horizonte_indeterminable";
                 exceptionDrafts.Add(new ExceptionDraft(
-                    employee.EmployeeId, need > 0m ? need : null, true, type, reason,
+                    employee.EmployeeId, frozenNeedDays > 0m ? frozenNeedDays : null, true,
+                    "ObligacionAfectada", reason,
                     employeeLedger.FirstOrDefault()?.VinculoLaboralId,
                     employeeLedger.FirstOrDefault()?.EarningPeriodId,
                     employeeLedger.FirstOrDefault()?.Period,
@@ -570,12 +568,13 @@ internal sealed class IndicatorSnapshotService(
                 && x.FechaFotografia == effectivePhotoDate, cancellationToken);
             manifest.FechaCapturaUtc = capturedAt;
             manifest.UniversoEvaluado = manifest.FilasCapturadas;
-            manifest.UniversoIndeterminado = exceptionDrafts.Count;
-            manifest.UniversoExcluidoJustificado = 0;
-            manifest.Finalizada = manifest.FilasCapturadas + manifest.UniversoIndeterminado
+            manifest.UniversoIndeterminado = (baselineManifest?.UniversoIndeterminado ?? 0)
+                + exceptionDrafts.Count;
+            manifest.UniversoExcluidoJustificado = baselineManifest?.UniversoExcluidoJustificado ?? 0;
+            manifest.Finalizada = manifest.FilasCapturadas + manifest.UniversoIndeterminado + manifest.UniversoExcluidoJustificado
                 == manifest.UniversoEsperado;
             manifest.Estado = !manifest.Finalizada ? "Incompleta"
-                : manifest.UniversoIndeterminado > 0 ? "ConExcepciones"
+                : manifest.UniversoIndeterminado > 0 || manifest.UniversoExcluidoJustificado > 0 ? "ConExcepciones"
                 : today > manifest.FechaProgramada ? "Tardia" : "Capturada";
             if (!manifest.Finalizada)
                 throw new InvalidOperationException($"Captura Indicadores incompleta: {manifest.FilasCapturadas}+{manifest.UniversoIndeterminado}/{manifest.UniversoEsperado}.");
@@ -584,7 +583,8 @@ internal sealed class IndicatorSnapshotService(
         }
 
         await PersistExceptionsAsync(db, manifest, anio, mes, milestone, calculationVersion,
-            capturaVersion, effectivePhotoDate, exceptionDrafts, capturedAt, cancellationToken);
+            capturaVersion, effectivePhotoDate, exceptionDrafts.Concat(futureHireExclusionDrafts).ToList(),
+            capturedAt, cancellationToken);
 
         logger?.LogInformation("Resultado de cálculo Indicadores: ciclo={Cycle}, hito={Milestone}, universo={Universe}, necesidadAcumulada={Need}, filasProcesadas={Processed}, omitidos={Omitted}, excepciones={Exceptions}, filasDetalle={NeedDetailRows}.",
             $"{anio:D4}-{mes:D2}", milestone, employees.Count, necesidadAcumulada, capturados, omitidos, exceptionDrafts.Count, needDetailsPending.Count);
@@ -1152,8 +1152,11 @@ internal sealed class IndicatorSnapshotService(
                 state);
         }).ToList();
 
-        var cycleHistoryRows = (await db.IndicatorSnapshots.AsNoTracking()
-                .Where(snapshot => snapshot.CicloHito == "apertura" && snapshot.VersionCalculo == 2)
+        var cycleHistoryQuery = db.IndicatorSnapshots.AsNoTracking()
+                .Where(snapshot => snapshot.CicloHito == "apertura" && snapshot.VersionCalculo == 2);
+        if (scopedEmployeeIds is not null)
+            cycleHistoryQuery = cycleHistoryQuery.Where(snapshot => scopedEmployeeIds.Contains(snapshot.EmployeeId));
+        var cycleHistoryRows = (await cycleHistoryQuery
                 .Select(snapshot => new { snapshot.Anio, snapshot.Mes, snapshot.CapturaVersion, snapshot.DiasNecesarios })
                 .ToListAsync(cancellationToken))
             .GroupBy(snapshot => new { snapshot.Anio, snapshot.Mes })
@@ -1261,7 +1264,7 @@ internal sealed class IndicatorSnapshotService(
         // conserva el vencimiento más cercano de cada colaborador.
         var currentRiskIds = riskRows.Select(row => row.EmployeeId).ToHashSet();
         var futureCutoff = requested.AddMonths(12);
-        var futureCandidates = await db.IndicatorSnapshots.AsNoTracking()
+        var futureCandidatesQuery = db.IndicatorSnapshots.AsNoTracking()
             .Where(snapshot => snapshot.CicloHito == "operativo" && snapshot.VersionCalculo == 1)
             .Where(snapshot => snapshot.DiasNecesarios > 0
                                && (snapshot.Anio > requested.Year
@@ -1273,8 +1276,10 @@ internal sealed class IndicatorSnapshotService(
                 snapshot.Anio,
                 snapshot.Mes,
                 snapshot.DiasNecesarios
-            })
-            .ToListAsync(cancellationToken);
+            });
+        if (scopedEmployeeIds is not null)
+            futureCandidatesQuery = futureCandidatesQuery.Where(row => scopedEmployeeIds.Contains(row.EmployeeId));
+        var futureCandidates = await futureCandidatesQuery.ToListAsync(cancellationToken);
 
         var futureRisk = futureCandidates
             .Where(row => !currentRiskIds.Contains(row.EmployeeId))
@@ -1304,22 +1309,42 @@ internal sealed class IndicatorSnapshotService(
             .OrderByDescending(row => row.CapturaVersion)
             .FirstOrDefault();
         var selectedCaptureVersion = selectedManifest?.CapturaVersion ?? 1;
-        var exceptions = await db.IndicatorCaptureExceptions.AsNoTracking()
+        var openingCaptureVersion = manifestRows.Where(row => row.CicloHito == "apertura")
+            .OrderByDescending(row => row.CapturaVersion)
+            .Select(row => (short?)row.CapturaVersion)
+            .FirstOrDefault() ?? selectedCaptureVersion;
+        var exceptionMilestones = cycleView && requestedHito != "apertura"
+            ? new[] { requestedHito, "apertura" }
+            : [requestedHito];
+        var exceptionsQuery = db.IndicatorCaptureExceptions.AsNoTracking()
             .Where(row => row.Anio == (short)requested.Year && row.Mes == (byte)requested.Month
-                && row.CicloHito == requestedHito && row.CapturaVersion == selectedCaptureVersion
-                && row.FechaFotografia == query.FechaFotografia && row.Estado != "Resuelta")
+                && exceptionMilestones.Contains(row.CicloHito)
+                && row.CapturaVersion == (row.CicloHito == "apertura" ? openingCaptureVersion : selectedCaptureVersion)
+                && (row.CicloHito == "apertura"
+                    ? row.FechaFotografia == null
+                    : row.FechaFotografia == query.FechaFotografia)
+                && row.Estado != "Resuelta");
+        if (scopedEmployeeIds is not null)
+            exceptionsQuery = exceptionsQuery.Where(row => scopedEmployeeIds.Contains(row.EmployeeId));
+        var exceptions = await exceptionsQuery
             .OrderBy(row => row.EmployeeId)
             .Select(row => new IndicatorCaptureExceptionDto(
                 row.ExceptionId, row.EmployeeId, row.Employee.FullName, row.TipoExcepcion,
                 row.Estado, row.Motivo, row.DiasConocidos, row.DiasIndeterminados,
                 row.Periodo, row.Bolsa, row.FechaVencimiento))
             .ToListAsync(cancellationToken);
+        var futureHireEmployees = exceptions.Where(row => row.TipoExcepcion == "IngresoFuturo")
+            .Select(row => row.EmployeeId).Distinct().Count();
+        var excludedEmployees = exceptions.Where(row => row.TipoExcepcion == "ExclusionDependencia")
+            .Select(row => row.EmployeeId).Distinct().Count();
+        var indeterminateEmployees = exceptions.Where(row => row.TipoExcepcion is not ("ExclusionDependencia" or "IngresoFuturo"))
+            .Select(row => row.EmployeeId).Distinct().Count();
         var hasSelectedPhoto = data.Count > 0 || selectedManifest?.Finalizada == true;
         var photos = manifestRows
             .OrderByDescending(row => row.FechaCapturaUtc)
             .Select(row => new IndicatorPhotoOption(
                 PhotoKey(row.CicloHito, row.FechaFotografia),
-                $"{PhotoLabel(row.CicloHito)} · {row.FechaFotografia?.ToString("MM/yyyy", CultureInfo.InvariantCulture) ?? "apertura/cierre"} · {row.Estado}",
+                $"{PhotoLabel(row.CicloHito)} · {row.FechaFotografia?.ToString("dd/MM/yyyy", CultureInfo.InvariantCulture) ?? "Fecha de apertura"}",
                 row.CicloHito, row.FechaFotografia, row.FechaProgramada, row.FechaReferencia,
                 row.FechaCapturaUtc, row.Estado, row.Finalizada))
             .ToList();
@@ -1348,15 +1373,21 @@ internal sealed class IndicatorSnapshotService(
             Objetivos = goalsDto,
             CycleView = cycleView,
             CycleClosed = cycleClosed,
+            IngresosFuturosExcluidos = futureHireEmployees,
             UniversoEsperado = selectedManifest is { UniversoEsperado: > 0 }
-                ? selectedManifest.UniversoEsperado
-                : selectedManifest?.FilasCapturadas ?? data.Count,
+                ? unrestricted ? selectedManifest.UniversoEsperado : data.Count + indeterminateEmployees
+                : selectedManifest?.FilasCapturadas ?? data.Count + indeterminateEmployees,
             UniversoEvaluado = selectedManifest is { UniversoEvaluado: > 0 }
-                ? selectedManifest.UniversoEvaluado
+                ? unrestricted ? selectedManifest.UniversoEvaluado : data.Count
                 : selectedManifest?.FilasCapturadas ?? data.Count,
-            UniversoIndeterminado = selectedManifest?.UniversoIndeterminado ?? exceptions.Count,
-            UniversoExcluidoJustificado = selectedManifest?.UniversoExcluidoJustificado ?? 0,
-            EsProvisional = selectedManifest?.UniversoIndeterminado > 0 || exceptions.Count > 0,
+            UniversoIndeterminado = unrestricted ? selectedManifest?.UniversoIndeterminado ?? indeterminateEmployees : indeterminateEmployees,
+            UniversoExcluidoJustificado = unrestricted
+                ? selectedManifest?.UniversoExcluidoJustificado ?? excludedEmployees
+                : excludedEmployees,
+            EsProvisional = unrestricted
+                ? selectedManifest?.UniversoIndeterminado > 0 || selectedManifest?.UniversoExcluidoJustificado > 0
+                    || exceptions.Any(row => row.TipoExcepcion != "IngresoFuturo")
+                : indeterminateEmployees > 0 || excludedEmployees > 0,
             Excepciones = exceptions
         };
     }
@@ -1623,7 +1654,7 @@ internal sealed class IndicatorSnapshotService(
         {
             SnapshotMode.Apertura => IndicatorCycleCalendar.FechaApertura(inicioCiclo),
             SnapshotMode.CierreCiclo => IndicatorCycleCalendar.FechaCierre(inicioCiclo),
-            SnapshotMode.SeguimientoCiclo => photoDate ?? inicioCiclo.AddDays(4),
+            SnapshotMode.SeguimientoCiclo => photoDate ?? inicioCiclo.AddMonths(1).AddDays(4),
             SnapshotMode.AvanceCiclo => IndicatorCycleCalendar.FechaApertura(inicioCiclo),
             // Modos históricos: se conservan solo para lectura/recálculos antiguos.
             SnapshotMode.LineaBase => new DateOnly(inicioCiclo.Year, inicioCiclo.Month, 15),
@@ -1712,7 +1743,7 @@ internal sealed class IndicatorSnapshotService(
                 FechaFotografia = photoDate,
                 EmployeeId = draft.EmployeeId,
                 TipoExcepcion = draft.TipoExcepcion,
-                Estado = "Indeterminada",
+                Estado = draft.TipoExcepcion == "IngresoFuturo" ? "Excluida" : "Indeterminada",
                 Motivo = draft.Motivo,
                 VinculoLaboralId = draft.VinculoLaboralId,
                 EarningPeriodId = draft.EarningPeriodId,
@@ -1721,7 +1752,7 @@ internal sealed class IndicatorSnapshotService(
                 FechaVencimiento = draft.FechaVencimiento,
                 NeedKey = draft.NeedKey,
                 DiasConocidos = draft.DiasConocidos,
-                DiasIndeterminados = true,
+                DiasIndeterminados = draft.DiasIndeterminados,
                 DetectadoEnUtc = capturedAt
             });
         }
@@ -1912,32 +1943,6 @@ internal sealed class IndicatorSnapshotService(
                    && expiration <= horizonEnd);
     }
 
-    private static bool NeedScopeIsUnresolved(
-        IReadOnlyList<VacationLedgerFinal> ledger,
-        DateOnly? hireDate,
-        DateOnly horizonEnd)
-    {
-        if (ledger.Count == 0)
-        {
-            // Un alta reciente sin movimientos ni apertura C4 no puede tener un vencimiento
-            // anterior/dentro del horizonte (el vencimiento legal ocurre tras dos aniversarios).
-            return hireDate is null || hireDate.Value <= horizonEnd.AddYears(-2);
-        }
-
-        foreach (var row in ledger)
-        {
-            var pending = Math.Max(0m, row.PendingBalance);
-            var assessable = pending - Math.Clamp(row.TruncatedDays, 0m, pending);
-            if (assessable <= 0m) continue;
-            var supportedBag = string.Equals(row.BagType, VacationLedgerCategory.Legales, StringComparison.OrdinalIgnoreCase)
-                || string.Equals(row.BagType, VacationLedgerCategory.LegalesVencidas, StringComparison.OrdinalIgnoreCase)
-                || string.Equals(row.BagType, VacationLedgerCategory.LegalesAcumuladas, StringComparison.OrdinalIgnoreCase);
-            if (supportedBag && row.MaxUseDate is null) return true;
-        }
-
-        return false;
-    }
-
     private ExpiredDaysPolicy ResolvePolicy(YearMonth month, CancellationToken cancellationToken) =>
         policyService?.GetForMonth(month) ?? ExpiredDaysPolicy.Carry;
 
@@ -1973,7 +1978,7 @@ internal sealed class IndicatorSnapshotService(
     private static string PhotoLabel(string milestone) => milestone switch
     {
         "apertura" => "Apertura",
-        "seguimiento" => "Seguimiento mensual",
+        "seguimiento" => "Seguimiento",
         "cierre" => "Cierre",
         _ => milestone
     };

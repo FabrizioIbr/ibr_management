@@ -1,7 +1,10 @@
 ﻿namespace Ibr.Application.Vacations.Alerts;
 
 /// <summary>Solicitud de generación del barrido mensual. En dry-run no se escribe nada.</summary>
-public sealed record VacationAlertGenerationRequest(DateOnly Periodo, bool DryRun = true);
+public sealed record VacationAlertGenerationRequest(
+    DateOnly Periodo,
+    bool DryRun = true,
+    IReadOnlyCollection<int>? AprobadorEmployeeIds = null);
 
 /// <summary>
 /// Resultado de una generación: en dry-run describe exactamente lo que se habría creado y no
@@ -42,6 +45,7 @@ public sealed record VacationAlertPreview(
     string Asunto,
     IReadOnlyList<VacationAlertDetailPreview> Detalles)
 {
+    public int? NotificationId { get; init; }
     public string CuerpoHtml { get; init; } = string.Empty;
     public decimal DiasRegistrados { get; init; }
     public decimal DiasAprobados { get; init; }

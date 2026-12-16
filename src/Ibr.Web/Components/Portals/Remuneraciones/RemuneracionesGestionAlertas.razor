@@ -1,12 +1,18 @@
 @page "/remuneraciones/gestion-alertas"
 @layout PortalLayout
+@implements IAsyncDisposable
 @attribute [Authorize(Policy = PortalPolicies.RemuneracionesAdmin)]
 @using System.Globalization
+@using System.Diagnostics
 @using System.Security.Claims
 @using Ibr.Application.Vacations.Alerts
+@using Ibr.Application.Time
 @using Ibr.Web.Components.Portals.Remuneraciones.Components
 @inject IVacationAlertOrchestratorService Orchestrator
+@inject IVacationAlertOfficialBatchService OfficialBatch
+@inject TimeProvider Clock
 @inject NotificationService NotificationService
+@inject ILogger<RemuneracionesGestionAlertas> Logger
 
 <PageTitle>Gestión de alertas vacacionales</PageTitle>
 
@@ -199,6 +205,105 @@
 }
 else if (selectedTab == 1)
 {
+    <div class="orq-tabs" role="tablist" aria-label="Gestión e historial de comunicaciones">
+        <button type="button" role="tab" aria-selected="@(notificationPane == 0)" class="orq-tab @(notificationPane == 0 ? "orq-tab--active" : null)" @onclick="() => SelectNotificationPaneAsync(0)">
+            <RadzenIcon Icon="send" /> Gestión de envíos
+        </button>
+        <button type="button" role="tab" aria-selected="@(notificationPane == 1)" class="orq-tab @(notificationPane == 1 ? "orq-tab--active" : null)" @onclick="() => SelectNotificationPaneAsync(1)">
+            <RadzenIcon Icon="history" /> Historial de comunicaciones
+        </button>
+    </div>
+    @if (notificationPane == 0)
+    {
+        <section class="ibr-card orq-reminder" aria-label="Gestión de envíos oficiales">
+            <div class="orq-reminder__head">
+                <div>
+                    <h2 class="ibr-section-title">Gestión de envíos</h2>
+                    <p class="orq-muted">Revisa el ciclo, selecciona destinatarios autorizados y confirma cada lote. Simulación y envío oficial se mantienen separados.</p>
+                </div>
+                <span class="orq-chip @(officialEnvioHabilitado ? "orq-chip--ok" : "orq-chip--warn")">@(officialEnvioHabilitado ? "Envío oficial habilitado" : officialRecipients?.DispatchBlockedReason ?? "Envío oficial deshabilitado")</span>
+            </div>
+            <div class="orq-toolbar">
+                <div class="orq-toolbar__field">
+                    <label class="orq-label">Ciclo</label>
+                    <strong>@(officialRecipients?.Period.ToString("MMMM yyyy", Culture) ?? "Cargando…")</strong>
+                </div>
+                <div class="orq-toolbar__field">
+                    <label class="orq-label" for="official-recipient-search">Buscar destinatarios</label>
+                    <RadzenTextBox id="official-recipient-search" @bind-Value="officialSearch" Placeholder="Nombre, correo, área o cargo" Style="width:100%;min-width:260px" />
+                </div>
+                <div class="orq-actions">
+                    <RadzenButton Text="Actualizar" Icon="refresh" ButtonStyle="ButtonStyle.Base" Variant="Variant.Outlined" Click="@LoadOfficialRecipientsAsync" Disabled="@officialLoading" />
+                    <RadzenButton Text="Seleccionar pendientes" Icon="checklist" ButtonStyle="ButtonStyle.Base" Variant="Variant.Outlined" Click="@SelectAllPending" Disabled="@(officialRecipients is null)" />
+                </div>
+            </div>
+            @if (officialLoading)
+            {
+                <div class="orq-loading-card"><div class="orq-loading-head"><i></i><i></i></div><div class="orq-loading-metrics"><i></i><i></i><i></i><i></i></div><div class="orq-loading-row"></div><div class="orq-loading-row"></div><div class="orq-loading-row"></div></div>
+            }
+            else if (!string.IsNullOrWhiteSpace(officialLoadError))
+            {
+                <div class="ibr-card ibr-empty"><RadzenIcon Icon="error_outline" /><strong>No se pudo cargar la gestión de envíos</strong><span>@officialLoadError</span></div>
+            }
+            else if (officialRecipients is null || officialRecipients.Recipients.Count == 0)
+            {
+                <div class="ibr-empty"><RadzenIcon Icon="inbox" /><strong>No hay destinatarios elegibles en este ciclo</strong><span>La lista se calcula con el acceso y la jerarquía vigentes de Control de Vacaciones.</span></div>
+            }
+            else
+            {
+                <div class="orq-summary">
+                    <div><span class="orq-muted">Destinatarios disponibles</span><strong>@officialRecipients.Recipients.Count(row => row.CanSelect && row.State != VacationAlertOfficialState.Error)</strong></div>
+                    <div><span class="orq-muted">Ya enviados</span><strong>@officialRecipients.AlreadySent</strong></div>
+                    <div><span class="orq-muted">Requieren revisión</span><strong>@officialRecipients.RequiresReview</strong></div>
+                    <div><span class="orq-muted">Seleccionados</span><strong>@selectedOfficialIds.Count</strong></div>
+                </div>
+                <div class="orq-filter-row"><label class="orq-label" for="official-state-filter">Estado</label><select id="official-state-filter" class="orq-select" @bind="officialStateFilter"><option value="">Todos los estados</option><option value="Ready">Disponible</option><option value="Pendiente">Pendiente</option><option value="Enviado">Enviado</option><option value="Requiere revisión">Requiere revisión</option><option value="Error">Error</option></select></div>
+                <div class="orq-table-wrap">
+                    <table class="orq-table">
+                        <thead><tr><th>Incluir</th><th>Destinatario</th><th>Estado</th></tr></thead>
+                        <tbody>
+                        @foreach (var recipient in FilteredOfficialRecipients)
+                        {
+                            <tr>
+                                <td><input type="checkbox" aria-label="Incluir @recipient.Name" checked="@selectedOfficialIds.Contains(recipient.ApproverEmployeeId)" disabled="@(!recipient.CanSelect || recipient.State == VacationAlertOfficialState.Error)" @onchange="args => SetOfficialSelection(recipient.ApproverEmployeeId, args.Value is true)" /></td>
+                                <td><div class="orq-person"><span class="orq-avatar">@Initials(recipient.Name)</span><span><strong>@recipient.Name</strong><small>@recipient.Email</small></span></div></td>
+                                <td><span class="orq-tag @OfficialStateCss(recipient.State)">@recipient.StateLabel</span>@if (!string.IsNullOrWhiteSpace(recipient.ReviewReason)){<span class="orq-table-obs orq-table-obs--error">@recipient.ReviewReason</span>}</td>
+                            </tr>
+                        }
+                        </tbody>
+                    </table>
+                </div>
+                @if (selectedOfficialIds.Count > 0)
+                {
+                    <div class="orq-selection-bar"><strong>@selectedOfficialIds.Count destinatario(s) seleccionado(s)</strong><button type="button" @onclick="() => selectedOfficialIds.Clear()">Limpiar selección</button><RadzenButton Text="Preparar lote seleccionado" Icon="preview" ButtonStyle="ButtonStyle.Primary" Click="@PrepareOfficialBatchAsync" Disabled="@(officialPreparing || officialSending)" IsBusy="@officialPreparing" BusyText="Preparando…" /></div>
+                }
+                @if (officialBatchPreview is not null)
+                {
+                    <div class="orq-preview ibr-card">
+                        <div class="orq-preview__head"><div><h3 class="ibr-section-title">Revisión antes del envío oficial</h3><span class="orq-muted">Ciclo @officialBatchPreview.Period.ToString("MMMM yyyy", Culture) · @officialBatchPreview.CommunicationType · @officialBatchPreview.FormatLabel</span></div></div>
+                        <div class="orq-summary">
+                            <div><span>Destinatarios revisados</span><strong>@officialBatchPreview.Recipients.Count</strong></div><div><span>Cantidad seleccionada</span><strong>@officialBatchPreview.Selected</strong></div>
+                            <div><span>Ya enviados</span><strong>@officialBatchPreview.AlreadySent</strong></div><div><span>Excluidos para este lote</span><strong>@officialBatchPreview.Excluded</strong></div><div><span>Requieren revisión</span><strong>@officialBatchPreview.RequiresReview</strong></div>
+                        </div>
+                        <div class="orq-table-wrap"><table class="orq-table"><thead><tr><th>Envío actual</th><th>Destinatario</th><th>Correo</th><th>Estado</th></tr></thead><tbody>
+                            @foreach (var recipient in officialBatchPreview.Recipients)
+                            {
+                                <tr>
+                                    <td>@(recipient.IncludedInBatch ? "Incluido" : recipient.CanSelect ? "Excluido" : "Requiere revisión")</td>
+                                    <td>@recipient.Name</td><td>@recipient.Email</td>
+                                    <td><span class="orq-tag @OfficialStateCss(recipient.State)">@recipient.StateLabel</span></td>
+                                </tr>
+                            }
+                        </tbody></table></div>
+                        <label class="orq-label" style="display:flex;gap:.5rem;align-items:center;margin-top:1rem"><input type="checkbox" @bind="officialConfirmed" /> Confirmo el envío oficial a exactamente los destinatarios listados arriba.</label>
+                        <div class="orq-actions"><RadzenButton Text="Confirmar envío oficial" Icon="send" ButtonStyle="ButtonStyle.Primary" Click="@ConfirmOfficialBatchAsync" Disabled="@(!officialConfirmed || !officialEnvioHabilitado || officialSending)" IsBusy="@officialSending" BusyText="Procesando lote…" /></div>
+                    </div>
+                }
+            }
+        </section>
+    }
+    else
+    {
     @if (loadingNotifications)
     {
         <div class="ibr-skeleton" style="min-height:320px;margin-top:1rem"></div>
@@ -207,13 +312,17 @@ else if (selectedTab == 1)
     {
         <div class="ibr-card ibr-empty" style="margin-top:1rem">
             <RadzenIcon Icon="outgoing_mail" />
-            <strong>Sin notificaciones registradas</strong>
-            <span>El historial aparecerá cuando existan alertas y correos preparados o enviados.</span>
+            <strong>@(notificationsLoadError is null ? "Sin notificaciones registradas" : "No se pudo cargar el historial")</strong>
+            <span>@(notificationsLoadError ?? "El historial aparecerá cuando existan alertas y correos preparados o enviados.")</span>
         </div>
     }
     else
     {
         <div class="orq-toolbar ibr-card">
+            <div class="orq-toolbar__field">
+                <label class="orq-label">Buscar comunicaciones</label>
+                <RadzenTextBox @bind-Value="historySearch" Placeholder="Destinatario, asunto, correo o error" Style="width:100%;min-width:240px" />
+            </div>
             <div class="orq-toolbar__field">
                 <label class="orq-label">Período</label>
                 <RadzenDropDown TValue="string" Data="@NotificationPeriodChoices" TextProperty="Label" ValueProperty="Key"
@@ -298,17 +407,16 @@ else if (selectedTab == 1)
                     </tr>
                 </thead>
                 <tbody>
-                    @foreach (var notification in notifications.Notificaciones)
+                    @foreach (var notification in FilteredNotifications)
                     {
                         <tr>
                             <td>@DateTime(notification.EnviadaEl ?? notification.ProgramadaEl)</td>
                             <td>
-                                <strong>@notification.AprobadorNombre</strong>
-                                <span class="orq-muted orq-block">@notification.AprobadorEmail</span>
+                                <div class="orq-person"><span class="orq-avatar">@Initials(notification.AprobadorNombre)</span><span><strong>@notification.AprobadorNombre</strong><small>@notification.AprobadorEmail</small></span></div>
                             </td>
                             <td>@notification.Destinatario</td>
                             <td>@notification.TipoEvento</td>
-                            <td><span class="orq-tag orq-tag--@notification.Estado">@NotificationStateLabel(notification.Estado)</span></td>
+                            <td><span class="orq-tag orq-tag--@notification.Estado">@NotificationStateLabel(notification.Estado, notification.Error, notification.ProximoIntentoEl)</span></td>
                             <td>
                                 @notification.Asunto
                                 @if (!string.IsNullOrWhiteSpace(notification.Error))
@@ -356,6 +464,7 @@ else if (selectedTab == 1)
                 <div class="orq-email-preview">@((MarkupString)selectedNotification.CuerpoHtml)</div>
             </div>
         }
+    }
     }
 }
 else if (selectedTab == 2)
@@ -458,6 +567,7 @@ else if (selectedTab == 3)
     [SupplyParameterFromQuery(Name = "tab")] public string? Tab { get; set; }
 
     private int selectedTab;
+    private int notificationPane;
     private bool loadingFollowUp;
     private bool loadingNotifications;
     private bool preparingReminder;
@@ -477,6 +587,31 @@ else if (selectedTab == 3)
     private string? reminderTestRecipient;
     private string? notificationTestRecipient;
     private readonly HashSet<int> expandedApprovers = [];
+    private bool officialLoading;
+    private bool officialPreparing;
+    private bool officialSending;
+    private bool officialConfirmed;
+    private bool officialEnvioHabilitado;
+    private string? officialSearch;
+    private string? officialStateFilter;
+    private string? historySearch;
+    private VacationAlertOfficialRecipientsDto? officialRecipients;
+    private string? officialLoadError;
+    private string? notificationsLoadError;
+    private VacationAlertOfficialBatchPreviewDto? officialBatchPreview;
+    private readonly HashSet<int> selectedOfficialIds = [];
+    private readonly CancellationTokenSource lifetimeCancellation = new();
+    private int disposed;
+
+    private IEnumerable<VacationAlertOfficialRecipientDto> FilteredOfficialRecipients => (officialRecipients?.Recipients ?? [])
+        .Where(row => string.IsNullOrWhiteSpace(officialSearch) ||
+            $"{row.Name} {row.Email} {row.Area} {row.Position}".Contains(officialSearch, StringComparison.CurrentCultureIgnoreCase))
+        .Where(row => string.IsNullOrWhiteSpace(officialStateFilter) || row.State == officialStateFilter);
+
+    private IEnumerable<VacationAlertNotificationHistoryDto> FilteredNotifications => (notifications?.Notificaciones ?? [])
+        .Where(row => string.IsNullOrWhiteSpace(historySearch) ||
+            $"{row.AprobadorNombre} {row.AprobadorEmail} {row.Destinatario} {row.Asunto} {row.Error} {row.Estado} {row.TipoEvento} {row.ProgramadaEl:dd/MM/yyyy} {row.EnviadaEl:dd/MM/yyyy}"
+                .Contains(historySearch, StringComparison.CurrentCultureIgnoreCase));
 
     private IReadOnlyList<PeriodChoice> PeriodChoices =>
         (followUp?.Periodos ?? [])
@@ -511,18 +646,150 @@ else if (selectedTab == 3)
             notificationTestRecipient = email;
         }
 
-        await LoadFollowUpAsync(null);
-        await LoadConfigurationAsync();
-        if (selectedTab == 1) await LoadNotificationsAsync(null);
+        if (selectedTab == 0) await LoadFollowUpAsync(null);
+        if (selectedTab == 1)
+        {
+            await Task.WhenAll(
+                LoadOfficialRecipientsAsync(lifetimeCancellation.Token),
+                LoadNotificationsAsync(null, lifetimeCancellation.Token));
+        }
+        if (selectedTab == 3) await LoadConfigurationAsync();
+    }
+
+    public ValueTask DisposeAsync()
+    {
+        if (Interlocked.Exchange(ref disposed, 1) == 0)
+        {
+            lifetimeCancellation.Cancel();
+        }
+        return ValueTask.CompletedTask;
     }
 
     private async Task SelectTabAsync(int index)
     {
         selectedTab = index;
-        if (index == 1 && notifications is null)
+        if (index == 0 && followUp is null) await LoadFollowUpAsync(null);
+        if (index == 3 && configuration is null) await LoadConfigurationAsync();
+        if (index == 1 && notifications is null && officialRecipients is null
+            && !loadingNotifications && !officialLoading)
         {
-            await LoadNotificationsAsync(null);
+            await Task.WhenAll(
+                LoadNotificationsAsync(null, lifetimeCancellation.Token),
+                LoadOfficialRecipientsAsync(lifetimeCancellation.Token));
         }
+        else if (index == 1 && notifications is null && !loadingNotifications) await LoadNotificationsAsync(null);
+        else if (index == 1 && officialRecipients is null && !officialLoading) await LoadOfficialRecipientsAsync();
+    }
+
+    private async Task SelectNotificationPaneAsync(int pane)
+    {
+        notificationPane = pane;
+        if (pane == 0 && officialRecipients is null && !officialLoading) await LoadOfficialRecipientsAsync();
+        if (pane == 1 && notifications is null && !loadingNotifications) await LoadNotificationsAsync(null);
+    }
+
+    private Task LoadOfficialRecipientsAsync() => LoadOfficialRecipientsAsync(lifetimeCancellation.Token);
+
+    private async Task LoadOfficialRecipientsAsync(CancellationToken cancellationToken)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(TimeSpan.FromMinutes(2));
+        cancellationToken = timeout.Token;
+        var watch = Stopwatch.StartNew();
+        officialLoading = true;
+        officialLoadError = null;
+        try
+        {
+            var today = Clock.PeruToday();
+            officialRecipients = await OfficialBatch.GetRecipientsAsync(new DateOnly(today.Year, today.Month, 1), cancellationToken);
+            selectedOfficialIds.Clear();
+            officialBatchPreview = null;
+            officialEnvioHabilitado = officialRecipients.CanDispatch;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            if (lifetimeCancellation.IsCancellationRequested)
+                Logger.LogInformation("Carga de destinatarios cancelada por cierre del componente en {ElapsedMs} ms.", watch.ElapsedMilliseconds);
+            else
+            {
+                officialLoadError = "La carga tardó demasiado. Actualiza la lista para volver a intentarlo.";
+                Logger.LogWarning("La carga de destinatarios agotó el límite de 120 s.");
+            }
+        }
+        catch (Exception exception)
+        {
+            officialLoadError = "Actualiza la lista e inténtalo nuevamente.";
+            Logger.LogError(exception, "Falló la carga de destinatarios después de {ElapsedMs} ms.", watch.ElapsedMilliseconds);
+            NotificationService.Notify(NotificationSeverity.Error, "No se pudo cargar destinatarios", "Actualiza la lista e inténtalo nuevamente.");
+        }
+        finally
+        {
+            officialLoading = false;
+            Logger.LogInformation("Carga de destinatarios terminada en {ElapsedMs} ms; recibidos={Count}.",
+                watch.ElapsedMilliseconds, officialRecipients?.Recipients.Count ?? 0);
+        }
+    }
+
+    private void SetOfficialSelection(int id, bool selected)
+    {
+        if (selected) selectedOfficialIds.Add(id); else selectedOfficialIds.Remove(id);
+        officialBatchPreview = null; officialConfirmed = false;
+    }
+
+    private void SelectAllPending()
+    {
+        selectedOfficialIds.Clear();
+        foreach (var row in officialRecipients?.Recipients ?? [])
+            if (row.CanSelect && row.State != VacationAlertOfficialState.Error) selectedOfficialIds.Add(row.ApproverEmployeeId);
+        officialBatchPreview = null; officialConfirmed = false;
+    }
+
+    private async Task PrepareOfficialBatchAsync()
+    {
+        if (officialRecipients is null || selectedOfficialIds.Count == 0) return;
+        officialPreparing = true;
+        try
+        {
+            var actorId = await CurrentActorUserIdAsync();
+            var excluded = officialRecipients.Recipients.Where(row => row.CanSelect && !selectedOfficialIds.Contains(row.ApproverEmployeeId))
+                .Select(row => row.ApproverEmployeeId).ToArray();
+            officialBatchPreview = await OfficialBatch.PrepareAsync(officialRecipients.Period, selectedOfficialIds.ToArray(), excluded, actorId);
+            officialConfirmed = false;
+        }
+        catch (Exception exception)
+        {
+            NotificationService.Notify(NotificationSeverity.Error, "No se pudo preparar el lote", exception.Message);
+            await LoadOfficialRecipientsAsync();
+        }
+        finally { officialPreparing = false; }
+    }
+    private async Task ConfirmOfficialBatchAsync()
+    {
+        if (officialBatchPreview is null || !officialConfirmed) return;
+        officialSending = true;
+        try
+        {
+            var actorId = await CurrentActorUserIdAsync();
+            var result = await OfficialBatch.ConfirmAndSendAsync(officialBatchPreview.ConfirmationToken, actorId);
+            NotificationService.Notify(NotificationSeverity.Success, "Lote procesado", $"Enviados: {result.Sent}; fallidos: {result.Failed}; requieren revisión: {result.RequiresReview}; omitidos: {result.Skipped}.", duration: 10000);
+            officialBatchPreview = null; officialConfirmed = false;
+            await LoadOfficialRecipientsAsync();
+            await LoadNotificationsAsync(officialRecipients?.Period);
+        }
+        catch (Exception exception)
+        {
+            NotificationService.Notify(NotificationSeverity.Error, "El lote no se envió", exception.Message, duration: 10000);
+            officialBatchPreview = null; officialConfirmed = false;
+            await LoadOfficialRecipientsAsync();
+        }
+        finally { officialSending = false; }
+    }
+
+    private async Task<int> CurrentActorUserIdAsync()
+    {
+        if (AuthState is null) throw new InvalidOperationException("No se pudo identificar al usuario de la sesión.");
+        return (await AuthState).User.GetUserId()
+            ?? throw new InvalidOperationException("La sesión no contiene un identificador de usuario válido.");
     }
 
     private async Task LoadFollowUpAsync(DateOnly? period)
@@ -553,15 +820,22 @@ else if (selectedTab == 3)
         if (period is { } value) await LoadFollowUpAsync(value);
     }
 
-    private async Task LoadNotificationsAsync(DateOnly? period)
+    private Task LoadNotificationsAsync(DateOnly? period) => LoadNotificationsAsync(period, lifetimeCancellation.Token);
+
+    private async Task LoadNotificationsAsync(DateOnly? period, CancellationToken cancellationToken)
     {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(TimeSpan.FromMinutes(2));
+        cancellationToken = timeout.Token;
+        var watch = Stopwatch.StartNew();
         loadingNotifications = true;
+        notificationsLoadError = null;
         try
         {
             notifications = await Orchestrator.GetNotificationsAsync(new VacationAlertNotificationsQuery(
                 period,
                 string.IsNullOrWhiteSpace(notificationType) ? null : notificationType,
-                string.IsNullOrWhiteSpace(notificationState) ? null : notificationState));
+                string.IsNullOrWhiteSpace(notificationState) ? null : notificationState), cancellationToken);
             selectedNotificationsPeriodKey = notifications.Periodo is { } selected
                 ? $"{selected.Year:D4}-{selected.Month:D2}"
                 : null;
@@ -569,13 +843,27 @@ else if (selectedTab == 3)
             reminderPreview = null;
             selectedNotification = null;
         }
-        catch (Exception)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
+            if (lifetimeCancellation.IsCancellationRequested)
+                Logger.LogInformation("Carga del historial cancelada por cierre del componente en {ElapsedMs} ms.", watch.ElapsedMilliseconds);
+            else
+            {
+                notificationsLoadError = "La carga tardó demasiado. Vuelve a consultar el historial.";
+                Logger.LogWarning("La carga del historial agotó el límite de 120 s.");
+            }
+        }
+        catch (Exception exception)
+        {
+            notificationsLoadError = "Vuelve a intentarlo en unos segundos.";
+            Logger.LogError(exception, "Falló la carga del historial después de {ElapsedMs} ms.", watch.ElapsedMilliseconds);
             NotificationService.Notify(NotificationSeverity.Error, "No se pudo cargar el historial", "Vuelve a intentarlo en unos segundos.");
         }
         finally
         {
             loadingNotifications = false;
+            Logger.LogInformation("Carga del historial terminada en {ElapsedMs} ms; recibidos={Count}.",
+                watch.ElapsedMilliseconds, notifications?.Notificaciones.Count ?? 0);
         }
     }
 
@@ -762,6 +1050,9 @@ else if (selectedTab == 3)
 
     private static string Days(decimal value) => value.ToString("0.##", Culture);
 
+    private static string Initials(string name) => string.Join("", name.Split(' ', StringSplitOptions.RemoveEmptyEntries)
+        .Take(2).Select(part => part[0])).ToUpperInvariant();
+
     private static string Percent(decimal value) => value.ToString("0.#", Culture) + "%";
 
     private static string Date(DateOnly value) => value.ToString("dd/MM/yyyy", Culture);
@@ -770,14 +1061,24 @@ else if (selectedTab == 3)
 
     private static string PeriodDate(DateOnly? value) => value?.ToString("dd/MM/yyyy", Culture) ?? "sin vencimiento";
 
-    private static string NotificationStateLabel(string state) => state switch
+    private string NotificationStateLabel(string state, string? error = null, DateTime? nextTry = null) => state switch
     {
         "Pendiente" => "Pendiente",
-        "Enviando" => "Enviando",
+        "Enviando" => nextTry is { } lease && lease <= Clock.GetUtcNow().UtcDateTime ? "Requiere revisión" : "Procesando",
         "Enviada" => "Enviada",
-        "Error" => "Error",
+        "Error" => error?.StartsWith("CONFIRMADO:", StringComparison.Ordinal) == true ? "Error confirmado" : "Requiere revisión",
         "Cancelada" => "Cancelada",
         _ => state
+    };
+
+    private static string OfficialStateCss(string state) => state switch
+    {
+        VacationAlertOfficialState.Pending => "orq-tag--Pendiente",
+        VacationAlertOfficialState.Processing => "orq-tag--Enviando",
+        VacationAlertOfficialState.Sent => "orq-tag--Enviada",
+        VacationAlertOfficialState.Error => "orq-tag--Error",
+        VacationAlertOfficialState.Review => "orq-tag--review",
+        _ => "orq-tag--ready"
     };
 
     private sealed record PeriodChoice(string Key, string Label, DateOnly Periodo);

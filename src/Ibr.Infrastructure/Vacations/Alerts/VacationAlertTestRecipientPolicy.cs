@@ -8,7 +8,7 @@ namespace Ibr.Infrastructure.Vacations.Alerts;
 /// </summary>
 internal static class VacationAlertTestRecipientPolicy
 {
-    public const string TestPrefix = "[PRUEBA] ";
+    public const string TestPrefix = "[SIMULACIÓN] ";
 
     public static string? Normalize(string? value)
     {

@@ -1,8 +1,7 @@
-﻿@using Ibr.Application.Remuneraciones
+@using Ibr.Application.Remuneraciones
 @using Ibr.Application.Time
 @inject IRemuneracionesService RemuneracionesService
 @inject TimeProvider Clock
-@inject DialogService DialogService
 
 <div class="ibr-remu-form">
     @if (!EmployeeLocked)
@@ -10,9 +9,9 @@
     <div class="ibr-field ibr-field--wide">
         <label class="ibr-field__label" for="conv-buscar">Buscar empleado <span class="ibr-field__required">*</span></label>
         <div class="ibr-remu-form__search">
-            <RadzenTextBox id="conv-buscar" Value="@busqueda" Change="@(async text => await BuscarEmpleadoAsync(text))" Immediate="true"
+            <EkosTextField id="conv-buscar" Value="@busqueda" Change="@(async text => await BuscarEmpleadoAsync(text))" Immediate="true"
                            Placeholder="Nombre, apellido o DNI…" MaxLength="100" aria-label="Buscar empleado por nombre o DNI" />
-            <RadzenButton Icon="search" ButtonStyle="ButtonStyle.Base" Variant="Variant.Outlined"
+            <EkosButton Icon="search" ButtonStyle="ButtonStyle.Base" Variant="Variant.Outlined"
                           Click="@(() => BuscarEmpleadoAsync(busqueda))" Disabled="@searching" title="Buscar en Empleados" />
         </div>
         @if (showSuggestions)
@@ -21,7 +20,7 @@
                 @if (searching)
                 {
                     <div class="ibr-suggest__empty">
-                        <RadzenProgressBarCircular ShowValue="false" Mode="ProgressBarMode.Indeterminate" Size="ProgressBarCircularSize.Small" /> Buscando…
+                        <EkosIcon Icon="spinner" /> Buscando…
                     </div>
                 }
                 else if (suggestions.Count == 0)
@@ -42,7 +41,7 @@
         }
         @if (employeeError is not null)
         {
-            <span class="ibr-remu-form__error"><RadzenIcon Icon="error" />@employeeError</span>
+            <span class="ibr-remu-form__error"><EkosIcon Icon="error" />@employeeError</span>
         }
         else
         {
@@ -53,7 +52,7 @@
 
     <div class="ibr-field ibr-field--wide ibr-remu-form__name">
         <label class="ibr-field__label" for="conv-nombre">Nombre completo</label>
-        <RadzenTextBox id="conv-nombre" Value="@nombreEmpleado" ReadOnly="true"
+        <EkosTextField id="conv-nombre" Value="@nombreEmpleado" ReadOnly="true"
                        Placeholder="Se completa al elegir un empleado" aria-label="Nombre completo del empleado" />
         @if (!string.IsNullOrWhiteSpace(dniEmpleado))
         {
@@ -67,24 +66,24 @@
 
     <div class="ibr-field">
         <label class="ibr-field__label" for="conv-periodo">Periodo acumulado <span class="ibr-field__required">*</span></label>
-        <RadzenDropDown id="conv-periodo" TValue="string" @bind-Value="periodo" Data="@periodos" AllowClear="false"
+        <EkosDropDown id="conv-periodo" TValue="string" @bind-Value="periodo" Data="@periodos" AllowClear="false"
                         Placeholder="Selecciona un periodo" style="width:100%" />
     </div>
 
     <div class="ibr-field">
         <label class="ibr-field__label" for="conv-dias">Días acumulados <span class="ibr-field__required">*</span></label>
-        <RadzenNumeric id="conv-dias" TValue="decimal?" @bind-Value="dias" Min="@(0.01m)" Max="@(999.99m)" Step="0.5" style="width:100%" />
+        <EkosNumericInput id="conv-dias" TValue="decimal?" @bind-Value="dias" Min="@(0.01m)" Max="@(999.99m)" Step="0.5" style="width:100%" />
     </div>
 
     <div class="ibr-field">
         <label class="ibr-field__label" for="conv-fecha">Fecha del documento <span class="ibr-field__required">*</span></label>
-        <RadzenDatePicker id="conv-fecha" TValue="DateOnly?" @bind-Value="fecha" DateFormat="dd/MM/yyyy" Placeholder="dd/mm/aaaa" style="width:100%" />
+        <EkosDateInput id="conv-fecha" TValue="DateOnly?" @bind-Value="fecha" DateFormat="dd/MM/yyyy" Placeholder="dd/mm/aaaa" style="width:100%" />
     </div>
 
     <div class="ibr-field">
         <label class="ibr-field__label">Documento subido a Buk</label>
         <div class="ibr-field__switch">
-            <RadzenSwitch @bind-Value="documentoSubidoBuk" Name="conv-buk" />
+            <EkosCheckBox @bind-Value="documentoSubidoBuk" Name="conv-buk" />
             <span class="ibr-field__hint">@(documentoSubidoBuk ? "Sí" : "No")</span>
         </div>
     </div>
@@ -92,14 +91,14 @@
     <div class="ibr-field">
         <label class="ibr-field__label">Documento firmado</label>
         <div class="ibr-field__switch">
-            <RadzenSwitch @bind-Value="documentoFirmado" Name="conv-firmado" />
+            <EkosCheckBox @bind-Value="documentoFirmado" Name="conv-firmado" />
             <span class="ibr-field__hint">@(documentoFirmado ? "Sí" : "No")</span>
         </div>
     </div>
 
     <div class="ibr-field">
         <label class="ibr-field__label" for="conv-estado">Estado <span class="ibr-field__required">*</span></label>
-        <RadzenDropDown id="conv-estado" TValue="string" @bind-Value="estado" Data="@EstadosRemuneracion.Convenio" AllowClear="false" style="width:100%" />
+        <EkosDropDown id="conv-estado" TValue="string" @bind-Value="estado" Data="@EstadosRemuneracion.Convenio" AllowClear="false" style="width:100%" />
     </div>
 
     <div class="ibr-field ibr-field--wide">
@@ -124,28 +123,29 @@
         </div>
         @foreach (var warning in simulation.Advertencias)
         {
-            <div class="ibr-remu-form__error" style="margin-top:.35rem"><RadzenIcon Icon="warning" />@warning</div>
+            <div class="ibr-remu-form__error" style="margin-top:.35rem"><EkosIcon Icon="warning" />@warning</div>
         }
     </div>
 }
 
 @if (error is not null)
 {
-    <span class="ibr-remu-form__error" style="margin-top:.75rem"><RadzenIcon Icon="error" />@error</span>
+    <span class="ibr-remu-form__error" style="margin-top:.75rem"><EkosIcon Icon="error" />@error</span>
 }
 
 <div class="ibr-remu-form__footer">
-    <RadzenButton Text="Cancelar" ButtonStyle="ButtonStyle.Base" Variant="Variant.Outlined"
-                  Click="@(() => DialogService.Close(false))" Disabled="@saving" />
-    <RadzenButton Text="Previsualizar" Icon="preview" ButtonStyle="ButtonStyle.Base" Variant="Variant.Outlined"
+    <EkosButton Text="Cancelar" ButtonStyle="ButtonStyle.Base" Variant="Variant.Outlined"
+                  Click="@(() => OnClose.InvokeAsync(false))" Disabled="@saving" />
+    <EkosButton Text="Previsualizar" Icon="preview" ButtonStyle="ButtonStyle.Base" Variant="Variant.Outlined"
                   Click="PreviewAsync" IsBusy="@simulating" BusyText="Simulando…" Disabled="@saving" />
-    <RadzenButton Text="@(Convenio is null ? "Guardar convenio" : "Guardar cambios")" Icon="save"
+    <EkosButton Text="@(Convenio is null ? "Guardar convenio" : "Guardar cambios")" Icon="save"
                   ButtonStyle="ButtonStyle.Primary" Click="SaveAsync" IsBusy="@saving" BusyText="Guardando…" Disabled="@saving" />
 </div>
 
 @code {
     [Parameter] public ConvenioAcumulacionDto? Convenio { get; set; }
     [Parameter] public EmpleadoWorkbenchDto? Empleado { get; set; }
+    [Parameter] public EventCallback<bool?> OnClose { get; set; }
 
     private bool EmployeeLocked => Empleado is not null || Convenio is not null;
 
@@ -362,7 +362,7 @@
             var result = await RemuneracionesService.SaveConvenioAsync(input);
             if (result.Succeeded)
             {
-                DialogService.Close(true);
+                await OnClose.InvokeAsync(true);
             }
             else
             {

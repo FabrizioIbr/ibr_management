@@ -64,6 +64,13 @@ public static class VacationPlanningTemporalPriority
                 && string.Equals(leg.EarningPeriodId, period.EarningPeriodId, StringComparison.OrdinalIgnoreCase));
             var candidateCoverage = candidateLegs.Sum(leg => DaysCoveredThrough(
                 leg.StartDate, leg.EndDate, leg.Days, expiration));
+            if (period.ExpiredPolicy == VacationExpiredPolicy.Carry
+                && candidateLegs.Any(leg => leg.StartDate > expiration))
+            {
+                contexts.Add(
+                    $"Est\u00E1s programando vacaciones para regularizar d\u00EDas pendientes del per\u00EDodo {period.Period}, cuyo vencimiento es el {expiration:dd/MM/yyyy}.");
+                continue;
+            }
             var outstandingAfterCandidate = Math.Max(0m, outstanding - candidateCoverage);
             if (endDate <= expiration || outstandingAfterCandidate <= Tolerance)
             {

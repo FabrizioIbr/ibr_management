@@ -3,7 +3,7 @@
 @using Ibr.Web.Components.Portals
 @using Ibr.Web.Components.Portals.ControlVacaciones
 
-<div class="pmc @(Month.IsCurrent ? "is-current" : null) @(IsSelected ? "is-selected" : null) @(!PuedeSeleccionar ? "is-disabled" : null)"
+<div class="pmc @(Month.IsCurrent ? "is-current" : null) @(IsSelected ? "is-selected" : null) @(IsExpirationMonth ? "is-expiration" : null) @(EsRegularizacion ? "is-regularization" : null) @(!PuedeSeleccionar ? "is-disabled" : null)"
      role="button" tabindex="@(PuedeAbrirDetalle ? 0 : -1)"
      aria-disabled="@(!PuedeAbrirDetalle ? "true" : null)"
      aria-label="@AccessibleLabel"
@@ -14,6 +14,14 @@
         @if (Month.IsCurrent)
         {
             <span class="pmc__current">Actual</span>
+        }
+        @if (IsExpirationMonth)
+        {
+            <span class="pmc__expiration">Vencimiento</span>
+        }
+        else if (EsRegularizacion)
+        {
+            <span class="pmc__regularization">Regularización</span>
         }
     </div>
 
@@ -49,6 +57,10 @@
         @if (MostrarRecomendaciones && !EsAdelantoPeriodo && Visibilidad.MostrarVencimiento)
         {
             <span class="pmc__notice">@Visibilidad.Vencimiento</span>
+        }
+        @if (IsExpirationMonth && PeriodExpirationDate is { } expirationDate)
+        {
+            <span class="pmc__expiration-date">Vence @VacationUi.Date(expirationDate)</span>
         }
     </div>
 
@@ -123,6 +135,9 @@
     [Parameter] public VisibilidadMesVm Visibilidad { get; set; } = new(TipoVisibilidadMes.Normal);
     [Parameter] public bool PuedePlanificar { get; set; } = true;
     [Parameter] public bool EsAdelantoPeriodo { get; set; }
+    [Parameter] public bool IsExpirationMonth { get; set; }
+    [Parameter] public bool EsRegularizacion { get; set; }
+    [Parameter] public DateOnly? PeriodExpirationDate { get; set; }
     [Parameter] public bool MostrarRecomendaciones { get; set; } = true;
     [Parameter] public bool ExigirMinimo { get; set; } = true;
     [Parameter] public bool IsSelected { get; set; }

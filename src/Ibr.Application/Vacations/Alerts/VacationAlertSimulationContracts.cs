@@ -1,3 +1,5 @@
+using Ibr.Application.Vacations.ManagementGoals;
+
 namespace Ibr.Application.Vacations.Alerts;
 
 /// <summary>Aprobador disponible para simular el informe del día 15.</summary>
@@ -6,7 +8,8 @@ public sealed record VacationAlertSimulationApproverDto(
     string FullName,
     string? Email)
 {
-    public string Display => string.IsNullOrWhiteSpace(Email) ? FullName : $"{FullName} — {Email}";
+    public string? Area { get; init; }
+    public string Display => string.Join(" · ", new[] { FullName, Email, Area }.Where(value => !string.IsNullOrWhiteSpace(value)));
 }
 
 /// <summary>Tramo de riesgo mostrado en el simulador.</summary>
@@ -37,7 +40,39 @@ public sealed record VacationAlertSimulationEmployeeDto(
     decimal CoberturaUnica,
     decimal DiasPendientes,
     string PoliticaVencidos,
-    IReadOnlyList<VacationAlertSimulationPeriodDto> Periodos);
+    IReadOnlyList<VacationAlertSimulationPeriodDto> Periodos)
+{
+    public VacationAlertQuarterlyDto? NecesidadTrimestral { get; init; }
+    public IReadOnlyList<VacationAlertSimulationActionDto> Acciones { get; init; } = [];
+    public string Seccion { get; init; } = "Tu equipo directo";
+    public string? ResponsableDirectoNombre { get; init; }
+    public bool PuedeAprobar => string.Equals(Seccion, "Tu equipo directo", StringComparison.Ordinal);
+}
+
+public sealed record VacationAlertQuarterlyDto(
+    decimal Necesidad,
+    decimal Vencido,
+    decimal PorVencer,
+    decimal CoberturaOficial,
+    decimal DiasPlanificados,
+    decimal DiasSolicitadosBuk,
+    decimal Ejecutado,
+    decimal CarryOperativo,
+    DateOnly Inicio,
+    DateOnly Fin,
+    bool EsProvisional);
+
+public sealed record VacationAlertSimulationActionDto(
+    string Tipo,
+    DateOnly Inicio,
+    DateOnly Fin,
+    decimal Dias,
+    string Estado,
+    bool RequiereConciliacion)
+{
+    public IReadOnlyList<int> PlanIds { get; init; } = [];
+    public IReadOnlyList<int> VacationIds { get; init; } = [];
+}
 
 public sealed record VacationAlertSimulationBlockedDto(int EmployeeId, string FullName, string Motivo);
 
@@ -70,11 +105,29 @@ public sealed record VacationAlertSimulationPreviewDto(
     IReadOnlyList<string> DominiosAutorizados,
     string? Bloqueo,
     string Asunto,
-    string CuerpoHtml);
+    string CuerpoHtml)
+{
+    public VacationManagementGoalResult? ObjetivoGestion { get; init; }
+    public string? ObjetivoGestionNoDisponible { get; init; }
+    public Guid PreviewId { get; init; }
+    public string CuerpoHtmlVistaPrevia { get; init; } = string.Empty;
+    public string PdfBase64 { get; init; } = string.Empty;
+    public string PdfNombreArchivo { get; init; } = "informe-gestion-vacacional.pdf";
+    public bool NecesidadTrimestralDisponible => Bloqueados.Count == 0 && Colaboradores.Count > 0
+        && Colaboradores.All(item => item.NecesidadTrimestral is not null);
+    public decimal NecesidadTrimestral => Colaboradores.Sum(item => item.NecesidadTrimestral?.Necesidad ?? 0m);
+    public decimal VencidoTrimestral => Colaboradores.Sum(item => item.NecesidadTrimestral?.Vencido ?? 0m);
+    public decimal PorVencerTrimestral => Colaboradores.Sum(item => item.NecesidadTrimestral?.PorVencer ?? 0m);
+    public decimal CoberturaOficialTrimestral => Colaboradores.Sum(item => item.NecesidadTrimestral?.CoberturaOficial ?? 0m);
+    public decimal DiasPlanificadosTrimestral => Colaboradores.Sum(item => item.NecesidadTrimestral?.DiasPlanificados ?? 0m);
+    public decimal DiasSolicitadosBukTrimestral => Colaboradores.Sum(item => item.NecesidadTrimestral?.DiasSolicitadosBuk ?? 0m);
+    public decimal CumplimientoOficialTrimestral => Colaboradores.Sum(item => item.NecesidadTrimestral?.Ejecutado ?? 0m);
+    public decimal CarryOperativoTrimestral => Colaboradores.Sum(item => item.NecesidadTrimestral?.CarryOperativo ?? 0m);
+    public decimal PendientePlanificacionTrimestral => Math.Max(0m, NecesidadTrimestral - CoberturaOficialTrimestral);
+}
 
 public sealed record VacationAlertSimulationSendRequest(
-    int AprobadorEmployeeId,
-    string DestinatarioPrueba,
+    Guid PreviewId,
     int? ActorUserId = null);
 
 public sealed record VacationAlertSimulationSendResult(
@@ -95,7 +148,8 @@ public interface IVacationAlertSimulationService
 
     Task<VacationAlertSimulationPreviewDto?> PrepareAsync(
         int aprobadorEmployeeId,
-        string? destinatarioPrueba = null,
+        int actorUserId,
+        decimal? testRatePercent = null,
         CancellationToken cancellationToken = default);
 
     Task<VacationAlertSimulationSendResult> SendTestAsync(

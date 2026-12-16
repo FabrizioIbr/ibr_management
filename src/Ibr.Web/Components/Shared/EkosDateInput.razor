@@ -1,0 +1,25 @@
+@typeparam TValue
+@using System.Globalization
+<input class="ekos-field" type="date" value="@DateValue" placeholder="@Placeholder" disabled="@Disabled" aria-label="@AriaLabel" @attributes="AdditionalAttributes" @onchange="Changed" />
+@code {
+    [Parameter] public TValue Value { get; set; } = default!;
+    [Parameter] public EventCallback<TValue> ValueChanged { get; set; }
+    [Parameter] public string? Placeholder { get; set; }
+    [Parameter] public string? AriaLabel { get; set; }
+    [Parameter] public bool Disabled { get; set; }
+    [Parameter(CaptureUnmatchedValues = true)] public IReadOnlyDictionary<string, object>? AdditionalAttributes { get; set; }
+    private string DateValue => Value switch
+    {
+        DateOnly day => day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+        DateTime dateTime => dateTime.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+        _ => string.Empty,
+    };
+    private async Task Changed(ChangeEventArgs args)
+    {
+        var raw = args.Value?.ToString();
+        object? value = null;
+        if (DateOnly.TryParseExact(raw, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var day))
+            value = typeof(TValue) == typeof(DateTime?) || typeof(TValue) == typeof(DateTime) ? day.ToDateTime(TimeOnly.MinValue) : day;
+        await ValueChanged.InvokeAsync(value is null ? default! : (TValue)value);
+    }
+}

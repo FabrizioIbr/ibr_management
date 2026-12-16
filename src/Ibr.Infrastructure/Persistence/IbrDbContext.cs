@@ -8,7 +8,6 @@ public class IbrDbContext(DbContextOptions<IbrDbContext> options) : DbContext(op
 {
     public DbSet<Area> Areas => Set<Area>();
     public DbSet<AcuerdoCompra> AcuerdosCompra => Set<AcuerdoCompra>();
-    public DbSet<AuditDiscrepancy> AuditDiscrepancies => Set<AuditDiscrepancy>();
     public DbSet<AppUser> AppUsers => Set<AppUser>();
     public DbSet<Cargo> Cargos => Set<Cargo>();
     public DbSet<Company> Companies => Set<Company>();
@@ -32,17 +31,10 @@ public class IbrDbContext(DbContextOptions<IbrDbContext> options) : DbContext(op
     public DbSet<IntegrationFlowStep> IntegrationFlowSteps => Set<IntegrationFlowStep>();
     public DbSet<IntegrationFlowRun> IntegrationFlowRuns => Set<IntegrationFlowRun>();
     public DbSet<IntegrationFlowRunStep> IntegrationFlowRunSteps => Set<IntegrationFlowRunStep>();
-    public DbSet<VacationMasterSnapshot> VacationMasterSnapshots => Set<VacationMasterSnapshot>();
-    public DbSet<VacationMasterState> VacationMasterStates => Set<VacationMasterState>();
-    public DbSet<VacationPeriod> VacationPeriods => Set<VacationPeriod>();
-    public DbSet<VacationReporteExcel> ReporteExcels => Set<VacationReporteExcel>();
     public DbSet<VacationApiBuk> PeriodosApiBuk => Set<VacationApiBuk>();
     public DbSet<VacationLedgerFinal> LedgerFinales => Set<VacationLedgerFinal>();
-    public DbSet<VacationConciliacion> Conciliaciones => Set<VacationConciliacion>();
     public DbSet<VacationMovement> VacationMovements => Set<VacationMovement>();
-    public DbSet<VacationMovementAudit> VacationMovementAudits => Set<VacationMovementAudit>();
     public DbSet<VacationRequestAssignment> VacationRequestAssignments => Set<VacationRequestAssignment>();
-    public DbSet<VacationAssignmentDraft> VacationAssignmentDrafts => Set<VacationAssignmentDraft>();
     public DbSet<VacationClosure> VacationClosures => Set<VacationClosure>();
     public DbSet<VacationConsolidationTracking> VacationConsolidationTrackings => Set<VacationConsolidationTracking>();
     public DbSet<VacationConsolidationEvidence> VacationConsolidationEvidences => Set<VacationConsolidationEvidence>();
@@ -64,7 +56,6 @@ public class IbrDbContext(DbContextOptions<IbrDbContext> options) : DbContext(op
     public DbSet<Permission> Permissions => Set<Permission>();
     public DbSet<Portal> Portals => Set<Portal>();
     public DbSet<PortalSection> PortalSections => Set<PortalSection>();
-    public DbSet<Position> Positions => Set<Position>();
     public DbSet<Role> Roles => Set<Role>();
     public DbSet<SyncBukLog> SyncBukLogs => Set<SyncBukLog>();
     public DbSet<ZohoSyncEstado> ZohoSyncEstados => Set<ZohoSyncEstado>();
@@ -79,7 +70,6 @@ public class IbrDbContext(DbContextOptions<IbrDbContext> options) : DbContext(op
     public DbSet<ZohoKardexHistorial> ZohoKardexHistoriales => Set<ZohoKardexHistorial>();
     public DbSet<PortalExternoAcceso> PortalExternoAccesos => Set<PortalExternoAcceso>();
     public DbSet<PortalExternoConsultaLog> PortalExternoConsultaLogs => Set<PortalExternoConsultaLog>();
-    public DbSet<User> Users => Set<User>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {

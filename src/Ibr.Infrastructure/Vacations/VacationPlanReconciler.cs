@@ -229,7 +229,7 @@ internal static class VacationPlanReconciler
         // 3) Vínculos que dejaron de ser válidos. Se limpia SolicitudID y, solo en planes
         //    originales, se reabre el estado. Los espejos de Buk no se reabren para no ofrecerlos
         //    como planificación local.
-        foreach (var plan in plans)
+        foreach (var plan in plans.ToList())
         {
             if (plan.SolicitudId is { } solicitudId)
             {

@@ -1,0 +1,107 @@
+@using System.Globalization
+@using Ibr.Application.Remuneraciones
+
+@if (Movements.Count == 0)
+{
+    <div class="ibr-empty rem-movements-empty">
+        <EkosIcon Icon="history_toggle_off" />
+        <strong>No hay operaciones en el historial</strong>
+        <span>Las operaciones reconocidas aparecerán aquí.</span>
+    </div>
+}
+else
+{
+    <div class="rem-movement-history" aria-label="Historial cronológico de operaciones">
+        @foreach (var item in Items)
+        {
+            <article class="rem-movement-row">
+                <time datetime="@item.Date.ToString("yyyy-MM-dd")">@DateLabel(item)</time>
+                <div class="rem-movement-row__main">
+                    <strong>@VacationUi.MovementType(item.Label)</strong>
+                    <small>@item.Origin</small>
+                </div>
+                <dl class="rem-movement-row__impact">
+                    <div><dt>Período</dt><dd>@(item.Period ?? "Período sin identificar")</dd></div>
+                    <div><dt>Impacto</dt><dd class="@ImpactClass(item.Days)">@SignedDays(item.Days)</dd></div>
+                </dl>
+                <details class="rem-movement-row__details">
+                    <summary>Ver detalle del movimiento</summary>
+                    <dl class="rem-movement-row__facts">
+                        <div><dt>Fecha</dt><dd>@DateLabel(item)</dd></div>
+                        <div><dt>Tipo de movimiento</dt><dd>@VacationUi.MovementType(item.Label)</dd></div>
+                        <div><dt>Período</dt><dd>@(item.Period ?? "Período sin identificar")</dd></div>
+                        <div><dt>Origen</dt><dd>@item.Origin</dd></div>
+                        <div><dt>Impacto en días</dt><dd class="@ImpactClass(item.Days)">@SignedDays(item.Days)</dd></div>
+                        <div><dt>Categoría</dt><dd>@string.Join(" · ", item.Originals.Select(row => VacationUi.MovementCategory(row.Bag)).Distinct(StringComparer.Ordinal))</dd></div>
+                        <div><dt>Referencia</dt><dd>@string.Join(" · ", item.Originals.Select(row => VacationUi.MovementReference(row.ReferenceType, row.ReferenceId)).Distinct(StringComparer.Ordinal))</dd></div>
+                    </dl>
+                    <details class="rem-movement-row__audit">
+                        <summary>Trazabilidad avanzada</summary>
+                        <ul>
+                            @foreach (var movement in item.Originals)
+                            {
+                                <li>
+                                    <dl>
+                                        <div><dt>Fecha de origen</dt><dd>@movement.Date.ToString("dd/MM/yyyy")</dd></div>
+                                        <div><dt>Sistema de origen</dt><dd>@(string.IsNullOrWhiteSpace(movement.SourceSystem) ? "No registrado" : movement.SourceSystem)</dd></div>
+                                        <div><dt>Identificador del movimiento</dt><dd>@movement.Id</dd></div>
+                                        <div><dt>Clave de origen</dt><dd>@(movement.SourceRecordKey ?? "No registrada")</dd></div>
+                                        <div><dt>Clave de contabilización</dt><dd>@(movement.PostingKey ?? "No registrada")</dd></div>
+                                        <div><dt>Vínculo laboral de origen</dt><dd>@(movement.VinculoLaboralId ?? "No registrado")</dd></div>
+                                        <div><dt>Movimiento revertido</dt><dd>@(movement.ReversalOfMovementId?.ToString() ?? "No aplica")</dd></div>
+                                        <div><dt>Calidad de evidencia</dt><dd>@VacationUi.MovementEvidenceConfidence(movement.Confidence)</dd></div>
+                                        <div><dt>Revisión de evidencia</dt><dd>@VacationUi.MovementReviewState(movement.ReviewState)</dd></div>
+                                        <div><dt>Observación de origen</dt><dd>@(movement.Reason ?? "Sin observaciones")</dd></div>
+                                    </dl>
+                                </li>
+                            }
+                        </ul>
+                    </details>
+                </details>
+            </article>
+        }
+    </div>
+}
+
+@code {
+    [Parameter] public IReadOnlyList<VacationManagementMovementDto> Movements { get; set; } = [];
+    private static readonly CultureInfo Peru = CultureInfo.GetCultureInfo("es-PE");
+    private static string Days(decimal days) => days.ToString("0.####", Peru);
+    private static string SignedDays(decimal days) => $"{(days > 0m ? "+" : string.Empty)}{Days(days)} días";
+    private static string ImpactClass(decimal days) => days > 0m ? "is-positive" : days < 0m ? "is-negative" : "is-neutral";
+    private static string DateLabel(MovementItem item)
+    {
+        var first = item.Originals.Min(row => row.Date);
+        var last = item.Originals.Max(row => row.Date);
+        if (first == last) return first.ToString("dd/MM/yyyy");
+        return first.Year == last.Year && first.Month == last.Month
+            ? $"{first:dd}–{last:dd}/{last:MM/yyyy}"
+            : $"{first:dd/MM/yyyy}–{last:dd/MM/yyyy}";
+    }
+
+    private IReadOnlyList<MovementItem> Items
+    {
+        get
+        {
+            var truncated = Movements.Where(row => IsTrunca(row.Type));
+            var regular = Movements.Where(row => !IsTrunca(row.Type)).Select(ToItem);
+            var groupedTruncas = truncated.GroupBy(row => new
+                {
+                    row.Date.Year, row.Date.Month, row.Period, row.VinculoLaboralId,
+                })
+                .Select(group => new MovementItem(
+                    group.Min(row => row.Date), "Truncas",
+                    group.Key.Period, group.Sum(row => row.Days),
+                    "Generación de vacaciones truncas", group.ToList()));
+            return regular.Concat(groupedTruncas).OrderByDescending(row => row.Date).ToList();
+        }
+    }
+
+    private static bool IsTrunca(string type) => type.Contains("trunca", StringComparison.OrdinalIgnoreCase);
+    private static MovementItem ToItem(VacationManagementMovementDto row) => new(
+        row.Date, row.Type, row.Period, row.Days,
+        VacationUi.MovementOrigin(row.SourceSystem, row.SourceRecordKey, row.ReferenceType), [row]);
+
+    private sealed record MovementItem(DateOnly Date, string Label, string? Period, decimal Days,
+        string Origin, IReadOnlyList<VacationManagementMovementDto> Originals);
+}

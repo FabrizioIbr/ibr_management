@@ -11,6 +11,8 @@ automáticamente.
 | `Ibr.Reproject` | Reproyección focalizada | SQL Server (escritura con guard) | Ejecutor temporal por empleado. |
 | `reorganizar.ps1` | Reorganización del repositorio | No | Utilidad de una sola ejecución; no volver a ejecutar sin revisar su alcance. |
 
+> **Nota Fase 2 (2026-12-14):** Ibr.OpeningSimulation conserva en Legacy/ las copias de los servicios de apertura, staging y promocion retirados del runtime. Esta herramienta es solo evidencia historica; no debe ejecutarse contra el esquema normalizado (las tablas Temp/Remapeo y LoteOrigen fueron retiradas).
+
 ## Recuperación de fuentes y datos
 
 Las fuentes sensibles y evidencias no viven en el repositorio. Están en la custodia local provisional

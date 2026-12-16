@@ -1,0 +1,69 @@
+.rem-periods { min-width: 0; margin: .75rem 0; border: 1px solid var(--ibr-border); border-radius: var(--ibr-radius); background: var(--ibr-surface); }
+.rem-periods__head, .rem-period__main { display: grid; grid-template-columns: minmax(105px, 1.2fr) minmax(95px, 1fr) repeat(5, minmax(72px, .8fr)); align-items: center; gap: .45rem; padding: .65rem .7rem; }
+.rem-periods__head { border-bottom: 1px solid var(--ibr-border-strong); background: var(--ibr-surface-2); color: var(--ibr-text-strong); font-size: .68rem; font-weight: 700; }
+.rem-period { min-width: 0; border-bottom: 1px solid var(--ibr-border); }
+.rem-period:last-child { border-bottom: 0; }
+.rem-period__cell { min-width: 0; color: var(--ibr-text); font-size: .74rem; overflow-wrap: anywhere; }
+.rem-period__identity { display: grid; gap: .15rem; }
+.rem-period__identity strong { font-size: .8rem; }
+.rem-period__identity small { color: var(--ibr-text-muted); font-size: .67rem; }
+.rem-period__protection-note { display: block; max-width: 15ch; margin-top: .22rem; color: var(--ibr-text-muted); font-size: .62rem; font-weight: 500; line-height: 1.35; text-align: left; white-space: normal; }
+.rem-period__cell.is-number { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.rem-period__pending { font-weight: 700; }
+.rem-period__protected { color: var(--ibr-pink-strong, #a61b5b); }
+.rem-period__detail-cell { grid-column: 1 / -1; padding-top: .15rem; }
+.rem-period__detail { display: grid; gap: .8rem; margin-top: .65rem; padding: .8rem; border-radius: var(--ibr-radius-sm); background: var(--ibr-surface-2); }
+.rem-period__detail p { margin: 0; color: var(--ibr-text-muted); font-size: .76rem; line-height: 1.45; }
+.rem-period__link strong, .rem-period__generated strong { color: var(--ibr-text); overflow-wrap: anywhere; }
+.rem-period__facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: .6rem; margin: 0; }
+.rem-period__facts div { display: grid; gap: .1rem; }
+.rem-period__facts dt { color: var(--ibr-text-muted); font-size: .68rem; }
+.rem-period__facts dd { margin: 0; color: var(--ibr-text); font-size: .8rem; font-variant-numeric: tabular-nums; font-weight: 650; }
+.rem-period__detail h4 { margin: 0 0 .4rem; color: var(--ibr-text-strong); font-size: .78rem; }
+.rem-period__bag-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: .45rem; }
+.rem-period__bag-list article { display: grid; grid-template-columns: 1fr 1fr; gap: .25rem .6rem; padding: .55rem; border: 1px solid var(--ibr-border); border-radius: var(--ibr-radius-sm); background: var(--ibr-surface); color: var(--ibr-text-muted); font-size: .69rem; }
+.rem-period__bag-list article strong { grid-column: 1 / -1; color: var(--ibr-text-strong); }
+.rem-period__bag-list article span:nth-child(2) { color: var(--ibr-text); font-weight: 700; }
+.rem-period__audit { padding-top: .5rem; border-top: 1px solid var(--ibr-border); }
+.rem-period__audit ul { display: grid; gap: .35rem; margin: .55rem 0 0; padding-left: 1.1rem; color: var(--ibr-text); font-size: .72rem; }
+.rem-period__audit li small { display: block; margin-top: .1rem; color: var(--ibr-text-muted); overflow-wrap: anywhere; }
+.rem-period__operations { display: grid; gap: .45rem; }
+.rem-period__operations > h4 { margin: 0; color: var(--ibr-text-strong); font-size: .78rem; }
+.rem-period__operations > div { display: grid; gap: .4rem; }
+.rem-period__operations article { display: grid; gap: .45rem .7rem; padding: .65rem; border: 1px solid var(--ibr-border); border-radius: var(--ibr-radius-sm); background: var(--ibr-surface); }
+.rem-period__operations article > header { display: flex; flex-wrap: wrap; align-items: baseline; gap: .25rem .65rem; }
+.rem-period__operations time { color: var(--ibr-text-muted); font-size: .7rem; font-variant-numeric: tabular-nums; }
+.rem-period__operations article > header strong { color: var(--ibr-text); font-size: .77rem; }
+.rem-period__operations article > dl, .rem-period__operation-audit dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: .4rem .7rem; margin: 0; }
+.rem-period__operations article > dl div, .rem-period__operation-audit dl div { display: grid; min-width: 0; gap: .08rem; }
+.rem-period__operations dt, .rem-period__operation-audit dt { color: var(--ibr-text-muted); font-size: .64rem; }
+.rem-period__operations dd, .rem-period__operation-audit dd { overflow-wrap: anywhere; margin: 0; color: var(--ibr-text-strong); font-size: .7rem; line-height: 1.4; }
+.rem-period__operation-audit { grid-column: 1 / -1; padding-top: .4rem; border-top: 1px solid var(--ibr-border); }
+.rem-period__operation-audit summary { color: var(--ibr-blue-strong); cursor: pointer; font-size: .7rem; font-weight: 650; }
+.rem-period__operation-audit > dl { margin-top: .5rem; }
+.rem-period__details summary, .rem-period__audit summary { color: var(--ibr-blue-strong); cursor: pointer; font-size: .78rem; font-weight: 650; text-underline-offset: 3px; }
+.rem-periods details > summary { display: flex; align-items: center; justify-content: space-between; gap: .6rem; list-style: none; }
+.rem-periods details > summary::-webkit-details-marker { display: none; }
+.rem-periods details > summary::marker { content: ""; }
+.rem-periods details > summary::after { width: .48rem; height: .48rem; flex: 0 0 auto; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; content: ""; transform: rotate(45deg) translateY(-2px); transition: transform .15s ease; }
+.rem-periods details[open] > summary::after { transform: rotate(225deg) translate(-2px, -1px); }
+.rem-periods details > summary:focus-visible { outline: 3px solid var(--ibr-focus); outline-offset: 2px; border-radius: 5px; }
+.rem-periods-empty { min-height: 180px; margin-top: .75rem; }
+
+@media (max-width: 900px) {
+    .rem-periods__head { display: none; }
+    .rem-period__main { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .6rem .8rem; }
+    .rem-period__identity, .rem-period__detail-cell { grid-column: 1 / -1; }
+    .rem-period__cell[data-label]::before { display: block; margin-bottom: .1rem; color: var(--ibr-text-muted); content: attr(data-label); font-size: .64rem; font-weight: 600; text-align: left; }
+    .rem-period__cell.is-number { text-align: left; }
+}
+
+@media (max-width: 620px) {
+    .rem-period__main { grid-template-columns: repeat(2, minmax(0, 1fr)); padding: .6rem; }
+    .rem-period__cell { font-size: .72rem; }
+    .rem-period__detail { padding: .6rem; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .rem-periods details > summary::after { transition: none; }
+}

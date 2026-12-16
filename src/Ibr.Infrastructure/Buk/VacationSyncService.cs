@@ -682,7 +682,6 @@ internal sealed class VacationSyncService(
             .AsNoTracking()
             .Where(period => ids.Contains(period.EmployeeId))
             .ToListAsync(cancellationToken);
-
         var evidenceByEmployee = evidence.ToLookup(row => row.EmployeeId);
         var periodsByEmployee = employeePeriods.ToLookup(period => period.EmployeeId);
         var targets = new HashSet<int>(newVinculoTargets);
@@ -710,10 +709,45 @@ internal sealed class VacationSyncService(
             if (latestStart != default && latestStart.AddYears(1) <= today)
             {
                 targets.Add(employee.EmployeeId);
+                continue;
+            }
+
+            if (HasCurrentProportionalTruncasEvidence(
+                    employee.HireDate,
+                    rows,
+                    periodsByEmployee[employee.EmployeeId].ToList(),
+                    today))
+            {
+                targets.Add(employee.EmployeeId);
             }
         }
 
         return targets.OrderBy(id => id).ToList();
+    }
+
+    private static bool HasCurrentProportionalTruncasEvidence(
+        DateOnly? hireDate,
+        IReadOnlyList<VacationApiBuk> evidence,
+        IReadOnlyList<EmployeePeriod> employeePeriods,
+        DateOnly today)
+    {
+        if (hireDate is not { } hiredOn || hiredOn > today) return false;
+        var anchor = VacationPeriodResolver.ResolveAnchor(hiredOn, employeePeriods);
+        if (anchor is null) return false;
+        var current = VacationPeriodResolver.Generate(anchor.Value, today, extraFuture: 0).LastOrDefault();
+        if (current is null) return false;
+
+        var proportional = evidence.Where(row => row.IsProportional
+                && row.PeriodStartDate >= hiredOn
+                && row.PeriodStartDate <= today
+                && string.Equals($"{row.PeriodStartDate.Year}-{row.PeriodStartDate.Year + 1}",
+                    current.Label, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+        // Una discrepancia contra el Ledger local solo detecta evidencia ya observada. Buk puede
+        // modificar earned_days sin señal local; por eso cada incremental vuelve a consultar a
+        // colaboradores con trunca proporcional del período vigente. ApplyAsync compara el feed
+        // nuevo con los movimientos y solo publica un delta real.
+        return proportional.Count > 0;
     }
 
     private sealed record FutureHire(int EmployeeId, DateOnly HireDate);

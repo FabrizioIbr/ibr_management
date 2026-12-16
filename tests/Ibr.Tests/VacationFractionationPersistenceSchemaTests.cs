@@ -60,7 +60,7 @@ public sealed class VacationFractionationPersistenceSchemaTests
     private static string Script()
     {
         var directory = new DirectoryInfo(AppContext.BaseDirectory);
-        while (directory is not null && !Directory.Exists(Path.Combine(directory.FullName, "db", "migrations")))
+        while (directory is not null && !Directory.Exists(Path.Combine(directory.FullName, "db", "migrations", "historical")))
         {
             directory = directory.Parent;
         }
@@ -70,6 +70,7 @@ public sealed class VacationFractionationPersistenceSchemaTests
             directory!.FullName,
             "db",
             "migrations",
+            "historical",
             "89_2026-12-07_fraccionamiento_7_8_15.sql");
         Assert.True(File.Exists(path), $"No se encontró la migración SQL en {path}.");
         return File.ReadAllText(path);

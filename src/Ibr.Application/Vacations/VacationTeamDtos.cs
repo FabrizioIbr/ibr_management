@@ -540,7 +540,9 @@ public sealed record VacationMatrizRowDto(
     /// <summary>Días que faltan para la meta de planificación según la política central.</summary>
     decimal PendingPlanningDays = 0m,
     string? BossName = null,
-    IReadOnlyList<VacationPlanBucketDto>? PlanningBuckets = null)
+    IReadOnlyList<VacationPlanBucketDto>? PlanningBuckets = null,
+    decimal ReservasAprobadas = 0m,
+    decimal SaldoDisponible = 0m)
 {
     /// <summary>Cobertura por periodo; nunca null para las filas que produce el servicio.</summary>
     public IReadOnlyList<VacationPeriodCoverageDto> PeriodsCoverage => PeriodCoverage ?? [];
@@ -796,7 +798,13 @@ public sealed record VacationColaboradorResumenDto(
     decimal DiasAcumulados = 0,
     /// <summary>Detalle contable protegido; solo se entrega a usuarios con permisos de auditoría vacacional.</summary>
     IReadOnlyList<VacationLedgerRowDto>? Ledger = null,
-    VacationPlanContextDto? ComposicionOficial = null)
+    VacationPlanContextDto? ComposicionOficial = null,
+    /// <summary>Saldo disponible calculado desde la evidencia sincronizada de earned_vacations; null si no es inequívoca.</summary>
+    decimal? BukSaldoDisponible = null,
+    /// <summary>Reservas aprobadas únicas imputadas a cuentas del Histórico Final.</summary>
+    decimal ReservasAprobadas = 0m,
+    /// <summary>Saldo disponible de las cuentas operativas tras reservas aprobadas y retenciones.</summary>
+    decimal SaldoDisponible = 0m)
 {
     public decimal TotalBuk => (BukLegales ?? CajaADisponible) + (BukLegalesVencidas ?? CajaBDisponible);
 

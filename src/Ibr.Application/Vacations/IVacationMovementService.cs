@@ -81,15 +81,6 @@ public interface IVacationMovementService
         VacationSuggestionAcceptInput input,
         CancellationToken cancellationToken = default);
 
-    /// <summary>
-    /// Confirma el borrador completo del empleado: crea un Goce por solicitud con sus
-    /// <c>Solicitud_Asignaciones</c> y limpia el borrador. Todo dentro de una sola transacción.
-    /// </summary>
-    Task<IReadOnlyList<VacationMovementDto>> ConfirmarBorradorAsync(
-        int employeeId,
-        string actor,
-        CancellationToken cancellationToken = default);
-
     /// <summary>Registra la única contrapartida exacta de un asiento original.</summary>
     Task<VacationMovementDto> RegistrarReversoAsync(
         VacationReversalInput input,
@@ -121,6 +112,11 @@ public interface IVacationMovementService
         VacationReplaceGoceInput input,
         CancellationToken cancellationToken = default,
         bool requireProjection = false);
+
+    Task ValidateGoceAvailabilityAsync(
+        VacationAssignedGoceInput input,
+        int? excludeMovementId = null,
+        CancellationToken cancellationToken = default);
 }
 
 /// <summary>Saldo total y su desglose. <c>Total</c> = suma de todas las líneas vigentes.</summary>

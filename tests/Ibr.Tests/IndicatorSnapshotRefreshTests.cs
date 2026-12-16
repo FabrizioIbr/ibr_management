@@ -61,6 +61,71 @@ public sealed class IndicatorSnapshotRefreshTests : IAsyncLifetime
     public async Task DisposeAsync() => await _connection.DisposeAsync();
 
     [Fact]
+    public async Task Lectura_de_ciclo_limita_historial_y_vencimientos_futuros_al_arbol_autorizado()
+    {
+        await using (var seed = new IbrDbContext(_options))
+        {
+            seed.Employees.AddRange(
+                new Employee
+                {
+                    EmployeeId = 50001, CompanyId = 2, FullName = "Equipo directo",
+                    Email = "directo@example.test", Status = "activo", BossId = 50000
+                },
+                new Employee
+                {
+                    EmployeeId = 50002, CompanyId = 2, FullName = "Fuera del alcance",
+                    Email = "fuera@example.test", Status = "activo"
+                },
+                new Employee
+                {
+                    EmployeeId = 50003, CompanyId = 2, FullName = "Vence en enero",
+                    Email = "enero@example.test", Status = "activo", BossId = 50000
+                });
+            seed.IndicatorSnapshots.AddRange(
+                new IndicatorSnapshot
+                {
+                    Anio = 2026, Mes = 12, CicloHito = "apertura", VersionCalculo = 2,
+                    EmployeeId = 50000, DiasNecesarios = 1m
+                },
+                new IndicatorSnapshot
+                {
+                    Anio = 2026, Mes = 12, CicloHito = "apertura", VersionCalculo = 2,
+                    EmployeeId = 50001, DiasNecesarios = 5m
+                },
+                new IndicatorSnapshot
+                {
+                    Anio = 2026, Mes = 12, CicloHito = "apertura", VersionCalculo = 2,
+                    EmployeeId = 50002, DiasNecesarios = 1_507.91m
+                },
+                new IndicatorSnapshot
+                {
+                    Anio = 2027, Mes = 1, CicloHito = "operativo", VersionCalculo = 1,
+                    EmployeeId = 50003, DiasNecesarios = 2m
+                },
+                new IndicatorSnapshot
+                {
+                    Anio = 2027, Mes = 1, CicloHito = "operativo", VersionCalculo = 1,
+                    EmployeeId = 50002, DiasNecesarios = 99m
+                });
+            await seed.SaveChangesAsync();
+        }
+
+        var service = new IndicatorSnapshotService(
+            new TestDbContextFactory(_options),
+            new FixedClock(new DateTimeOffset(2026, 12, 15, 12, 0, 0, TimeSpan.Zero)),
+            new FakeSettings());
+
+        var result = await service.GetAsync(new IndicatorQuery(2026, 12, "ciclo"), 50000, unrestricted: false);
+
+        Assert.Equal("Dic 2026–Feb 2027", IndicatorCycleCalendar.Etiqueta(new DateOnly(2026, 12, 1)));
+        Assert.Equal(new DateOnly(2027, 1, 5), result.CycleMilestones.Single(item => item.Code == "seguimiento").FechaProgramada);
+        Assert.Equal(6m, Assert.Single(result.CycleHistory).Necesidad);
+        var future = Assert.Single(result.FutureRisk);
+        Assert.Equal(50003, future.EmployeeId);
+        Assert.Equal(2m, future.Dias);
+    }
+
+    [Fact]
     public async Task Recalculo_diciembre_reconstruye_apertura_y_excluye_truncos()
     {
         await using (var seed = new IbrDbContext(_options))

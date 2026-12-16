@@ -7,6 +7,8 @@ namespace Ibr.Application.Vacations.Alerts;
 public sealed class VacationAlertsOptions
 {
     public const string SectionName = "VacationAlerts";
+    public static readonly DateOnly DefaultAdaptationPeriodStart = new(2026, 12, 1);
+    public static readonly DateOnly DefaultAdaptationPeriodEnd = new(2027, 2, 28);
 
     /// <summary>Si es <c>false</c>, el despachador puede previsualizar pero no enviar correos.</summary>
     public bool EnvioHabilitado { get; set; }
@@ -19,6 +21,16 @@ public sealed class VacationAlertsOptions
 
     /// <summary>Dominios autorizados para el destinatario de prueba.</summary>
     public IReadOnlyList<string> DominiosAutorizados { get; set; } = ["ibr.com.pe"];
+
+    /// <summary>URL pública del portal; permite enlazar Control de Vacaciones desde correos.</summary>
+    public string PortalUrl { get; set; } = "https://ibr.pe";
+
+    /// <summary>Porcentaje explícito para el objetivo gerencial; null significa que no hay tasa oficial configurada.</summary>
+    public decimal? ManagementGoalPercentage { get; set; }
+
+    /// <summary>Vigencia de la flexibilidad temporal comunicada durante la adaptación al portal.</summary>
+    public DateOnly AdaptationPeriodStart { get; set; } = DefaultAdaptationPeriodStart;
+    public DateOnly AdaptationPeriodEnd { get; set; } = DefaultAdaptationPeriodEnd;
 
     public int MaxIntentos { get; set; } = 3;
 

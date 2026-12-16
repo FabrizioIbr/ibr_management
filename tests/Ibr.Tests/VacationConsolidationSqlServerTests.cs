@@ -154,7 +154,7 @@ public sealed class VacationConsolidationSqlServerTests
             var directory = new DirectoryInfo(start);
             while (directory is not null)
             {
-                var candidate = Path.Combine(directory.FullName, "db", "migrations",
+                var candidate = Path.Combine(directory.FullName, "db", "migrations", "historical",
                     "91_2026-12-07_consolidacion_seguimiento_evidencia.sql");
                 if (File.Exists(candidate)) return await File.ReadAllTextAsync(candidate);
                 directory = directory.Parent;

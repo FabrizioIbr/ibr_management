@@ -51,12 +51,7 @@ public sealed class ApiHostSmokeTests : IAsyncLifetime
             var stamp = DateTime.UtcNow;
             db.Companies.Add(new Company { CompanyId = 2, Name = "IBR Perú", IsActive = true, CreatedAt = stamp, UpdatedAt = stamp });
             db.Employees.Add(new Employee { EmployeeId = 10, CompanyId = 2, FullName = "Ada Lovelace", Email = "ada@ibr.com.pe", Status = "activo", LastSyncAt = stamp });
-            db.Positions.Add(new Position { PositionId = 1, PositionName = "Analista" });
-            db.Users.Add(new User
-            {
-                UserId = 1, FirstName = "Ada", LastName = "Lovelace",
-                Email = "ada@ibr.com.pe", PositionId = 1, IsActive = true, CreatedAt = stamp
-            });
+
             db.AppUsers.Add(new AppUser
             {
                 UserId = 1, EmployeeId = 10, EmailCorporativo = "ada@ibr.com.pe", IsActive = true,
@@ -83,7 +78,7 @@ public sealed class ApiHostSmokeTests : IAsyncLifetime
         });
 
         using var client = _factory.CreateApiClient();
-        using var request = new HttpRequestMessage(HttpMethod.Get, "/api/users");
+        using var request = new HttpRequestMessage(HttpMethod.Get, "/health/ready");
         request.Headers.Add(TestAuthHandler.UserIdHeader, "1");
         request.Headers.Add(TestAuthHandler.EmployeeIdHeader, "10");
 

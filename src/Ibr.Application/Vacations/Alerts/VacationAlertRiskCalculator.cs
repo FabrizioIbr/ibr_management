@@ -32,7 +32,8 @@ public static class VacationAlertRiskCalculator
         IReadOnlyList<VacationRequest> requests,
         DateOnly asOf,
         ExpiredDaysPolicy policy,
-        bool ledgerBloqueado)
+        bool ledgerBloqueado,
+        PlanningCoverageResult? planningCoverage = null)
     {
         var politica = policy == ExpiredDaysPolicy.Carry ? "Carry" : "Freeze";
         if (ledgerBloqueado) return VacationAlertEmployeeRisk.Bloqueado(politica);
@@ -45,7 +46,9 @@ public static class VacationAlertRiskCalculator
                 slice.Slice.Expiration,
                 slice.Slice.Days,
                 slice.Clasificacion,
-                slice.Slice.LedgerId))
+                slice.Slice.LedgerId,
+                slice.Slice.EmploymentLinkId,
+                slice.Slice.EarningPeriodId))
             .OrderBy(period => VacationAlertRiskClass.Rank(period.Clasificacion))
             .ThenBy(period => period.VenceEl ?? DateOnly.MaxValue)
             .ThenBy(period => period.Periodo, StringComparer.OrdinalIgnoreCase)
@@ -58,15 +61,38 @@ public static class VacationAlertRiskCalculator
                 0m, 0m, 0m, 0m, 0m, 0m, 0m, 0m, 0m, 0m, "normal", politica, [], false);
         }
 
-        var planRanges = BuildPlanRanges(employeeId, plans, asOf);
-        var requestRanges = BuildRequestRanges(employeeId, requests, asOf, approvedOnly: false);
-        var approvedRanges = BuildRequestRanges(employeeId, requests, asOf, approvedOnly: true);
-
         var riesgo = slices.Select(slice => slice.Slice).ToList();
-        var planificado = Allocate(planRanges, riesgo);
-        var registrado = Allocate(requestRanges, riesgo);
-        var aprobado = Allocate(approvedRanges, riesgo);
-        var coberturaUnica = Allocate(MergeRanges(planRanges.Concat(requestRanges)), riesgo);
+        decimal planificado;
+        decimal registrado;
+        decimal aprobado;
+        decimal coberturaUnica;
+        if (planningCoverage is not null)
+        {
+            // El informe usa exactamente los planes/solicitudes reconocidos por Planificación.
+            // Esto conserva cobertura de una solicitud formalmente vinculada aunque su fecha
+            // haya pasado y siga pendiente en Buk.
+            var conciliated = planningCoverage.CoverageItems
+                .Where(item => item.Kind == PlanningCoverageKind.Conciliated)
+                .ToList();
+            planificado = Math.Min(total, planningCoverage.CoverageItems
+                .Where(item => item.PlanId is not null)
+                .Sum(item => item.Days));
+            registrado = Math.Min(total, conciliated.Sum(item => item.Days));
+            aprobado = Math.Min(total, conciliated
+                .Where(item => string.Equals(item.RequestStatus, "approved", StringComparison.OrdinalIgnoreCase))
+                .Sum(item => item.Days));
+            coberturaUnica = Math.Min(total, planningCoverage.TotalPlanningCoverageDays);
+        }
+        else
+        {
+            var planRanges = BuildPlanRanges(employeeId, plans, asOf);
+            var requestRanges = BuildRequestRanges(employeeId, requests, asOf, approvedOnly: false);
+            var approvedRanges = BuildRequestRanges(employeeId, requests, asOf, approvedOnly: true);
+            planificado = Allocate(planRanges, riesgo);
+            registrado = Allocate(requestRanges, riesgo);
+            aprobado = Allocate(approvedRanges, riesgo);
+            coberturaUnica = Allocate(MergeRanges(planRanges.Concat(requestRanges)), riesgo);
+        }
 
         var vencidos = slices.Where(slice => slice.Clasificacion == VacationAlertRiskClass.Regularizacion).Sum(slice => slice.Slice.Days);
         var acumulados = slices.Where(slice => slice.Clasificacion == VacationAlertRiskClass.Acumulado).Sum(slice => slice.Slice.Days);

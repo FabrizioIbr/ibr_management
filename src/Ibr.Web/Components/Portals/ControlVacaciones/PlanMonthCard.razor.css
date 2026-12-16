@@ -21,15 +21,22 @@
 .pmc:hover { border-color: #93c5fd; box-shadow: 0 0 0 2px rgba(37, 99, 235, .07); }
 .pmc.is-current { border-color: #bfdbfe; }
 .pmc.is-selected { border-color: #2563eb; box-shadow: 0 0 0 2px rgba(37, 99, 235, .12); }
+.pmc.is-expiration { border-color: #fca5a5; }
+.pmc.is-regularization { border-color: #fecaca; box-shadow: inset 0 0 0 1px rgba(220, 38, 38, .08); }
+.pmc.is-regularization:hover { border-color: #f87171; }
 .pmc.is-disabled { cursor: default; }
 .pmc.is-disabled:hover { border-color: var(--ibr-border, #e2e8f0); box-shadow: none; }
 
 .pmc__head { display: flex; align-items: center; justify-content: space-between; gap: 6px; min-width: 0; }
 .pmc__month { overflow: hidden; color: var(--ibr-text, #0f172a); font-size: .76rem; font-weight: 700; text-overflow: ellipsis; white-space: nowrap; }
 .pmc__current { flex: 0 0 auto; color: #1d4ed8; font-size: .59rem; font-weight: 650; }
+.pmc__expiration, .pmc__regularization { flex: 0 0 auto; padding: 2px 5px; border-radius: 999px; font-size: .52rem; font-weight: 700; line-height: 1.2; }
+.pmc__expiration { color: #991b1b; background: #fee2e2; }
+.pmc__regularization { color: #9f1239; background: #fff1f2; }
 .pmc__context { display: flex; flex-wrap: wrap; align-content: center; gap: 0 8px; min-width: 0; overflow: hidden; color: #64748b; font-size: .59rem; line-height: 10px; }
 .pmc__context span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pmc__notice { color: #92400e; }
+.pmc__expiration-date { color: #991b1b; font-weight: 700; }
 
 .pmc__summaries { display: grid; grid-template-rows: repeat(4, 17px); gap: 0; min-width: 0; }
 .pmc__summary { display: grid; grid-template-columns: 18px minmax(0, 1fr) auto auto; align-items: center; column-gap: 8px; min-width: 0; overflow: hidden; font-size: .62rem; line-height: 17px; }

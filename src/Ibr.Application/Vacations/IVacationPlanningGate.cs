@@ -6,6 +6,8 @@ public interface IVacationPlanningGate
     Task<IAsyncDisposable> EnterPlanningWriteAsync(CancellationToken cancellationToken = default);
     Task<IAsyncDisposable?> TryEnterPlanningReconciliationAsync(CancellationToken cancellationToken = default);
     Task<IAsyncDisposable> EnterVacationSyncAsync(int endpointId, CancellationToken cancellationToken = default);
+    Task<IAsyncDisposable?> TryEnterIndicatorsDependencyAsync(CancellationToken cancellationToken = default);
+    Task<IAsyncDisposable?> TryEnterIndicatorsCaptureAsync(CancellationToken cancellationToken = default);
     Task<bool> IsVacationSyncRunningAsync(CancellationToken cancellationToken = default);
 }
 

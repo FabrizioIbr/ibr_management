@@ -5,21 +5,19 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Logging;
 
 namespace Ibr.Api.Controllers;
 
 /// <summary>
-/// Mesa de trabajo de Remuneraciones. Lectura y escritura tienen políticas distintas; el borrado de
-/// auditoría exige además el rol más alto. Todo recurso se valida contra IBR Perú (CompanyID = 2):
-/// un id inexistente y uno de otra empresa responden exactamente igual (404).
+/// Mesa de trabajo de Remuneraciones. Lectura y escritura tienen politicas distintas; todo recurso
+/// se valida contra IBR Peru (CompanyID = 2): un id inexistente y uno de otra empresa responden
+/// exactamente igual (404).
 /// </summary>
 [ApiController]
 [Route("api/remuneraciones")]
 public sealed class RemuneracionesController(
     IRemuneracionesWorkbenchService workbench,
-    IDbContextFactory<IbrDbContext> dbContextFactory,
-    ILogger<RemuneracionesController> logger) : ControllerBase
+    IDbContextFactory<IbrDbContext> dbContextFactory) : ControllerBase
 {
     private const int IbrCompanyId = 2;
 
@@ -49,34 +47,7 @@ public sealed class RemuneracionesController(
         return detail is null ? NotFound() : Ok(detail);
     }
 
-    [HttpGet("empleados/{employeeId:int}/conciliacion")]
-    [Authorize(Policy = PortalPolicies.RemuneracionesRead)]
-    public async Task<ActionResult<ConciliacionEmpleadoDto>> Conciliacion(
-        int employeeId,
-        CancellationToken cancellationToken)
-    {
-        if (!await EmployeeInScopeAsync(employeeId, cancellationToken)) return NotFound();
-
-        var result = await workbench.GetConciliacionAsync(employeeId, cancellationToken);
-        return result is null ? NotFound() : Ok(result);
-    }
-
-    [HttpGet("conciliacion")]
-    [Authorize(Policy = PortalPolicies.RemuneracionesRead)]
-    public async Task<ActionResult<ConciliacionFiltroGlobalDto>> ConciliacionPorFiltro(
-        [FromQuery] string concepto,
-        [FromQuery] int limite = 200,
-        CancellationToken cancellationToken = default) =>
-        Ok(await workbench.GetConciliacionPorFiltroAsync(concepto, limite, cancellationToken));
-
-    /// <summary>Auditoría global de solo lectura: todas las filas de Vacaciones_Conciliacion.</summary>
-    [HttpGet("auditoria-global")]
-    [Authorize(Policy = PortalPolicies.RemuneracionesRead)]
-    public async Task<ActionResult<IReadOnlyList<AuditoriaGlobalRowDto>>> AuditoriaGlobal(
-        CancellationToken cancellationToken) =>
-        Ok(await workbench.GetAuditoriaGlobalAsync(cancellationToken));
-
-    /// <summary>Edición en línea de una celda del ledger; deja bitácora de la edición.</summary>
+    /// <summary>Edicion en linea de una celda del ledger; deja bitacora en el log estructurado.</summary>
     [HttpPut("ledger/{ledgerId:int}/celda")]
     [Authorize(Policy = PortalPolicies.RemuneracionesWrite)]
     public async Task<ActionResult<LedgerCellUpdateResultDto>> EditarCelda(
@@ -98,49 +69,7 @@ public sealed class RemuneracionesController(
         }
     }
 
-    /// <summary>Sincroniza SOLO los datos de un colaborador (ApiBuk + solicitudes) y lo audita contra C4.</summary>
-    [HttpPost("sync-empleado/{employeeId:int}")]
-    [Authorize(Policy = PortalPolicies.RemuneracionesWrite)]
-    public async Task<ActionResult<SyncEmpleadoResultDto>> SincronizarEmpleado(
-        int employeeId,
-        CancellationToken cancellationToken)
-    {
-        if (!await EmployeeInScopeAsync(employeeId, cancellationToken)) return NotFound();
-
-        try
-        {
-            return Ok(await workbench.SyncEmployeeAsync(
-                employeeId, cancellationToken, User.GetUserId()));
-        }
-        catch (InvalidOperationException exception)
-        {
-            return Problem(title: "No se pudo sincronizar al colaborador", detail: exception.Message,
-                statusCode: StatusCodes.Status400BadRequest);
-        }
-        catch (Exception exception) when (exception is not OperationCanceledException)
-        {
-            logger.LogWarning(exception, "Falló la sincronización del colaborador {EmployeeId} contra Buk.", employeeId);
-            return Problem(
-                title: "No se pudo sincronizar al colaborador",
-                detail: "La sincronización con Buk no se completó. Revisa la conexión e inténtalo de nuevo.",
-                statusCode: StatusCodes.Status400BadRequest);
-        }
-    }
-
-    /// <summary>Borra la auditoría del colaborador; exige el rol más alto.</summary>
-    [HttpDelete("auditoria/{employeeId:int}")]
-    [Authorize(Policy = PortalPolicies.RemuneracionesAdmin)]
-    public async Task<ActionResult<DeleteAuditoriaResultDto>> EliminarAuditoria(
-        int employeeId,
-        CancellationToken cancellationToken)
-    {
-        if (!await EmployeeInScopeAsync(employeeId, cancellationToken)) return NotFound();
-
-        return Ok(await workbench.DeleteAuditoriaAsync(
-            employeeId, cancellationToken, User.GetUserId()));
-    }
-
-    /// <summary>Vínculo existente y de IBR Perú. Inexistente o ajeno devuelven lo mismo (false).</summary>
+    /// <summary>Vinculo existente y de IBR Peru. Inexistente o ajeno devuelven lo mismo (false).</summary>
     private async Task<bool> EmployeeInScopeAsync(int employeeId, CancellationToken cancellationToken)
     {
         if (employeeId <= 0) return false;
@@ -152,7 +81,7 @@ public sealed class RemuneracionesController(
                 && employee.CompanyId == IbrCompanyId, cancellationToken);
     }
 
-    /// <summary>Empleado del ledger si la fila y su vínculo son de IBR Perú; null en cualquier otro caso.</summary>
+    /// <summary>Empleado del ledger si la fila y su vinculo son de IBR Peru; null en cualquier otro caso.</summary>
     private async Task<int?> InScopeEmployeeOfLedgerAsync(int ledgerId, CancellationToken cancellationToken)
     {
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);

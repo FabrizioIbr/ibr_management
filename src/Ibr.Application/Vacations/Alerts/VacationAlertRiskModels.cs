@@ -10,7 +10,9 @@ public sealed record VacationAlertRiskPeriod(
     DateOnly? VenceEl,
     decimal Dias,
     string Clasificacion,
-    int? LedgerId)
+    int? LedgerId,
+    string? VinculoLaboralId = null,
+    string? EarningPeriodId = null)
 {
     public string ClasificacionLabel => Clasificacion switch
     {

@@ -1,4 +1,4 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
@@ -26,9 +26,9 @@
   </ItemGroup>
 
   <ItemGroup>
-    <Content Include="..\..\db\migrations\89_2026-12-07_fraccionamiento_7_8_15.sql">
-      <Link>db\migrations\89_2026-12-07_fraccionamiento_7_8_15.sql</Link>
-      <TargetPath>db\migrations\89_2026-12-07_fraccionamiento_7_8_15.sql</TargetPath>
+    <Content Include="..\..\db\migrations\historical\89_2026-12-07_fraccionamiento_7_8_15.sql">
+      <Link>db\migrations\historical\89_2026-12-07_fraccionamiento_7_8_15.sql</Link>
+      <TargetPath>db\migrations\historical\89_2026-12-07_fraccionamiento_7_8_15.sql</TargetPath>
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
   </ItemGroup>

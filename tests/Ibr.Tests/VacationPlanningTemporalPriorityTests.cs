@@ -9,35 +9,39 @@ public sealed class VacationPlanningTemporalPriorityTests
     private static readonly DateOnly Expiration = new(2026, 12, 31);
 
     [Fact]
-    public void Future_plan_is_restricted_when_uncovered_right_expires_soon()
+    public void Future_plan_after_expiration_is_allowed_as_regularization_under_carry()
     {
-        var result = Evaluate(22m, [], Candidate(new DateOnly(2027, 1, 5), 5));
+        var candidate = RegularizationCandidate(new DateOnly(2027, 1, 5), 5);
+        var result = VacationPlanningTemporalPriority.Evaluate(
+            AsOf, candidate[0].StartDate, candidate[0].EndDate, [Period(22m, [], null)], candidate);
 
-        Assert.False(result.IsAllowed);
-        Assert.Equal(VacationPlanningTemporalState.CoveragePriority, result.State);
-        Assert.Contains("22 días", result.Message);
-        Assert.Contains("2025-2026", result.Message);
-        Assert.Contains("31/12/2026", result.Message);
+        Assert.True(result.IsAllowed);
+        Assert.Contains(result.ContextMessages, message =>
+            message == "Estás programando vacaciones para regularizar días pendientes del período 2025-2026, cuyo vencimiento es el 31/12/2026.");
     }
 
     [Fact]
     public void Partial_valid_plan_reports_only_uncovered_days()
     {
         var existing = Plan(1, 10m, new DateOnly(2026, 12, 10), new DateOnly(2026, 12, 19));
-        var result = Evaluate(22m, [existing], Candidate(new DateOnly(2027, 1, 5), 5));
+        var candidate = RegularizationCandidate(new DateOnly(2027, 1, 5), 5);
+        var result = VacationPlanningTemporalPriority.Evaluate(
+            AsOf, candidate[0].StartDate, candidate[0].EndDate, [Period(22m, [existing], null)], candidate);
 
-        Assert.False(result.IsAllowed);
-        Assert.Contains("12 días", result.Message);
+        Assert.True(result.IsAllowed);
+        Assert.Contains(result.ContextMessages, message => message.Contains("regularizar días pendientes"));
     }
 
     [Fact]
     public void Partial_decimal_coverage_preserves_decimal_precision()
     {
         var existing = Plan(1, 10.5m, new DateOnly(2026, 12, 10), new DateOnly(2026, 12, 19));
-        var result = Evaluate(22.75m, [existing], Candidate(new DateOnly(2027, 1, 5), 5));
+        var candidate = RegularizationCandidate(new DateOnly(2027, 1, 5), 5);
+        var result = VacationPlanningTemporalPriority.Evaluate(
+            AsOf, candidate[0].StartDate, candidate[0].EndDate, [Period(22.75m, [existing], null)], candidate);
 
-        Assert.False(result.IsAllowed);
-        Assert.Contains("12.25 días", result.Message);
+        Assert.True(result.IsAllowed);
+        Assert.Contains(result.ContextMessages, message => message.Contains("regularizar días pendientes"));
     }
 
     [Fact]
@@ -57,7 +61,10 @@ public sealed class VacationPlanningTemporalPriorityTests
     [Fact]
     public void Impossible_calendar_coverage_requires_review_instead_of_permanent_priority_block()
     {
-        var result = Evaluate(30m, [], Candidate(new DateOnly(2027, 1, 5), 5));
+        var period = Period(30m, [], null) with { ExpiredPolicy = VacationExpiredPolicy.Freeze };
+        var candidate = Candidate(new DateOnly(2027, 1, 5), 5);
+        var result = VacationPlanningTemporalPriority.Evaluate(
+            AsOf, candidate[0].StartDate, candidate[0].EndDate, [period], candidate);
 
         Assert.False(result.IsAllowed);
         Assert.True(result.RequiresReview);
@@ -66,7 +73,7 @@ public sealed class VacationPlanningTemporalPriorityTests
     }
 
     [Fact]
-    public void Request_reservation_before_expiration_counts_but_after_expiration_does_not()
+    public void Carry_regularization_remains_available_with_existing_requests_on_either_side_of_expiration()
     {
         var before = new VacationFractionationReservation(
             9, "link-1", "earning-1", "2025-2026", VacationFractionationBlock.Flexible,
@@ -79,11 +86,16 @@ public sealed class VacationPlanningTemporalPriorityTests
             EndDate = new DateOnly(2027, 1, 11)
         };
 
-        var beforeResult = Evaluate(22m, [], Candidate(new DateOnly(2027, 1, 15), 5), [before]);
-        var afterResult = Evaluate(22m, [], Candidate(new DateOnly(2027, 1, 15), 5), [after]);
+        var candidate = RegularizationCandidate(new DateOnly(2027, 1, 15), 5);
+        var beforeResult = VacationPlanningTemporalPriority.Evaluate(
+            AsOf, candidate[0].StartDate, candidate[0].EndDate, [Period(22m, [], [before])], candidate);
+        var afterResult = VacationPlanningTemporalPriority.Evaluate(
+            AsOf, candidate[0].StartDate, candidate[0].EndDate, [Period(22m, [], [after])], candidate);
 
-        Assert.Contains("12 días", beforeResult.Message);
-        Assert.Contains("22 días", afterResult.Message);
+        Assert.True(beforeResult.IsAllowed);
+        Assert.True(afterResult.IsAllowed);
+        Assert.Contains(beforeResult.ContextMessages, message => message.Contains("regularizar días pendientes"));
+        Assert.Contains(afterResult.ContextMessages, message => message.Contains("regularizar días pendientes"));
     }
 
     [Fact]
@@ -187,4 +199,12 @@ public sealed class VacationPlanningTemporalPriorityTests
     private static IReadOnlyList<VacationPlanningAllocationLeg> Candidate(DateOnly start, int days) =>
     [new("2026-2027", "link-2", "earning-2", VacationFractionationPolicy.FixedFlexible7815,
         VacationFractionationBlock.Fixed7, days, start, start.AddDays(days - 1))];
+
+    private static IReadOnlyList<VacationPlanningAllocationLeg> RegularizationCandidate(DateOnly start, int days) =>
+        Candidate(start, days).Select(leg => leg with
+        {
+            Period = "2025-2026",
+            VinculoLaboralId = "link-1",
+            EarningPeriodId = "earning-1"
+        }).ToArray();
 }

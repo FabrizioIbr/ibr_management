@@ -29,18 +29,36 @@ internal sealed class VacationAlertGenerationService(
 
         var period = VacationAlertCalendar.PeriodoDe(request.Periodo);
         var now = clock.UtcStamp();
-        var build = await reportBuilder.BuildAsync(period, onlyApproverEmployeeId: null, cancellationToken);
+        var requestedApprovers = request.AprobadorEmployeeIds?.Distinct().ToArray();
+        var build = await reportBuilder.BuildAsync(period, requestedApprovers, cancellationToken);
+        if (requestedApprovers is { Length: > 0 })
+        {
+            var eligibleIds = build.Aprobadores.Select(report => report.AprobadorEmployeeId).ToHashSet();
+            var notEligible = requestedApprovers.Where(id => !eligibleIds.Contains(id)).ToArray();
+            if (notEligible.Length > 0)
+            {
+                throw new InvalidOperationException(
+                    $"No se generó ningún informe: {notEligible.Length} destinatario(s) ya no son elegibles en el alcance actual.");
+            }
+        }
 
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
         var existing = (await db.VacationAlerts
                 .AsNoTracking()
                 .Where(alert => alert.Periodo == build.Periodo)
-                .Select(alert => new { alert.Tipo, alert.AprobadorEmployeeId })
+                .Select(alert => new
+                {
+                    alert.Tipo,
+                    alert.AprobadorEmployeeId,
+                    NotificationId = alert.Notificaciones.Where(notification => notification.TipoEvento == VacationAlertNotificationEvent.Inicial)
+                        .OrderByDescending(notification => notification.NotificacionId)
+                        .Select(notification => (int?)notification.NotificacionId).FirstOrDefault()
+                })
                 .ToListAsync(cancellationToken))
-            .Select(alert => (alert.Tipo, alert.AprobadorEmployeeId))
-            .ToHashSet();
+            .ToDictionary(alert => (alert.Tipo, alert.AprobadorEmployeeId), alert => alert.NotificationId);
 
         var previews = new List<VacationAlertPreview>();
+        var newlyCreatedNotifications = new Dictionary<int, VacationAlertNotification>();
         var created = 0;
         var existingCount = 0;
         var detailsCreated = 0;
@@ -89,14 +107,18 @@ internal sealed class VacationAlertGenerationService(
                 Bloqueados = blocked
             };
 
-            var alreadyExists = existing.Contains((VacationAlertType.Riesgo, report.AprobadorEmployeeId));
+            var alreadyExists = existing.TryGetValue((VacationAlertType.Riesgo, report.AprobadorEmployeeId), out var existingNotificationId);
             if (alreadyExists) existingCount++;
 
-            previews.Add(preview);
-            if (alreadyExists) continue;
+            if (alreadyExists)
+            {
+                previews.Add(preview with { NotificationId = existingNotificationId });
+                continue;
+            }
 
             if (request.DryRun)
             {
+                previews.Add(preview);
                 created++;
                 detailsCreated += details.Count;
                 notificationsCreated++;
@@ -156,6 +178,8 @@ internal sealed class VacationAlertGenerationService(
             });
 
             db.VacationAlerts.Add(alert);
+            newlyCreatedNotifications[report.AprobadorEmployeeId] = alert.Notificaciones.Single();
+            previews.Add(preview);
             created++;
             detailsCreated += details.Count;
             notificationsCreated++;
@@ -165,6 +189,10 @@ internal sealed class VacationAlertGenerationService(
         {
             await db.SaveChangesAsync(cancellationToken);
         }
+
+        previews = previews.Select(preview => newlyCreatedNotifications.TryGetValue(preview.AprobadorEmployeeId, out var notification)
+            ? preview with { NotificationId = notification.NotificacionId }
+            : preview).ToList();
 
         return new VacationAlertGenerationResult(
             build.Periodo,
@@ -191,4 +219,5 @@ internal sealed class VacationAlertGenerationService(
 
     private static string BuildIdempotencyKey(DateOnly period, string type, int approverEmployeeId) =>
         $"vacaciones-alerta:{period:yyyyMMdd}:{type}:{approverEmployeeId}:inicial";
+
 }

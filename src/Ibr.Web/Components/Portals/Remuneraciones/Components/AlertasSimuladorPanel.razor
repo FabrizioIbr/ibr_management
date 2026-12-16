@@ -1,26 +1,97 @@
 @using System.Globalization
 @using System.Security.Claims
+@using Microsoft.Extensions.Options
 @using Ibr.Application.Vacations.Alerts
 @inject IVacationAlertSimulationService Simulation
 @inject NotificationService NotificationService
+@inject IOptions<VacationAlertsOptions> AlertOptions
 
-<RadzenAlert AlertStyle="AlertStyle.Info" AllowClose="false" Style="margin-bottom:1rem">
-    <strong>Simulación segura.</strong> No crea alertas oficiales, no altera fechas, no marca notificaciones como enviadas
-    y no activa el despacho automático. El envío de prueba solo va al destinatario autorizado.
-</RadzenAlert>
+<section class="sim-composer" aria-labelledby="sim-composer-title">
+    <div class="sim-composer__top">
+        <div><span class="sim-eyebrow">CENTRO DE COMUNICACIONES</span><h2 id="sim-composer-title">Preparar una comunicación</h2></div>
+        <div class="sim-safety-note" role="note"><RadzenIcon Icon="shield" /><span><strong>Simulación segura</strong><span>No genera envíos oficiales ni modifica estados.</span></span></div>
+    </div>
 
-<div class="sim-toolbar ibr-card">
-    <div class="sim-toolbar__field">
-        <label class="sim-label" for="aprobador">Aprobador</label>
-        <RadzenDropDown TValue="int" id="aprobador" Data="@approvers" TextProperty="Display"
-                        ValueProperty="EmployeeId" @bind-Value="selectedApproverId"
-                        Placeholder="Selecciona un aprobador" Style="width:100%;min-width:320px" />
+    <div class="sim-composer__grid">
+        <div class="sim-field sim-field--approver">
+            <label class="sim-label" for="aprobador-search">Aprobador</label>
+            <div class="sim-combobox">
+                @if (SelectedApprover is { } selectedPerson && !approverListOpen)
+                {
+                    <span class="sim-approver__avatar">@Initials(selectedPerson.FullName)</span>
+                    <span class="sim-combobox__selected"><strong>@selectedPerson.FullName</strong><small>@(selectedPerson.Email ?? "Sin correo registrado")</small></span>
+                    <button type="button" class="sim-combobox__clear" aria-label="Cambiar aprobador" @onclick="BeginApproverSearch"><RadzenIcon Icon="edit" /></button>
+                }
+                else
+                {
+                <RadzenIcon Icon="search" />
+                <input id="aprobador-search" type="text" role="combobox" aria-autocomplete="list"
+                       aria-expanded="@approverListOpen" aria-controls="approver-results"
+                       aria-activedescendant="" autocomplete="off" spellcheck="false"
+                       placeholder="Nombre, correo o área" value="@approverSearch"
+                       @oninput="OnApproverSearchChanged" @onfocus="() => approverListOpen = true" />
+                @if (!string.IsNullOrWhiteSpace(approverSearch))
+                {
+                    <button type="button" class="sim-combobox__clear" aria-label="Limpiar búsqueda" @onclick="ClearApproverSearch"><RadzenIcon Icon="close" /></button>
+                }
+                }
+            </div>
+            @if (approverListOpen)
+            {
+                <div class="sim-results" id="approver-results" role="listbox" aria-label="Aprobadores">
+                    @if (approverLoading)
+                    {
+                        <div class="sim-results__message"><span class="sim-spinner"></span>Cargando aprobadores…</div>
+                    }
+                    else if (SelectedApprover is { } selected && string.Equals(approverSearch, selected.FullName, StringComparison.Ordinal))
+                    {
+                        <div class="sim-results__message">Responsable seleccionado</div>
+                    }
+                    else if (string.IsNullOrWhiteSpace(approverSearch))
+                    {
+                        <div class="sim-results__message">Escribe para buscar por nombre, correo o área.</div>
+                    }
+                    else if (!FilteredApprovers.Any())
+                    {
+                        <div class="sim-results__message">No encontramos aprobadores con esos datos.</div>
+                    }
+                    else
+                    {
+                        @foreach (var approverResult in FilteredApprovers.Take(8))
+                        {
+                            <button type="button" role="option" aria-selected="@(approverResult.EmployeeId == selectedApproverId)"
+                                    class="sim-result" @onclick="() => SelectApprover(approverResult)">
+                                <span class="sim-approver__avatar">@Initials(approverResult.FullName)</span>
+                                <span class="sim-result__identity"><strong>@approverResult.FullName</strong><small>@(approverResult.Email ?? "Sin correo registrado")</small></span>
+                                <span class="sim-result__area">@(approverResult.Area ?? "Área no registrada")</span>
+                            </button>
+                        }
+                    }
+                </div>
+            }
+        </div>
+
+                <div class="sim-field sim-type-field">
+            <label class="sim-label" for="communication-type">Tipo de comunicación</label>
+            <div class="sim-type-select"><RadzenIcon Icon="event_note" /><select id="communication-type" aria-label="Tipo de comunicación">
+                <option selected value="day15">Informe del día 15 · Disponible</option>
+                <optgroup label="Próximamente"><option disabled>Otras comunicaciones</option><option disabled>Recordatorios</option></optgroup>
+            </select><RadzenIcon Icon="expand_more" /></div>
+        </div>
+
+        <div class="sim-field sim-rate-field">
+            <label class="sim-label" for="goal-scenario-rate">Objetivo de gestión
+                <span class="sim-info" tabindex="0" role="img" aria-label="El porcentaje de escenario sirve para calcular el objetivo de gestión en esta simulación." title="El porcentaje de escenario sirve para calcular el objetivo de gestión en esta simulación.">i</span>
+            </label>
+            <div class="sim-rate-input"><RadzenNumeric TValue="decimal?" id="goal-scenario-rate" @bind-Value="goalScenarioRate" Min="0" Max="100" Step="1" ShowUpDown="false" Style="width:100%" Placeholder="Sin porcentaje vigente" /><span>%</span></div>
+        </div>
+
+        <div class="sim-generate">
+            <RadzenButton Text="Generar informe" Icon="description" ButtonStyle="ButtonStyle.Primary"
+                          Click="@GenerateAsync" Disabled="@(loading || selectedApproverId <= 0)" IsBusy="@loading" BusyText="Preparando…" />
+        </div>
     </div>
-    <div class="sim-toolbar__actions">
-        <RadzenButton Text="Generar informe" Icon="preview" ButtonStyle="ButtonStyle.Primary"
-                      Click="@GenerateAsync" Disabled="@loading" IsBusy="@loading" BusyText="Calculando…" />
-    </div>
-</div>
+</section>
 
 @if (error is not null)
 {
@@ -42,124 +113,100 @@
 }
 else
 {
-    <div class="ibr-stats" style="margin-top:1.25rem">
+    @if (preview.ObjetivoGestion is { } goal)
+    {
+        <section class="sim-summary ibr-card" style="margin-top:1rem" aria-label="Objetivo de gestión vacacional">
+            <div class="sim-summary__head">
+                <div><h2 class="ibr-section-title">Objetivo de Gestión Vacacional</h2><p class="sim-muted">Planificación @MonthLabel(goal.PlanningStart)–@MonthLabel(goal.PlanningEnd)</p></div>
+                <span class="sim-chip">@goal.RateVersion.Version · @goal.RateVersion.Percentage.ToString("P0", Culture)</span>
+            </div>
+            <dl class="sim-facts">
+                <div><dt>Objetivo del ciclo</dt><dd>@Days(goal.ConsumptionTargetDays) días</dd></div>
+                <div><dt>Días ya gestionados</dt><dd>@Days(goal.TotalEligibleCoverageDays) días</dd></div>
+                <div><dt>Necesidad prioritaria</dt><dd>@Days(goal.PriorityGapDays) días</dd></div>
+                <div><dt>Días pendientes de planificar</dt><dd>@Days(goal.PendingPlanningDays) días</dd></div>
+                <div><dt>Días adicionales de otros colaboradores</dt><dd>@Days(goal.AdditionalNonPriorityDays) días</dd></div>
+            </dl>
+            <p class="sim-muted">Prioriza: @string.Join(" · ", goal.PriorityNeeds.Where(item => item.PendingDays > 0).GroupBy(item => item.EmployeeId).Select(group => $"{group.First().EmployeeName ?? "Colaborador"} ({Days(group.Sum(item => item.PendingDays))} d)"))</p>
+            <small>Planificar, registrar en Buk, aprobar y gozar son estados distintos.</small>
+        </section>
+    }
+    else if (!string.IsNullOrWhiteSpace(preview.ObjetivoGestionNoDisponible))
+    {
+        <RadzenAlert AlertStyle="AlertStyle.Info" AllowClose="false" Style="margin-top:1rem">
+            @preview.ObjetivoGestionNoDisponible Ingresa una tasa explícita para ver el objetivo de gestión en esta simulación.
+        </RadzenAlert>
+    }
+    <div class="ibr-stats sim-stats" style="margin-top:1.25rem">
         <StatCard Label="Colaboradores" Value="@preview.Colaboradores.Count.ToString()" Icon="groups" />
-        <StatCard Label="Días de riesgo" Value="@Days(preview.DiasRiesgoTotal)" Icon="warning" Tone="danger" />
-        <StatCard Label="Planificado" Value="@Days(preview.DiasPlanificados)" Icon="event_note" Tone="info" />
-        <StatCard Label="Registrado en Buk" Value="@Days(preview.DiasRegistrados)" Icon="task_alt" Tone="success" />
-        <StatCard Label="Pendiente" Value="@Days(Pending)" Icon="pending_actions" Tone="@(Pending > 0 ? "warning" : "success")" />
+        @if (preview.NecesidadTrimestralDisponible)
+        {
+            <StatCard Label="Necesidad del trimestre" Value="@Days(preview.NecesidadTrimestral)" Icon="event_upcoming" Tone="danger" />
+        }
+        <StatCard Label="Días ya planificados" Value="@Days(preview.DiasPlanificados)" Icon="event_note" Tone="info" />
+        <StatCard Label="Días solicitados en Buk" Value="@Days(preview.DiasRegistrados)" Icon="task_alt" Tone="success" />
+        <StatCard Label="Días por planificar" Value="@Days(Pending)" Icon="pending_actions" Tone="@(Pending > 0 ? "warning" : "success")" />
     </div>
 
     <div class="sim-summary ibr-card">
         <div class="sim-summary__head">
             <div>
                 <h2 class="ibr-section-title">@preview.AprobadorNombre</h2>
-                <p class="sim-muted">@preview.AprobadorEmail · Gerente: @(preview.GerenteNombre ?? "No configurado")</p>
+                <p class="sim-muted">Ciclo @MonthLabel(preview.Periodo) · @preview.Colaboradores.Count colaborador(es) requieren atención</p>
             </div>
             <span class="sim-chip @(preview.InformeCompleto ? "sim-chip--ok" : "sim-chip--warn")">
-                @(preview.InformeCompleto ? "Informe completo" : "Informe no definitivo")
+                @(preview.InformeCompleto ? "Informe completo" : "Requiere revisión")
             </span>
         </div>
         <dl class="sim-facts">
             <div><dt>Período</dt><dd>@MonthLabel(preview.Periodo)</dd></div>
             <div><dt>Fecha del informe</dt><dd>@Date(preview.FechaInforme)</dd></div>
-            <div><dt>Límite de planificación</dt><dd>@Date(preview.FechaLimitePlanificacion)</dd></div>
-            <div><dt>Límite de registro en Buk</dt><dd>@Date(preview.FechaLimiteRegistroBuk)</dd></div>
-            <div><dt>Cobertura única</dt><dd>@Days(preview.CoberturaRiesgo)</dd></div>
-            <div><dt>Aprobado en Buk</dt><dd>@Days(preview.DiasAprobados)</dd></div>
+            <div><dt>Límite para planificar</dt><dd>@Date(preview.FechaLimitePlanificacion)</dd></div>
+            <div><dt>Límite para registrar en Buk</dt><dd>@Date(preview.FechaLimiteRegistroBuk)</dd></div>
+            <div><dt>Días ya planificados</dt><dd>@Days(preview.DiasPlanificados)</dd></div>
+            <div><dt>Días solicitados en Buk</dt><dd>@Days(preview.DiasRegistrados)</dd></div>
+            <div><dt>Días pendientes de aprobación</dt><dd>@Days(PendingApprovalTotal)</dd></div>
+            @if (preview.NecesidadTrimestralDisponible)
+            {
+                <div><dt>Días ya gozados en el trimestre</dt><dd>@Days(preview.CumplimientoOficialTrimestral)</dd></div>
+                <div><dt>Días por planificar en el trimestre</dt><dd>@Days(preview.PendientePlanificacionTrimestral)</dd></div>
+            }
         </dl>
     </div>
 
     @if (preview.Bloqueados.Count > 0)
     {
         <RadzenAlert AlertStyle="AlertStyle.Warning" AllowClose="false" Style="margin-top:1rem">
-            <strong>El informe no es definitivo.</strong> Estos colaboradores tienen el ledger bloqueado y no se presentan como una fotografía completa:
+            <strong>Requiere revisión.</strong> Confirma estos saldos antes de compartir el informe:
             <ul>
                 @foreach (var item in preview.Bloqueados)
                 {
-                    <li>@item.FullName — @item.Motivo</li>
+                    <li>@item.FullName</li>
                 }
             </ul>
         </RadzenAlert>
     }
 
-    <div class="ibr-card sim-card">
-        <h2 class="ibr-section-title">Colaboradores y días pendientes</h2>
-        <p class="sim-muted">La cobertura se asigna contra cada periodo respetando FIFO y vencimientos. Una solicitud registrada en Buk no exige estar aprobada.</p>
-        <div class="sim-table-wrap">
-            <table class="sim-table">
-                <thead>
-                    <tr>
-                        <th>Colaborador</th>
-                        <th>Clasificación</th>
-                        <th class="is-right">Riesgo</th>
-                        <th class="is-right">Vencido</th>
-                        <th class="is-right">Acumulado</th>
-                        <th class="is-right">Crítico</th>
-                        <th class="is-right">Alto</th>
-                        <th class="is-right">Planificado</th>
-                        <th class="is-right">Registrado</th>
-                        <th class="is-right">Aprobado</th>
-                        <th class="is-right">Pendiente</th>
-                        <th>Periodos</th>
-                    </tr>
-                </thead>
-                <tbody>
-                    @foreach (var item in preview.Colaboradores)
-                    {
-                        <tr>
-                            <td>
-                                <strong>@item.FullName</strong>
-                                <span class="sim-muted sim-block">@item.Email</span>
-                            </td>
-                            <td><span class="sim-tag sim-tag--@item.Clasificacion">@item.ClasificacionLabel</span></td>
-                            <td class="is-right">@Days(item.DiasRiesgo)</td>
-                            <td class="is-right">@Days(item.DiasVencidos)</td>
-                            <td class="is-right">@Days(item.DiasAcumulados)</td>
-                            <td class="is-right">@Days(item.DiasCriticos)</td>
-                            <td class="is-right">@Days(item.DiasAltos)</td>
-                            <td class="is-right">@Days(item.DiasPlanificadosValidos)</td>
-                            <td class="is-right">@Days(item.DiasRegistradosBuk)</td>
-                            <td class="is-right">@Days(item.DiasAprobadosBuk)</td>
-                            <td class="is-right">@Days(item.DiasPendientes)</td>
-                            <td>
-                                <div class="sim-periods">
-                                    @foreach (var period in item.Periodos)
-                                    {
-                                        <span>@period.Periodo · @period.Bolsa · @Days(period.Dias) d · @period.ClasificacionLabel · @PeriodDate(period.VenceEl)</span>
-                                    }
-                                </div>
-                            </td>
-                        </tr>
-                    }
-                </tbody>
-            </table>
-        </div>
-    </div>
-
     <div class="sim-email ibr-card">
         <div class="sim-email__head">
             <div>
-                <h2 class="ibr-section-title">Correo de prueba</h2>
-                <p class="sim-muted">El asunto se marca como PRUEBA. Se eliminan CC y BCC originales.</p>
+                <h2 class="ibr-section-title">Correo de simulación</h2>
+                <p class="sim-muted">El contenido y el PDF corresponden al informe generado. Se envía solo a tu correo corporativo.</p>
             </div>
             <span class="sim-chip">@preview.Asunto</span>
         </div>
 
         <dl class="sim-facts">
-            <div><dt>Destinatario original (To)</dt><dd>@string.Join(", ", preview.DestinatariosOriginales)</dd></div>
-            <div><dt>CC original</dt><dd>@(preview.CcOriginal ?? "—")</dd></div>
-            <div><dt>BCC original</dt><dd>@(preview.BccOriginal ?? "—")</dd></div>
+            <div><dt>Aprobador destinatario original</dt><dd>@preview.AprobadorNombre · @(preview.AprobadorEmail ?? "Sin correo registrado")</dd></div>
+            <div><dt>Destinatario de simulación</dt><dd>@preview.DestinatarioPruebaSugerido</dd></div>
         </dl>
 
         <div class="sim-send">
             <div class="sim-toolbar__field">
-                <label class="sim-label" for="testRecipient">Destinatario de prueba</label>
-                <RadzenTextBox id="testRecipient" @bind-Value="testRecipient" Style="width:100%;min-width:320px" />
-                <span class="sim-hint">Solo se permite un dominio autorizado: @string.Join(", ", preview.DominiosAutorizados).</span>
+                <span class="sim-hint">Destinatario fijo de la cuenta activa. Dominios permitidos: @string.Join(", ", preview.DominiosAutorizados).</span>
             </div>
             <div class="sim-toolbar__actions">
-                <RadzenButton Text="Enviar prueba" Icon="send" ButtonStyle="ButtonStyle.Success"
+                <RadzenButton Text="Enviar simulación a mi correo" Icon="send" ButtonStyle="ButtonStyle.Success"
                               Click="@SendTestAsync" Disabled="@(!CanSend)" IsBusy="@sending" BusyText="Enviando…" />
             </div>
         </div>
@@ -172,8 +219,21 @@ else
         }
 
         <div class="sim-email__preview">
-            @((MarkupString)preview.CuerpoHtml)
+            @((MarkupString)preview.CuerpoHtmlVistaPrevia)
         </div>
+
+        @if (!string.IsNullOrWhiteSpace(preview.PdfBase64))
+        {
+            <section class="sim-pdf ibr-card" aria-label="Previsualización del PDF">
+                <div class="sim-pdf__head">
+                    <h2 class="ibr-section-title">Informe PDF</h2>
+                    <a class="sim-pdf__download" href="@($"data:application/pdf;base64,{preview.PdfBase64}")" download="@preview.PdfNombreArchivo">Descargar PDF</a>
+                </div>
+                <object data="@($"data:application/pdf;base64,{preview.PdfBase64}")" type="application/pdf" width="100%" height="640">
+                    <p>Tu navegador no puede mostrar el PDF. <a href="@($"data:application/pdf;base64,{preview.PdfBase64}")" download="@preview.PdfNombreArchivo">Descárgalo aquí.</a></p>
+                </object>
+            </section>
+        }
     </div>
 }
 
@@ -183,29 +243,43 @@ else
     [CascadingParameter] private Task<AuthenticationState>? AuthState { get; set; }
 
     private IReadOnlyList<VacationAlertSimulationApproverDto> approvers = [];
+    private string approverSearch = string.Empty;
+    private bool approverListOpen;
+    private bool approverLoading;
     private VacationAlertSimulationPreviewDto? preview;
     private int selectedApproverId;
-    private string? testRecipient;
     private bool loading;
     private bool sending;
     private string? error;
+    private decimal? goalScenarioRate;
 
-    private decimal Pending => preview is null ? 0m : Math.Max(0m, preview.DiasRiesgoTotal - preview.CoberturaRiesgo);
+    private VacationAlertSimulationApproverDto? SelectedApprover => approvers.FirstOrDefault(item => item.EmployeeId == selectedApproverId);
+    private IEnumerable<VacationAlertSimulationApproverDto> FilteredApprovers =>
+        approvers.Where(item => $"{item.FullName} {item.Email} {item.Area}"
+            .Contains(approverSearch.Trim(), StringComparison.CurrentCultureIgnoreCase));
+    private static string Initials(string name) => string.Join("", name.Split(" ", StringSplitOptions.RemoveEmptyEntries).Take(2).Select(part => part[0])).ToUpperInvariant();
+
+    private decimal Pending => preview?.Colaboradores.Sum(item => item.DiasPendientes) ?? 0m;
+    private decimal PendingApprovalTotal => preview?.Colaboradores.Sum(PendingApproval) ?? 0m;
 
     private bool CanSend =>
         preview is not null
         && string.IsNullOrWhiteSpace(preview.Bloqueo)
-        && !string.IsNullOrWhiteSpace(testRecipient)
+        && preview.PreviewId != Guid.Empty
         && !sending;
 
+    private static decimal PendingApproval(VacationAlertSimulationEmployeeDto item) =>
+        Math.Max(0m, item.DiasRegistradosBuk - item.DiasAprobadosBuk);
     protected override async Task OnInitializedAsync()
     {
+        goalScenarioRate = AlertOptions.Value.ManagementGoalPercentage;
         if (AuthState is not null)
         {
             var user = (await AuthState).User;
-            testRecipient = user.FindFirst(ClaimTypes.Email)?.Value;
+            currentUserId = user.GetUserId();
         }
 
+        approverLoading = true;
         try
         {
             approvers = await Simulation.GetApproversAsync();
@@ -214,6 +288,43 @@ else
         {
             error = "No se pudo cargar la lista de aprobadores. Vuelve a intentarlo.";
         }
+        finally
+        {
+            approverLoading = false;
+        }
+    }
+
+    private void OnApproverSearchChanged(ChangeEventArgs args)
+    {
+        approverSearch = args.Value?.ToString() ?? string.Empty;
+        selectedApproverId = 0;
+        preview = null;
+        error = null;
+        approverListOpen = true;
+    }
+
+    private void SelectApprover(VacationAlertSimulationApproverDto item)
+    {
+        selectedApproverId = item.EmployeeId;
+        approverSearch = item.FullName;
+        approverListOpen = false;
+        preview = null;
+        error = null;
+    }
+
+    private void ClearApproverSearch()
+    {
+        selectedApproverId = 0;
+        approverSearch = string.Empty;
+        preview = null;
+        error = null;
+        approverListOpen = true;
+    }
+
+    private void BeginApproverSearch()
+    {
+        approverSearch = string.Empty;
+        approverListOpen = true;
     }
 
     private async Task GenerateAsync()
@@ -228,7 +339,12 @@ else
         error = null;
         try
         {
-            preview = await Simulation.PrepareAsync(selectedApproverId, testRecipient);
+            if (currentUserId is not > 0)
+            {
+                error = "No se pudo identificar tu sesión corporativa. Vuelve a iniciar sesión.";
+                return;
+            }
+            preview = await Simulation.PrepareAsync(selectedApproverId, currentUserId.Value, goalScenarioRate);
             if (preview is null)
             {
                 error = "El aprobador no tiene colaboradores en riesgo para el informe del día 15.";
@@ -251,11 +367,9 @@ else
         sending = true;
         try
         {
-            var actorUserId = AuthState is null ? (int?)null : (await AuthState).User.GetUserId();
             var result = await Simulation.SendTestAsync(new VacationAlertSimulationSendRequest(
-                preview.AprobadorEmployeeId,
-                testRecipient ?? string.Empty,
-                actorUserId));
+                preview.PreviewId,
+                currentUserId));
 
             if (result.Succeeded)
             {
@@ -284,11 +398,67 @@ else
 
     private static string Date(DateOnly value) => value.ToString("dd/MM/yyyy", Culture);
 
-    private static string PeriodDate(DateOnly? value) => value?.ToString("dd/MM/yyyy", Culture) ?? "sin vencimiento";
+    private static string NextExpiration(VacationAlertSimulationEmployeeDto item) =>
+        item.Periodos.Where(period => period.VenceEl.HasValue).OrderBy(period => period.VenceEl).FirstOrDefault()?.VenceEl?.ToString("dd/MM/yyyy", Culture) ?? "—";
 
+    private static string ActionRequired(VacationAlertSimulationEmployeeDto item)
+    {
+        var actions = item.Acciones;
+        if (!item.PuedeAprobar)
+        {
+            var owner = item.Seccion == "Tu situación vacacional" ? item.ResponsableDirectoNombre ?? "tu responsable" : item.ResponsableDirectoNombre ?? "la persona responsable";
+            return actions.Count > 0
+                ? string.Join(" · ", actions.Select(action => FollowUpAction(action, owner)))
+                : $"Seguimiento con {owner}; el usuario seleccionado no aprueba este caso.";
+        }
+        var review = actions.Where(action => action.RequiereConciliacion).ToList();
+        if (review.Count > 0)
+            return string.Join(" · ", review.Select(FormatAction));
+
+        var approvals = actions.Where(action => action.VacationIds.Count > 0
+            && !string.Equals(action.Estado, "approved", StringComparison.OrdinalIgnoreCase)).ToList();
+        if (approvals.Count > 0)
+            return string.Join(" · ", approvals.Select(FormatAction));
+
+        var plans = actions.Where(action => action.PlanIds.Count > 0 && action.VacationIds.Count == 0).ToList();
+        if (plans.Count > 0)
+            return string.Join(" · ", plans.Select(FormatAction));
+
+        return item.DiasPendientes > 0m
+            ? $"Acordar fechas y planificar {Days(item.DiasPendientes)} días"
+            : "Mantener seguimiento";
+    }
+
+    private static string FormatAction(VacationAlertSimulationActionDto action)
+    {
+        var dates = $"{Date(action.Inicio)}–{Date(action.Fin)}";
+        if (action.RequiereConciliacion)
+            return $"Requiere revisión · {Days(action.Dias)} días · {dates}: verificar fechas en Buk y Conciliación de Planificación";
+        if (action.VacationIds.Count > 0 && !string.Equals(action.Estado, "approved", StringComparison.OrdinalIgnoreCase))
+            return $"Pendiente de aprobación · {Days(action.Dias)} días · {dates}: completar aprobación en Buk";
+        if (action.PlanIds.Count > 0 && action.VacationIds.Count == 0)
+            return $"Planificación pendiente · {Days(action.Dias)} días · {dates}: registrar solicitud en Buk";
+        if (action.VacationIds.Count > 0 && action.PlanIds.Count > 0)
+            return $"Completada · {Days(action.Dias)} días · {dates}: confirmar que la aprobación esté al día";
+        return $"Seguimiento · {Days(action.Dias)} días · {dates}: confirmar fechas";
+    }
+
+    private static string FollowUpAction(VacationAlertSimulationActionDto action, string owner)
+    {
+        var dates = $"{Date(action.Inicio)}–{Date(action.Fin)} · {Days(action.Dias)} días";
+        var status = action.RequiereConciliacion ? "Requiere revisión" : action.VacationIds.Count > 0
+            && !string.Equals(action.Estado, "approved", StringComparison.OrdinalIgnoreCase)
+                ? "Pendiente de aprobación" : action.PlanIds.Count > 0 && action.VacationIds.Count == 0
+                    ? "Planificación pendiente" : "Completada";
+        return status == "Completada"
+            ? $"{status} · {dates}: confirmar con {owner} que el estado esté actualizado"
+            : $"{status} · {dates}: pedir a {owner} que gestione el caso";
+    }
     private static string MonthLabel(DateOnly value)
     {
         var name = value.ToString("MMMM yyyy", Culture);
         return string.IsNullOrWhiteSpace(name) ? value.ToString("MM/yyyy", Culture) : char.ToUpper(name[0], Culture) + name[1..];
     }
+
+    private int? currentUserId;
 }

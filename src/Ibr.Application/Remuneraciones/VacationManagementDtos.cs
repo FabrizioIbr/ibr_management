@@ -41,7 +41,10 @@ public sealed record VacationManagementDashboardDto(
     int Total,
     IReadOnlyList<VacationManagementFindingDto> Findings,
     IReadOnlyList<VacationManagementFindingDto> Resolved,
-    IReadOnlyList<string> Areas);
+    IReadOnlyList<string> Areas)
+{
+    public int CasesToResolve { get; init; }
+}
 
 public sealed record VacationManagementEmployeeDto(
     int EmployeeId,
@@ -64,6 +67,7 @@ public sealed record VacationManagementEmployeeDto(
     IReadOnlyList<VacationManagementFindingDto> Findings)
 {
     public IReadOnlyList<VacationManagementLinkDto> Links { get; init; } = [];
+    public IReadOnlyList<VacationManagementFunctionalPeriodDto> FunctionalPeriods { get; init; } = [];
     public decimal ReservedDays { get; init; }
     public decimal SuspenseBalance { get; init; }
     public decimal? AvailableAfterReservations { get; init; }
@@ -103,6 +107,35 @@ public sealed record VacationManagementPeriodDto(
     string? Confidence)
 {
     public decimal? BukEarnedDays { get; init; }
+    public string? VinculoLaboralId { get; init; }
+    public string? EarningPeriodId { get; init; }
+}
+
+/// <summary>
+/// Presentación funcional construida desde las cuentas oficiales del Ledger. Los importes de saldo,
+/// reservas y disponibilidad son los resultados de VacationLedgerAccounts; las bolsas quedan como evidencia.
+/// </summary>
+public sealed record VacationManagementFunctionalPeriodDto(
+    string Period,
+    string VinculoLaboralId,
+    DateOnly? Start,
+    DateOnly? End,
+    DateOnly? MaxUseDate,
+    decimal AcquiredDays,
+    decimal GeneratedDays,
+    decimal UsedDays,
+    decimal PurchasedDays,
+    decimal ProtectedAccumulationDays,
+    decimal PendingDays,
+    decimal ReservedDays,
+    decimal? AvailableDays,
+    string Status,
+    IReadOnlyList<VacationManagementPeriodDto> Bags)
+{
+    public IReadOnlyList<VacationManagementRequestDto> Requests { get; init; } = [];
+    public IReadOnlyList<VacationManagementAgreementDto> Purchases { get; init; } = [];
+    public IReadOnlyList<VacationManagementAgreementDto> Accumulations { get; init; } = [];
+    public IReadOnlyList<VacationManagementMovementDto> Operations { get; init; } = [];
 }
 
 public sealed record VacationManagementRequestDto(
@@ -112,7 +145,12 @@ public sealed record VacationManagementRequestDto(
     string Status,
     decimal CalendarDays,
     decimal WorkingDays,
-    IReadOnlyList<VacationManagementAssignmentDto> Assignments);
+    IReadOnlyList<VacationManagementAssignmentDto> Assignments)
+{
+    public string AccountingStatus { get; init; } = "Sin identificar";
+    public bool HasEffectiveReservation { get; init; }
+    public decimal? RecognizedDays { get; init; }
+}
 
 public sealed record VacationManagementAssignmentDto(
     int MovementId,

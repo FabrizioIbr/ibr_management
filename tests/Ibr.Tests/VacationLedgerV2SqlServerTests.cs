@@ -866,7 +866,7 @@ public sealed class VacationLedgerV2SqlServerTests
         [CallerFilePath] string sourceFile = "")
     {
         var root = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(sourceFile)!, "..", ".."));
-        var path = Path.Combine(root, "db", "migrations", name);
+        var path = Path.Combine(root, "db", "migrations", "historical", name);
         return await File.ReadAllTextAsync(path);
     }
 
@@ -2563,7 +2563,7 @@ public sealed class VacationLedgerV2SqlServerTests
     private static async Task<string> ReadMigration90Async([CallerFilePath] string sourceFile = "")
     {
         var projectRoot = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(sourceFile)!, "..", ".."));
-        var path = Path.Combine(projectRoot, "db", "migrations", "90_2026-12-07_precision_decimal_vacacional.sql");
+        var path = Path.Combine(projectRoot, "db", "migrations", "historical", "90_2026-12-07_precision_decimal_vacacional.sql");
         if (File.Exists(path)) return await File.ReadAllTextAsync(path);
         throw new FileNotFoundException("No se encontró la migración SQL 90 de precisión vacacional.");
     }

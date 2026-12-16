@@ -44,8 +44,11 @@ public static class IndicatorCycleCalendar
             ? candidate : null;
     }
 
-    public static string Etiqueta(DateOnly inicioCiclo) =>
-        $"{NombreMes(inicioCiclo)}–{NombreMes(inicioCiclo.AddMonths(2))} {inicioCiclo.Year}";
+    public static string Etiqueta(DateOnly inicioCiclo)
+    {
+        var fin = inicioCiclo.AddMonths(2);
+        return $"{NombreMes(inicioCiclo)} {inicioCiclo.Year}–{NombreMes(fin)} {fin.Year}";
+    }
 
     private static string NombreMes(DateOnly date) =>
         date.Month switch

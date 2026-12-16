@@ -11,8 +11,8 @@ namespace Ibr.Infrastructure.Vacations.Alerts;
 
 /// <summary>
 /// Despachador del outbox de alertas. Cada fila se reclama de forma atómica (Pendiente → Enviando)
-/// para que dos instancias no envíen el mismo correo. Nunca reenvía filas ya enviadas ni despacha
-/// alertas cerradas o demasiado antiguas.
+/// para que dos instancias no envíen el mismo correo. Una fila Enviando vencida requiere revisión:
+/// no se reclama de nuevo porque el resultado del proveedor podría ser ambiguo.
 /// </summary>
 internal sealed class VacationAlertNotificationDispatcher(
     IDbContextFactory<IbrDbContext> dbContextFactory,
@@ -48,13 +48,11 @@ internal sealed class VacationAlertNotificationDispatcher(
         var rows = await db.VacationAlertNotifications
             .AsNoTracking()
             .Where(notification =>
-                (notification.Estado == VacationAlertNotificationState.Pendiente
-                 || (notification.Estado == VacationAlertNotificationState.Enviando
-                     && notification.ProximoIntentoEl != null
-                     && notification.ProximoIntentoEl <= now))
+                notification.Estado == VacationAlertNotificationState.Pendiente
                 && notification.ProgramadaEl <= now
                 && notification.ProgramadaEl >= minScheduled
                 && (notification.ProximoIntentoEl == null || notification.ProximoIntentoEl <= now)
+                && (request.NotificationIds == null || request.NotificationIds.Contains(notification.NotificacionId))
                 && ActiveAlertStates.Contains(notification.Alert.Estado))
             .OrderBy(notification => notification.ProgramadaEl)
             .Take(take)
@@ -107,13 +105,10 @@ internal sealed class VacationAlertNotificationDispatcher(
             cancellationToken.ThrowIfCancellationRequested();
 
             // Claim atómico: solo una instancia puede pasar de Pendiente a Enviando. Una fila
-            // Enviando cuyo ProximoIntentoEl ya venció se considera huérfana y puede reclamarse.
+            // Enviando vencida se conserva para revisión y nunca se reenvía automáticamente.
             var claimedRows = await db.VacationAlertNotifications
                 .Where(notification => notification.NotificacionId == row.NotificationId
-                                       && (notification.Estado == VacationAlertNotificationState.Pendiente
-                                           || (notification.Estado == VacationAlertNotificationState.Enviando
-                                               && notification.ProximoIntentoEl != null
-                                               && notification.ProximoIntentoEl <= now)))
+                                       && notification.Estado == VacationAlertNotificationState.Pendiente)
                 .ExecuteUpdateAsync(setters => setters
                     .SetProperty(notification => notification.Estado, VacationAlertNotificationState.Enviando)
                     .SetProperty(notification => notification.ProximoIntentoEl, now.AddMinutes(15)),
@@ -139,14 +134,18 @@ internal sealed class VacationAlertNotificationDispatcher(
                     })
                     .SingleAsync(cancellationToken);
 
-                var cc = string.IsNullOrWhiteSpace(message.CC)
-                    ? null
-                    : message.CC
-                        .Split([';', ','], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-                        .ToList();
+                var payload = VacationAlertPdfPayloadCodec.Extract(message.CuerpoHtml);
+                var attachments = new List<MailAttachment>();
+                if (payload.Pdf is { Length: > 0 } pdf)
+                    attachments.Add(new MailAttachment("informe-gestion-vacacional.pdf", "application/pdf", pdf));
+                if (payload.Logo is { Length: > 0 } logo)
+                    attachments.Add(new MailAttachment("ibr-ekos-logo.png", "image/png", logo, "ibr-ekos-logo", IsInline: true));
+                if (payload.Assistant is { Length: > 0 } assistant)
+                    attachments.Add(new MailAttachment("ibri-guiding.png", "image/png", assistant, "ibri-assistant", IsInline: true));
 
                 await mailService.SendAsync(
-                    new MailRequest([row.Destinatario], message.Asunto, message.CuerpoHtml, IsHtml: true, Cc: cc),
+                    new MailRequest([row.Destinatario], message.Asunto, payload.Html, IsHtml: true,
+                        Attachments: attachments.Count == 0 ? null : attachments),
                     cancellationToken);
 
                 await db.VacationAlertNotifications
@@ -169,19 +168,16 @@ internal sealed class VacationAlertNotificationDispatcher(
                     .Select(notification => notification.Intentos)
                     .SingleAsync(cancellationToken);
                 var nextAttempts = attempts + 1;
-                var exhausted = nextAttempts >= Math.Max(1, options.Value.MaxIntentos);
+                var ambiguous = exception is not (MailDeliveryException or MailAuthenticationException or MailConfigurationException);
+                var error = (ambiguous ? "AMBIGUO: " : "CONFIRMADO: ") + exception.Message;
 
                 await db.VacationAlertNotifications
                     .Where(notification => notification.NotificacionId == row.NotificationId)
                     .ExecuteUpdateAsync(setters => setters
-                        .SetProperty(notification => notification.Estado, exhausted
-                            ? VacationAlertNotificationState.Error
-                            : VacationAlertNotificationState.Pendiente)
+                        .SetProperty(notification => notification.Estado, VacationAlertNotificationState.Error)
                         .SetProperty(notification => notification.Intentos, nextAttempts)
-                        .SetProperty(notification => notification.Error, Truncate(exception.Message, 1000))
-                        .SetProperty(notification => notification.ProximoIntentoEl, exhausted
-                            ? (DateTime?)null
-                            : clock.UtcStamp().AddMinutes(Math.Min(60, Math.Pow(2, nextAttempts)))),
+                        .SetProperty(notification => notification.Error, Truncate(error, 1000))
+                        .SetProperty(notification => notification.ProximoIntentoEl, (DateTime?)null),
                         cancellationToken);
             }
         }

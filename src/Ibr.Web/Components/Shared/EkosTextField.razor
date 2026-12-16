@@ -1,0 +1,17 @@
+<input class="ekos-field" type="@Type" value="@Value" placeholder="@Placeholder" disabled="@Disabled" aria-label="@AriaLabel" @attributes="AdditionalAttributes" @oninput="Changed" />
+@code {
+    [Parameter] public string? Value { get; set; }
+    [Parameter] public EventCallback<string?> ValueChanged { get; set; }
+    [Parameter] public EventCallback<string?> Change { get; set; }
+    [Parameter] public string? Placeholder { get; set; }
+    [Parameter] public string? AriaLabel { get; set; }
+    [Parameter] public string Type { get; set; } = "text";
+    [Parameter] public bool Disabled { get; set; }
+    [Parameter(CaptureUnmatchedValues = true)] public IReadOnlyDictionary<string, object>? AdditionalAttributes { get; set; }
+    private async Task Changed(ChangeEventArgs args)
+    {
+        var value = args.Value?.ToString();
+        await ValueChanged.InvokeAsync(value);
+        await Change.InvokeAsync(value);
+    }
+}

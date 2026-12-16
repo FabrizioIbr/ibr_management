@@ -1,17 +1,15 @@
-﻿using Ibr.Application.Auth;
+using Ibr.Application.Auth;
 using Ibr.Application.Maestros;
 using Ibr.Application.Remuneraciones;
 using Ibr.Application.Vacations;
 using Ibr.Domain.Entities;
 using Ibr.Infrastructure.Maestros;
-using Ibr.Infrastructure.MasterData;
 using Ibr.Infrastructure.Persistence;
 using Ibr.Infrastructure.Remuneraciones;
 using Ibr.Infrastructure.Vacations;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Memory;
-using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -57,10 +55,8 @@ public sealed class ImpersonationWriteFunctionalTests : IAsyncLifetime
             factory, null!, null!, _clock, cache, null!,
             NullLogger<VacationTeamService>.Instance, true, guard);
         var workbench = new RemuneracionesWorkbenchService(
-            factory, null!, null!, guard, _clock,
+            factory, guard, _clock,
             NullLogger<RemuneracionesWorkbenchService>.Instance);
-        var import = new ReporteExcelImportService(
-            factory, _clock, new ConfigurationBuilder().Build(), guard, AppContext.BaseDirectory);
         var remuneraciones = new RemuneracionesService(factory, guard, _clock);
 
         await AssertDeniedAsync(() => maestros.SaveAsync("portales", new Dictionary<string, object?>()));
@@ -71,7 +67,6 @@ public sealed class ImpersonationWriteFunctionalTests : IAsyncLifetime
             end: new DateOnly(2026, 12, 5),
             unrestricted: false));
         await AssertDeniedAsync(() => workbench.UpdateLedgerCellAsync(1, null!));
-        await AssertDeniedAsync(() => import.ImportarCrudoAsync(new DateOnly(2026, 11, 18)));
         await AssertDeniedAsync(() => remuneraciones.SaveConvenioAsync(new ConvenioAcumulacionInput(
             null, 10, "2024-2025", 1m, new DateOnly(2025, 1, 15), false, false, "Activo")));
 

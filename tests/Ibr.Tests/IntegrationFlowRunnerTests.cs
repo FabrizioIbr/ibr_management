@@ -54,14 +54,10 @@ public sealed class IntegrationFlowRunnerTests : IAsyncLifetime
             AllowManualRun = true
         });
         db.IntegrationConnections.Add(connection);
-        db.Positions.Add(new Position { PositionId = 1, PositionName = "Prueba" });
-        db.Users.Add(new User
+        db.AppUsers.Add(new AppUser
         {
             UserId = 7,
-            FirstName = "Usuario",
-            LastName = "Prueba",
-            Email = "prueba@example.test",
-            PositionId = 1,
+            EmailCorporativo = "prueba@example.test",
             IsActive = true,
             CreatedAt = DateTime.UtcNow
         });

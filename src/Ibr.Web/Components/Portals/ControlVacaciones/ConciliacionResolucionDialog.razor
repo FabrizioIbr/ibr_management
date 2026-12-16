@@ -96,7 +96,7 @@
                 }
                 else if (availability is null || !availability.IsCovered)
                 {
-                    <p class="pcon-availability__reason">@(availability?.RejectionReason ?? "No se pudo simular el saldo disponible.")</p>
+                    <p class="pcon-availability__reason">@(availabilityError ?? availability?.RejectionReason ?? "No se pudo simular el saldo disponible.")</p>
                 }
                 else
                 {
@@ -182,6 +182,7 @@
     private bool saving;
     private bool readOnly;
     private bool availabilityLoading;
+    private string? availabilityError;
     private int? selectedAlternativeIndex;
     private VacationPlanningAvailabilityDto? availability;
 
@@ -217,19 +218,30 @@
 
     private async Task LoadAvailabilityAsync()
     {
-        if (Item.RequestStart is not { } start || Item.RequestEnd is not { } end || Item.VacationId is not { } vacationId) return;
         availabilityLoading = true;
+        availabilityError = null;
         try
         {
+            if (Item.RequestStart is not { } start || Item.RequestEnd is not { } end || Item.VacationId is not { } vacationId)
+            {
+                availabilityError = "La solicitud no incluye fechas válidas para consultar su disponibilidad. Actualiza la conciliación e intenta nuevamente.";
+                return;
+            }
+
             availability = await TeamService.SimularDisponibilidadAsync(
                 BossEmployeeId, EmployeeId, start, end, unrestricted: false, excludePlanId: Item.PlanId,
                 cancellationToken: default, excludeVacationId: vacationId);
-            selectedAlternativeIndex = availability?.Alternatives.Count == 1 ? 0 : null;
+            selectedAlternativeIndex = availability is { Alternatives.Count: > 0 }
+                ? VacationPlanningAllocationPreference.RecommendedIndex(availability.Alternatives)
+                : null;
+            if (availability is null)
+                availabilityError = "No se pudo consultar la disponibilidad. Intenta nuevamente.";
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
             Logger.LogWarning(exception, "No se pudo simular la distribución para la solicitud {VacationId}.", Item.VacationId);
             availability = null;
+            availabilityError = "No se pudo consultar el saldo y los bloques disponibles. Intenta nuevamente.";
         }
         finally
         {

@@ -123,6 +123,39 @@ public sealed class VacationManagementServiceTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Employee_search_matches_exact_employee_id()
+    {
+        var matches = await service.SearchEmployeesAsync("10");
+
+        var employee = Assert.Single(matches);
+        Assert.Equal(10, employee.EmployeeId);
+        Assert.Equal("Ana Pérez", employee.Name);
+    }
+
+    [Theory]
+    [InlineData("Erick")]
+    [InlineData("Erick Escalante")]
+    [InlineData("Escalante Villarreal")]
+    [InlineData("Erick Villarreal")]
+    [InlineData("6887")]
+    [InlineData("44556677")]
+    [InlineData("  éRiCk   vIlLaRrEaL ")]
+    public async Task Employee_search_matches_independent_normalized_tokens(string term)
+    {
+        db.Employees.Add(new Employee
+        {
+            EmployeeId = 6887, CompanyId = 2, FullName = "Erick Raul Escalante Villarreal",
+            Email = "erick@test.local", DocumentType = "DNI", DocumentNumber = "44556677",
+            HireDate = new DateOnly(2020, 1, 1), Status = "activo"
+        });
+        await db.SaveChangesAsync();
+
+        var matches = await service.SearchEmployeesAsync(term);
+
+        Assert.Contains(matches, employee => employee.EmployeeId == 6887);
+    }
+
+    [Fact]
     public async Task Dashboard_does_not_flag_valid_allocations_or_documentary_historical_agreements()
     {
         var dashboard = await service.GetDashboardAsync(new VacationManagementDashboardQuery());

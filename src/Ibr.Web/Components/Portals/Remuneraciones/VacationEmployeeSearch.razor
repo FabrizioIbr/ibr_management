@@ -1,0 +1,166 @@
+@using Ibr.Application.Remuneraciones
+@inject IVacationManagementService Management
+@implements IDisposable
+
+<section class="ekos-employee-picker" role="search" aria-label="Buscar expediente vacacional">
+    @if (SelectedEmployee is { } employee && !editing)
+    {
+        <div class="ekos-employee-picker__selected">
+            <Avatar Name="@employee.Name" />
+            <span class="ekos-employee-picker__identity"><strong>@employee.Name</strong><small>@(employee.Department ?? "Departamento no informado") · @(employee.Status ?? "Estado laboral no informado")</small></span>
+            <EkosButton Icon="search" Variant='@("quiet")' OnClick="StartChange">Cambiar</EkosButton>
+            <EkosButton Icon="close" Variant='@("quiet")' OnClick="ClearSelectionAsync">Limpiar selección</EkosButton>
+        </div>
+    }
+    else
+    {
+        @if (SelectedEmployee is null)
+        {
+            <div class="ekos-employee-picker__intro">
+                <span><EkosIcon Name="person" /></span>
+                <h2>Busca un colaborador</h2>
+                <p>Selecciona a una persona para revisar sus períodos, solicitudes y movimientos vacacionales.</p>
+            </div>
+        }
+        <label class="ekos-employee-picker__label" for="rem-employee-search">Buscar colaborador</label>
+        <div class="ekos-employee-picker__field" @onkeydown="HandleKeyDown" @onkeydown:stopPropagation="true">
+            <EkosIcon Name="search" />
+            <input id="rem-employee-search" type="search" value="@searchText" placeholder="Buscar por nombre, documento o ID"
+                   aria-label="Buscar por nombre, documento o ID" aria-controls="rem-employee-search-results"
+                   aria-expanded="@IsResultsOpen" aria-autocomplete="list" aria-activedescendant="@ActiveDescendant"
+                   autocomplete="off" autofocus="@editing" @oninput="SearchChangedAsync" />
+            @if (!string.IsNullOrWhiteSpace(searchText))
+            {
+                <button type="button" class="ekos-employee-picker__clear" aria-label="Limpiar búsqueda" @onclick="ClearQuery"><EkosIcon Name="close" /></button>
+            }
+            @if (searching) { <EkosIcon Name="spinner" /> }
+            @if (IsResultsOpen)
+            {
+                <ul id="rem-employee-search-results" class="ekos-employee-picker__results" role="listbox" aria-label="Colaboradores encontrados">
+                    @for (var index = 0; index < results.Count; index++)
+                    {
+                        var result = results[index];
+                        var optionId = $"rem-employee-option-{result.EmployeeId}";
+                        <li id="@optionId" role="option" aria-selected="@(activeIndex == index)" class="@(activeIndex == index ? "is-active" : null)">
+                            <button type="button" @onmousedown:preventDefault="true" @onclick="() => SelectAsync(result)">
+                                <Avatar Name="@result.Name" />
+                                <span class="ekos-employee-picker__result-identity"><strong>@result.Name</strong><small>@(result.Department ?? "Departamento no informado")</small></span>
+                                <span class="ekos-employee-picker__status">@(result.Status ?? "Estado no informado")</span>
+                            </button>
+                        </li>
+                    }
+                </ul>
+            }
+            else if (error is not null)
+            {
+                <div class="ekos-employee-picker__results ekos-employee-picker__message" role="alert">@error <button type="button" @onclick="RetryAsync">Reintentar</button></div>
+            }
+            else if (completedSearch && !searching && results.Count == 0)
+            {
+                <div class="ekos-employee-picker__results ekos-employee-picker__message" role="status">No encontramos colaboradores con ese dato.</div>
+            }
+        </div>
+        @if (SelectedEmployee is not null) { <button type="button" class="ekos-employee-picker__cancel" @onclick="CancelChange">Cancelar</button> }
+    }
+</section>
+
+@code {
+    [Parameter] public VacationManagementEmployeeOptionDto? SelectedEmployee { get; set; }
+    [Parameter] public EventCallback<VacationManagementEmployeeOptionDto> EmployeeSelected { get; set; }
+    [Parameter] public EventCallback EmployeeCleared { get; set; }
+
+    private string searchText = string.Empty;
+    private IReadOnlyList<VacationManagementEmployeeOptionDto> results = [];
+    private CancellationTokenSource? searchCancellation;
+    private string? error;
+    private bool searching, editing, completedSearch;
+    private bool disposed;
+    private int activeIndex = -1;
+    private bool IsResultsOpen => searching || error is not null || (completedSearch && results.Count > 0);
+    private string? ActiveDescendant => activeIndex >= 0 && activeIndex < results.Count ? $"rem-employee-option-{results[activeIndex].EmployeeId}" : null;
+
+    private async Task SearchChangedAsync(ChangeEventArgs args)
+    {
+        searchText = args.Value?.ToString() ?? string.Empty;
+        error = null;
+        completedSearch = false;
+        activeIndex = -1;
+        CancelPendingSearch();
+        results = [];
+        if (searchText.Trim().Length < 2) { searching = false; return; }
+
+        var source = new CancellationTokenSource();
+        var query = searchText;
+        searchCancellation = source;
+        searching = true;
+        await InvokeAsync(StateHasChanged);
+        try
+        {
+            await Task.Delay(300, source.Token);
+            var found = await Management.SearchEmployeesAsync(query, cancellationToken: source.Token);
+            if (!ReferenceEquals(searchCancellation, source) || source.IsCancellationRequested) return;
+            results = found;
+            completedSearch = true;
+        }
+        catch (OperationCanceledException) when (source.IsCancellationRequested) { }
+        catch (Exception)
+        {
+            if (ReferenceEquals(searchCancellation, source) && !source.IsCancellationRequested)
+            {
+                error = "No se pudo buscar al colaborador. Comprueba la conexión e inténtalo nuevamente.";
+                completedSearch = true;
+            }
+        }
+        finally
+        {
+            var isCurrentSearch = ReferenceEquals(searchCancellation, source);
+            if (isCurrentSearch)
+            {
+                searchCancellation = null;
+                searching = false;
+            }
+            source.Dispose();
+            if (isCurrentSearch && !disposed)
+                await InvokeAsync(StateHasChanged);
+        }
+    }
+
+    private Task HandleKeyDown(KeyboardEventArgs args)
+    {
+        if (args.Key == "ArrowDown" && results.Count > 0) { activeIndex = (activeIndex + 1) % results.Count; }
+        else if (args.Key == "ArrowUp" && results.Count > 0) { activeIndex = activeIndex <= 0 ? results.Count - 1 : activeIndex - 1; }
+        else if (args.Key == "Enter" && activeIndex >= 0 && activeIndex < results.Count) return SelectAsync(results[activeIndex]);
+        else if (args.Key == "Escape") { CancelPendingSearch(); searching = false; results = []; completedSearch = false; activeIndex = -1; }
+        return Task.CompletedTask;
+    }
+
+    private async Task SelectAsync(VacationManagementEmployeeOptionDto employee)
+    {
+        CancelPendingSearch();
+        searching = false;
+        results = [];
+        searchText = string.Empty;
+        editing = false;
+        completedSearch = false;
+        await EmployeeSelected.InvokeAsync(employee);
+    }
+
+    private void StartChange() { CancelPendingSearch(); searching = false; editing = true; results = []; searchText = string.Empty; }
+    private void CancelChange() { CancelPendingSearch(); searching = false; editing = false; results = []; searchText = string.Empty; }
+    private void ClearQuery() { CancelPendingSearch(); searchText = string.Empty; results = []; error = null; completedSearch = false; searching = false; }
+    private Task ClearSelectionAsync() { editing = false; ClearQuery(); return EmployeeCleared.InvokeAsync(); }
+    private Task RetryAsync() => SearchChangedAsync(new ChangeEventArgs { Value = searchText });
+
+    private void CancelPendingSearch()
+    {
+        var pending = searchCancellation;
+        searchCancellation = null;
+        pending?.Cancel();
+    }
+
+    public void Dispose()
+    {
+        disposed = true;
+        CancelPendingSearch();
+    }
+}

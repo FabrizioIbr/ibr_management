@@ -2,6 +2,7 @@ using Ibr.Application.Integrations;
 using Ibr.Application.Time;
 using Ibr.Application.Vacations.Alerts;
 using Ibr.Domain.Entities;
+using Microsoft.Extensions.Options;
 
 namespace Ibr.Infrastructure.Integrations;
 
@@ -25,7 +26,11 @@ internal sealed class VacationAlertsGenerateJob(
     {
         var today = clock.PeruToday();
         var period = new DateOnly(today.Year, today.Month, 1);
-        var result = await alerts.GenerateAsync(new VacationAlertGenerationRequest(period, DryRun: false), cancellationToken);
+        var selectedIds = context.EmployeeIds?.Where(id => id > 0).Distinct().ToArray();
+        if (context.EmployeeId is int employeeId && employeeId > 0)
+            selectedIds = (selectedIds ?? []).Append(employeeId).Distinct().ToArray();
+        var result = await alerts.GenerateAsync(new VacationAlertGenerationRequest(
+            period, DryRun: false, AprobadorEmployeeIds: selectedIds), cancellationToken);
 
         var notes = new List<string>();
         if (result.SinAprobador.Count > 0)
@@ -46,7 +51,8 @@ internal sealed class VacationAlertsGenerateJob(
 /// el interruptor de envío, la idempotencia y las reglas de vigencia.
 /// </summary>
 internal sealed class VacationAlertsSendJob(
-    IVacationAlertNotificationDispatcher dispatcher) : IIntegrationJob
+    IVacationAlertNotificationDispatcher dispatcher,
+    IOptions<VacationAlertsOptions> options) : IIntegrationJob
 {
     public const string JobCode = "vacation-alerts-send";
 
@@ -60,8 +66,15 @@ internal sealed class VacationAlertsSendJob(
 
     public async Task<IntegrationJobResult> RunAsync(IntegrationJobContext context, CancellationToken cancellationToken)
     {
+        if (!string.Equals(context.TriggerType, IntegrationTrigger.Manual, StringComparison.OrdinalIgnoreCase))
+        {
+            return new IntegrationJobResult(
+                Notes: "El envío automático de comunicaciones vacacionales permanece bloqueado hasta autorización expresa.");
+        }
+
         var result = await dispatcher.DispatchAsync(
-            new VacationAlertDispatchRequest(DryRun: false, MaxNotifications: 100),
+            new VacationAlertDispatchRequest(DryRun: false, MaxNotifications: options.Value.MaxPorCorrida,
+                NotificationIds: context.NotificationIds),
             cancellationToken);
 
         return new IntegrationJobResult(

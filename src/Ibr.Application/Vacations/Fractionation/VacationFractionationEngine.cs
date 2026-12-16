@@ -178,7 +178,8 @@ public sealed record VacationFractionationDiagnostic(
     DateOnly? ExpirationDate = null,
     decimal AdvancedDays = 0m,
     IReadOnlyList<VacationFractionationReservation>? Reservations = null,
-    IReadOnlyList<VacationFractionationPlanned>? Planned = null);
+    IReadOnlyList<VacationFractionationPlanned>? Planned = null,
+    VacationExpiredPolicy ExpiredPolicy = VacationExpiredPolicy.Carry);
 
 public sealed record VacationFractionationDistributionLeg(
     VacationFractionationBlock Block,
@@ -588,7 +589,8 @@ public static class VacationFractionationEngine
             EffectiveCommitments: fixed7Reserved + fixed8Reserved + flexibleReserved
                                   + fixed7Planned + fixed8Planned + flexiblePlanned,
             AuthorizedAvailability: authorizedAvailability,
-            ExecutableDaysAvailable: decimal.ToInt32(decimal.Truncate(authorizedAvailability)));
+            ExecutableDaysAvailable: decimal.ToInt32(decimal.Truncate(authorizedAvailability)),
+            ExpiredPolicy: input.ExpiredPolicy);
 
         if (!calculateProjection
             || policy == VacationFractionationPolicy.ReviewRequired

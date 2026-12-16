@@ -171,6 +171,19 @@ public sealed class VacationLedgerRegularizationService(
             RealInconsistency: ambiguousCurrent,
             OriginalConfidence: ledger.Select(row => row.Confidence).FirstOrDefault(value => !string.IsNullOrWhiteSpace(value)) ?? "Baja"));
 
+        if (evaluation.ProposedConfidence == VacationConfidenceReevaluation.Baja
+            && evaluation.Reason == "Sin evidencia C3 suficiente para sustentar los derechos."
+            && await HasValidPreAnnualTruncasEvidenceAsync(
+                db, employee, today, vinculo, currentPeriod, earned, proportional, ledger, movements,
+                truncasDelta, ambiguousCurrent, evaluation, cancellationToken))
+        {
+            evaluation = evaluation with
+            {
+                ProposedConfidence = VacationConfidenceReevaluation.Media,
+                Reason = "Vínculo vigente antes del primer devengo anual; truncas proporcionales C3 completas y conciliadas.",
+            };
+        }
+
         var relaxReview = apply && evaluation.ProposedConfidence != VacationConfidenceReevaluation.Baja;
 
         // La validez del devengo actual es independiente de la confianza histÃ³rica: si C3 sustenta
@@ -576,6 +589,95 @@ public sealed class VacationLedgerRegularizationService(
         }
 
         return actions;
+    }
+
+    private static async Task<bool> HasValidPreAnnualTruncasEvidenceAsync(
+        IbrDbContext db,
+        Employee employee,
+        DateOnly today,
+        string vinculo,
+        string? currentPeriod,
+        IReadOnlyList<VacationApiBuk> earned,
+        IReadOnlyList<VacationApiBuk> proportional,
+        IReadOnlyList<VacationLedgerFinal> ledger,
+        IReadOnlyList<VacationMovement> movements,
+        decimal truncasDelta,
+        bool ambiguousCurrent,
+        VacationConfidenceReevaluation.Result evaluation,
+        CancellationToken cancellationToken)
+    {
+        if (employee.HireDate is not { } hireDate
+            || today >= hireDate.AddYears(1)
+            || earned.Count != 0
+            || proportional.Count == 0
+            || currentPeriod is null
+            || Math.Abs(truncasDelta) > Tolerance
+            || ambiguousCurrent
+            || evaluation.RequestsWithoutAttribution.Count > 0
+            || evaluation.RequestsWithExcessiveAttribution.Count > 0
+            || evaluation.RequestsWithIncompleteIdentity.Count > 0)
+            return false;
+
+        var employeePeriods = await db.EmployeePeriods.AsNoTracking()
+            .Where(row => row.EmployeeId == employee.EmployeeId)
+            .ToListAsync(cancellationToken);
+        IReadOnlyList<VacationLaborLink> links;
+        try
+        {
+            links = VacationLaborLinkResolver.Resolve(
+                employee.EmployeeId, employee.HireDate, employee.FechaCese, employeePeriods);
+        }
+        catch (InvalidOperationException)
+        {
+            return false;
+        }
+
+        var currentLink = VacationLaborLinkResolver.Current(links);
+        var currentPeriodFromLink = currentLink is null
+            ? null
+            : VacationPeriodResolver.Resolve(today, currentLink.HireDate);
+        if (currentLink is null
+            || !currentLink.Contains(today)
+            || !string.Equals(currentLink.VinculoLaboralId, vinculo, StringComparison.OrdinalIgnoreCase)
+            || currentPeriodFromLink is null
+            || !string.Equals(currentPeriodFromLink.Label, currentPeriod, StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        if (ledger.Any(row =>
+                (string.Equals(row.BagType, VacationLedgerCategory.Legales, StringComparison.Ordinal)
+                 || string.Equals(row.BagType, VacationLedgerCategory.LegalesVencidas, StringComparison.Ordinal))
+                && row.EarnedDays > Tolerance))
+            return false;
+
+        if (movements.Any(row =>
+                (string.Equals(row.Type, VacationMovementType.Devengo, StringComparison.Ordinal)
+                 || string.Equals(row.Type, VacationMovementType.Ajuste, StringComparison.Ordinal))
+                && !string.Equals(row.Bag, VacationMovementBag.Truncas, StringComparison.Ordinal)))
+            return false;
+
+        var proportionalForCurrentPeriod = proportional
+            .Where(row => string.Equals(Label(row.PeriodStartDate), currentPeriod, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+        if (proportionalForCurrentPeriod.Count == 0
+            || proportionalForCurrentPeriod.Any(row => row.Compensated || row.EarnedDays <= 0m))
+            return false;
+
+        var latestQuery = await db.VacationConsolidationEvidences.AsNoTracking()
+            .Where(row => row.EmployeeId == employee.EmployeeId
+                          && row.VinculoLaboralId == currentLink.VinculoLaboralId
+                          && row.EarningPeriodId == currentPeriod
+                          && row.TrackingId == null)
+            .OrderByDescending(row => row.QueriedAt)
+            .ThenByDescending(row => row.Id)
+            .FirstOrDefaultAsync(cancellationToken);
+
+        return latestQuery is not null
+               && latestQuery.IsComplete
+               && string.Equals(latestQuery.QueryResult, VacationConsolidationEvidenceResult.CompleteValid,
+                   StringComparison.Ordinal)
+               && !string.IsNullOrWhiteSpace(latestQuery.Fingerprint)
+               && (latestQuery.Evaluation == VacationConsolidationEvidenceEvaluation.NoEvidence
+                   || latestQuery.Evaluation == VacationConsolidationEvidenceEvaluation.Accepted);
     }
 
     private static EmployeePlan EmptyPlan(int employeeId, string reason) =>

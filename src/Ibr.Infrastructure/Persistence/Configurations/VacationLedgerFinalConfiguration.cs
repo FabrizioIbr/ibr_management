@@ -28,7 +28,6 @@ public class VacationLedgerFinalConfiguration : IEntityTypeConfiguration<Vacatio
         builder.Property(e => e.AccumulatedDays).HasColumnName("Acumuladas").HasColumnType("decimal(12,4)");
         builder.Property(e => e.PendingBalance).HasColumnName("SaldoPendiente").HasColumnType("decimal(12,4)");
 
-        builder.Property(e => e.SourceLoteId).HasColumnName("LoteOrigen");
         builder.Property(e => e.CalculatedAt).HasColumnName("CalculadoEl").HasColumnType("datetime2")
             .HasDefaultValueSql("(sysutcdatetime())");
         builder.Property(e => e.IsCurrent).HasColumnName("EsVigente").HasDefaultValue(true);

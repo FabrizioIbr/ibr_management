@@ -282,7 +282,9 @@ internal sealed class GraphMailService : IMailService
                 {
                     Name = attachment.FileName,
                     ContentType = attachment.ContentType,
-                    ContentBytes = Convert.ToBase64String(attachment.Content)
+                    ContentBytes = Convert.ToBase64String(attachment.Content),
+                    ContentId = attachment.ContentId,
+                    IsInline = attachment.IsInline
                 })
                 .ToList();
         }
@@ -445,5 +447,9 @@ internal sealed class GraphMailService : IMailService
         public string ContentType { get; init; } = "application/octet-stream";
 
         public string ContentBytes { get; init; } = string.Empty;
+
+        public string? ContentId { get; init; }
+
+        public bool IsInline { get; init; }
     }
 }

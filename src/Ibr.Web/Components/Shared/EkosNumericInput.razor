@@ -1,0 +1,18 @@
+@typeparam TValue
+<input class="ekos-field" type="number" value="@Value" min="@Min" max="@Max" step="@Step" placeholder="@Placeholder" disabled="@Disabled" aria-label="@AriaLabel" @attributes="AdditionalAttributes" @onchange="Changed" />
+@code {
+    [Parameter] public TValue Value { get; set; } = default!;
+    [Parameter] public EventCallback<TValue> ValueChanged { get; set; }
+    [Parameter] public object? Min { get; set; }
+    [Parameter] public object? Max { get; set; }
+    [Parameter] public object Step { get; set; } = "any";
+    [Parameter] public string? Placeholder { get; set; }
+    [Parameter] public string? AriaLabel { get; set; }
+    [Parameter] public bool Disabled { get; set; }
+    [Parameter(CaptureUnmatchedValues = true)] public IReadOnlyDictionary<string, object>? AdditionalAttributes { get; set; }
+    private async Task Changed(ChangeEventArgs args)
+    {
+        if (BindConverter.TryConvertTo<TValue>(args.Value, System.Globalization.CultureInfo.CurrentCulture, out var value))
+            await ValueChanged.InvokeAsync(value);
+    }
+}

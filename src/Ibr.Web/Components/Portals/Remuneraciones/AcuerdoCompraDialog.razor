@@ -1,8 +1,7 @@
-﻿@using Ibr.Application.Remuneraciones
+@using Ibr.Application.Remuneraciones
 @using Ibr.Application.Time
 @inject IRemuneracionesService RemuneracionesService
 @inject TimeProvider Clock
-@inject DialogService DialogService
 
 <div class="ibr-remu-form">
     @if (!EmployeeLocked)
@@ -10,9 +9,9 @@
     <div class="ibr-field ibr-field--wide">
         <label class="ibr-field__label" for="compra-buscar">Buscar empleado <span class="ibr-field__required">*</span></label>
         <div class="ibr-remu-form__search">
-            <RadzenTextBox id="compra-buscar" Value="@busqueda" Change="@(async text => await BuscarEmpleadoAsync(text))" Immediate="true"
+            <EkosTextField id="compra-buscar" Value="@busqueda" Change="@(async text => await BuscarEmpleadoAsync(text))" Immediate="true"
                            Placeholder="Nombre, apellido o DNI…" MaxLength="100" aria-label="Buscar empleado por nombre o DNI" />
-            <RadzenButton Icon="search" ButtonStyle="ButtonStyle.Base" Variant="Variant.Outlined"
+            <EkosButton Icon="search" ButtonStyle="ButtonStyle.Base" Variant="Variant.Outlined"
                           Click="@(() => BuscarEmpleadoAsync(busqueda))" Disabled="@searching" title="Buscar en Empleados" />
         </div>
         @if (showSuggestions)
@@ -21,7 +20,7 @@
                 @if (searching)
                 {
                     <div class="ibr-suggest__empty">
-                        <RadzenProgressBarCircular ShowValue="false" Mode="ProgressBarMode.Indeterminate" Size="ProgressBarCircularSize.Small" /> Buscando…
+                        <EkosIcon Icon="spinner" /> Buscando…
                     </div>
                 }
                 else if (suggestions.Count == 0)
@@ -42,7 +41,7 @@
         }
         @if (employeeError is not null)
         {
-            <span class="ibr-remu-form__error"><RadzenIcon Icon="error" />@employeeError</span>
+            <span class="ibr-remu-form__error"><EkosIcon Icon="error" />@employeeError</span>
         }
         else
         {
@@ -53,7 +52,7 @@
 
     <div class="ibr-field ibr-field--wide ibr-remu-form__name">
         <label class="ibr-field__label" for="compra-nombre">Nombre completo</label>
-        <RadzenTextBox id="compra-nombre" Value="@nombreEmpleado" ReadOnly="true"
+        <EkosTextField id="compra-nombre" Value="@nombreEmpleado" ReadOnly="true"
                        Placeholder="Se completa al elegir un empleado" aria-label="Nombre completo del empleado" />
         @if (!string.IsNullOrWhiteSpace(dniEmpleado))
         {
@@ -67,29 +66,29 @@
 
     <div class="ibr-field">
         <label class="ibr-field__label" for="compra-periodo">Periodo comprado <span class="ibr-field__required">*</span></label>
-        <RadzenDropDown id="compra-periodo" TValue="string" @bind-Value="periodo" Data="@periodos" AllowClear="false"
+        <EkosDropDown id="compra-periodo" TValue="string" @bind-Value="periodo" Data="@periodos" AllowClear="false"
                         Placeholder="Selecciona un periodo" style="width:100%" />
     </div>
 
     <div class="ibr-field">
         <label class="ibr-field__label" for="compra-dias">Días comprados <span class="ibr-field__required">*</span></label>
-        <RadzenNumeric id="compra-dias" TValue="decimal?" @bind-Value="dias" Min="@(0.01m)" Max="@(999.99m)" Step="0.5" style="width:100%" />
+        <EkosNumericInput id="compra-dias" TValue="decimal?" @bind-Value="dias" Min="@(0.01m)" Max="@(999.99m)" Step="0.5" style="width:100%" />
     </div>
 
     <div class="ibr-field">
         <label class="ibr-field__label" for="compra-monto">Monto pagado <span class="ibr-field__hint">(opcional)</span></label>
-        <RadzenNumeric id="compra-monto" TValue="decimal?" @bind-Value="montoPagado" Min="@(0m)" Max="@(99_999_999.99m)" Step="0.01" style="width:100%" />
+        <EkosNumericInput id="compra-monto" TValue="decimal?" @bind-Value="montoPagado" Min="@(0m)" Max="@(99_999_999.99m)" Step="0.01" style="width:100%" />
     </div>
 
     <div class="ibr-field">
         <label class="ibr-field__label" for="compra-fecha">Fecha del documento <span class="ibr-field__required">*</span></label>
-        <RadzenDatePicker id="compra-fecha" TValue="DateOnly?" @bind-Value="fecha" DateFormat="dd/MM/yyyy" Placeholder="dd/mm/aaaa" style="width:100%" />
+        <EkosDateInput id="compra-fecha" TValue="DateOnly?" @bind-Value="fecha" DateFormat="dd/MM/yyyy" Placeholder="dd/mm/aaaa" style="width:100%" />
     </div>
 
     <div class="ibr-field">
         <label class="ibr-field__label">Documento subido a Buk</label>
         <div class="ibr-field__switch">
-            <RadzenSwitch @bind-Value="documentoSubidoBuk" Name="compra-buk" />
+            <EkosCheckBox @bind-Value="documentoSubidoBuk" Name="compra-buk" />
             <span class="ibr-field__hint">@(documentoSubidoBuk ? "Sí" : "No")</span>
         </div>
     </div>
@@ -97,14 +96,14 @@
     <div class="ibr-field">
         <label class="ibr-field__label">Documento firmado</label>
         <div class="ibr-field__switch">
-            <RadzenSwitch @bind-Value="documentoFirmado" Name="compra-firmado" />
+            <EkosCheckBox @bind-Value="documentoFirmado" Name="compra-firmado" />
             <span class="ibr-field__hint">@(documentoFirmado ? "Sí" : "No")</span>
         </div>
     </div>
 
     <div class="ibr-field">
         <label class="ibr-field__label" for="compra-estado">Estado <span class="ibr-field__required">*</span></label>
-        <RadzenDropDown id="compra-estado" TValue="string" @bind-Value="estado" Data="@EstadosRemuneracion.Compra" AllowClear="false" style="width:100%" />
+        <EkosDropDown id="compra-estado" TValue="string" @bind-Value="estado" Data="@EstadosRemuneracion.Compra" AllowClear="false" style="width:100%" />
     </div>
 
     <div class="ibr-field ibr-field--wide">
@@ -130,12 +129,12 @@
         </div>
         @foreach (var warning in simulation.Advertencias)
         {
-            <div class="ibr-remu-form__error" style="margin-top:.35rem"><RadzenIcon Icon="warning" />@warning</div>
+            <div class="ibr-remu-form__error" style="margin-top:.35rem"><EkosIcon Icon="warning" />@warning</div>
         }
         @if (simulation.ConflictosPlanificacion.Count > 0)
         {
             <div class="ibr-remu-form__error" style="margin-top:.35rem">
-                <RadzenIcon Icon="event_busy" />
+                <EkosIcon Icon="event_busy" />
                 Conflictos con planificación:
                 @foreach (var conflict in simulation.ConflictosPlanificacion)
                 {
@@ -148,21 +147,22 @@
 
 @if (error is not null)
 {
-    <span class="ibr-remu-form__error" style="margin-top:.75rem"><RadzenIcon Icon="error" />@error</span>
+    <span class="ibr-remu-form__error" style="margin-top:.75rem"><EkosIcon Icon="error" />@error</span>
 }
 
 <div class="ibr-remu-form__footer">
-    <RadzenButton Text="Cancelar" ButtonStyle="ButtonStyle.Base" Variant="Variant.Outlined"
-                  Click="@(() => DialogService.Close(false))" Disabled="@saving" />
-    <RadzenButton Text="Previsualizar" Icon="preview" ButtonStyle="ButtonStyle.Base" Variant="Variant.Outlined"
+    <EkosButton Text="Cancelar" ButtonStyle="ButtonStyle.Base" Variant="Variant.Outlined"
+                  Click="@(() => OnClose.InvokeAsync(false))" Disabled="@saving" />
+    <EkosButton Text="Previsualizar" Icon="preview" ButtonStyle="ButtonStyle.Base" Variant="Variant.Outlined"
                   Click="PreviewAsync" IsBusy="@simulating" BusyText="Simulando…" Disabled="@saving" />
-    <RadzenButton Text="@(Acuerdo is null ? "Guardar compra" : "Guardar cambios")" Icon="save"
+    <EkosButton Text="@(Acuerdo is null ? "Guardar compra" : "Guardar cambios")" Icon="save"
                   ButtonStyle="ButtonStyle.Primary" Click="SaveAsync" IsBusy="@saving" BusyText="Guardando…" Disabled="@saving" />
 </div>
 
 @code {
     [Parameter] public AcuerdoCompraDto? Acuerdo { get; set; }
     [Parameter] public EmpleadoWorkbenchDto? Empleado { get; set; }
+    [Parameter] public EventCallback<bool?> OnClose { get; set; }
 
     private bool EmployeeLocked => Empleado is not null || Acuerdo is not null;
 
@@ -384,7 +384,7 @@
             var result = await RemuneracionesService.SaveAcuerdoAsync(input);
             if (result.Succeeded)
             {
-                DialogService.Close(true);
+                await OnClose.InvokeAsync(true);
             }
             else
             {

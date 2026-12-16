@@ -1248,3 +1248,65 @@
 .ibr-cycle-history__item span { font-size: .72rem; color: var(--ibr-text-muted); font-weight: 650; }
 .ibr-cycle-history__item strong { font-size: .95rem; }
 .ibr-cycle-history__item small { font-size: .68rem; color: var(--ibr-text-subtle); }
+
+/* Indicadores V2: jerarquía del horizonte y distribución mensual compacta. */
+.ibr-cycle-heading {
+    align-items: flex-start;
+    border-color: var(--ibr-border);
+    background: var(--ibr-surface);
+    box-shadow: 0 1px 2px rgb(15 23 42 / 4%);
+}
+
+.ibr-cycle-heading > div:first-child { display: grid; gap: .2rem; }
+.ibr-cycle-heading > div:first-child strong { color: var(--ibr-text-strong); font-size: 1rem; }
+.ibr-cycle-heading > div:first-child span { color: var(--ibr-blue); font-weight: 650; }
+.ibr-cycle-heading > div:last-child { justify-content: flex-end; }
+
+.ibr-cycle-stats {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-auto-rows: minmax(8.5rem, auto);
+    align-items: stretch;
+}
+
+.ibr-cycle-stats ::deep .ibr-stat { height: 100%; }
+
+.ibr-cycle-timeline { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+
+.ibr-future-risk-table { display: grid; gap: .65rem; }
+.ibr-future-risk-table .ibr-card__head { margin: 0; }
+.ibr-future-risk-table__scroll { overflow-x: auto; }
+.ibr-future-risk-table__table { width: 100%; border-collapse: collapse; font-size: .875rem; }
+.ibr-future-risk-table__table th,
+.ibr-future-risk-table__table td { padding: .7rem .8rem; border-bottom: 1px solid var(--ibr-border); text-align: left; }
+.ibr-future-risk-table__table thead th {
+    background: #F8FAFC;
+    color: var(--ibr-text-muted);
+    font-size: .72rem;
+    font-weight: 750;
+    letter-spacing: .035em;
+    text-transform: uppercase;
+}
+.ibr-future-risk-table__table tbody th { color: var(--ibr-text-strong); font-weight: 700; white-space: nowrap; }
+.ibr-future-risk-table__table td:last-child { text-align: right; font-weight: 750; font-variant-numeric: tabular-nums; }
+.ibr-risk-tag { display: inline-flex; align-items: center; padding: .2rem .55rem; border-radius: 999px; font-size: .75rem; font-weight: 700; white-space: nowrap; }
+.ibr-risk-tag--critical { background: #FEE2E2; color: #991B1B; }
+.ibr-risk-tag--high { background: #FEF3C7; color: #854D0E; }
+.ibr-risk-tag--monitor { background: #E2E8F0; color: #334155; }
+.ibr-future-risk-table__people summary { color: var(--ibr-blue); cursor: pointer; font-weight: 650; }
+.ibr-future-risk-table__people ul { display: grid; gap: .35rem; margin: .5rem 0 0; padding: 0; list-style: none; }
+.ibr-future-risk-table__people li { display: flex; justify-content: space-between; gap: 1rem; color: var(--ibr-text); }
+.ibr-future-risk-table__people li strong { white-space: nowrap; font-variant-numeric: tabular-nums; }
+
+@media (max-width: 900px) {
+    .ibr-cycle-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+@media (max-width: 700px) {
+    .ibr-cycle-heading > div:last-child { justify-content: flex-start; }
+    .ibr-cycle-timeline { grid-template-columns: 1fr; }
+}
+
+@media (max-width: 540px) {
+    .ibr-cycle-stats { grid-template-columns: 1fr; }
+    .ibr-future-risk-table__table { min-width: 34rem; }
+}

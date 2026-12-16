@@ -577,28 +577,17 @@ public sealed class RemuneracionesService(
         var lacksEvidence = string.IsNullOrWhiteSpace(movement.ReferenceType)
                             && movement.ReferenceId is null
                             && string.IsNullOrWhiteSpace(movement.PostingKey);
-        var hasConciliation = await db.Conciliaciones.AsNoTracking()
-            .AnyAsync(row => row.EmployeeId == input.EmployeeId, cancellationToken);
-        if (hasConciliation)
-        {
-            warnings.Add("Existen conciliaciones vigentes para el colaborador; se presenta como observación.");
-        }
-
         var eligible = !lacksEvidence;
         var state = !eligible
             ? DiagnosticoHistoricoEstado.EvidenciaInsuficiente
-            : hasConciliation
-                ? DiagnosticoHistoricoEstado.DiferenciaFuentes
-                : DiagnosticoHistoricoEstado.PendienteImputacion;
+            : DiagnosticoHistoricoEstado.PendienteImputacion;
 
         var detail = !eligible
-            ? "Falta evidencia documental suficiente; la operación queda pendiente de revisión."
-            : hasConciliation
-                ? "La simulación preserva el saldo global, pero hay conciliaciones que requieren revisión antes de aplicar."
-                : "La simulación preserva el saldo global; lista para revisión y confirmación de Remuneraciones.";
+            ? "Falta evidencia documental suficiente; la operaci�n queda pendiente de revisi�n."
+            : "La simulaci�n preserva el saldo global; lista para revisi�n y confirmaci�n de Remuneraciones.";
 
         return new ConciliacionHistoricaSimulacionDto(
-            eligible && !hasConciliation,
+            eligible,
             state,
             detail,
             movement.Id,

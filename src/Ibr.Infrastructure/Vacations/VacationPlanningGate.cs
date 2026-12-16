@@ -21,7 +21,9 @@ public sealed class VacationPlanningGate(
 {
     public const int VacationEndpointId = 3;
     private const string LockResource = "iBr.Management.VacationPlanning.Endpoint3";
+    private const string IndicatorsDependencyLockResource = "iBr.Management.Indicators.VacationDependency";
     private static readonly SemaphoreSlim NonSqlGate = new(1, 1);
+    private static readonly SemaphoreSlim NonSqlIndicatorsDependencyGate = new(1, 1);
 
     public async Task<IAsyncDisposable> EnterPlanningWriteAsync(CancellationToken cancellationToken = default)
     {
@@ -75,6 +77,39 @@ public sealed class VacationPlanningGate(
         return await AcquireAsync("Exclusive", timeoutMilliseconds: 10_000, cancellationToken);
     }
 
+    /// <summary>
+    /// Retiene un lock compartido durante la captura oficial de Indicadores. La sincronización
+    /// de Vacaciones usa el modo exclusivo del mismo recurso y no puede modificar el LedgerFinal
+    /// mientras se calcula la fotografía.
+    /// </summary>
+    public async Task<IAsyncDisposable?> TryEnterIndicatorsCaptureAsync(
+        CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            return await AcquireAsync("Shared", timeoutMilliseconds: 250, cancellationToken);
+        }
+        catch (VacationPlanningSyncRunningException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>Serializa la resolución automática de la dependencia entre ambas capturas.</summary>
+    public async Task<IAsyncDisposable?> TryEnterIndicatorsDependencyAsync(
+        CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            return await AcquireAsync(
+                "Exclusive", timeoutMilliseconds: 0, cancellationToken, IndicatorsDependencyLockResource);
+        }
+        catch (VacationPlanningSyncRunningException)
+        {
+            return null;
+        }
+    }
+
     public async Task<bool> IsVacationSyncRunningAsync(CancellationToken cancellationToken = default)
     {
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
@@ -121,19 +156,23 @@ public sealed class VacationPlanningGate(
     private async Task<PlanningLease> AcquireAsync(
         string lockMode,
         int timeoutMilliseconds,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string resource = LockResource)
     {
         var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
         try
         {
             if (!db.Database.IsSqlServer())
             {
-                if (!await NonSqlGate.WaitAsync(timeoutMilliseconds, cancellationToken))
+                var semaphore = resource == IndicatorsDependencyLockResource
+                    ? NonSqlIndicatorsDependencyGate
+                    : NonSqlGate;
+                if (!await semaphore.WaitAsync(timeoutMilliseconds, cancellationToken))
                 {
                     throw new VacationPlanningSyncRunningException();
                 }
 
-                return new PlanningLease(db, releaseSemaphore: true);
+                return new PlanningLease(db, semaphore, resource);
             }
 
             await db.Database.OpenConnectionAsync(cancellationToken);
@@ -142,7 +181,7 @@ public sealed class VacationPlanningGate(
             await using (var command = connection.CreateCommand())
             {
                 command.CommandText = "DECLARE @result int; EXEC @result = sys.sp_getapplock @Resource=@resource, @LockMode=@mode, @LockOwner='Session', @LockTimeout=@timeout; SELECT @result;";
-                Add(command, "@resource", LockResource);
+                Add(command, "@resource", resource);
                 Add(command, "@mode", lockMode);
                 Add(command, "@timeout", timeoutMilliseconds);
                 result = Convert.ToInt32(await command.ExecuteScalarAsync(cancellationToken));
@@ -155,11 +194,11 @@ public sealed class VacationPlanningGate(
 
             if (cancellationToken.IsCancellationRequested)
             {
-                await ReleaseAppLockAsync(db);
+                await ReleaseAppLockAsync(db, resource);
                 throw new OperationCanceledException(cancellationToken);
             }
 
-            return new PlanningLease(db, releaseSemaphore: false);
+            return new PlanningLease(db, releaseSemaphore: null, resource);
         }
         catch
         {
@@ -169,7 +208,7 @@ public sealed class VacationPlanningGate(
         }
     }
 
-    private static async Task ReleaseAppLockAsync(IbrDbContext db)
+    private static async Task ReleaseAppLockAsync(IbrDbContext db, string resource)
     {
         if (!db.Database.IsSqlServer()) return;
 
@@ -184,7 +223,7 @@ public sealed class VacationPlanningGate(
             await using var command = connection.CreateCommand();
             command.CommandText = "IF APPLOCK_MODE('public', @resource, 'Session') IS NOT NULL " +
                                   "EXEC sys.sp_releaseapplock @Resource=@resource, @LockOwner='Session';";
-            Add(command, "@resource", LockResource);
+            Add(command, "@resource", resource);
             await command.ExecuteNonQueryAsync(CancellationToken.None);
         }
         catch
@@ -223,7 +262,7 @@ public sealed class VacationPlanningGate(
         command.Parameters.Add(parameter);
     }
 
-    private sealed class PlanningLease(IbrDbContext db, bool releaseSemaphore) : IAsyncDisposable
+    private sealed class PlanningLease(IbrDbContext db, SemaphoreSlim? releaseSemaphore, string resource) : IAsyncDisposable
     {
         private int _disposed;
 
@@ -232,12 +271,9 @@ public sealed class VacationPlanningGate(
         public async ValueTask DisposeAsync()
         {
             if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
-            if (releaseSemaphore)
-            {
-                NonSqlGate.Release();
-            }
+            releaseSemaphore?.Release();
 
-            await ReleaseAppLockAsync(db);
+            await ReleaseAppLockAsync(db, resource);
             await SafeCloseAsync(db);
             await db.DisposeAsync();
         }

@@ -86,8 +86,23 @@
                     var seisMeses = OfficialBucket(oficial, "alto");
                     var disponibles = OfficialBucket(oficial, "disponibles");
                     var truncas = OfficialBucket(oficial, "truncas");
-                    <div class="ibr-buckets-heading"><span>Estado actual</span><span>Saldo vacacional total <strong>@Days(oficial.TotalBalance)</strong></span></div>
-                    <div class="ibr-buckets">
+                    <section class="ibr-current-status" aria-label="Estado actual">
+                        <h3 class="ibr-current-status__title">Estado actual</h3>
+                        <div class="ibr-status-metrics">
+                            <div class="ibr-status-metric ibr-status-metric--official">
+                                <span class="ibr-status-metric__label">Saldo oficial iBr EKOS</span>
+                                <strong class="ibr-status-metric__value">@Days(oficial.TotalBalance) <small>días</small></strong>
+                            </div>
+                            <div class="ibr-status-metric ibr-status-metric--reserved">
+                                <span class="ibr-status-metric__label">Vacaciones reservadas</span>
+                                <strong class="ibr-status-metric__value">@Days(resumen.ReservasAprobadas) <small>días</small></strong>
+                            </div>
+                            <div class="ibr-status-metric ibr-status-metric--buk">
+                                <span class="ibr-status-metric__label">Saldo disponible</span>
+                                <strong class="ibr-status-metric__value">@Days(resumen.SaldoDisponible) <small>días</small></strong>
+                            </div>
+                        </div>
+                        <div class="ibr-buckets">
                         <div class="ibr-bucket ibr-bucket--vencido">
                             <span class="ibr-bucket__label">Días Vencidos (Regularización)</span>
                             <strong class="ibr-bucket__value">@Days(vencidas?.AvailableDays ?? 0m)</strong>
@@ -127,7 +142,12 @@
                             <strong class="ibr-bucket__value">@Days(truncas?.AvailableDays ?? 0m)</strong>
                             <span class="ibr-bucket__hint">Derecho proporcional, separado de los días ganados.</span>
                         </div>
-                    </div>
+                        </div>
+                        <details class="ibr-balance-help">
+                            <summary>¿Por qué mi saldo es diferente al de Buk?</summary>
+                            <p>Buk descuenta las vacaciones desde su aprobación. iBr EKOS las mantiene como reservas hasta que se hacen efectivas. Si una solicitud se anula en Buk, la reserva se libera después de la sincronización.</p>
+                        </details>
+                    </section>
                     }
                     else
                     {

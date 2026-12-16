@@ -1,4 +1,4 @@
-﻿namespace Ibr.Domain.Entities;
+namespace Ibr.Domain.Entities;
 
 /// <summary>
 /// Capa 4 (Final): espejo completo del Excel maestro. Una fila por empleado × Periodo × Tipo
@@ -30,8 +30,6 @@ public class VacationLedgerFinal
     public decimal AccumulatedDays { get; set; }
     public decimal PendingBalance { get; set; }
 
-    /// <summary>Lote de C1 del que proviene esta fila (trazabilidad de la versión).</summary>
-    public int? SourceLoteId { get; set; }
     /// <summary>Marca UTC del cálculo.</summary>
     public DateTime CalculatedAt { get; set; }
 

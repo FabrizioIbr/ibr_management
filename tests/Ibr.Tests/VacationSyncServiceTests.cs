@@ -625,6 +625,88 @@ public sealed class VacationSyncServiceTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task SyncAsync_incremental_relee_truncas_actualizadas_en_Buk_aunque_la_evidencia_local_estuviera_al_dia()
+    {
+        const int employeeId = 7322;
+        var hireDate = new DateOnly(2020, 1, 1);
+        var vinculo = $"BUK:{employeeId}:{hireDate:yyyy-MM-dd}";
+        await SeedEmployeeAsync(employeeId, "Truncas incrementales actualizadas", hireDate);
+
+        await using (var seed = new IbrDbContext(_options))
+        {
+            seed.PeriodosApiBuk.Add(new VacationApiBuk
+            {
+                EmployeeId = employeeId,
+                VacationDefinitionId = 8,
+                PeriodStartDate = new DateOnly(2026, 1, 1),
+                EarnedDays = 0.67m,
+                IsProportional = true,
+                SyncedAt = new DateTime(2026, 12, 14, 20, 0, 0, DateTimeKind.Utc),
+            });
+            seed.VacationMovements.Add(new VacationMovement
+            {
+                EmployeeId = employeeId,
+                Type = VacationMovementType.Truncas,
+                Bag = VacationMovementBag.Truncas,
+                Period = "2026-2027",
+                Date = new DateOnly(2026, 12, 14),
+                Days = 0.67m,
+                ReferenceType = VacationMovementReference.Manual,
+                State = VacationMovementState.Vigente,
+                CreatedBy = "tester",
+                CreatedAt = new DateTime(2026, 12, 14, 22, 0, 0, DateTimeKind.Utc),
+                VinculoLaboralId = vinculo,
+                EarningPeriodId = "2026-2027",
+                PostingKey = "BukTruncas:7322:initial",
+                SourceSystem = VacationMovementSource.Buk,
+                SourceRecordKey = "BukTruncas:2026-2027:0.67",
+            });
+            await seed.SaveChangesAsync();
+        }
+
+        _client.Earned = [Earned(8, "2026-01-01", 0.75m, proportional: true)];
+        var service = CreateService(new FixedClock(
+            new DateTimeOffset(2026, 12, 15, 22, 0, 0, TimeSpan.Zero)));
+
+        var result = await service.SyncAsync(connectionId: 1);
+        Assert.Equal(0, result.Failed);
+
+        await using (var db = new IbrDbContext(_options))
+        {
+            var evidence = await db.PeriodosApiBuk.SingleAsync(row => row.EmployeeId == employeeId);
+            Assert.Equal(0.75m, evidence.EarnedDays);
+
+            var truncaMovements = await db.VacationMovements
+                .Where(row => row.EmployeeId == employeeId
+                              && row.Period == "2026-2027"
+                              && row.Bag == VacationMovementBag.Truncas
+                              && row.State == VacationMovementState.Vigente)
+                .ToListAsync();
+            Assert.Equal(0.75m, truncaMovements.Sum(row => row.Days));
+            Assert.Single(truncaMovements, row => row.Days == 0.08m);
+
+            var ledger = await db.LedgerFinales.SingleAsync(row =>
+                row.EmployeeId == employeeId
+                && row.Period == "2026-2027"
+                && row.BagType == VacationLedgerCategory.Legales
+                && row.IsCurrent);
+            Assert.Equal(0.75m, ledger.TruncatedDays);
+        }
+
+        await service.SyncAsync(connectionId: 1);
+        Assert.Equal(0.75m, await ReadAsync(db => db.VacationMovements
+            .Where(row => row.EmployeeId == employeeId
+                          && row.Period == "2026-2027"
+                          && row.Bag == VacationMovementBag.Truncas
+                          && row.State == VacationMovementState.Vigente)
+            .SumAsync(row => row.Days)));
+        Assert.Equal(1, await ReadAsync(db => db.VacationMovements.CountAsync(row =>
+            row.EmployeeId == employeeId
+            && row.SourceRecordKey!.StartsWith("BukTruncas:")
+            && row.Days == 0.08m)));
+    }
+
+    [Fact]
     public async Task SyncAsync_integra_publicacion_de_solicitudes_Buk_al_Ledger_V2()
     {
         const int employeeId = 7331;
@@ -661,15 +743,33 @@ public sealed class VacationSyncServiceTests : IAsyncLifetime
 
         await service.SyncAsync(connectionId: 1);
 
+        await using (var beforeRepair = new IbrDbContext(_options))
+        {
+            var assignment = await beforeRepair.VacationRequestAssignments.AsNoTracking()
+                .SingleAsync(row => row.VacationId == requestId);
+            var movementService = new VacationMovementService(
+                factory, new AllowAllWriteGuard(), clock);
+            await movementService.ReasignarGoceAsync(requestId, new VacationReassignmentInput(
+                "Reatribución FIFORepair de prueba", "tester", new DateOnly(2026, 11, 19),
+                [new VacationReassignmentAllocationInput(assignment.Bag, assignment.Period, assignment.Days)],
+                $"FIFORepair:20261216:{requestId}", "IBR", $"FIFORepair:20261216:{requestId}"));
+        }
+
+        await service.SyncAsync(connectionId: 1);
+
         await using var db = new IbrDbContext(_options);
         var goce = await db.VacationMovements.SingleAsync(row =>
             row.EmployeeId == employeeId
             && row.Type == VacationMovementType.Goce
-            && row.ReferenceId == requestId);
+            && row.ReferenceId == requestId
+            && row.ReversalOfMovementId == null
+            && row.State == VacationMovementState.Vigente);
         Assert.Equal(-5m, goce.Days);
         Assert.Equal("BUK:7331:2026-08-01", goce.VinculoLaboralId);
-        Assert.Equal(1, await db.VacationRequestAssignments.CountAsync(row =>
-            row.VacationId == requestId));
+        Assert.StartsWith("FIFORepair:20261216:", goce.PostingKey);
+        var finalAssignment = await db.VacationRequestAssignments.SingleAsync(row =>
+            row.VacationId == requestId && row.MovementId == goce.Id);
+        Assert.Equal(5m, finalAssignment.Days);
     }
 
     [Fact]
@@ -1047,6 +1147,95 @@ public sealed class VacationSyncServiceTests : IAsyncLifetime
         Assert.NotNull(request.ApprovedAt);
         Assert.False(request.RequiereAuditoria);
         Assert.Null(request.FechaDeteccionAnulacion);
+    }
+
+    [Fact]
+    public async Task SyncAsync_contabiliza_transicion_preaprobada_y_reserva_aprobacion_futura_idempotentemente()
+    {
+        const int employeeId = 7332;
+        const int enjoyedRequestId = 35110;
+        const int futureRequestId = 35111;
+        var hireDate = new DateOnly(2026, 8, 1);
+        await SeedEmployeeAsync(employeeId, "Transicion preaprobada Ledger", hireDate);
+        _client.Earned = [Earned(8, "2026-08-01", 30m)];
+
+        await using (var seed = new IbrDbContext(_options))
+        {
+            seed.VacationRequests.Add(Request(
+                enjoyedRequestId, employeeId, "2026-11-18", "2026-11-18", 1m,
+                "pre_approved", audit: true));
+            await seed.SaveChangesAsync();
+        }
+
+        _client.Requests =
+        [
+            BukRequest(enjoyedRequestId, employeeId, "2026-11-18", "2026-11-18", "approved",
+                requestedAt: "2026-11-10"),
+            BukRequest(futureRequestId, employeeId, "2026-12-17", "2026-12-17", "approved",
+                requestedAt: "2026-12-07"),
+        ];
+
+        var clock = new FixedClock(new DateTimeOffset(2026, 12, 2, 17, 0, 0, TimeSpan.Zero));
+        var factory = new TestDbContextFactory(_options);
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["Vacations:PriorizarLegales"] = "true",
+            })
+            .Build();
+        var posting = new BukVacationLedgerPostingService(
+            factory,
+            new VacationFifoProposalService(factory, configuration, clock),
+            new VacationMovementService(factory, new AllowAllWriteGuard(), clock),
+            clock,
+            Options.Create(new VacationBukLedgerOptions
+            {
+                Enabled = true,
+                DryRun = false,
+                MaxRequests = 50,
+            }));
+        var service = CreateService(
+            clock,
+            bukLedger: new VacationBukLedgerOptions { Enabled = true, DryRun = false, MaxRequests = 50 },
+            bukPosting: posting);
+
+        await service.SyncAsync(connectionId: 1);
+
+        await using (var db = new IbrDbContext(_options))
+        {
+            var promoted = await db.VacationRequests.SingleAsync(row => row.VacationId == enjoyedRequestId);
+            Assert.Equal("approved", promoted.Status);
+            Assert.False(promoted.RequiereAuditoria);
+
+            var goce = await db.VacationMovements.SingleAsync(row =>
+                row.EmployeeId == employeeId
+                && row.Type == VacationMovementType.Goce
+                && row.ReferenceId == enjoyedRequestId
+                && row.State == VacationMovementState.Vigente);
+            Assert.Equal(-1m, goce.Days);
+            Assert.Equal(1, await db.VacationRequestAssignments.CountAsync(row =>
+                row.VacationId == enjoyedRequestId && row.MovementId == goce.Id));
+
+            var ledger = await db.LedgerFinales.SingleAsync(row =>
+                row.EmployeeId == employeeId
+                && row.Period == "2026-2027"
+                && row.BagType == VacationLedgerCategory.Legales
+                && row.IsCurrent);
+            Assert.Equal(1m, ledger.TakenDays);
+            Assert.Equal(1m, ledger.ReservasAprobadas);
+        }
+
+        var movementCount = await ReadAsync(db => db.VacationMovements.CountAsync(row =>
+            row.EmployeeId == employeeId && row.Type == VacationMovementType.Goce));
+        var assignmentCount = await ReadAsync(db => db.VacationRequestAssignments.CountAsync(row =>
+            row.VacationId == enjoyedRequestId));
+
+        await service.SyncAsync(connectionId: 1);
+
+        Assert.Equal(movementCount, await ReadAsync(db => db.VacationMovements.CountAsync(row =>
+            row.EmployeeId == employeeId && row.Type == VacationMovementType.Goce)));
+        Assert.Equal(assignmentCount, await ReadAsync(db => db.VacationRequestAssignments.CountAsync(row =>
+            row.VacationId == enjoyedRequestId)));
     }
 
     [Fact]

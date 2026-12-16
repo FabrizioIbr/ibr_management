@@ -81,7 +81,10 @@ public sealed class PortalDependencyArchitectureTests
                     continue;
                 }
 
-                if (text.Contains($"<{name}", StringComparison.Ordinal))
+                if (System.Text.RegularExpressions.Regex.IsMatch(
+                        text,
+                        $"<{System.Text.RegularExpressions.Regex.Escape(name)}(?:\\s|/|>)",
+                        System.Text.RegularExpressions.RegexOptions.CultureInvariant))
                 {
                     found.Add($"{relative} referencia {name} del portal {owner}.");
                 }

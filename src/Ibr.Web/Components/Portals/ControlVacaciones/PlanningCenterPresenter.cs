@@ -45,7 +45,9 @@ public sealed record CentroPlanificacionVm(
     decimal LocalUnconciliatedDays = 0m,
     decimal ConciliatedBukDays = 0m,
     int PendingConciliations = 0,
-    IReadOnlyList<FraccionamientoPeriodoVm>? FractionationPeriods = null);
+    IReadOnlyList<FraccionamientoPeriodoVm>? FractionationPeriods = null,
+    decimal ReservasAprobadas = 0m,
+    decimal SaldoDisponible = 0m);
 
 public sealed record FraccionamientoPeriodoVm(
     string Period,
@@ -56,7 +58,8 @@ public sealed record FraccionamientoPeriodoVm(
     VacationFractionationBlockState Fixed7,
     VacationFractionationBlockState Fixed8,
     VacationFractionationBlockState Flexible,
-    IReadOnlyList<VacationFractionationPlanned>? Planned = null);
+    IReadOnlyList<VacationFractionationPlanned>? Planned = null,
+    VacationExpiredPolicy ExpiredPolicy = VacationExpiredPolicy.Carry);
 
 public sealed record PeriodoVacacionalVm(
     string Label,
@@ -298,7 +301,7 @@ public sealed class PlanningCenterPresenter(
             {
                 fractionation = (await fractionationService.BuildAsync([employeeId], today, includePersistedMetadata: true, cancellationToken: cancellationToken))
                     .Select(item => new FraccionamientoPeriodoVm(item.Period, item.ExpirationDate ?? item.PeriodEnd, item.Policy,
-                        item.FunctionalState, item.IsInAccrual, item.Fixed7, item.Fixed8, item.Flexible, item.Planned))
+                        item.FunctionalState, item.IsInAccrual, item.Fixed7, item.Fixed8, item.Flexible, item.Planned, item.ExpiredPolicy))
                     .ToArray();
             }
             catch (Exception exception) when (exception is not OperationCanceledException)
@@ -430,7 +433,9 @@ public sealed class PlanningCenterPresenter(
             row.LocalUnconciliatedDays,
             row.ConciliatedBukDays,
             row.PendingConciliations,
-            fractionation);
+            fractionation,
+            row.ReservasAprobadas,
+            row.SaldoDisponible);
     }
 
     private static IReadOnlyList<PeriodoVacacionalVm> BuildPeriodos(VacationMatrizRowDto row, DateOnly today)

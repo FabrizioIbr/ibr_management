@@ -350,6 +350,7 @@ public sealed record VacationIndicatorsDto(
     public int UniversoEvaluado { get; init; }
     public int UniversoIndeterminado { get; init; }
     public int UniversoExcluidoJustificado { get; init; }
+    public int IngresosFuturosExcluidos { get; init; }
     public bool EsProvisional { get; init; }
     public IReadOnlyList<IndicatorCaptureExceptionDto> Excepciones { get; init; } = [];
     public decimal CoberturaUniverso => UniversoEsperado <= 0

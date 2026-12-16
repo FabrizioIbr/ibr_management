@@ -153,9 +153,7 @@ public sealed class PortalServiceTests : IAsyncLifetime
     public async Task Portals_are_managed_from_maestros_catalogs()
     {
         await using var db = new IbrDbContext(_options);
-        var maestros = new MaestrosService(new TestDbContextFactory(_options), new ServiceCollection()
-            .AddSingleton<IPasswordHasher<User>, PasswordHasher<User>>()
-            .BuildServiceProvider(), new MemoryCache(new MemoryCacheOptions()));
+        var maestros = new MaestrosService(new TestDbContextFactory(_options), new ServiceCollection().BuildServiceProvider(), new MemoryCache(new MemoryCacheOptions()));
 
         var created = await maestros.SaveAsync("portales", new Dictionary<string, object?>
         {

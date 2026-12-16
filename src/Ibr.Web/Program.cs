@@ -100,7 +100,7 @@ builder.Services
         options.Filters.Add(new AuthorizeFilter());
         options.Filters.Add(new Ibr.Web.Auth.ImpersonationReadOnlyFilter());
     })
-    .AddApplicationPart(typeof(UsersController).Assembly);
+    .AddApplicationPart(typeof(Ibr.Api.Controllers.AuthController).Assembly);
 
 var security = builder.Configuration.GetSection(SecurityOptions.SectionName).Get<SecurityOptions>()
     ?? new SecurityOptions();

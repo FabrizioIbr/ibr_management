@@ -1,4 +1,3 @@
-﻿using Ibr.Application.Buk;
 using Ibr.Application.Auth;
 using Ibr.Application.Remuneraciones;
 using Ibr.Application.Time;
@@ -17,8 +16,6 @@ namespace Ibr.Infrastructure.Remuneraciones;
 /// </summary>
 public sealed class RemuneracionesWorkbenchService(
     IDbContextFactory<IbrDbContext> dbContextFactory,
-    IVacationSyncService vacationSync,
-    IVacationLedgerConsolidator ledgerConsolidator,
     IImpersonationWriteGuard writeGuard,
     TimeProvider clock,
     ILogger<RemuneracionesWorkbenchService> logger) : IRemuneracionesWorkbenchService
@@ -55,19 +52,12 @@ public sealed class RemuneracionesWorkbenchService(
 
         if (employees.Count == 0) return [];
 
-        var ids = employees.Select(employee => employee.EmployeeId).ToList();
-        var counts = await db.Conciliaciones.AsNoTracking()
-            .Where(row => ids.Contains(row.EmployeeId))
-            .GroupBy(row => row.EmployeeId)
-            .Select(group => new { EmployeeId = group.Key, Total = group.Count() })
-            .ToDictionaryAsync(item => item.EmployeeId, item => item.Total, cancellationToken);
-
         return employees
             .Select(employee => new EmpleadoWorkbenchDto(
                 employee.EmployeeId,
                 employee.DocumentNumber,
                 employee.FullName,
-                counts.GetValueOrDefault(employee.EmployeeId),
+                0,
                 employee.Status))
             .ToList();
     }
@@ -215,146 +205,6 @@ public sealed class RemuneracionesWorkbenchService(
             .ToListAsync(cancellationToken);
     }
 
-    public async Task<ConciliacionEmpleadoDto?> GetConciliacionAsync(
-        int employeeId,
-        CancellationToken cancellationToken = default)
-    {
-        await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
-        var employee = await FindEmployeeAsync(db, employeeId, cancellationToken);
-        if (employee is null) return null;
-
-        var rows = await db.Conciliaciones.AsNoTracking()
-            .Where(row => row.EmployeeId == employeeId)
-            .OrderByDescending(row => row.Date)
-            .ToListAsync(cancellationToken);
-
-        var detailRows = rows
-            .Select(row => new ConciliacionFilaDto(
-                row.Id,
-                row.Period,
-                row.Concept,
-                row.DaysC1,
-                row.DaysC3,
-                row.DaysC2,
-                row.Delta ?? 0m,
-                row.Status,
-                ConciliacionMensajes.Detalle(row.Concept, row.Period, row.DaysC1, row.DaysC3, row.DaysC2, row.Delta)))
-            .ToList();
-
-        var filters = new List<FiltroConciliacionDto>();
-        foreach (var (key, label, description) in FilterDefinitions)
-        {
-            var detail = detailRows
-                .Where(row => string.Equals(row.Concepto, key, StringComparison.OrdinalIgnoreCase))
-                .ToList();
-            filters.Add(new FiltroConciliacionDto(key, label, description, detail));
-        }
-
-        // Una conciliación de un concepto histórico (p. ej. Truncas) no debe desaparecer del Fixer.
-        var known = FilterDefinitions.Select(item => item.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var extra = detailRows.Where(row => !known.Contains(row.Concepto)).ToList();
-        if (extra.Count > 0)
-        {
-            filters.Add(new FiltroConciliacionDto(
-                "Otros",
-                "Otros conceptos",
-                "Líneas de conciliación de un concepto anterior que ya no forma parte de los 5 filtros.",
-                extra));
-        }
-
-        return new ConciliacionEmpleadoDto(employee, filters);
-    }
-
-    public async Task<ConciliacionFiltroGlobalDto> GetConciliacionPorFiltroAsync(
-        string concepto,
-        int limite = 200,
-        CancellationToken cancellationToken = default)
-    {
-        await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
-        var take = Math.Clamp(limite, 1, 1000);
-        var query = db.Conciliaciones.AsNoTracking()
-            .Where(row => row.Concept == concepto && row.Employee.CompanyId == 2);
-
-        var total = await query.CountAsync(cancellationToken);
-        var rawRows = await query
-            .OrderBy(row => row.Employee.FullName)
-            .ThenBy(row => row.Period)
-            .Take(take)
-            .Select(row => new
-            {
-                row.Id,
-                row.EmployeeId,
-                row.Employee.FullName,
-                row.Period,
-                row.Concept,
-                row.DaysC1,
-                row.DaysC3,
-                row.DaysC2,
-                row.Delta,
-                row.Status
-            })
-            .ToListAsync(cancellationToken);
-
-        var rows = rawRows
-            .Select(row => new ConciliacionFiltroRowDto(
-                row.Id,
-                row.EmployeeId,
-                row.FullName,
-                row.Period,
-                row.Concept,
-                row.DaysC1,
-                row.DaysC3,
-                row.DaysC2,
-                row.Delta ?? 0m,
-                row.Status,
-                ConciliacionMensajes.Detalle(row.Concept, row.Period, row.DaysC1, row.DaysC3, row.DaysC2, row.Delta)))
-            .ToList();
-
-        return new ConciliacionFiltroGlobalDto(concepto, total, rows);
-    }
-
-    public async Task<IReadOnlyList<AuditoriaGlobalRowDto>> GetAuditoriaGlobalAsync(
-        CancellationToken cancellationToken = default)
-    {
-        await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
-        var rawRows = await db.Conciliaciones.AsNoTracking()
-            .Where(row => row.Employee.CompanyId == 2)
-            .OrderByDescending(row => row.Date)
-            .ThenBy(row => row.Employee.FullName)
-            .ThenBy(row => row.Period)
-            .Select(row => new
-            {
-                row.Id,
-                row.EmployeeId,
-                row.Employee.DocumentNumber,
-                row.Employee.FullName,
-                row.Concept,
-                row.Period,
-                row.DaysC1,
-                row.DaysC3,
-                row.DaysC2,
-                row.Delta,
-                row.Date
-            })
-            .ToListAsync(cancellationToken);
-
-        return rawRows
-            .Select(row => new AuditoriaGlobalRowDto(
-                row.Id,
-                row.EmployeeId,
-                row.DocumentNumber,
-                row.FullName,
-                row.Concept,
-                FiltroCodigo(row.Concept),
-                row.Period,
-                row.DaysC1,
-                row.DaysC3,
-                row.DaysC2,
-                row.Delta ?? 0m,
-                ConciliacionMensajes.Detalle(row.Concept, row.Period, row.DaysC1, row.DaysC3, row.DaysC2, row.Delta),
-                row.Date))
-            .ToList();
-    }
 
     public async Task<LedgerCellUpdateResultDto> UpdateLedgerCellAsync(
         int ledgerId,
@@ -478,83 +328,10 @@ public sealed class RemuneracionesWorkbenchService(
         return new LedgerCellUpdateResultDto(row.Id, field, previous, request.Valor, now);
     }
 
-    public async Task<SyncEmpleadoResultDto> SyncEmployeeAsync(
+    private static async Task<EmpleadoWorkbenchDto?> FindEmployeeAsync(
+        IbrDbContext db,
         int employeeId,
-        CancellationToken cancellationToken = default,
-        int? performedByUserId = null)
-    {
-        await writeGuard.EnsureCanWriteAsync(cancellationToken);
-        await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
-        var exists = await db.Employees.AsNoTracking()
-            .AnyAsync(item => item.EmployeeId == employeeId, cancellationToken);
-        if (!exists)
-        {
-            throw new InvalidOperationException("El colaborador ya no existe. Actualiza el panel e inténtalo de nuevo.");
-        }
-
-        var connectionId = await db.IntegrationEndpoints.AsNoTracking()
-            .Where(endpoint => endpoint.IsEnabled
-                               && endpoint.Connection.IsEnabled
-                               && endpoint.Connection.Provider == IntegrationProvider.Buk
-                               && endpoint.Code == "vacations")
-            .OrderBy(endpoint => endpoint.EndpointId)
-            .Select(endpoint => (int?)endpoint.ConnectionId)
-            .FirstOrDefaultAsync(cancellationToken)
-            ?? await db.IntegrationConnections.AsNoTracking()
-                .Where(connection => connection.IsEnabled && connection.Provider == IntegrationProvider.Buk)
-                .OrderBy(connection => connection.ConnectionId)
-                .Select(connection => (int?)connection.ConnectionId)
-                .FirstOrDefaultAsync(cancellationToken)
-            ?? throw new InvalidOperationException(
-                "No hay una conexión Buk habilitada. Configúrala en Gestión Maestros → Conexiones de integración.");
-
-        var result = await vacationSync.SyncEmployeeAsync(connectionId, employeeId, cancellationToken);
-
-        // Paso B/C: auditar SOLO a este colaborador contra C4 + C2 y reemplazar su conciliación.
-        var audit = await ledgerConsolidator.AuditarEmpleadoContraC4Async(employeeId, cancellationToken);
-
-        // Paso C: si los 5 filtros quedaron en 0, no debe quedar ninguna fila de auditoría.
-        if (audit.TotalFilas == 0)
-        {
-            await db.Conciliaciones
-                .Where(row => row.EmployeeId == employeeId)
-                .ExecuteDeleteAsync(cancellationToken);
-        }
-
-        logger.LogInformation(
-            "Colaborador {EmployeeId} sincronizado con Buk por el usuario {PerformedByUserId} ({Periods} periodos, {Requests} solicitudes) y auditado contra C4: {Discrepancias} discrepancia(s).",
-            employeeId, performedByUserId, result.Periods, result.Requests, audit.TotalFilas);
-
-        return new SyncEmpleadoResultDto(
-            true,
-            "Empleado sincronizado y auditado",
-            audit.TotalFilas);
-    }
-
-    public async Task<DeleteAuditoriaResultDto> DeleteAuditoriaAsync(
-        int employeeId,
-        CancellationToken cancellationToken = default,
-        int? performedByUserId = null)
-    {
-        await writeGuard.EnsureCanWriteAsync(cancellationToken);
-        await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
-        var deleted = await db.Conciliaciones
-            .Where(row => row.EmployeeId == employeeId)
-            .ExecuteDeleteAsync(cancellationToken);
-
-        logger.LogInformation(
-            "Auditoría de conciliación del empleado {EmployeeId} eliminada por el usuario {PerformedByUserId}: {Deleted} fila(s).",
-            employeeId, performedByUserId, deleted);
-
-        return new DeleteAuditoriaResultDto(
-            employeeId,
-            deleted,
-            deleted == 0
-                ? "El colaborador no tenía filas de auditoría."
-                : $"Se eliminaron {deleted} fila(s) de Vacaciones_Conciliacion.");
-    }
-
-    private static async Task<EmpleadoWorkbenchDto?> FindEmployeeAsync(IbrDbContext db, int employeeId, CancellationToken cancellationToken)
+        CancellationToken cancellationToken)
     {
         var employee = await db.Employees.AsNoTracking()
             .Where(item => item.EmployeeId == employeeId && item.CompanyId == 2)
@@ -563,38 +340,11 @@ public sealed class RemuneracionesWorkbenchService(
 
         if (employee is null) return null;
 
-        var discrepancies = await db.Conciliaciones.AsNoTracking()
-            .CountAsync(row => row.EmployeeId == employeeId, cancellationToken);
-
         return new EmpleadoWorkbenchDto(
             employee.EmployeeId,
             employee.DocumentNumber,
             employee.FullName,
-            discrepancies,
+            0,
             employee.Status);
     }
-
-    private static readonly (string Key, string Label, string Description)[] FilterDefinitions =
-    [
-        (FiltrosConciliacion.Legales, "Legales",
-            "Días ganados en el Historial Corregido contra los que reporta Buk."),
-        (FiltrosConciliacion.Vencidas, "Vencidas",
-            "Días vencidos en el Historial Corregido contra los que reporta Buk."),
-        (FiltrosConciliacion.Solicitudes, "Solicitudes",
-            "Días tomados en el Historial Corregido contra las solicitudes aprobadas en Buk."),
-        (FiltrosConciliacion.Compras, "Compras",
-            "Días comprados registrados por Remuneraciones contra los compensados en Buk."),
-        (FiltrosConciliacion.Acumulaciones, "Acumulaciones",
-            "Días acumulados por convenio contra los vencidos del Historial Corregido.")
-    ];
-
-    private static string FiltroCodigo(string concepto) => concepto.Trim().ToLowerInvariant() switch
-    {
-        "legales" => "F1 · Legales",
-        "vencidas" => "F2 · Vencidas",
-        "solicitudes" => "F3 · Solicitudes",
-        "compras" => "F4 · Compras",
-        "acumulaciones" => "F5 · Acumulaciones",
-        _ => concepto
-    };
 }

@@ -1,12 +1,13 @@
-﻿@using System.Globalization
+@using System.Globalization
 @using Ibr.Application.Remuneraciones
+@using Ibr.Web.Components.Portals
 @inject IRemuneracionesWorkbenchService Workbench
 @inject NotificationService NotificationService
 
 @if (Empleado is null)
 {
     <div class="ibr-card ibr-empty" style="margin-top:1rem">
-        <RadzenIcon Icon="table_view" />
+        <EkosIcon Icon="table_view" />
         <strong>Selecciona un colaborador</strong>
         <span>El panel de control muestra su Ledger final y sus solicitudes de vacaciones.</span>
     </div>
@@ -20,11 +21,11 @@ else if (loading)
 }
 else if (error is not null)
 {
-    <RadzenAlert AlertStyle="AlertStyle.Warning" AllowClose="false" Style="margin-top:1rem">
+    <EkosAlert AlertStyle="AlertStyle.Warning" AllowClose="false" Style="margin-top:1rem">
         <span>@error</span>
-        <RadzenButton Text="Reintentar" Icon="refresh" ButtonStyle="ButtonStyle.Base"
+        <EkosButton Text="Reintentar" Icon="refresh" ButtonStyle="ButtonStyle.Base"
                       Variant="Variant.Text" Click="LoadAsync" />
-    </RadzenAlert>
+    </EkosAlert>
 }
 else
 {
@@ -38,7 +39,7 @@ else
                 <div class="ibr-workbench-panel__meta">
                     <span class="ibr-badge ibr-badge--info">@Rows.Count fila@(Rows.Count == 1 ? string.Empty : "s")</span>
                     <span class="ibr-workbench-filters__hint" style="margin:0">Celdas numéricas editables</span>
-                    <RadzenButton Icon="refresh" ButtonStyle="ButtonStyle.Base" Variant="Variant.Text"
+                    <EkosButton Icon="refresh" ButtonStyle="ButtonStyle.Base" Variant="Variant.Text"
                                   Size="ButtonSize.Small" title="Recargar ledger" Click="LoadAsync"
                                   Disabled="@(savingLedgerId is not null)" />
                 </div>
@@ -51,7 +52,7 @@ else
                                 Density="Density.Compact">
                     <EmptyTemplate>
                         <div class="ibr-empty">
-                            <RadzenIcon Icon="table_rows" />
+                            <EkosIcon Icon="table_rows" />
                             <strong>Sin filas en el ledger</strong>
                             <span>
                                 No hay datos para @(string.IsNullOrWhiteSpace(Periodo) ? "este colaborador" : $"el periodo {Periodo}").
@@ -148,7 +149,7 @@ else
             <div class="ibr-request-filters">
                 <div class="ibr-field">
                     <label class="ibr-field__label" for="req-estado">Estado</label>
-                    <RadzenDropDown id="req-estado" TValue="string" Data="@EstadoOptions"
+                    <EkosDropDown id="req-estado" TValue="string" Data="@EstadoOptions"
                                     @bind-Value="statusFilter" TextProperty="Label" ValueProperty="Value"
                                     AllowClear="false" style="width:100%" />
                 </div>
@@ -165,7 +166,7 @@ else
                     </div>
                 </div>
                 <div class="ibr-request-filters__actions">
-                    <RadzenButton Text="Limpiar filtros" Icon="filter_alt_off" ButtonStyle="ButtonStyle.Base"
+                    <EkosButton Text="Limpiar filtros" Icon="filter_alt_off" ButtonStyle="ButtonStyle.Base"
                                   Variant="Variant.Text" Size="ButtonSize.Small" Click="ClearRequestFilters"
                                   Disabled="@(!HasRequestFilters)" />
                 </div>
@@ -177,7 +178,7 @@ else
                             PagingSummaryFormat="Página {0} de {1}">
                 <EmptyTemplate>
                     <div class="ibr-empty">
-                        <RadzenIcon Icon="event_available" />
+                        <EkosIcon Icon="event_available" />
                         <strong>Sin solicitudes</strong>
                         <span>No hay solicitudes que coincidan con los filtros de estado y fecha.</span>
                     </div>
@@ -391,23 +392,8 @@ else
         _ => "neutral"
     };
 
-    private static string EstadoTone(string status) => status.Trim().ToLowerInvariant() switch
-    {
-        "approved" or "pre_approved" or "aprobado" or "preaprobado" => "success",
-        "rejected" or "rechazado" or "cancelled" or "cancelado" or "anulado" => "danger",
-        _ => "neutral"
-    };
-
-    private static string EstadoLabel(string status) => status.Trim().ToLowerInvariant() switch
-    {
-        "approved" => "Aprobada",
-        "pre_approved" => "Preaprobada",
-        "requested" or "pending" => "Pendiente",
-        "submitted" => "Submitted",
-        "rejected" => "Rechazada",
-        "cancelled" or "canceled" => "Anulada",
-        _ => status
-    };
+    private static string EstadoTone(string status) => VacationUi.BukStatus(status).BadgeClass;
+    private static string EstadoLabel(string status) => VacationUi.BukStatus(status).Label;
 
     private sealed record EstadoOption(string Value, string Label);
 }

@@ -1,0 +1,224 @@
+@typeparam TItem
+@using Ibr.Web.Components.Portals
+@* Cola compacta reutilizable de incidencias. Actualmente la usa la conciliación vacacional de Remuneraciones. *@
+
+<section class="ops-issue-list" aria-label="Cola de incidencias">
+    <h2 class="ops-issue-list__heading">Conciliación vacacional</h2>
+    @if (!Busy || TotalFindings > 0)
+    {
+        <div class="ops-issue-list__summary" aria-live="polite">
+            <div><strong>@UniqueEmployees</strong><span>Colaboradores pendientes</span></div>
+            <div><strong>@CasesToResolve</strong><span>Casos por resolver</span></div>
+            <div><strong>@PlanningImpacts</strong><span>Bloqueos de planificación</span></div>
+        </div>
+    }
+
+    <form class="ops-issue-list__toolbar" role="search" aria-label="Buscar y filtrar incidencias"
+          @onsubmit="SubmitSearchAsync" @onsubmit:preventDefault="true">
+        <div class="ops-issue-list__search">
+            <label for="@SearchId">Buscar en la cola</label>
+            <EkosSearchInput Id="@SearchId" Value="@searchDraft" ValueChanged="SetSearchDraftAsync"
+                             Placeholder="Nombre, documento o ID de colaborador"
+                             AriaLabel="Buscar por nombre, documento o ID de colaborador" />
+        </div>
+        @if (Categories.Count > 0)
+        {
+            <label class="ops-issue-list__category-filter">
+                <span>Categoría</span>
+                <EkosSelect Options="@CategorySelectOptions" Value="@(SelectedCategory ?? string.Empty)"
+                            ValueChanged="SelectCategoryAsync" Placeholder="Todas las categorías"
+                            AriaLabel="Filtrar por categoría" Disabled="Busy" />
+            </label>
+        }
+        <EkosButton Type="submit" Icon="search" Variant='@("primary")' Disabled="Busy">Buscar</EkosButton>
+        @if (HasActiveFilters)
+        {
+            <EkosButton Icon="close" Variant='@("quiet")' OnClick="ClearFiltersAsync" Disabled="Busy">Limpiar</EkosButton>
+        }
+    </form>
+
+    @if (Categories.Count > 0 || Statuses.Count > 0)
+    {
+        <div class="ops-issue-list__quick-filters">
+            @if (Statuses.Count > 0)
+            {
+                <div class="ops-issue-list__filter-group" aria-label="Filtrar por estado">
+                    <span class="ops-issue-list__filter-label">Estado</span>
+                    <EkosFilterChips Options="@StatusChipOptions" Value="@(SelectedStatus ?? string.Empty)"
+                                     ValueChanged="SelectStatusAsync" AriaLabel="Filtrar por estado" Disabled="Busy" />
+                </div>
+            }
+        </div>
+    }
+
+    @if (Busy)
+    {
+        <div class="ops-issue-list__skeleton" role="status" aria-live="polite" aria-label="Actualizando incidencias">
+            @for (var index = 0; index < 5; index++)
+            {
+                <div class="ops-issue-skeleton"><span></span><div><i></i><i></i></div><b></b><b></b></div>
+            }
+        </div>
+    }
+    else if (Groups.Count == 0)
+    {
+        <div class="ops-issue-list__empty" role="status">
+            <EkosIcon Name="@(HasActiveFilters ? "search" : "success")" />
+            @if (!HasActiveFilters)
+            {
+                <strong>Todo está en orden</strong>
+                <span>No hay incidencias pendientes de conciliación vacacional.</span>
+            }
+            else if (!string.IsNullOrWhiteSpace(SearchValue))
+            {
+                <strong>No encontramos incidencias</strong>
+                <span>Prueba con otro nombre, documento o ID.</span>
+            }
+            else
+            {
+                <strong>No hay incidencias para estos filtros</strong>
+                <span>Cambia el estado o la categoría para revisar otros casos.</span>
+            }
+        </div>
+    }
+    else
+    {
+        <div class="ops-issue-list__groups" aria-label="Incidencias agrupadas por colaborador">
+            @foreach (var group in Groups)
+            {
+                var expanded = expandedEmployees.Contains(group.EmployeeId);
+                <section class="ops-issue-group">
+                    @if (group.Issues.Count > 1)
+                    {
+                        <button type="button" class="ops-issue-group__head" aria-expanded="@expanded"
+                                @onclick="() => ToggleEmployee(group.EmployeeId)">
+                            <Avatar Name="@group.EmployeeName" />
+                            <span class="ops-issue-group__identity"><strong>@group.EmployeeName</strong><small>Documento @(group.DocumentNumber ?? "No informado")</small></span>
+                            <span class="ops-issue-group__count">@group.Issues.Count incidencias</span>
+                            <EkosIcon Name="@(expanded ? "chevron-down" : "chevron-right")" />
+                        </button>
+                    }
+                    else
+                    {
+                        <div class="ops-issue-group__head ops-issue-group__head--single">
+                            <Avatar Name="@group.EmployeeName" />
+                            <span class="ops-issue-group__identity"><strong>@group.EmployeeName</strong><small>Documento @(group.DocumentNumber ?? "No informado")</small></span>
+                            <span class="ops-issue-group__count">1 incidencia</span>
+                        </div>
+                    }
+
+                    @if (expanded || group.Issues.Count == 1)
+                    {
+                        <div class="ops-issue-group__issues">
+                            @foreach (var issue in group.Issues)
+                            {
+                                <button type="button" class="ops-issue-row" @onclick="() => ReviewAsync(issue.Item)"
+                                        aria-label="Revisar @issue.Type: @issue.Description de @group.EmployeeName">
+                                    <span class="ops-issue-row__main">
+                                        <strong>@VacationUi.FunctionalText(issue.Type)</strong>
+                                        <span>@VacationUi.FunctionalText(issue.Description)</span>
+                                    </span>
+                                    <span class="ops-issue-row__badges">
+                                        <span class="ops-badge @PriorityClass(issue.Priority)">@issue.Priority</span>
+                                        <span class="ops-badge @StatusClass(issue.Status)">@issue.Status</span>
+                                        <span class="ops-badge @ConfidenceClass(issue.Confidence)">Calidad de evidencia @VacationUi.MovementEvidenceConfidence(issue.Confidence)</span>
+                                    </span>
+                                    <span class="ops-issue-row__days">@(issue.Days is { } days ? $"{days:0.####} d" : "—")</span>
+                                    <span class="ops-issue-row__period">@(string.IsNullOrWhiteSpace(issue.Period) ? "Período sin identificar" : issue.Period)</span>
+                                    <span class="ops-issue-row__action">Revisar <EkosIcon Name="chevron-right" /></span>
+                                </button>
+                            }
+                        </div>
+                    }
+                </section>
+            }
+        </div>
+    }
+
+    @if (!Busy && TotalFindings > 0)
+    {
+        <nav class="ops-issue-list__pagination" aria-label="Paginación de incidencias">
+            <span>Mostrando @RangeStart–@RangeEnd de @TotalFindings hallazgos · página @Page</span>
+            <div>
+                <EkosButton Icon="chevron-left" OnClick="() => ChangePageAsync(Page - 1)" Disabled="@(Page <= 1)">Anterior</EkosButton>
+                <EkosButton Icon="chevron-right" OnClick="() => ChangePageAsync(Page + 1)" Disabled="@(RangeEnd >= TotalFindings)">Siguiente</EkosButton>
+            </div>
+        </nav>
+    }
+</section>
+
+@code {
+    [Parameter, EditorRequired] public IReadOnlyList<OperationalIssueGroup<TItem>> Groups { get; set; } = [];
+    [Parameter] public IReadOnlyList<OperationalIssueFilter> Categories { get; set; } = [];
+    [Parameter] public IReadOnlyList<OperationalIssueFilter> Statuses { get; set; } = [];
+    [Parameter] public string SearchValue { get; set; } = string.Empty;
+    [Parameter] public string? SelectedCategory { get; set; }
+    [Parameter] public string? SelectedStatus { get; set; }
+    [Parameter] public int UniqueEmployees { get; set; }
+    [Parameter] public int PlanningImpacts { get; set; }
+    [Parameter] public int TotalFindings { get; set; }
+    [Parameter] public int CasesToResolve { get; set; }
+    [Parameter] public int Page { get; set; } = 1;
+    [Parameter] public int PageSize { get; set; } = 50;
+    [Parameter] public bool Busy { get; set; }
+    [Parameter] public EventCallback<string> SearchRequested { get; set; }
+    [Parameter] public EventCallback ClearRequested { get; set; }
+    [Parameter] public EventCallback<string> CategorySelected { get; set; }
+    [Parameter] public EventCallback<string> StatusSelected { get; set; }
+    [Parameter] public EventCallback<int> PageChanged { get; set; }
+    [Parameter] public EventCallback<TItem> OnReview { get; set; }
+    private readonly HashSet<int> expandedEmployees = [];
+    private string searchDraft = string.Empty;
+    private string SearchId => $"ops-issue-search-{GetHashCode():x}";
+    private IReadOnlyList<EkosFilterOption> StatusChipOptions => [new(string.Empty, "Todos"), .. Statuses.Select(item => new EkosFilterOption(item.Value, item.Label))];
+    private IReadOnlyList<EkosSelectOption> CategorySelectOptions => Categories.Select(item => new EkosSelectOption(item.Value, item.Label)).ToList();
+    private bool HasActiveFilters => !string.IsNullOrWhiteSpace(SearchValue)
+        || !string.IsNullOrWhiteSpace(SelectedCategory) || !string.IsNullOrWhiteSpace(SelectedStatus);
+    private int RangeStart => TotalFindings == 0 ? 0 : (Math.Max(1, Page) - 1) * Math.Max(1, PageSize) + 1;
+    private int RangeEnd => Math.Min(TotalFindings, RangeStart + Groups.Sum(group => group.Issues.Count) - 1);
+
+    protected override void OnParametersSet()
+    {
+        searchDraft = SearchValue;
+        foreach (var group in Groups) expandedEmployees.Add(group.EmployeeId);
+    }
+
+    private Task SubmitSearchAsync() => SearchRequested.InvokeAsync(searchDraft.Trim());
+    private Task SetSearchDraftAsync(string value) { searchDraft = value; return Task.CompletedTask; }
+    private async Task ClearFiltersAsync()
+    {
+        searchDraft = string.Empty;
+        await ClearRequested.InvokeAsync();
+    }
+    private Task SelectCategoryAsync(string value) => CategorySelected.InvokeAsync(value);
+    private Task SelectStatusAsync(string value) => StatusSelected.InvokeAsync(value);
+    private Task ChangePageAsync(int page) => PageChanged.InvokeAsync(Math.Max(1, page));
+    private Task ReviewAsync(TItem item) => OnReview.InvokeAsync(item);
+    private void ToggleEmployee(int employeeId)
+    {
+        if (!expandedEmployees.Add(employeeId)) expandedEmployees.Remove(employeeId);
+    }
+
+    private static string PriorityClass(string value) => value switch
+    {
+        "Crítica" or "Alta" => "ops-badge--critical",
+        "Media" or "Advertencia" => "ops-badge--warning",
+        "Informativa" => "ops-badge--info",
+        _ => "ops-badge--neutral"
+    };
+
+    private static string ConfidenceClass(string value) => value switch
+    {
+        "Alta" => "ops-badge--success",
+        "Media" => "ops-badge--warning",
+        _ => "ops-badge--neutral"
+    };
+
+    private static string StatusClass(string value) => value switch
+    {
+        "Bloqueante" => "ops-badge--critical",
+        "Requiere acción" => "ops-badge--warning",
+        "Observación" => "ops-badge--info",
+        _ => "ops-badge--neutral"
+    };
+}

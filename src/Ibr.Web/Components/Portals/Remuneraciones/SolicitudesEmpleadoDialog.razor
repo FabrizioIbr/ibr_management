@@ -1,5 +1,6 @@
 ﻿@using System.Globalization
 @using Ibr.Application.Remuneraciones
+@using Ibr.Web.Components.Portals
 
 <div class="solicitudes-dialog">
     <div class="solicitudes-dialog__head">
@@ -62,21 +63,6 @@
         ? date.ToLocalTime().ToString("dd/MM/yyyy", Peru)
         : "—";
 
-    private static string EstadoTone(string status) => status.Trim().ToLowerInvariant() switch
-    {
-        "approved" or "pre_approved" or "aprobado" or "preaprobado" => "success",
-        "rejected" or "rechazado" or "cancelled" or "cancelado" or "anulado" => "danger",
-        _ => "neutral"
-    };
-
-    private static string EstadoLabel(string status) => status.Trim().ToLowerInvariant() switch
-    {
-        "approved" => "Aprobada",
-        "pre_approved" => "Preaprobada",
-        "requested" or "pending" => "Pendiente",
-        "submitted" => "Submitted",
-        "rejected" => "Rechazada",
-        "cancelled" or "canceled" => "Anulada",
-        _ => status
-    };
+    private static string EstadoTone(string status) => VacationUi.BukStatus(status).BadgeClass;
+    private static string EstadoLabel(string status) => VacationUi.BukStatus(status).Label;
 }

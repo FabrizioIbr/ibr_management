@@ -1,4 +1,5 @@
 using System.Data;
+using System.Globalization;
 using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
@@ -393,9 +394,9 @@ public sealed class VacationManagementService(
         }
         var allowedEmployeeIds = filteredEmployees.Select(item => item.EmployeeId).ToHashSet();
         var visible = findings.Where(item => allowedEmployeeIds.Contains(item.EmployeeId));
-        if (!string.IsNullOrWhiteSpace(query.Type)) visible = visible.Where(item => string.Equals(item.Type, query.Type, StringComparison.OrdinalIgnoreCase));
+        if (!string.IsNullOrWhiteSpace(query.Type)) visible = visible.Where(item => MatchesCategory(item.Type, query.Type));
         if (!string.IsNullOrWhiteSpace(query.Severity)) visible = visible.Where(item => string.Equals(item.Severity, query.Severity, StringComparison.OrdinalIgnoreCase));
-        if (!string.IsNullOrWhiteSpace(query.Status)) visible = visible.Where(item => string.Equals(item.Status, query.Status, StringComparison.OrdinalIgnoreCase));
+        if (!string.IsNullOrWhiteSpace(query.Status)) visible = visible.Where(item => MatchesStatus(item.Status, query.Status));
         var ordered = visible.OrderByDescending(item => SeverityRank(item.Severity))
             .ThenBy(item => item.EmployeeName, StringComparer.CurrentCultureIgnoreCase)
             .ThenBy(item => item.Type, StringComparer.Ordinal).ThenBy(item => item.Id, StringComparer.Ordinal).ToList();
@@ -413,29 +414,73 @@ public sealed class VacationManagementService(
                                                     && item.Status == "Requiere acción"),
             ResolvedFindings: resolvedFindings.Count(item => item.Status == "Resuelta"),
             PlanningImpacts: ordered.Count(item => item.AffectsPlanning), Total: ordered.Count,
-            Findings: selected, Resolved: resolvedFindings, Areas: areas);
+            Findings: selected, Resolved: resolvedFindings, Areas: areas)
+        {
+            CasesToResolve = ordered.Count(item => item.Status is "Bloqueante" or "Requiere acción"),
+        };
     }
+
+    private static bool MatchesCategory(string type, string category) => category switch
+    {
+        "rights-balances" => type is "Diferencia de derecho adquirido"
+            or "Diferencia de truncas devengadas" or "Período contable inconsistente"
+            or "Ajuste histórico sin período explícito" or "Vínculo sin identificar",
+        "requests" => type is "Goce sin asignación válida" or "Necesidad vacacional indeterminada",
+        "purchases-agreements" => type.Contains("compra", StringComparison.OrdinalIgnoreCase)
+            || type.Contains("acumulación", StringComparison.OrdinalIgnoreCase)
+            || type.Contains("compensación", StringComparison.OrdinalIgnoreCase),
+        "other" => !MatchesCategory(type, "rights-balances")
+            && !MatchesCategory(type, "requests") && !MatchesCategory(type, "purchases-agreements"),
+        _ => string.Equals(type, category, StringComparison.OrdinalIgnoreCase),
+    };
+
+    private static bool MatchesStatus(string status, string filter) => filter switch
+    {
+        "requires-attention" => status is "Bloqueante" or "Requiere acción",
+        "review" => string.Equals(status, "En revisión", StringComparison.OrdinalIgnoreCase),
+        "observations" => string.Equals(status, "Observación", StringComparison.OrdinalIgnoreCase),
+        _ => string.Equals(status, filter, StringComparison.OrdinalIgnoreCase),
+    };
 
     public async Task<IReadOnlyList<VacationManagementEmployeeOptionDto>> SearchEmployeesAsync(
         string term,
         int limit = 20,
         CancellationToken cancellationToken = default)
     {
-        var normalized = term.Trim();
-        if (normalized.Length < 2) return [];
+        var tokens = NormalizeSearchText(term).Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (tokens.Length == 0 || string.Join(' ', tokens).Length < 2) return [];
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
-        return await db.Employees.AsNoTracking()
-            .Where(employee => employee.CompanyId == CompanyId
-                               && (EF.Functions.Like(employee.FullName, $"%{normalized}%")
-                                   || (employee.DocumentNumber != null
-                                       && EF.Functions.Like(employee.DocumentNumber, $"%{normalized}%"))))
-            .OrderBy(employee => employee.FullName)
-            .Take(Math.Clamp(limit, 1, 50))
+        var employees = await db.Employees.AsNoTracking()
+            .Where(employee => employee.CompanyId == CompanyId)
             .Select(employee => new VacationManagementEmployeeOptionDto(
                 employee.EmployeeId, employee.FullName, employee.DocumentNumber,
                 employee.Area == null ? null : employee.Area.Name,
                 employee.Departamento, employee.Status))
             .ToListAsync(cancellationToken);
+
+        return employees
+            .Where(employee =>
+            {
+                var name = NormalizeSearchText(employee.Name);
+                var document = NormalizeSearchText(employee.DocumentNumber);
+                var id = employee.EmployeeId.ToString(CultureInfo.InvariantCulture);
+                return tokens.All(token => name.Contains(token, StringComparison.Ordinal)
+                    || document.Contains(token, StringComparison.Ordinal)
+                    || id.Contains(token, StringComparison.Ordinal));
+            })
+            .OrderBy(employee => employee.Name, StringComparer.CurrentCultureIgnoreCase)
+            .Take(Math.Clamp(limit, 1, 50))
+            .ToList();
+    }
+
+    private static string NormalizeSearchText(string? value)
+    {
+        var decomposed = (value ?? string.Empty).Normalize(NormalizationForm.FormD);
+        var builder = new StringBuilder(decomposed.Length);
+        foreach (var character in decomposed)
+            if (CharUnicodeInfo.GetUnicodeCategory(character) != UnicodeCategory.NonSpacingMark)
+                builder.Append(char.IsWhiteSpace(character) ? ' ' : char.ToUpperInvariant(character));
+        return string.Join(' ', builder.ToString().Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
     }
 
     public async Task<VacationManagementEmployeeDto?> GetEmployeeCaseAsync(
@@ -471,11 +516,17 @@ public sealed class VacationManagementService(
             .Where(row => row.EmployeeId == employeeId)
             .OrderByDescending(row => row.Date).ThenByDescending(row => row.Id)
             .ToListAsync(cancellationToken);
+        var reversedMovementIds = movements
+            .Where(row => row.State == VacationMovementState.Vigente && row.ReversalOfMovementId.HasValue)
+            .Select(row => row.ReversalOfMovementId!.Value).ToHashSet();
+        var effectiveMovements = movements.Where(row => row.State == VacationMovementState.Vigente
+            && row.ReversalOfMovementId is null && !reversedMovementIds.Contains(row.Id)).ToList();
+        var effectiveMovementIds = effectiveMovements.Select(row => row.Id).ToHashSet();
         var requests = await db.VacationRequests.AsNoTracking()
             .Where(row => row.EmployeeId == employeeId)
             .OrderByDescending(row => row.StartDate)
             .Select(row => new RequestSource(row.VacationId, row.StartDate, row.EndDate,
-                row.Status, row.CalendarDays, row.WorkingDays))
+                row.Status, row.CalendarDays, row.WorkingDays, row.EstadoMapeo))
             .ToListAsync(cancellationToken);
         var requestIds = requests.Select(row => row.VacationId).ToHashSet();
         var assignments = requestIds.Count == 0
@@ -504,14 +555,40 @@ public sealed class VacationManagementService(
             row.FechaDocumento, row.NumeroDocumentoLegal, row.SourceRecordKey)).ToList();
         var assignmentMap = assignments.GroupBy(row => row.MovementId)
             .ToDictionary(group => group.Key, group => group.ToList());
-        var requestsDto = requests.Select(request => new VacationManagementRequestDto(
-            request.VacationId, request.StartDate, request.EndDate, request.Status,
-            request.CalendarDays, request.WorkingDays,
-            assignments.Where(row => row.VacationId == request.VacationId)
-                .Select(row => new VacationManagementAssignmentDto(
+        var requestsDto = requests.Select(request =>
+        {
+            var requestAssignments = assignments.Where(row => row.VacationId == request.VacationId).ToList();
+            var validAssignments = requestAssignments.Where(row => IsValidAssignment(row, links)
+                && effectiveMovementIds.Contains(row.MovementId)).ToList();
+            var requestMovements = effectiveMovements.Where(row =>
+                string.Equals(row.ReferenceType, VacationMovementReference.Solicitud, StringComparison.OrdinalIgnoreCase)
+                && row.ReferenceId == request.VacationId).ToList();
+            var historicalCut = string.Equals(request.EstadoMapeo, VacationRequestMapeoEstado.Corte, StringComparison.OrdinalIgnoreCase)
+                                || string.Equals(request.EstadoMapeo, VacationRequestMapeoEstado.MapeadaTemp, StringComparison.OrdinalIgnoreCase);
+            var accountingStatus = validAssignments.Count > 0 || requestMovements.Count > 0
+                ? "Contabilizada"
+                : historicalCut ? "Reconocida en el corte histórico"
+                : requestAssignments.Count > 0 ? "Asignación por revisar"
+                : "Sin registro contable asociado";
+
+            return new VacationManagementRequestDto(
+                request.VacationId, request.StartDate, request.EndDate, request.Status,
+                request.CalendarDays, request.WorkingDays,
+                requestAssignments.Select(row => new VacationManagementAssignmentDto(
                     row.MovementId, row.Bag, row.Period, row.EarningPeriodId,
-                    row.VinculoLaboralId, row.Days, IsValidAssignment(row, links)))
-                .ToList())).ToList();
+                    row.VinculoLaboralId, row.Days, IsValidAssignment(row, links)
+                        && effectiveMovementIds.Contains(row.MovementId)))
+                    .ToList())
+            {
+                AccountingStatus = accountingStatus,
+                HasEffectiveReservation = officialPlanning?.Reservations.Any(row => row.VacationId == request.VacationId) == true,
+                RecognizedDays = validAssignments.Count > 0
+                    ? validAssignments.Sum(row => row.Days)
+                    : requestMovements.Count > 0
+                        ? requestMovements.Where(row => row.Days < 0m).Sum(row => Math.Abs(row.Days))
+                        : null,
+            };
+        }).ToList();
         var movementDtos = movements.Select(row => new VacationManagementMovementDto(
             row.Id, row.Date, row.Type, row.Bag, row.Period, row.EarningPeriodId,
             row.VinculoLaboralId, row.Days, row.ReferenceType, row.ReferenceId,
@@ -528,7 +605,8 @@ public sealed class VacationManagementService(
             row.Period, row.BagType, row.PeriodStartDate, row.PeriodEndDate, row.MaxUseDate,
             row.EarnedDays, row.TakenDays, row.CompensatedDays, row.ExpiredDays,
             row.TruncatedDays, row.AccumulatedDays, row.ReservasAprobadas,
-            row.SuspenseDays, row.PendingBalance, row.Confidence)).ToList();
+            row.SuspenseDays, row.PendingBalance, row.Confidence)
+        { VinculoLaboralId = row.VinculoLaboralId, EarningPeriodId = row.EarningPeriodId }).ToList();
         var bukRights = await db.PeriodosApiBuk.AsNoTracking()
             .Where(row => row.EmployeeId == employeeId)
             .ToListAsync(cancellationToken);
@@ -569,19 +647,24 @@ public sealed class VacationManagementService(
         ledgerDto = ledgerDto.Select(row => row with
             { BukEarnedDays = row.Bag == VacationLedgerCategory.Legales
                 && bukByPeriod.FirstOrDefault(item => item.Period is { } periodMatch
-                    && SamePeriod(periodMatch.Label, row.Period)) is { } match ? match.Days : null })
+                    && SamePeriod(periodMatch.Label, row.Period)
+                    && !string.IsNullOrWhiteSpace(row.VinculoLaboralId)
+                    && string.Equals(item.Link?.VinculoLaboralId, row.VinculoLaboralId,
+                        StringComparison.OrdinalIgnoreCase)) is { } match ? match.Days : null })
             .ToList();
         foreach (var bukPeriod in bukByPeriod)
         {
-            if (bukPeriod.Period is not { } resolvedPeriod) continue;
+            if (bukPeriod.Link is null || bukPeriod.Period is not { } resolvedPeriod) continue;
             var period = resolvedPeriod.Label;
             var days = bukPeriod.Days;
-            if (ledgerDto.Any(row => row.Bag == VacationLedgerCategory.Legales && SamePeriod(row.Period, period))) continue;
-            var year = ParsePeriodStartYear(period);
+            if (ledgerDto.Any(row => row.Bag == VacationLedgerCategory.Legales
+                && SamePeriod(row.Period, period)
+                && string.Equals(row.VinculoLaboralId, bukPeriod.Link.VinculoLaboralId, StringComparison.OrdinalIgnoreCase))) continue;
             ledgerDto.Add(new VacationManagementPeriodDto(period, VacationLedgerCategory.Legales,
-                new DateOnly(year, 1, 1), new DateOnly(year + 1, 1, 1).AddDays(-1), null,
+                resolvedPeriod.Start, resolvedPeriod.End, resolvedPeriod.End.AddYears(1),
                 0m, 0m, 0m, 0m, 0m, 0m, 0m, 0m, 0m, "Buk; sin proyección Ledger")
-            { BukEarnedDays = days });
+            { BukEarnedDays = days, VinculoLaboralId = bukPeriod.Link.VinculoLaboralId,
+                EarningPeriodId = resolvedPeriod.Label });
         }
 
         var earnedEvidence = bukRights.Select(row => new BukVacationEvidence(
@@ -597,6 +680,26 @@ public sealed class VacationManagementService(
         var officialBalances = officialPlanning is null
             ? null
             : GetOfficialEmployeeBalances(employeeId, officialPlanning);
+        var officialPeriodRows = (officialPlanning?.Rows ?? ledger)
+            .Select(row => new VacationManagementPeriodDto(
+                row.Period, row.BagType, row.PeriodStartDate, row.PeriodEndDate, row.MaxUseDate,
+                row.EarnedDays, row.TakenDays, row.CompensatedDays, row.ExpiredDays,
+                row.TruncatedDays, row.AccumulatedDays, row.ReservasAprobadas,
+                row.SuspenseDays, row.PendingBalance, row.Confidence)
+            { VinculoLaboralId = row.VinculoLaboralId, EarningPeriodId = row.EarningPeriodId })
+            .Select(row => row with
+            {
+                BukEarnedDays = row.Bag == VacationLedgerCategory.Legales
+                    ? bukByPeriod.FirstOrDefault(item => item.Period is { } resolved
+                        && SamePeriod(resolved.Label, row.Period)
+                        && !string.IsNullOrWhiteSpace(row.VinculoLaboralId)
+                        && string.Equals(item.Link?.VinculoLaboralId, row.VinculoLaboralId,
+                            StringComparison.OrdinalIgnoreCase))?.Days
+                    : null,
+            }).ToList();
+        var functionalPeriods = BuildFunctionalPeriods(
+            officialPlanning?.Accounts ?? [], officialPeriodRows, requestsDto, purchases,
+            accumulations, movementDtos, today);
         var accountingBalance = ledger.Where(row => !string.Equals(row.BagType, "Suspense", StringComparison.OrdinalIgnoreCase))
             .Sum(row => row.PendingBalance);
         DateTime? ledgerCalculatedAt = ledger.Count == 0 ? null : ledger.Max(row => row.CalculatedAt);
@@ -610,6 +713,7 @@ public sealed class VacationManagementService(
         {
             Links = links.Select(link => new VacationManagementLinkDto(
                 link.VinculoLaboralId, link.HireDate, link.TerminationDate, link.IsCurrent)).ToList(),
+            FunctionalPeriods = functionalPeriods,
             ReservedDays = officialBalances?.ReservedDays ?? 0m,
             SuspenseBalance = officialBalances?.SuspenseBalance ?? 0m,
             AvailableAfterReservations = officialBalances?.AvailableAfterReservations,
@@ -1369,7 +1473,7 @@ public sealed class VacationManagementService(
                 ?? "No hay evidencia suficiente para distinguir los períodos elegibles; requiere revisión documental.",
             C4EvidenceMovementOptions = c4EvidenceCandidates.OrderBy(row => row.Id)
                 .Select(row => new VacationC4EvidenceOptionDto(row.Id,
-                    $"#{row.Id} · {row.SourceRecordKey} · {row.Period ?? "sin período"} · {row.Days:0.####} días"))
+                    $"Movimiento #{row.Id} · {row.Period ?? "período sin identificar"} · {row.Days:0.####} días"))
                 .ToList()
         };
     }
@@ -2101,6 +2205,109 @@ public sealed class VacationManagementService(
         _ = ParsePeriodStartYear(input.Period);
     }
 
+    /// <summary>
+    /// Agrupa el resultado oficial por identidad de vínculo y período. Los importes operativos salen
+    /// de VacationLedgerAccounts; este método solo arma la vista y clasifica su estado.
+    /// </summary>
+    private static IReadOnlyList<VacationManagementFunctionalPeriodDto> BuildFunctionalPeriods(
+        IReadOnlyList<VacationLedgerAccountRow> officialAccounts,
+        IReadOnlyList<VacationManagementPeriodDto> ledgerRows,
+        IReadOnlyList<VacationManagementRequestDto> requests,
+        IReadOnlyList<VacationManagementAgreementDto> purchases,
+        IReadOnlyList<VacationManagementAgreementDto> accumulations,
+        IReadOnlyList<VacationManagementMovementDto> movements,
+        DateOnly today)
+    {
+        var hasOfficialAccounts = officialAccounts.Count > 0;
+        var rows = hasOfficialAccounts
+            ? officialAccounts
+            : ledgerRows.Where(row => !string.IsNullOrWhiteSpace(row.Period)
+                                      && !string.IsNullOrWhiteSpace(row.VinculoLaboralId)
+                                      && !string.Equals(row.Bag, "Suspense", StringComparison.OrdinalIgnoreCase)
+                                      && (row.Earned != 0m || row.Taken != 0m || row.Compensated != 0m
+                                          || row.Expired != 0m || row.Truncated != 0m || row.Accumulated != 0m
+                                          || row.Reserved != 0m || row.Balance != 0m))
+                .Select(row => new VacationLedgerAccountRow(
+                    0, row.VinculoLaboralId, row.Period, row.Bag, row.Earned, row.Truncated,
+                    row.Taken, row.Compensated, row.Expired, row.Balance, row.Reserved,
+                    0m, row.Suspense, row.Accumulated) { EsOperativa = true })
+                .ToList();
+
+        return rows
+            .Where(row => row.EsOperativa && !string.IsNullOrWhiteSpace(row.VinculoLaboralId)
+                          && !string.IsNullOrWhiteSpace(row.Period)
+                          && !string.Equals(row.BagType, "Suspense", StringComparison.OrdinalIgnoreCase))
+            .GroupBy(row => (Link: row.VinculoLaboralId!.Trim(), row.Period))
+            .Select(group =>
+            {
+                var details = ledgerRows.Where(row => SamePeriod(row.Period, group.Key.Period)
+                    && string.Equals(row.VinculoLaboralId, group.Key.Link, StringComparison.OrdinalIgnoreCase)
+                    && !string.Equals(row.Bag, "Suspense", StringComparison.OrdinalIgnoreCase)).ToList();
+                var starts = details.Select(row => row.Start).Where(date => date.HasValue).Distinct().ToList();
+                var ends = details.Select(row => row.End).Where(date => date.HasValue).Distinct().ToList();
+                var start = starts.FirstOrDefault();
+                var end = ends.FirstOrDefault();
+                var maxUse = details.Select(row => row.MaxUseDate).Where(date => date.HasValue)
+                    .OrderByDescending(date => date).FirstOrDefault();
+                var acquired = group.Sum(row => row.DerechosGenerados);
+                var generated = group.Sum(row => row.TruncasGeneradas);
+                var used = group.Sum(row => row.GoceEfectivo);
+                var pending = group.Sum(row => row.SaldoPendiente);
+                var protectedAccumulation = group.Sum(row => row.DiasAcumulados);
+                var reserved = group.Sum(row => row.ReservasAprobadas);
+                var available = group.Sum(row => row.SaldoDisponible);
+                var operations = movements.Where(row => SamePeriod(row.Period, group.Key.Period)
+                    && string.Equals(row.VinculoLaboralId, group.Key.Link, StringComparison.OrdinalIgnoreCase)).ToList();
+                var operationIds = operations.Select(row => row.Id).ToHashSet();
+                var periodPurchases = purchases.Where(row => (row.MovementId is { } id && operationIds.Contains(id)
+                    || operations.Any(operation => operation.ReferenceId == row.Id
+                        && operation.ReferenceType is "Compra" or "AcuerdoCompra"))
+                    && SamePeriod(row.Period, group.Key.Period)
+                    && !string.Equals(row.AccountingStatus, EstadoContableHistorico.Revertido, StringComparison.OrdinalIgnoreCase))
+                    .ToList();
+                var periodAccumulations = accumulations.Where(row =>
+                    ((row.MovementId is { } id && operationIds.Contains(id))
+                     || operations.Any(operation => operation.ReferenceId == row.Id
+                         && operation.ReferenceType is "Convenio" or "AcuerdoConvenio"))
+                    && SamePeriod(row.Period, group.Key.Period)).ToList();
+                var linkedRequestIds = operations.Where(row => string.Equals(row.ReferenceType,
+                        VacationMovementReference.Solicitud, StringComparison.OrdinalIgnoreCase)
+                    && row.ReferenceId.HasValue).Select(row => row.ReferenceId!.Value).ToHashSet();
+                var periodRequests = requests.Where(request => linkedRequestIds.Contains(request.VacationId)
+                    || request.Assignments.Any(assignment => SamePeriod(assignment.Period ?? assignment.EarningPeriodId,
+                        group.Key.Period) && string.Equals(assignment.VinculoLaboralId, group.Key.Link,
+                        StringComparison.OrdinalIgnoreCase))).ToList();
+                var status = starts.Count > 1 || ends.Count > 1
+                    ? "En revisión"
+                    : FunctionalPeriodStatus(start, end, maxUse, acquired, pending, today);
+
+                return new VacationManagementFunctionalPeriodDto(
+                    group.Key.Period, group.Key.Link, start, end, maxUse, acquired, generated,
+                    used, periodPurchases.Sum(row => row.Days), protectedAccumulation, pending,
+                    reserved, hasOfficialAccounts ? available : null, status, details)
+                {
+                    Requests = periodRequests,
+                    Purchases = periodPurchases,
+                    Accumulations = periodAccumulations,
+                    Operations = operations,
+                };
+            })
+            .OrderBy(row => row.Start)
+            .ThenBy(row => row.VinculoLaboralId, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(row => row.Period, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+    }
+
+    private static string FunctionalPeriodStatus(
+        DateOnly? start, DateOnly? end, DateOnly? maxUse, decimal acquired, decimal pending, DateOnly today)
+    {
+        if (pending < 0m) return "En revisión";
+        if (start <= today && end >= today && acquired == 0m) return "En formación";
+        if (pending == 0m) return "Consumido";
+        if (maxUse < today) return "Vencido";
+        return "Vigente";
+    }
+
     private static int ParsePeriodStartYear(string period)
     {
         var parts = period.Trim().Split('-', StringSplitOptions.TrimEntries);
@@ -2220,7 +2427,8 @@ public sealed class VacationManagementService(
         DateOnly EndDate,
         string Status,
         decimal CalendarDays,
-        decimal WorkingDays);
+        decimal WorkingDays,
+        string EstadoMapeo);
 
     private sealed record PeriodRecommendation(string Period, string Confidence, string Reason);
     private sealed record BukLegalPeriodGroup(VacationLaborLink? Link, VacationLaborPeriod? Period,

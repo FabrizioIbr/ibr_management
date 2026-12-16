@@ -1,0 +1,172 @@
+@using System.Globalization
+@using Ibr.Application.Remuneraciones
+@using Ibr.Application.Time
+@using Ibr.Web.Components.Portals
+@inject TimeProvider Clock
+
+@if (Periods.Count == 0)
+{
+    <div class="ibr-empty rem-periods-empty">
+        <EkosIcon Icon="event_busy" />
+        <strong>No hay períodos vacacionales disponibles</strong>
+        <span>El expediente todavía no tiene períodos con información de saldo.</span>
+    </div>
+}
+else
+{
+    <div class="rem-periods" role="table" aria-label="Histórico vacacional agrupado por período contractual">
+        <div class="rem-periods__head" role="row">
+            <span>Período</span><span>Fecha límite</span><span>Días adquiridos</span>
+            <span>Días utilizados</span><span>Días comprados</span><span>Acumulación protegida</span>
+            <span>Días pendientes</span><span>Estado</span>
+        </div>
+        @foreach (var period in Periods)
+        {
+            var status = VacationUi.FunctionalPeriodStatus(period.Status);
+            <article class="rem-period" role="row">
+                <div class="rem-period__main">
+                    <div class="rem-period__cell rem-period__identity" role="cell">
+                        <strong>@period.Period</strong>
+                        <small>@DateRange(period)</small>
+                    </div>
+                    <div class="rem-period__cell" role="cell" data-label="Fecha límite">@VacationUi.Date(period.MaxUseDate)</div>
+                    <div class="rem-period__cell is-number" role="cell" data-label="Días adquiridos">@Days(period.AcquiredDays)</div>
+                    <div class="rem-period__cell is-number" role="cell" data-label="Días utilizados">@Days(period.UsedDays)</div>
+                    <div class="rem-period__cell is-number" role="cell" data-label="Días comprados">@Days(period.PurchasedDays)</div>
+                    <div class="rem-period__cell is-number @(period.ProtectedAccumulationDays > 0m ? "rem-period__protected" : null)" role="cell" data-label="Acumulación protegida">
+                        @Days(period.ProtectedAccumulationDays)
+                        @if (period.ProtectedAccumulationDays > 0m && period.PendingDays > 0m)
+                        {
+                            <small class="rem-period__protection-note">Incluye días protegidos por convenio</small>
+                        }
+                    </div>
+                    <div class="rem-period__cell is-number rem-period__pending" role="cell" data-label="Días pendientes">@Days(period.PendingDays)</div>
+                    <div class="rem-period__cell" role="cell" data-label="Estado">
+                        <span class="ibr-badge ibr-badge--@status.BadgeClass">@status.Label</span>
+                    </div>
+                    <div class="rem-period__cell rem-period__detail-cell" role="cell">
+                        <details class="rem-period__details">
+                            <summary>Ver detalle</summary>
+                            <div class="rem-period__detail">
+                                <p class="rem-period__link">Vínculo laboral registrado</p>
+                                @if (IsCurrent(period))
+                                {
+                                    <p class="rem-period__generated">Días generados al corte: <strong>@Days(period.GeneratedDays)</strong></p>
+                                }
+                                <dl class="rem-period__facts">
+                                    <div><dt>Saldo oficial</dt><dd>@Days(period.PendingDays)</dd></div>
+                                    <div><dt>Reservado</dt><dd>@Days(period.ReservedDays)</dd></div>
+                                    <div><dt>Disponible para planificar</dt><dd>@(period.AvailableDays is { } available ? Days(available) : "No disponible")</dd></div>
+                                    <div><dt>Derechos reportados por Buk</dt><dd>@Days(period.Bags.Where(row => row.BukEarnedDays.HasValue).Sum(row => row.BukEarnedDays ?? 0m))</dd></div>
+                                </dl>
+
+                                @if (period.Bags.Count > 0)
+                                {
+                                    <details class="rem-period__audit">
+                                        <summary>Auditoría avanzada · composición original del saldo</summary>
+                                        <dl class="rem-period__facts rem-period__audit-identity">
+                                            <div><dt>Identificador del vínculo laboral</dt><dd>@period.VinculoLaboralId</dd></div>
+                                        </dl>
+                                        <div class="rem-period__bag-list">
+                                            @foreach (var bag in period.Bags)
+                                            {
+                                                <article>
+                                                    <strong>@VacationUi.MovementCategory(bag.Bag)</strong>
+                                                    <span>Saldo pendiente @Days(bag.Balance)</span>
+                                                    <span>Derechos reconocidos @Days(bag.Earned)</span>
+                                                    <span>Vacaciones utilizadas @Days(bag.Taken)</span>
+                                                    <span>Compensaciones @Days(bag.Compensated)</span>
+                                                    <span>Días vencidos @Days(bag.Expired)</span>
+                                                    <span>Días truncos @Days(bag.Truncated)</span>
+                                                    <span>Días acumulados @Days(bag.Accumulated)</span>
+                                                    <span>Días reservados @Days(bag.Reserved)</span>
+                                                    <span>Saldo pendiente de clasificación @Days(bag.Suspense)</span>
+                                                    <span>Calidad de evidencia @VacationUi.MovementEvidenceConfidence(bag.Confidence)</span>
+                                                </article>
+                                            }
+                                        </div>
+                                    </details>
+                                }
+                                @if (period.Requests.Count > 0)
+                                {
+                                    <section><h4>Solicitudes vinculadas</h4>
+                                        @foreach (var request in period.Requests)
+                                        {
+                                            <p>Solicitud · @request.StartDate.ToString("dd/MM/yyyy")–@request.EndDate.ToString("dd/MM/yyyy") · @Days(request.RecognizedDays ?? request.WorkingDays) días · @request.AccountingStatus</p>
+                                        }
+                                    </section>
+                                }
+                                @if (period.Purchases.Count > 0)
+                                {
+                                    <section><h4>Compras vinculadas</h4>
+                                        @foreach (var purchase in period.Purchases)
+                                        {
+                                            <p>@Days(purchase.Days) días · @(purchase.IsHistorical ? "Compra histórica" : "Compra de vacaciones") · @(purchase.AccountingStatus ?? purchase.Status)</p>
+                                        }
+                                    </section>
+                                }
+                                @if (period.Accumulations.Count > 0)
+                                {
+                                    <section><h4>Convenios de acumulación</h4>
+                                        @foreach (var agreement in period.Accumulations)
+                                        {
+                                            <p>@Days(agreement.Days) días protegidos · @(agreement.AccountingStatus ?? agreement.Status)</p>
+                                        }
+                                    </section>
+                                }
+                                @if (period.Operations.Count > 0)
+                                {
+                                    <section class="rem-period__operations">
+                                        <h4>Movimientos del período</h4>
+                                        <div>
+                                            @foreach (var operation in period.Operations)
+                                            {
+                                                <article>
+                                                    <header><time datetime="@operation.Date.ToString("yyyy-MM-dd")">@operation.Date.ToString("dd/MM/yyyy")</time><strong>@VacationUi.MovementType(operation.Type)</strong></header>
+                                                    <dl>
+                                                        <div><dt>Período</dt><dd>@(operation.Period ?? "Período sin identificar")</dd></div>
+                                                        <div><dt>Impacto</dt><dd>@SignedDays(operation.Days)</dd></div>
+                                                        <div><dt>Categoría</dt><dd>@VacationUi.MovementCategory(operation.Bag)</dd></div>
+                                                        <div><dt>Origen</dt><dd>@VacationUi.MovementOrigin(operation.SourceSystem, operation.SourceRecordKey, operation.ReferenceType)</dd></div>
+                                                        <div><dt>Referencia</dt><dd>@VacationUi.MovementReference(operation.ReferenceType, operation.ReferenceId)</dd></div>
+                                                    </dl>
+                                                    <details class="rem-period__operation-audit">
+                                                        <summary>Auditoría avanzada</summary>
+                                                        <dl>
+                                                            <div><dt>Identificador del movimiento</dt><dd>@operation.Id</dd></div>
+                                                            <div><dt>Sistema de origen</dt><dd>@(operation.SourceSystem ?? "No registrado")</dd></div>
+                                                            <div><dt>Clave de origen</dt><dd>@(operation.SourceRecordKey ?? "No registrada")</dd></div>
+                                                            <div><dt>Clave de contabilización</dt><dd>@(operation.PostingKey ?? "No registrada")</dd></div>
+                                                            <div><dt>Vínculo laboral de origen</dt><dd>@(operation.VinculoLaboralId ?? "No registrado")</dd></div>
+                                                            <div><dt>Estado de revisión</dt><dd>@VacationUi.MovementReviewState(operation.ReviewState)</dd></div>
+                                                            <div><dt>Observación de origen</dt><dd>@(operation.Reason ?? "Sin observaciones")</dd></div>
+                                                        </dl>
+                                                    </details>
+                                                </article>
+                                            }
+                                        </div>
+                                    </section>
+                                }
+                            </div>
+                        </details>
+                    </div>
+                </div>
+            </article>
+        }
+    </div>
+}
+
+@code {
+    [Parameter] public IReadOnlyList<VacationManagementFunctionalPeriodDto> Periods { get; set; } = [];
+
+    private DateOnly Today => Clock.PeruToday();
+    private static readonly CultureInfo Peru = CultureInfo.GetCultureInfo("es-PE");
+    private static string Days(decimal value) => value.ToString("0.####", Peru);
+    private static string SignedDays(decimal value) => $"{(value > 0m ? "+" : string.Empty)}{Days(value)} días";
+    private bool IsCurrent(VacationManagementFunctionalPeriodDto period) =>
+        period.Start <= Today && period.End >= Today;
+    private static string DateRange(VacationManagementFunctionalPeriodDto period) =>
+        period.Start is { } start && period.End is { } end
+            ? $"{start:dd/MM/yyyy} – {end:dd/MM/yyyy}"
+            : "Fechas contractuales no disponibles";
+}

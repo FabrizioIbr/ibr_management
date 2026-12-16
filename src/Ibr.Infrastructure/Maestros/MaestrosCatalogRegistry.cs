@@ -1,4 +1,4 @@
-﻿using Ibr.Application.Maestros;
+using Ibr.Application.Maestros;
 using Ibr.Application.Portals;
 using Ibr.Domain.Entities;
 using Microsoft.Extensions.DependencyInjection;
@@ -14,21 +14,6 @@ internal static class MaestrosCatalogRegistry
 {
     public static readonly IReadOnlyList<CatalogDefinition> All =
     [
-        new CatalogDefinition<User>
-        {
-            Slug = "usuarios", Label = "Usuarios", Singular = "usuario", Icon = "group", Group = "Seguridad",
-            Description = "Personas con acceso al portal.",
-            Display = user => $"{user.FirstName} {user.LastName}",
-            StatusField = nameof(User.IsActive),
-            SoftDeleteField = nameof(User.DeletedAt)
-        }
-            .Field(nameof(User.FirstName), "Nombres", grid: false)
-            .Field(nameof(User.LastName), "Apellidos", grid: false)
-            .Field(nameof(User.Email), "Correo", FieldKind.Email)
-            .Field(nameof(User.PositionId), "Posición")
-            .Many(nameof(User.Roles), "Roles")
-            .Field(nameof(User.IsActive), "Activo"),
-
         new CatalogDefinition<Role>
         {
             Slug = "roles", Label = "Roles", Singular = "rol", Icon = "badge", Group = "Seguridad",
@@ -151,19 +136,6 @@ internal static class MaestrosCatalogRegistry
             .Field(nameof(Cargo.Description), "Descripción", grid: false)
             .Field(nameof(Cargo.Requirements), "Requisitos", grid: false)
             .Many(nameof(Cargo.Areas), "Áreas"),
-
-        // Catálogo legacy no publicado: la instalación actual no tiene la tabla Positions.
-        new CatalogDefinition<Position>
-        {
-            Slug = "posiciones", Label = "Posiciones", Singular = "posición", Feminine = true, Icon = "work", Group = "Organización",
-            Description = "Catálogo legacy no publicado en el portal actual.",
-            Display = position => position.PositionName,
-            TitleLabel = "Posición"
-        }
-            .Field(nameof(Position.PositionName), "Nombre", grid: false)
-            .Field(nameof(Position.Department), "Departamento")
-            .Field(nameof(Position.ReportsToPositionId), "Reporta a"),
-
         new CatalogDefinition<Portal>
         {
             Slug = "portales", Label = "Portales", Singular = "portal", Icon = "dashboard", Group = "Configuración",

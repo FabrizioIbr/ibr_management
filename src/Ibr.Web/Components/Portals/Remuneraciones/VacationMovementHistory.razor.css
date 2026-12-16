@@ -1,0 +1,40 @@
+.rem-movement-history { display: grid; gap: .55rem; min-width: 0; margin-top: .7rem; }
+.rem-movement-row { display: grid; grid-template-columns: 96px minmax(0, 1fr) minmax(230px, .8fr); align-items: start; gap: .65rem 1rem; padding: .8rem .9rem; border: 1px solid var(--ibr-border); border-radius: var(--ibr-radius-sm); background: var(--ibr-surface); }
+.rem-movement-row time { padding-top: .12rem; color: var(--ibr-text-muted); font-size: .73rem; font-variant-numeric: tabular-nums; }
+.rem-movement-row__main { display: grid; min-width: 0; align-content: start; gap: .22rem; }
+.rem-movement-row__main strong { color: var(--ibr-text); font-size: .84rem; line-height: 1.4; }
+.rem-movement-row__main small { color: var(--ibr-text-muted); font-size: .72rem; }
+.rem-movement-row__impact { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: .5rem .8rem; margin: 0; padding: .1rem 0; }
+.rem-movement-row__impact div { display: grid; min-width: 0; gap: .14rem; }
+.rem-movement-row__impact dt { color: var(--ibr-text-muted); font-size: .66rem; font-weight: 600; }
+.rem-movement-row__impact dd { overflow-wrap: anywhere; margin: 0; color: var(--ibr-text-strong); font-size: .76rem; font-weight: 650; font-variant-numeric: tabular-nums; }
+.rem-movement-row__impact div:last-child dd { color: var(--ibr-text); white-space: nowrap; }
+.rem-movement-row__details { grid-column: 1 / -1; padding-top: .5rem; border-top: 1px solid var(--ibr-border); }
+.rem-movement-row__details summary { color: var(--ibr-blue-strong); cursor: pointer; font-size: .74rem; font-weight: 650; text-underline-offset: 3px; }
+.rem-movement-row__details summary { display: flex; align-items: center; justify-content: space-between; gap: .6rem; list-style: none; }
+.rem-movement-row__details summary::-webkit-details-marker { display: none; }
+.rem-movement-row__details summary::marker { content: ""; }
+.rem-movement-row__details summary::after { width: .48rem; height: .48rem; flex: 0 0 auto; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; content: ""; transform: rotate(45deg) translateY(-2px); transition: transform .15s ease; }
+.rem-movement-row__details[open] summary::after { transform: rotate(225deg) translate(-2px, -1px); }
+.rem-movement-row__audit[open] summary::after { transform: rotate(225deg) translate(-2px, -1px); }
+.rem-movement-row__details summary:focus-visible { outline: 3px solid var(--ibr-focus); outline-offset: 2px; border-radius: 5px; }
+.rem-movement-row__facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: .65rem 1rem; margin: .7rem 0; padding: .75rem; border-radius: var(--ibr-radius-sm); background: var(--ibr-surface-2); }
+.rem-movement-row__facts div, .rem-movement-row__audit li dl div { display: grid; min-width: 0; gap: .16rem; }
+.rem-movement-row__facts dt, .rem-movement-row__audit dt { color: var(--ibr-text-muted); font-size: .66rem; font-weight: 600; }
+.rem-movement-row__facts dd, .rem-movement-row__audit dd { overflow-wrap: anywhere; margin: 0; color: var(--ibr-text); font-size: .76rem; line-height: 1.45; }
+.rem-movement-row__facts dd.is-positive, .rem-movement-row__facts dd.is-negative { font-weight: 750; font-variant-numeric: tabular-nums; }
+.rem-movement-row__audit { padding-top: .55rem; border-top: 1px solid var(--ibr-border); }
+.rem-movement-row__audit ul { display: grid; gap: .6rem; margin: .65rem 0 0; padding-left: 1.1rem; }
+.rem-movement-row__audit li { padding-left: .1rem; }
+.rem-movement-row__audit li dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: .55rem .9rem; margin: .1rem 0; }
+.rem-movement-row__audit dd { font-size: .7rem; overflow-wrap: anywhere; }
+.rem-movements-empty { min-height: 180px; margin-top: .75rem; }
+
+@media (prefers-reduced-motion: reduce) {
+    .rem-movement-row__details summary::after { transition: none; }
+}
+
+@media (max-width: 620px) {
+    .rem-movement-row { grid-template-columns: minmax(0,1fr); gap: .45rem; padding: .7rem; }
+    .rem-movement-row__impact { grid-template-columns: minmax(0,1fr) auto; padding: .45rem 0; border-top: 1px solid var(--ibr-border); }
+}

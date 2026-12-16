@@ -4,6 +4,7 @@ using Ibr.Application.Mail;
 using Ibr.Application.Vacations;
 using Ibr.Application.Vacations.Communication;
 using Ibr.Application.Vacations.Fractionation;
+using Ibr.Application.Vacations.Planning;
 using Ibr.Infrastructure.Persistence;
 using Ibr.Infrastructure.Vacations;
 using Microsoft.Data.SqlClient;
@@ -869,7 +870,9 @@ public sealed class VacationFractionationSqlServerTests
 
             var clock = new FixedClock(new DateTimeOffset(2026, 12, 9, 12, 0, 0, TimeSpan.Zero));
             var factory = new TestDbContextFactory(options);
-            var availability = new VacationPlanningAvailabilityService(new VacationFractionationService(factory, clock));
+            var expiredPolicy = new FixedExpiredDaysPolicy(ExpiredDaysPolicy.Freeze);
+            var availability = new VacationPlanningAvailabilityService(new VacationFractionationService(
+                factory, clock, expiredPolicy));
             var future = await availability.SimulateAsync(employeeId, new DateOnly(2027, 1, 5), new DateOnly(2027, 1, 11), clock.PeruToday());
             Assert.False(future.IsCovered);
             Assert.Contains("22 días", future.RejectionReason);
@@ -884,7 +887,7 @@ public sealed class VacationFractionationSqlServerTests
 
             var planStart = new DateOnly(2026, 12, 10);
             var writer = new VacationFractionationAttributionService(factory, new AllowAllWriteGuard(), clock);
-            var team = CreateTeamService(factory, clock, writer);
+            var team = CreateTeamService(factory, clock, writer, expiredPolicy);
             var saveResult = await team.PlanificarAsync(
                 9001, employeeId, planStart, expiration, unrestricted: true, allocation: selected.Legs);
             Assert.True(saveResult.Succeeded, saveResult.Error);
@@ -1119,7 +1122,8 @@ public sealed class VacationFractionationSqlServerTests
     private static VacationTeamService CreateTeamService(
         IDbContextFactory<IbrDbContext> factory,
         TimeProvider clock,
-        VacationFractionationAttributionService attributionWriter)
+        VacationFractionationAttributionService attributionWriter,
+        IExpiredDaysPolicyService? expiredDaysPolicy = null)
     {
         var scopes = new ServiceCollection().BuildServiceProvider().GetRequiredService<IServiceScopeFactory>();
         return new VacationTeamService(
@@ -1127,7 +1131,8 @@ public sealed class VacationFractionationSqlServerTests
             new MemoryCache(new MemoryCacheOptions()), scopes,
             NullLogger<VacationTeamService>.Instance,
             writeGuard: new AllowAllWriteGuard(),
-            fractionationService: new VacationFractionationService(factory, clock),
+            policyService: expiredDaysPolicy,
+            fractionationService: new VacationFractionationService(factory, clock, expiredDaysPolicy),
             attributionService: attributionWriter);
     }
 
@@ -1143,6 +1148,12 @@ public sealed class VacationFractionationSqlServerTests
         public VacationSettingsDto Current { get; } = new(90, 30);
         public Task<VacationSettingsDto> SaveAsync(int alertDays, int criticalDays, CancellationToken cancellationToken = default) =>
             Task.FromResult(Current);
+    }
+
+    private sealed class FixedExpiredDaysPolicy(ExpiredDaysPolicy policy) : IExpiredDaysPolicyService
+    {
+        public ExpiredDaysPolicy GetForMonth(Ibr.Application.Vacations.Indicators.YearMonth month) => policy;
+        public void Invalidate() { }
     }
 
     private sealed class TestAdmin : IVacationAdminService

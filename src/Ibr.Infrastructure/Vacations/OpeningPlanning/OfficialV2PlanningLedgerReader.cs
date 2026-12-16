@@ -34,6 +34,7 @@ public sealed class OfficialV2PlanningLedgerReader(TimeProvider clock) : IPlanni
             .Where(movement => ids.Contains(movement.EmployeeId)
                                && movement.State == VacationMovementState.Vigente)
             .ToListAsync(cancellationToken);
+        var allMovements = movements;
         var neutralizedMovementIds = FindExactlyReversedMovementIds(movements);
         if (neutralizedMovementIds.Count > 0)
             movements = movements.Where(movement => !neutralizedMovementIds.Contains(movement.Id)).ToList();
@@ -43,6 +44,31 @@ public sealed class OfficialV2PlanningLedgerReader(TimeProvider clock) : IPlanni
         var assignmentsByMovement = effectiveAssignments
             .GroupBy(row => row.MovementId)
             .ToDictionary(group => group.Key, group => group.ToList());
+        var reversalTotals = allMovements
+            .Where(movement => movement.ReversalOfMovementId is not null)
+            .GroupBy(movement => movement.ReversalOfMovementId!.Value)
+            .ToDictionary(group => group.Key, group => group.Sum(item => Math.Abs(item.Days)));
+        var fullyReversedGoceIds = allMovements
+            .Where(movement => movement.Type == VacationMovementType.Goce
+                               && movement.Days < 0m
+                               && movement.ReversalOfMovementId is null
+                               && reversalTotals.GetValueOrDefault(movement.Id)
+                                  >= Math.Abs(movement.Days) - 0.00005m)
+            .Select(movement => movement.Id)
+            .ToArray();
+        var reversedAssignments = fullyReversedGoceIds.Length == 0
+            ? []
+            : await db.VacationRequestAssignments.AsNoTracking()
+                .Where(assignment => fullyReversedGoceIds.Contains(assignment.MovementId))
+                .Select(assignment => new ReversedAssignmentEvidence(
+                    assignment.MovementId,
+                    assignment.Movement.EmployeeId,
+                    assignment.Bag,
+                    assignment.Period,
+                    assignment.VinculoLaboralId,
+                    assignment.EarningPeriodId,
+                    assignment.Days))
+                .ToListAsync(cancellationToken);
 
         // Solo la versión vigente es evidencia operativa. Las versiones desactivadas quedan
         // como histórico/rollback y no se recuperan silenciosamente en la lectura de saldos.
@@ -296,6 +322,14 @@ public sealed class OfficialV2PlanningLedgerReader(TimeProvider clock) : IPlanni
                 blockedEmployees.Add(employeeId);
             }
 
+            AddClearedReversalRows(
+                employeeId,
+                projectedForEmployee,
+                ledgerByEmployee.GetValueOrDefault(employeeId) ?? [],
+                reversedAssignments.Where(assignment => assignment.EmployeeId == employeeId).ToList(),
+                effectiveAssignments.Where(assignment => assignment.EmployeeId == employeeId).ToList(),
+                allMovements.Where(movement => movement.EmployeeId == employeeId)
+                    .ToDictionary(movement => movement.Id));
             rows.AddRange(projectedForEmployee);
         }
 
@@ -355,9 +389,11 @@ public sealed class OfficialV2PlanningLedgerReader(TimeProvider clock) : IPlanni
                 var observedToday = bukObservation is not null
                     && bukObservation.QueriedAt >= peruCutoffStartUtc
                     && bukObservation.QueriedAt < peruCutoffEndUtc;
-                var syncedZeroToday = employee is not null
+                var syncedZeroAfterObservation = employee is not null
                     && employee.SaldosBukSyncAt is { } syncedAt
-                    && syncedAt >= peruCutoffStartUtc && syncedAt < peruCutoffEndUtc
+                    && bukObservation is not null
+                    && syncedAt >= bukObservation.QueriedAt
+                    && syncedAt < peruCutoffEndUtc
                     && (employee.SaldoActualBuk ?? 0m) == 0m
                     && (employee.SaldoLegalesBuk ?? 0m) == 0m
                     && (employee.SaldoLegalesVencidasBuk ?? 0m) == 0m;
@@ -370,7 +406,7 @@ public sealed class OfficialV2PlanningLedgerReader(TimeProvider clock) : IPlanni
                     && bukObservation.IsComplete
                     && bukObservation.Evaluation == VacationConsolidationEvidenceEvaluation.NoEvidence
                     && bukObservation.NormalizedEvidenceJson is null
-                    && (observedToday || (currentPeriod.IsFirst && syncedZeroToday))
+                    && (observedToday || (currentPeriod.IsFirst && syncedZeroAfterObservation))
                     && !reservations.Any(row => row.EmployeeId == employeeId)
                     && !summary.Holds.Any(row => row.EmployeeId == employeeId);
                 if (validEmptyObservation)
@@ -399,6 +435,8 @@ public sealed class OfficialV2PlanningLedgerReader(TimeProvider clock) : IPlanni
             BlockedEmployees = blockedEmployees,
             NoCurrentNeedEmployees = noCurrentNeedEmployees,
             Holds = summary.Holds,
+            Accounts = summary.Rows,
+            Reservations = reservations,
         };
     }
 
@@ -440,6 +478,97 @@ public sealed class OfficialV2PlanningLedgerReader(TimeProvider clock) : IPlanni
         return neutralized;
     }
 
+    private static void AddClearedReversalRows(
+        int employeeId,
+        List<VacationLedgerFinal> projected,
+        IReadOnlyList<VacationLedgerFinal> currentLedger,
+        IReadOnlyList<ReversedAssignmentEvidence> reversedAssignments,
+        IReadOnlyList<VacationEffectiveAssignmentRow> effectiveAssignments,
+        IReadOnlyDictionary<int, VacationMovement> movementsById)
+    {
+        foreach (var movementGroup in reversedAssignments.GroupBy(assignment => assignment.MovementId))
+        {
+            if (!movementsById.TryGetValue(movementGroup.Key, out var movement)) continue;
+            var rows = movementGroup.ToList();
+            if (rows.Count == 0
+                || rows.Any(row => string.IsNullOrWhiteSpace(row.Bag)
+                                   || string.IsNullOrWhiteSpace(row.Period)
+                                   || string.IsNullOrWhiteSpace(row.VinculoLaboralId)
+                                   || string.IsNullOrWhiteSpace(row.EarningPeriodId))
+                || Math.Abs(rows.Sum(row => row.Days) - Math.Abs(movement.Days)) > 0.00005m)
+                continue;
+
+            foreach (var dimension in rows.GroupBy(row => new
+                     {
+                         row.Period,
+                         row.VinculoLaboralId,
+                         row.EarningPeriodId,
+                         LedgerBag = LedgerBagFor(row.Bag),
+                     }))
+            {
+                if (dimension.Key.LedgerBag is null) continue;
+                var reversedDays = dimension.Sum(row => row.Days);
+                if (reversedDays <= 0m) continue;
+
+                var key = (Period: dimension.Key.Period!, Bag: dimension.Key.LedgerBag);
+                if (projected.Any(row => row.Period == key.Period && row.BagType == key.Bag)) continue;
+                if (effectiveAssignments.Any(row => SameText(row.VinculoLaboralId, dimension.Key.VinculoLaboralId)
+                                                    && SameText(row.EarningPeriodId, dimension.Key.EarningPeriodId)
+                                                    && SameText(row.Period, dimension.Key.Period)
+                                                    && SameText(LedgerBagFor(row.Bag), key.Bag)))
+                    continue;
+
+                var stale = currentLedger.FirstOrDefault(row => row.EmployeeId == employeeId
+                    && SameText(row.VinculoLaboralId, dimension.Key.VinculoLaboralId)
+                    && SameText(row.EarningPeriodId, dimension.Key.EarningPeriodId)
+                    && SameText(row.Period, dimension.Key.Period)
+                    && SameText(row.BagType, key.Bag));
+                if (stale is null
+                    || stale.PendingBalance >= 0m
+                    || Math.Abs(stale.TakenDays - reversedDays) > 0.00005m
+                    || Math.Abs(stale.PendingBalance + stale.TakenDays) > 0.00005m
+                    || stale.EarnedDays != 0m
+                    || stale.CompensatedDays != 0m
+                    || stale.AdvancedDays != 0m
+                    || stale.ExpiredDays != 0m
+                    || stale.TruncatedDays != 0m
+                    || stale.AccumulatedDays != 0m
+                    || stale.ReservasAprobadas != 0m
+                    || stale.SuspenseDays != 0m)
+                    continue;
+
+                projected.Add(new VacationLedgerFinal
+                {
+                    Id = stale.Id,
+                    EmployeeId = stale.EmployeeId,
+                    Period = stale.Period,
+                    PeriodStartDate = stale.PeriodStartDate,
+                    PeriodEndDate = stale.PeriodEndDate,
+                    MaxUseDate = stale.MaxUseDate,
+                    BagType = stale.BagType,
+                    IsCurrent = true,
+                    VinculoLaboralId = stale.VinculoLaboralId,
+                    EarningPeriodId = stale.EarningPeriodId,
+                    OpeningRunId = stale.OpeningRunId,
+                    Confidence = stale.Confidence,
+                    CalculatedAt = stale.CalculatedAt,
+                });
+            }
+        }
+    }
+
+    private static string? LedgerBagFor(string? bag) => bag switch
+    {
+        VacationMovementBag.Legales => VacationLedgerCategory.Legales,
+        VacationMovementBag.Truncas => VacationLedgerCategory.Legales,
+        VacationMovementBag.Adelantada => VacationLedgerCategory.Legales,
+        VacationMovementBag.Adelantadas => VacationLedgerCategory.Legales,
+        VacationMovementBag.LegalesVencidas => VacationLedgerCategory.LegalesVencidas,
+        VacationMovementBag.LegalesVencidasAcumuladas => VacationLedgerCategory.LegalesVencidas,
+        VacationMovementBag.Acumuladas => VacationLedgerCategory.LegalesAcumuladas,
+        _ => null,
+    };
+
     private static bool SameValue(string? left, string? right) =>
         string.Equals(left?.Trim() ?? string.Empty, right?.Trim() ?? string.Empty,
             StringComparison.OrdinalIgnoreCase);
@@ -447,6 +576,15 @@ public sealed class OfficialV2PlanningLedgerReader(TimeProvider clock) : IPlanni
     private static bool IsSuspenseCompensation(VacationLedgerEntry entry) =>
         (entry.Type == VacationMovementType.Compensacion || entry.Type == VacationMovementType.Compensadas)
         && string.IsNullOrWhiteSpace(entry.Period);
+
+    private sealed record ReversedAssignmentEvidence(
+        int MovementId,
+        int EmployeeId,
+        string Bag,
+        string? Period,
+        string? VinculoLaboralId,
+        string? EarningPeriodId,
+        decimal Days);
 
     private static VacationLaborPeriod? ResolvePeriod(DateOnly? hireDate, string period, DateOnly asOf)
     {

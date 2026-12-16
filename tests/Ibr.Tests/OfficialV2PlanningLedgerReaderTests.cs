@@ -47,7 +47,7 @@ public sealed class OfficialV2PlanningLedgerReaderTests
     }
 
     [Fact]
-    public async Task Ingreso_sin_historico_con_observacion_vacia_previa_y_saldos_cero_sincronizados_hoy_no_se_bloquea()
+    public async Task Ingreso_sin_historico_con_observacion_vacia_y_saldos_cero_sincronizados_despues_no_se_bloquea()
     {
         await using var connection = new SqliteConnection("DataSource=:memory:");
         await connection.OpenAsync();
@@ -62,7 +62,7 @@ public sealed class OfficialV2PlanningLedgerReaderTests
         employee.SaldoActualBuk = 0m;
         employee.SaldoLegalesBuk = 0m;
         employee.SaldoLegalesVencidasBuk = 0m;
-        employee.SaldosBukSyncAt = new DateTime(2026, 12, 4, 12, 0, 0, DateTimeKind.Utc);
+        employee.SaldosBukSyncAt = new DateTime(2026, 12, 3, 12, 0, 0, DateTimeKind.Utc);
         db.Employees.Add(employee);
         db.VacationConsolidationEvidences.Add(new VacationConsolidationEvidence
         {

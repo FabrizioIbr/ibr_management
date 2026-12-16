@@ -1,0 +1,16 @@
+<div class="ekos-filter-chips" role="group" aria-label="@AriaLabel">
+    @foreach (var option in Options)
+    {
+        var selected = Value == option.Value;
+        <button type="button" class="ekos-filter-chip @(selected ? "is-selected" : null)" aria-pressed="@selected"
+                disabled="@Disabled" @onclick="() => ValueChanged.InvokeAsync(option.Value)">@option.Label</button>
+    }
+</div>
+
+@code {
+    [Parameter] public string AriaLabel { get; set; } = "Filtros";
+    [Parameter] public string Value { get; set; } = string.Empty;
+    [Parameter] public EventCallback<string> ValueChanged { get; set; }
+    [Parameter] public IReadOnlyList<EkosFilterOption> Options { get; set; } = [];
+    [Parameter] public bool Disabled { get; set; }
+}

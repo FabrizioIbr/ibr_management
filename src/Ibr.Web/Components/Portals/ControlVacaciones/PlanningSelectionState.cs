@@ -6,6 +6,12 @@ public static class PlanningSelectionState
     public static DateOnly EndForDuration(DateOnly start, int days) =>
         start.AddDays(Math.Max(1, days) - 1);
 
+    public static DateOnly EndForDuration(DateOnly start, int days, DateOnly? periodLimit, bool constrainToPeriod)
+    {
+        var end = EndForDuration(start, days);
+        return constrainToPeriod && periodLimit is { } limit && end > limit ? limit : end;
+    }
+
     public static int Duration(DateOnly start, DateOnly end) =>
         end < start ? 0 : end.DayNumber - start.DayNumber + 1;
 }

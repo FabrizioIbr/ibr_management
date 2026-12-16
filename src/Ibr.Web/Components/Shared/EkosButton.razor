@@ -1,0 +1,40 @@
+<button type="@ResolvedType" class="ekos-button ekos-button--@ResolvedVariant @(Block ? "ekos-button--block" : null)" disabled="@(Disabled || IsLoading)" aria-busy="@IsLoading" @attributes="AdditionalAttributes" @onclick="HandleClickAsync">
+    @if (IsLoading) { <EkosIcon Name="spinner" /> }
+    else if (!string.IsNullOrWhiteSpace(Icon)) { <EkosIcon Name="@Icon" /> }
+    @if (ChildContent is not null) { <span>@ChildContent</span> }
+    else if (!string.IsNullOrWhiteSpace(Text)) { <span>@(IsLoading ? BusyText ?? Text : Text)</span> }
+</button>
+
+@code {
+    [Parameter] public RenderFragment? ChildContent { get; set; }
+    [Parameter] public EventCallback<MouseEventArgs> OnClick { get; set; }
+    [Parameter] public EventCallback<MouseEventArgs> Click { get; set; }
+    [Parameter] public string Type { get; set; } = "button";
+    [Parameter] public string? Text { get; set; }
+    [Parameter] public object? Variant { get; set; }
+    [Parameter] public object? ButtonStyle { get; set; }
+    [Parameter] public object? ButtonType { get; set; }
+    [Parameter] public object? IconPosition { get; set; }
+    [Parameter] public object? Size { get; set; }
+    [Parameter] public string? Icon { get; set; }
+    [Parameter] public bool Disabled { get; set; }
+    [Parameter] public bool Loading { get; set; }
+    [Parameter] public bool IsBusy { get; set; }
+    [Parameter] public string? BusyText { get; set; }
+    [Parameter] public bool Block { get; set; }
+    [Parameter(CaptureUnmatchedValues = true)] public IReadOnlyDictionary<string, object>? AdditionalAttributes { get; set; }
+
+    private string ResolvedType => ButtonType?.ToString()?.Equals("Submit", StringComparison.OrdinalIgnoreCase) == true ? "submit" : Type;
+    private bool IsLoading => Loading || IsBusy;
+    private string ResolvedVariant
+    {
+        get
+        {
+            var variant = Variant?.ToString()?.ToLowerInvariant();
+            if (variant is "primary" or "secondary" or "quiet" or "danger") return variant;
+            var style = ButtonStyle?.ToString()?.ToLowerInvariant();
+            return style switch { "primary" => "primary", "danger" or "warning" => "danger", "light" or "base" => "secondary", _ => "secondary" };
+        }
+    }
+    private Task HandleClickAsync(MouseEventArgs args) => OnClick.HasDelegate ? OnClick.InvokeAsync(args) : Click.InvokeAsync(args);
+}

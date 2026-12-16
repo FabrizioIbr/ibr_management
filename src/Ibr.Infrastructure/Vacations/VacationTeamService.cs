@@ -801,6 +801,49 @@ public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContex
 					List<VacationRequestDto> solicitudes = await (from request in solicitudesQuery
 						orderby request.StartDate descending
 						select new VacationRequestDto(request.VacationId, request.EmployeeId, employee.FullName, employee.Email, request.StartDate, request.EndDate, request.CalendarDays, request.WorkingDays, request.Status, request.VacationTypeId, request.RequestedAt, request.ApprovedAt, request.RequiereAuditoria ?? false, request.FechaDeteccionAnulacion)).ToListAsync(cancellationToken);
+					var bukEvidence = await db.PeriodosApiBuk.AsNoTracking()
+						.Where(row => row.EmployeeId == targetEmployeeId)
+						.ToListAsync(cancellationToken);
+					decimal? bukSaldoDisponible = null;
+					var ambiguousBukEvidence = bukEvidence
+						.GroupBy(row => (row.PeriodStartDate, row.VacationDefinitionId, row.IsProportional, row.Compensated))
+						.Any(group => group.Count() > 1);
+					if (bukEvidence.Count > 0 && !ambiguousBukEvidence)
+					{
+						var bukDefinitions = definitionCache is not null
+							? await definitionCache.GetAsync(cancellationToken)
+							: await db.VacationDefinitions.AsNoTracking()
+								.ToDictionaryAsync(definition => definition.DefinitionId, cancellationToken);
+						var bukPeriods = bukEvidence.Select(row =>
+						{
+							var bag = BukDefinitionBag.Of(row.VacationDefinitionId, row.IsProportional,
+								row.VacationDefinitionId is { } definitionId ? bukDefinitions.GetValueOrDefault(definitionId) : null);
+							return new VacationPeriod
+							{
+								PeriodId = row.Id,
+								EmployeeId = row.EmployeeId,
+								PeriodStartDate = row.PeriodStartDate,
+								PeriodEndDate = row.PeriodEndDate ?? row.PeriodStartDate.AddYears(1).AddDays(-1),
+								EarnedDays = row.EarnedDays,
+								IsProportional = row.IsProportional,
+								EarnedAt = row.EarnedAt,
+								Compensated = row.Compensated,
+								ExpirationDate = row.ExpirationDate,
+								VacationDefinitionId = row.VacationDefinitionId,
+								BagType = bag switch
+								{
+									BukDefinitionBag.Vencidas => VacationBagType.Priority,
+									BukDefinitionBag.Truncas => VacationBagType.Truncated,
+									_ => VacationBagType.Normal
+								},
+								Origin = VacationPeriodOrigin.Api
+							};
+						}).ToList();
+					var cutoff = await VacationMasterCutoff.GetAsync(db, cancellationToken);
+					bukSaldoDisponible = VacationFifoEngine.Compute(
+						bukPeriods, await solicitudesQuery.ToListAsync(cancellationToken),
+						bukDefinitions, today, cutoff).Pending;
+					}
 					IReadOnlyList<VacationLedgerRowDto> ledger = includeAudit
 						? await GetLedgerAuditRowsAsync(db, targetEmployeeId, cancellationToken)
 						: Array.Empty<VacationLedgerRowDto>();
@@ -821,6 +864,10 @@ public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContex
 						acumulados = ledgerBalance.DiasAcumulados;
 						proximaFecha = ledgerBalance.NextExpiration ?? proximaFecha;
 					}
+					var (reservations, saldoDisponible) = ComputeOfficialAvailability(
+						officialSnapshot,
+						targetEmployeeId,
+						Math.Max(0m, disponibles + proximos + vencidos + acumulados));
 					int employeeId = employee.EmployeeId;
 					string fullName = employee.FullName;
 					string email = employee.Email;
@@ -845,7 +892,7 @@ public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContex
 					{
 						nivelRiesgo = ((proximos > 0m) ? "alerta" : "normal");
 					}
-					result = new VacationColaboradorResumenDto(employeeId, fullName, email, cargo, area, hireDate2, diasDisponibles, diasProximosAVencer, fechaVencimientoProxima, diasFaltantesParaVencer, diasVencidos, diasAcumulando, periodos2, solicitudes2, diasCriticos, nivelRiesgo, vacations?.BukLegales, vacations?.BukLegalesVencidas, vacations?.CajaADisponible ?? disponibles, vacations?.CajaBDisponible ?? vencidos, vacations?.DescuadreCajaB, vacations?.DiasPrioritarios ?? 0m, vacations?.DiasNormales ?? 0m, vacations?.DiasTruncas ?? 0m, vacations?.DiasHistoricosPrioritarios ?? 0m, vacations?.PrioridadVencimiento, acumulados, includeAudit ? ledger : null, officialComposition);
+					result = new VacationColaboradorResumenDto(employeeId, fullName, email, cargo, area, hireDate2, diasDisponibles, diasProximosAVencer, fechaVencimientoProxima, diasFaltantesParaVencer, diasVencidos, diasAcumulando, periodos2, solicitudes2, diasCriticos, nivelRiesgo, vacations?.BukLegales, vacations?.BukLegalesVencidas, vacations?.CajaADisponible ?? disponibles, vacations?.CajaBDisponible ?? vencidos, vacations?.DescuadreCajaB, vacations?.DiasPrioritarios ?? 0m, vacations?.DiasNormales ?? 0m, vacations?.DiasTruncas ?? 0m, vacations?.DiasHistoricosPrioritarios ?? 0m, vacations?.PrioridadVencimiento, acumulados, includeAudit ? ledger : null, officialComposition, bukSaldoDisponible, reservations, saldoDisponible);
 				}
 			}
 		}
@@ -2714,6 +2761,10 @@ public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContex
 					bukPeriodItems,
 					localPeriodItems,
 					now);
+				var (approvedReservations, saldoDisponible) = ComputeOfficialAvailability(
+					planningLedger,
+					balance.EmployeeId,
+					Math.Max(0m, balance.DaysPending + balance.DaysVencido + balance.DiasAcumulados));
 				rows.Add(new VacationMatrizRowDto(BossName: balance.BossName, DaysPlanned: Math.Max(0m, coberturaMeta - alertPlanned), CoberturaMeta: Math.Min(riskTotal, planningCoverage.TotalPlanningCoverageDays), PlanCoveredDays: planCoveredTotal, BukCoveredDays: bukCoveredTotal, RemainingDays: remainingCoverage, PeriodCoverage: periodCoverage, PlanningCoveredDays: planningCoverage.TotalPlanningCoverageDays, LocalUnconciliatedDays: planningCoverage.LocalUnconciliatedDays, ConciliatedBukDays: planningCoverage.ConciliatedBukDays, PendingPlanningDays: planningCoverage.PendingPlanningDays, Risks: months.Select((VacationMatrizMonthDto month) =>
 				{
 					(int, int) key2 = (month.Year, month.Month);
@@ -2737,7 +2788,7 @@ public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContex
 					}
 					IReadOnlyList<VacationMatrizRiskDetailDto> details = readOnlyList2;
 					return new VacationMatrizMonthRiskDto(month.Year, month.Month, num2, valueOrDefault, remainingDays, valueOrDefault2, details, daysAlerta, coveredAlertaDays, bukAlertaDays, remainingAlertaDays, historicalDays);
-				}).ToList(), EsAdelanto: balance.DiasTruncas > 0m && balance.DiasNormales - balance.DiasTruncas <= 0.01m && balance.DiasPrioritarios <= 0m && balance.DiasAcumulados <= 0m, EmployeeId: balance.EmployeeId, FullName: balance.FullName, Email: balance.Email, IsBoss: balance.EmployeeId == bossEmployeeId, DaysPending: balance.DaysPending, NextExpiration: balance.NextExpiration ?? balance.UpcomingExpiration, RequiresAudit: balance.RequiresAudit, HasActiveRequests: balance.HasActiveRequests, Blocks: blocks, Expirations: merged, DaysPorVencer: balance.DaysCritico, LimitExpiration: limitExpiration, Priority: balance.Priority, DaysVencido: balance.DaysVencido, DiasPrioritarios: balance.DiasPrioritarios, DiasHistoricosPrioritarios: balance.DiasHistoricosPrioritarios, PrioridadVencimiento: balance.PrioridadVencimiento, DiasAcumulados: balance.DiasAcumulados, DaysAlerta: balance.DaysAlerta, EsPrimerPeriodo: esPrimerPeriodo, DiasTruncas: balance.DiasTruncas, PendingConciliations: pendingConciliations, PlanningBuckets: BuildPlanBuckets(ledgerByEmployee[balance.EmployeeId].ToList(), balance, now)));
+				}).ToList(), EsAdelanto: balance.DiasTruncas > 0m && balance.DiasNormales - balance.DiasTruncas <= 0.01m && balance.DiasPrioritarios <= 0m && balance.DiasAcumulados <= 0m, EmployeeId: balance.EmployeeId, FullName: balance.FullName, Email: balance.Email, IsBoss: balance.EmployeeId == bossEmployeeId, DaysPending: balance.DaysPending, NextExpiration: balance.NextExpiration ?? balance.UpcomingExpiration, RequiresAudit: balance.RequiresAudit, HasActiveRequests: balance.HasActiveRequests, Blocks: blocks, Expirations: merged, DaysPorVencer: balance.DaysCritico, LimitExpiration: limitExpiration, Priority: balance.Priority, DaysVencido: balance.DaysVencido, DiasPrioritarios: balance.DiasPrioritarios, DiasHistoricosPrioritarios: balance.DiasHistoricosPrioritarios, PrioridadVencimiento: balance.PrioridadVencimiento, DiasAcumulados: balance.DiasAcumulados, DaysAlerta: balance.DaysAlerta, EsPrimerPeriodo: esPrimerPeriodo, DiasTruncas: balance.DiasTruncas, PendingConciliations: pendingConciliations, PlanningBuckets: BuildPlanBuckets(ledgerByEmployee[balance.EmployeeId].ToList(), balance, now), ReservasAprobadas: approvedReservations, SaldoDisponible: saldoDisponible));
 			}
 			rows = rows
 				.OrderBy((VacationMatrizRowDto row) => row.Priority switch
@@ -3416,6 +3467,35 @@ public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContex
 		if (bossEmployeeId <= 0) return Array.Empty<int>();
 		await using IbrDbContext db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
 		return await TeamHierarchy.GetEmployeeIdsAsync(db, bossEmployeeId, cancellationToken);
+	}
+
+	private static (decimal ReservasAprobadas, decimal SaldoDisponible) ComputeOfficialAvailability(
+		PlanningLedgerSnapshot planningLedger,
+		int employeeId,
+		decimal fallbackTotal)
+	{
+		var currentLinks = planningLedger.Rows
+			.Where(row => row.EmployeeId == employeeId && !string.IsNullOrWhiteSpace(row.VinculoLaboralId))
+			.Select(row => row.VinculoLaboralId!.Trim())
+			.ToHashSet(StringComparer.OrdinalIgnoreCase);
+		var accountRows = planningLedger.Accounts
+			.Where(account => account.EmployeeId == employeeId
+				&& account.EsOperativa
+				&& account.BagType != "Suspense"
+				&& (currentLinks.Count == 0 || currentLinks.Contains(account.VinculoLaboralId?.Trim() ?? string.Empty)))
+			.ToList();
+		var approvedReservations = planningLedger.Reservations
+			.Where(reservation => reservation.EmployeeId == employeeId
+				&& (currentLinks.Count == 0 || currentLinks.Contains(reservation.VinculoLaboralId?.Trim() ?? string.Empty)))
+			.Sum(reservation => reservation.Days);
+		var holds = planningLedger.Holds
+			.Where(hold => hold.EmployeeId == employeeId
+				&& (currentLinks.Count == 0 || currentLinks.Contains(hold.VinculoLaboralId.Trim())))
+			.Sum(hold => hold.ReservasSinAsignar + hold.Suspense);
+		var saldoDisponible = accountRows.Count == 0
+			? Math.Max(0m, fallbackTotal - approvedReservations)
+			: Math.Max(0m, accountRows.Sum(account => account.SaldoDisponible) - holds);
+		return (approvedReservations, saldoDisponible);
 	}
 
 	private static string? PlanningRiskLevel(VacationBalanceDto balance)

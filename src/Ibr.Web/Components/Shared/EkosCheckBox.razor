@@ -1,0 +1,10 @@
+<input class="ekos-checkbox" type="checkbox" checked="@Value" disabled="@Disabled" aria-label="@AriaLabel" @attributes="AdditionalAttributes" @onchange="Changed" />
+@code {
+    [Parameter] public bool Value { get; set; }
+    [Parameter] public EventCallback<bool> ValueChanged { get; set; }
+    [Parameter] public string? AriaLabel { get; set; }
+    [Parameter] public bool Disabled { get; set; }
+    [Parameter] public string? Name { get; set; }
+    [Parameter(CaptureUnmatchedValues = true)] public IReadOnlyDictionary<string, object>? AdditionalAttributes { get; set; }
+    private Task Changed(ChangeEventArgs args) => ValueChanged.InvokeAsync(args.Value is bool value && value);
+}

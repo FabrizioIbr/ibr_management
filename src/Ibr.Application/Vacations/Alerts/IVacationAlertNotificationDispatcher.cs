@@ -4,7 +4,10 @@ namespace Ibr.Application.Vacations.Alerts;
 /// Despacha el outbox <c>Vacaciones_Notificaciones</c>. Separado de la generación de alertas:
 /// primero se generan alertas y notificaciones pendientes, luego este proceso decide cuáles enviar.
 /// </summary>
-public sealed record VacationAlertDispatchRequest(bool DryRun = false, int MaxNotifications = 100);
+public sealed record VacationAlertDispatchRequest(
+    bool DryRun = false,
+    int MaxNotifications = 100,
+    IReadOnlyCollection<int>? NotificationIds = null);
 
 public sealed record VacationAlertDispatchCandidate(
     int NotificationId,

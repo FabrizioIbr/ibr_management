@@ -18,6 +18,43 @@ public sealed class PlanningSelectionStateTests
     }
 
     [Fact]
+    public void Regularizacion_individual_calcula_fecha_fin_sin_recortarla_al_vencimiento_del_periodo()
+    {
+        var start = new DateOnly(2027, 1, 1);
+        var expiration = new DateOnly(2026, 12, 31);
+
+        Assert.Equal(new DateOnly(2027, 1, 10),
+            PlanningSelectionState.EndForDuration(start, 10, expiration, constrainToPeriod: false));
+    }
+
+    [Fact]
+    public void Plan_conjunto_conserva_el_limite_de_fecha_del_periodo()
+    {
+        var start = new DateOnly(2026, 12, 25);
+        var expiration = new DateOnly(2026, 12, 31);
+
+        Assert.Equal(expiration,
+            PlanningSelectionState.EndForDuration(start, 10, expiration, constrainToPeriod: true));
+    }
+
+    [Fact]
+    public void Matriz_y_detalle_comparten_el_calculo_de_duracion_directa_y_botones()
+    {
+        var root = FindRepositoryRoot();
+        var planner = File.ReadAllText(Path.Combine(root,
+            "src", "Ibr.Web", "Components", "Portals", "ControlVacaciones", "PlanificacionColaborador.razor"));
+        var matrix = File.ReadAllText(Path.Combine(root,
+            "src", "Ibr.Web", "Components", "Portals", "ControlVacaciones", "VacationBalances.razor"));
+
+        Assert.Contains("ValueChanged=\"SetQuickDaysAsync\"", planner);
+        Assert.Contains("ChangeDaysAsync(-1)", planner);
+        Assert.Contains("ChangeDaysAsync(1)", planner);
+        Assert.Contains("PlanningSelectionState.EndForDuration(", planner);
+        Assert.Contains("QuickPlanningMode)] = true", matrix);
+        Assert.Contains("@page \"/control-vacaciones/planificacion/{EmployeeId:int}\"", planner);
+    }
+
+    [Fact]
     public void Una_respuesta_anterior_no_es_actual_despues_de_iniciar_otra_simulacion()
     {
         var gate = new PlanningSimulationRequestGate();
@@ -65,13 +102,14 @@ public sealed class PlanningSelectionStateTests
         var markup = File.ReadAllText(Path.Combine(root,
             "src", "Ibr.Web", "Components", "Portals", "ControlVacaciones", "PlanificacionColaborador.razor"));
 
-        Assert.Contains("¿Qué saldo deseas utilizar?", markup);
+        Assert.Contains("FIFO @(SelectedAlternative is null ? \"estimado\" : \"atribuido\")", markup);
         Assert.Contains("<RadzenNumeric TValue=\"int\"", markup);
-        Assert.Contains("DistributionOption(alternative)", markup);
+        Assert.Contains("DistributionOption(", markup);
+        Assert.Contains("alternative,", markup);
         Assert.Contains("DistributionIcon", markup);
         Assert.Contains("fractionationPending", markup);
         Assert.Contains("Verificando disponibilidad…", markup);
-        Assert.Contains("disabled=\"@(saving || ResumenBloqueado || planningSyncLocked)\"", markup);
+        Assert.Contains("disabled=\"@(saving || ResumenBloqueado || planningSyncLocked || impersonationReadOnly)\"", markup);
         Assert.Single(Regex.Matches(markup, "class=\"pdrawer-summary\"").Cast<Match>());
         Assert.DoesNotContain("Capacidad de fraccionamiento", markup);
         Assert.DoesNotContain("Usar todo el saldo", markup);

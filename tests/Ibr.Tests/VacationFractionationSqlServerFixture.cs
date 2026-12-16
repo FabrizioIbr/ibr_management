@@ -40,6 +40,8 @@ internal static class VacationFractionationSqlServerFixture
         "IntegrationConnections",
         "IntegrationEndpoints",
         "IntegrationRuns",
+        "Vacaciones_Consolidacion_Seguimiento",
+        "Vacaciones_Consolidacion_Evidencia",
     };
 
     public static async Task CreateSchemaAsync(IbrDbContext db, bool applyIndicatorsMigration = true)
@@ -127,14 +129,14 @@ internal static class VacationFractionationSqlServerFixture
             var directory = new DirectoryInfo(start);
             while (directory is not null)
             {
-                var candidate = Path.Combine(directory.FullName, "db", "migrations", Migration89File);
+                var candidate = Path.Combine(directory.FullName, "db", "migrations", "historical", Migration89File);
                 if (File.Exists(candidate)) return candidate;
                 directory = directory.Parent;
             }
         }
 
         throw new FileNotFoundException(
-            $"No se encontró db/migrations/{Migration89File} para preparar el esquema de fraccionamiento.");
+            $"No se encontró db/migrations/historical/{Migration89File} para preparar el esquema de fraccionamiento.");
     }
 
     private static string LocateMigration96()
@@ -144,7 +146,7 @@ internal static class VacationFractionationSqlServerFixture
             var directory = new DirectoryInfo(start);
             while (directory is not null)
             {
-                var candidate = Path.Combine(directory.FullName, "db", "migrations", "96_2026-12-12_indicadores_fotos_objetivos.sql");
+                var candidate = Path.Combine(directory.FullName, "db", "migrations", "historical", "96_2026-12-12_indicadores_fotos_objetivos.sql");
                 if (File.Exists(candidate)) return candidate;
                 directory = directory.Parent;
             }
@@ -159,7 +161,7 @@ internal static class VacationFractionationSqlServerFixture
             var directory = new DirectoryInfo(start);
             while (directory is not null)
             {
-                var candidate = Path.Combine(directory.FullName, "db", "migrations", "99_2026-12-12_indicadores_excepciones_versionado.sql");
+                var candidate = Path.Combine(directory.FullName, "db", "migrations", "historical", "99_2026-12-12_indicadores_excepciones_versionado.sql");
                 if (File.Exists(candidate)) return candidate;
                 directory = directory.Parent;
             }

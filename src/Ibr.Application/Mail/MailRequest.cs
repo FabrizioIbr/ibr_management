@@ -14,4 +14,9 @@ public sealed record MailRequest(
     IReadOnlyList<MailAttachment>? Attachments = null);
 
 /// <summary>Adjunto en memoria. El nombre es el que verá el destinatario.</summary>
-public sealed record MailAttachment(string FileName, string ContentType, byte[] Content);
+public sealed record MailAttachment(
+    string FileName,
+    string ContentType,
+    byte[] Content,
+    string? ContentId = null,
+    bool IsInline = false);

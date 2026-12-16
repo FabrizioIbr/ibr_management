@@ -1,4 +1,4 @@
-﻿using Ibr.Application.Time;
+using Ibr.Application.Time;
 using Ibr.Application.Integrations;
 using Ibr.Application.Vacations;
 using Ibr.Application.Vacations.Indicators;
@@ -617,7 +617,7 @@ public sealed class IndicatorSnapshotRetryStrategySqlServerTests
     {
         for (var directory = new DirectoryInfo(AppContext.BaseDirectory); directory is not null; directory = directory.Parent)
         {
-            var candidate = Path.Combine(directory.FullName, "db", "migrations", "96_2026-12-12_indicadores_fotos_objetivos.sql");
+            var candidate = Path.Combine(directory.FullName, "db", "migrations", "historical", "96_2026-12-12_indicadores_fotos_objetivos.sql");
             if (File.Exists(candidate)) return candidate;
         }
         throw new FileNotFoundException("No se encuentra la migraciÃ³n SQL 96 de Indicadores.");
@@ -627,7 +627,7 @@ public sealed class IndicatorSnapshotRetryStrategySqlServerTests
     {
         for (var directory = new DirectoryInfo(AppContext.BaseDirectory); directory is not null; directory = directory.Parent)
         {
-            var candidate = Path.Combine(directory.FullName, "db", "migrations", "99_2026-12-12_indicadores_excepciones_versionado.sql");
+            var candidate = Path.Combine(directory.FullName, "db", "migrations", "historical", "99_2026-12-12_indicadores_excepciones_versionado.sql");
             if (File.Exists(candidate)) return candidate;
         }
         throw new FileNotFoundException("No se encontro la migracion SQL 99 de Indicadores.");

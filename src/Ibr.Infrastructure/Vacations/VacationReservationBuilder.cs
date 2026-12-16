@@ -135,7 +135,8 @@ public static class VacationReservationBuilder
                         movementsByEmployee[employeeId].ToList(),
                         proposalRequestsByEmployee[employeeId].ToList(),
                         reviewsByEmployee.GetValueOrDefault(employeeId) ?? [],
-                        expiredPolicy));
+                        expiredPolicy,
+                        effectiveGoce));
                 proposalCache[employeeId] = proposal;
                 return proposal;
             }

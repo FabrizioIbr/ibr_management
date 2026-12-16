@@ -92,12 +92,25 @@ public sealed class PlanningPeriodIndicatorsTests
     }
 
     [Fact]
+    public void Period_selector_status_distinguishes_expired_current_and_forming_periods()
+    {
+        var today = new DateOnly(2026, 12, 15);
+
+        Assert.Equal("Vencido", PlanningPeriodPresentation.Status(
+            Period("2024-2025", 5m, 0m, 0m, 5m) with { Limit = new DateOnly(2026, 12, 14) }, today));
+        Assert.Equal("Vigente", PlanningPeriodPresentation.Status(
+            Period("2025-2026", 5m, 0m, 0m, 5m), today));
+        Assert.Equal("En formación", PlanningPeriodPresentation.Status(
+            Period("Trunca", .5m, 0m, 0m, 0m, mode: "EnFormacion", proportional: true), today));
+    }
+
+    [Fact]
     public void Calendar_horizon_includes_exact_expiration_month_and_respects_freeze_or_carry()
     {
         var today = new DateOnly(2026, 12, 10);
         var months = new[] { Month(2026, 12), Month(2027, 1), Month(2027, 2), Month(2027, 3), Month(2027, 4), Month(2027, 5) };
         var current = Period("2025-2026", 27m, 0m, 0m, 27m) with { Limit = new DateOnly(2027, 4, 28) };
-        Assert.Equal(new[] { 12, 1, 2, 3, 4 }, PlanningPeriodPresentation.Months(current, months, today).Select(month => month.Month));
+        Assert.Equal(new[] { 12, 1, 2, 3, 4, 5 }, PlanningPeriodPresentation.Months(current, months, today).Select(month => month.Month));
 
         var truncos = current with { EsProporcional = true, Limit = new DateOnly(2028, 1, 31) };
         var extendedMonths = Enumerable.Range(0, 14).Select(offset =>
@@ -109,9 +122,33 @@ public sealed class PlanningPeriodIndicatorsTests
         Assert.Equal(new[] { 12, 1 }, PlanningPeriodPresentation.Window(truncos, extendedMonths, today, 1).Select(month => month.Month));
 
         var freeze = current with { Limit = new DateOnly(2026, 4, 28), Fractionation = Fractionation(VacationFractionationFunctionalState.ExpiredFreeze) };
-        Assert.Empty(PlanningPeriodPresentation.Months(freeze, months, today));
+        Assert.Equal(6, PlanningPeriodPresentation.Months(freeze, months, today).Count);
         var carry = freeze with { Fractionation = Fractionation(VacationFractionationFunctionalState.ExpiredCarry) };
         Assert.Equal(6, PlanningPeriodPresentation.Months(carry, months, today).Count);
+    }
+
+    [Fact]
+    public void Calendar_marks_expiration_and_only_labels_regularization_when_carry_is_current_policy()
+    {
+        var period = Period("2025-2026", 22m, 0m, 0m, 20m) with
+        {
+            VenceEl = new DateOnly(2026, 12, 31),
+            Fractionation = Fractionation(VacationFractionationFunctionalState.Consolidated)
+        };
+        var december = Month(2026, 12);
+        var january = Month(2027, 1);
+
+        Assert.True(PlanningPeriodPresentation.IsExpirationMonth(period, december));
+        Assert.False(PlanningPeriodPresentation.IsRegularizationMonth(period, december));
+        Assert.True(PlanningPeriodPresentation.IsRegularizationMonth(period, january));
+        var frozen = period with
+        {
+            Fractionation = Fractionation(VacationFractionationFunctionalState.Consolidated) with
+            {
+                ExpiredPolicy = VacationExpiredPolicy.Freeze
+            }
+        };
+        Assert.False(PlanningPeriodPresentation.IsRegularizationMonth(frozen, january));
     }
 
     private static PeriodoVacacionalVm Period(

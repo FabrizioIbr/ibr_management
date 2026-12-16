@@ -351,43 +351,6 @@ public sealed class VacationMovementServiceTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Confirmar_borrador_crea_el_goce_y_limpia_el_borrador()
-    {
-        _db.VacationAssignmentDrafts.Add(new VacationAssignmentDraft
-        {
-            EmployeeId = ErickId,
-            VacationId = RequestId,
-            Period = "2026-2027",
-            Bag = VacationMovementBag.Adelantada,
-            Days = 5m,
-            Author = "tester",
-            CreatedAt = Now.UtcDateTime,
-            UpdatedAt = Now.UtcDateTime,
-        });
-        await _db.SaveChangesAsync();
-        _db.ChangeTracker.Clear();
-
-        var created = await _service.ConfirmarBorradorAsync(ErickId, "tester@example.test");
-
-        var movement = Assert.Single(created);
-        Assert.Equal(VacationMovementType.Goce, movement.Type);
-        Assert.Equal(VacationMovementBag.Adelantada, movement.Bag);
-        Assert.Equal("2026-2027", movement.Period);
-        Assert.Equal(-5m, movement.Days);
-        Assert.Equal(RequestId, movement.ReferenceId);
-
-        var assignment = Assert.Single(await _db.VacationRequestAssignments
-            .Where(item => item.VacationId == RequestId)
-            .ToListAsync());
-        Assert.Equal(VacationMovementBag.Adelantada, assignment.Bag);
-        Assert.Equal("2026-2027", assignment.Period);
-        Assert.Equal(5m, assignment.Days);
-
-        Assert.Equal(0, await _db.VacationAssignmentDrafts.CountAsync(
-            draft => draft.EmployeeId == ErickId));
-    }
-
-    [Fact]
     public async Task Apertura_duplicada_se_rechaza()
     {
         var input = new VacationOpeningInput(

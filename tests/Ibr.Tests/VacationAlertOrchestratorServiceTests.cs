@@ -251,8 +251,8 @@ public sealed class VacationAlertOrchestratorServiceTests : IAsyncLifetime
         Assert.Equal(["qa@ibr.com.pe"], mail.To);
         Assert.Null(mail.Cc);
         Assert.Null(mail.Bcc);
-        Assert.StartsWith("[PRUEBA]", mail.Subject);
-        Assert.Contains("CORREO DE PRUEBA", mail.Body);
+        Assert.StartsWith("[SIMULACIÓN]", mail.Subject);
+        Assert.Contains("SIMULACIÓN", mail.Body);
 
         var after = await _db.VacationAlertNotifications
             .AsNoTracking()

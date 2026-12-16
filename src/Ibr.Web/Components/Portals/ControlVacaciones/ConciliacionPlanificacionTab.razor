@@ -252,7 +252,7 @@
                                             }
                                             @if (item.CanIncorporate)
                                             {
-                                                <button type="button" class="pcon-action pcon-action--primary" title="Incorporar solicitud" disabled="@(readOnly || Locked)"
+                                                <button type="button" class="pcon-action pcon-action--primary" title="Incorporar solicitud" disabled="@(readOnly || Locked || resolving)"
                                                         @onclick="() => ResolveAsync(item, PlanificacionConciliacionDecision.Incorporar)">Incorporar</button>
                                             }
                                         </div>
@@ -328,6 +328,7 @@
     private PlanificacionConciliacionPageDto? data;
     private bool loading = true;
     private bool readOnly;
+    private bool resolving;
     private string? error;
     private string primaryFilter = "pendientes";
     private string pendingFilter = "todas";
@@ -454,36 +455,49 @@
 
     private async Task ResolveAsync(PlanificacionConciliacionItemDto item, string decision)
     {
-        if (Locked || readOnly) return;
-        var result = await DialogService.OpenAsync<ConciliacionResolucionDialog>(
-            "Resolver conciliación",
-            new Dictionary<string, object?> {
-                [nameof(ConciliacionResolucionDialog.BossEmployeeId)] = BossEmployeeId,
-                [nameof(ConciliacionResolucionDialog.EmployeeId)] = EmployeeId,
-                [nameof(ConciliacionResolucionDialog.Item)] = item,
-                [nameof(ConciliacionResolucionDialog.Decision)] = decision
-            },
-            new DialogOptions
-            {
-                Width = "min(780px, 94vw)",
-                Style = "border-radius: 12px",
-                ShowTitle = false,
-                ShowClose = false,
-                CloseDialogOnOverlayClick = false,
-                AutoFocusFirstElement = true,
-                AriaLabel = "Resolver conciliación",
-                CssClass = "ibr-dialog"
-            });
+        if (Locked || readOnly || resolving) return;
+        resolving = true;
+        try
+        {
+            var result = await DialogService.OpenAsync<ConciliacionResolucionDialog>(
+                "Resolver conciliación",
+                new Dictionary<string, object?> {
+                    [nameof(ConciliacionResolucionDialog.BossEmployeeId)] = BossEmployeeId,
+                    [nameof(ConciliacionResolucionDialog.EmployeeId)] = EmployeeId,
+                    [nameof(ConciliacionResolucionDialog.Item)] = item,
+                    [nameof(ConciliacionResolucionDialog.Decision)] = decision
+                },
+                new DialogOptions
+                {
+                    Width = "min(780px, 94vw)",
+                    Style = "border-radius: 12px",
+                    ShowTitle = false,
+                    ShowClose = false,
+                    CloseDialogOnOverlayClick = false,
+                    AutoFocusFirstElement = true,
+                    AriaLabel = "Resolver conciliación",
+                    CssClass = "ibr-dialog"
+                });
 
-        if (result is PlanificacionConciliacionResolveResult { Succeeded: true } resolved)
-        {
-            NotificationService.Notify(NotificationSeverity.Success, "Conciliación registrada", resolved.Detalle ?? "La decisión quedó auditada.");
-            await LoadAsync();
-            await OnChanged.InvokeAsync();
+            if (result is PlanificacionConciliacionResolveResult { Succeeded: true } resolved)
+            {
+                NotificationService.Notify(NotificationSeverity.Success, "Conciliación registrada", resolved.Detalle ?? "La decisión quedó auditada.");
+                await LoadAsync();
+                await OnChanged.InvokeAsync();
+            }
+            else if (result is PlanificacionConciliacionResolveResult { Succeeded: false, Error: { } failure })
+            {
+                NotificationService.Notify(NotificationSeverity.Warning, "No se pudo conciliar", failure);
+            }
         }
-        else if (result is PlanificacionConciliacionResolveResult { Succeeded: false, Error: { } failure })
+        catch (Exception exception) when (exception is not OperationCanceledException)
         {
-            NotificationService.Notify(NotificationSeverity.Warning, "No se pudo conciliar", failure);
+            Logger.LogError(exception, "No se pudo abrir o actualizar la conciliación {Decision} del empleado {EmployeeId} (solicitud {VacationId}).", decision, EmployeeId, item.VacationId);
+            NotificationService.Notify(NotificationSeverity.Error, "No se pudo abrir la conciliación", "Intenta nuevamente. Si el problema continúa, informa a soporte.");
+        }
+        finally
+        {
+            resolving = false;
         }
     }
 

@@ -1,0 +1,13 @@
+<div class="ekos-empty-state" role="status">
+    <span class="ekos-empty-state__icon"><EkosIcon Name="@Icon" /></span>
+    <strong>@Title</strong>
+    @if (!string.IsNullOrWhiteSpace(Description)) { <span>@Description</span> }
+    @if (Actions is not null) { <div class="ekos-empty-state__actions">@Actions</div> }
+</div>
+
+@code {
+    [Parameter, EditorRequired] public string Title { get; set; } = string.Empty;
+    [Parameter] public string? Description { get; set; }
+    [Parameter] public string Icon { get; set; } = "search";
+    [Parameter] public RenderFragment? Actions { get; set; }
+}
