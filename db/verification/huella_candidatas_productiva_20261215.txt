@@ -1,0 +1,3 @@
+SCRIPT|101_huella_datos_candidatos.sql
+RESULT|BaseDatos|FechaServidorUtc|TablasCandidatas|HuellaDatosCandidatas
+ROW|sqldb-ibrmanagement|12/15/2026 04:43:34|31|a769cac73b0e449f80e326eb01361ad27532b495c37981984cdc4f9d7637eebf

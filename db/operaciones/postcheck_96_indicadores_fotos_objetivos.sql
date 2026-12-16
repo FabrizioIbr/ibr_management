@@ -2,7 +2,7 @@ SET QUOTED_IDENTIFIER ON;
 SET ANSI_NULLS ON;
 /* ============================================================================
    POSTCHECK 96 - Indicadores: fotografías y objetivos (SOLO LECTURA)
-   Ejecutar manualmente DESPUÉS de db/migrations/96_2026-12-12_indicadores_fotos_objetivos.sql.
+   Ejecutar manualmente DESPUÉS de db/migrations/historical/96_2026-12-12_indicadores_fotos_objetivos.sql.
    Comparar la sección 6 con la huella guardada del preflight_96.
    ============================================================================ */
 SET NOCOUNT ON;

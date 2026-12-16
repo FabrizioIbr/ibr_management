@@ -77,7 +77,7 @@ otro ClientId ni otro secreto: la autoridad `organizations` y `EntraIssuerValida
 únicamente los `tid` de la lista.
 
 Antes de desplegar la versión con suplantación, ejecuta a mano
-`db/migrations/10_2026-11-11_entra_impersonacion.sql` (columna `CanImpersonate` + tabla `Log_Impersonation`).
+`db/migrations/historical/10_2026-11-11_entra_impersonacion.sql` (columna `CanImpersonate` + tabla `Log_Impersonation`).
 
 ```powershell
 # 1. Identidad administrada de la app
@@ -102,28 +102,26 @@ Si un secreto falta, la app **arranca igual**: la conexión se guarda y `/admin/
 
 ## 5. Base de datos antes de desplegar
 
-1. Revisa qué scripts de `db/migrations/` son nuevos respecto a la versión que está en producción:
+Desde el baseline v2.0 (corte 101), el procedimiento vigente está en `docs/database/LEEME.md`:
+
+1. Diagnóstico de estado:
 
    ```powershell
-   Get-ChildItem db\migrations\*.sql | Sort-Object Name
+   sqlcmd -S <servidor> -d sqldb-ibrmanagement -G -C -b -i db\verification\00_version_y_estado.sql -W
    ```
 
-2. Ejecútalos **en orden de fecha**, contra la base destino, con un usuario que tenga permisos de DDL.
-3. Son idempotentes (`IF NOT EXISTS`, `IF COL_LENGTH(...) IS NULL`), así que repetirlos no rompe nada.
-4. **Backfill de noviembre (manual, antes del go-live):** crea los planes `Confirmado` de las solicitudes aprobadas/preaprobadas que tocan noviembre y aún no tienen plan. El creador es el `BossID` actual del empleado (fallback al propio empleado si no existe). Es idempotente:
-
-   ```powershell
-   sqlcmd -S <servidor> -d ibr_management -E -C -I -b -i db\migrations\08_2026-11-08_backfill_planes_noviembre.sql
-   ```
-
-   Verificación: debe insertar una fila por candidata (en la BD actual son 81) y `0` si se repite. La jerarquía no cambia: sigue saliendo de `Empleados.BossID`.
-5. Verifica después:
+2. Base nueva (Ruta A): `00_baseline_schema_101.sql` con `-v BaselineChecksumSha256=<hash>` -> `01_datos_referencia.sql` (deja automatizaciones/conexion externa deshabilitadas y marca referencia 101).
+   Base existente (Ruta B): con respaldo/restauracion verificada y ventana sin escrituras, ejecutar `db/operaciones/101_..._protegida.sql` en `APLICAR` con `@RutaRespaldoExterno`, `@HashRespaldoExterno` (64 hex) y `@HuellaDatosCandidatos` (64 hex; comparar con huella sobre respaldo restaurado); luego `02_registrar_version_101_existente.sql` con `-v AdoptionChecksumSha256=<hash>`.
+3. Incrementales nuevas: solo archivos en la raiz `db/migrations/NNN_YYYY-MM-DD_tema.sql` (102+), con checksum externo `-v ChecksumSha256=<hash>`, lock, secuencia estricta, inicializacion de referencia completa y registro en `dbo.SchemaMigrations`. Las migraciones historicas `001-101` estan en `db/migrations/historical/` y **no se reejecutan** en una base creada por el baseline. `sp_getapplock` no bloquea escritores de aplicacion: exigir ventana sin escrituras relevantes.
+4. Backfill historico de noviembre (solo si la base existente lo requiere y aun no fue aplicado): `db\migrations\historical\08_2026-11-08_backfill_planes_noviembre.sql`, manual y con respaldo.
+5. Verificar version y objetos:
 
    ```sql
+   SELECT Version, ScriptName, Kind, AppliedAtUtc FROM dbo.SchemaMigrations ORDER BY Version;
    SELECT name FROM sys.tables ORDER BY name;
    ```
 
-6. Solo entonces publica la aplicación que espera esas columnas.
+6. Solo entonces publica la aplicacion que espera esos cambios.
 
 ## 6. Publicar
 

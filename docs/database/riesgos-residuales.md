@@ -1,0 +1,54 @@
+# Inventario de riesgos residuales (Fase 4)
+
+| ID | Riesgo | Probabilidad | Impacto | Mitigacion / estado |
+|---|---|---|---|---|
+| R-01 | Worktree mixto con Fase 2, Conciliacion y otros frentes; un commit descuidado mezcla responsabilidades | Alta si no se sigue la estrategia | Alto (revision/rollback) | Commits por pathspecs/hunks segun doc 20 seccion 7; no usar `git add .`; revisar `git diff --cached`; archivos compartidos coordinados. Pendiente de ejecucion por responsable. |
+| R-02 | Ejecucion productiva sin respaldo/restauracion verificada | Baja con checklist | Critico (perdida de datos en retiro 100) | Checklist seccion B obligatoria; prueba de restauracion aislada; script 101 transaccional y con postvalidacion; no ejecutar sin aprobacion. |
+| R-03 | Ejecucion manual directa de una migracion historica sobre base Baseline fuera de las guardas propias de cada script | Baja | Alto | Historica aislada en `historical/`; deploy/publish solo escanean raiz; docs y checklist lo prohiben; 101 detecta limpieza aplicada; algunos historicos tienen escudo/abortos. No se pueden modificar historicas ni agregar triggers invasivos. Control operativo y revision de comandos. |
+| R-04 | Diferencia de entorno entre SQL Server local (17.0.1000.7) y Azure SQL destino (colacion, compatibilidad, permisos DDL, `sp_getapplock`) | Media | Medio | Verificar colacion/compatibilidad y permisos antes de ejecutar; `00_version_y_estado.sql`; pruebas locales 56/56 y baseline equivalentes; no se conecto a Azure en esta fase. |
+| R-05 | Datos de referencia no son suficientes por si solos para operar (sin usuarios/empleados/secretos) | Cierta | Medio si se espera autonomia total | Documentado en doc 20 y checklist F; aprovisionar Entra/AppUsers, sincronizar empleados y cargar secreto Buk en Key Vault. No hay secretos ni PII en baseline tras sanear correo. |
+| R-06 | Timestamps de integraciones (`LastFiredAt`, `CreatedAt`, `UpdatedAt`) y IDs de catalogo provenientes de produccion en `01_datos_referencia.sql` | Baja | Bajo/Medio | Son metadatos de configuracion que preservan relaciones; revisar en entorno nuevo si el scheduler debe iniciar con `LastFiredAt` del corte; no bloquea certificacion. |
+| R-07 | Referencias de rutas antiguas en documentacion historica/de auditoria (`docs/historico/**`, `docs/modulos/**`, etc.) | Media (cosmetico) | Bajo | Documentos de auditoria/historicos no participan en despliegue. Los 3 mensajes UI con rutas antiguas ya fueron corregidos y Release recompilado. Actualizar docs historicas en commit documental posterior si se desea. |
+| R-08 | Benchmarks no impositivos: sin SLA de latencia; lectura local ~24 min por volumen y concurrencia | Media | Bajo para certificacion funcional; Medio si se usan como capacidad | Se evaluaron como referencias funcionales; no hay umbrales; medir en infraestructura representativa si se requiere capacidad. No ejecutar benchmark de lectura en ventana de despliegue. |
+| R-09 | Plantilla incremental corregida no ha sido usada aun por una migracion 102 real | Baja | Medio | Se probo con scripts temporales 102/103/104 (secuencia, lock, idempotencia, rollback, interrupcion). La primera migracion 102 debe partir de la plantilla actual, revisar permisos `sp_getapplock` y registrar ChecksumSha256 real. |
+| R-10 | `SchemaMigrations.ChecksumSha256` es NULL en filas BASELINE/ADOPTION | Baja | Bajo | Hashes de archivos baseline estan en `manifest.json`/`traceability.csv` y se verifican externamente; baseline/adoption se ejecutan una vez. Incrementales usan el campo. |
+| R-11 | Fallo de sincronizacion/automatizaciones durante ventana de migracion | Media | Medio | Pausar Buk/automatizaciones; respetar postvalidaciones y linea base; reanudar solo tras verificacion. Riesgo operativo cubierto por checklist. |
+| R-12 | Reversion de un cambio ya confirmado requiere restauracion completa; no hay rollback transaccional post-COMMIT | Media si se requiere rollback | Alto | Doc 21 diferencia rollback vs restauracion; conservar respaldo verificado; probar restauracion; no improvisar DDL inverso. |
+| R-13 | Dependencias de Conciliacion comparten archivos modificados con Fase 2/otros frentes | Alta en worktree actual | Medio/Alto para trazabilidad | No hubo conflictos de esquema/EF detectados; separar commits por hunks y coordinar con responsable; no sobrescribir archivos del rediseño. |
+| R-14 | Produccion no fue verificada directamente en Fase 4 (solo lectura/cero escrituras por restriccion) | Cierta | Medio | Validacion local + checklist de diagnostico/confirmacion en destino; ejecutar `00_version_y_estado.sql` y revisar estado real antes de autorizar. |
+
+## Riesgos residuales Fase 5 (hardening)
+
+| ID | Riesgo | Probabilidad | Impacto | Mitigacion / estado |
+|---|---|---|---|---|
+| R-15 | `sp_getapplock` no bloquea escritores de aplicacion durante 101/adopcion/incrementales | Media si no se pausa la app | Alto (datos/cambios concurrentes) | Ventana sin escrituras relevante, sync Buk pausado, checklist A0; documentado en ejecutor protegido, LEEME y doc 22. |
+| R-16 | Operador ejecuta manualmente el historico 101 original en lugar del ejecutor protegido | Baja | Alto | Historico inmutable separado; ruta operativa y docs usan ejecutor protegido; checklist exige no usarlo. No se puede bloquear tecnicamente sin alterar historico. |
+| R-17 | Correspondencia respaldo-datos depende de ejecutar helper de huella en respaldo restaurado y origen | Baja/Media | Alto | `101_huella_datos_candidatos.sql` read-only y parametro obligatorio 64 hex en 101 protegida; checklist exige comparar huellas; si no coinciden `51213`. |
+| R-18 | Duplicacion de logica canonica en `02` y diagnostico; cambio de esquema base exige actualizar CTE/fingerprint | Baja | Medio | Fingerprint constante `c2d60ff...` y pruebas de no equivalencia; documentar regeneracion al cambiar baseline (no cambios de negocio previstos). |
+| R-19 | Comparacion estructural del diagnostico es estatica solo en version 101; en versiones >101 no deriva cambios no registrados | Baja | Medio | En >101 valida registro/secuencia/inicializacion; revisar estructura en cada migracion incremental con su postvalidacion; no hay `StructureFingerprint` por version. |
+| R-20 | Checksums externos requieren que el operador calcule el hash del archivo definitivo; hash incorrecto/desactualizado se rechaza o registra contrato erroneo | Baja | Medio | Validacion formato 64 hex, registro `ChecksumSha256`, rechazo de mismo numero con distinto hash/script (`51405`); documentar comando `Get-FileHash`. |
+| R-21 | `SchemaMigrations` tecnico extendido (10 columnas) invalida registros antiguos de Fase 3/4 con checksum nulo o columnas faltantes | Cierta en BDs locales viejas; baja en prod sin tabla | Medio | Produccion no tiene `SchemaMigrations`; `02` rechaza version incompatible (`51320`); diagnostico devuelve `ESTADO_INCONSISTENTE_REVISION_MANUAL`; recrear/adoptar segun corresponda. |
+| R-22 | Base nueva aun requiere aprovisionamiento de usuarios, empleados y secretos; conexion Buk y automatizaciones quedan deshabilitadas | Cierta | Medio | Checklist A0/F; `01` valida identidades y deja estado operativo seguro; habilitar explicitamente tras revisar ambiente/credenciales. |
+
+## Riesgos residuales Fase 6 (release / integracion)
+
+| ID | Riesgo | Probabilidad | Impacto | Mitigacion / estado |
+|---|---|---|---|---|
+| R-23 | Worktree multifrente sin commits aislados (293 entradas; DB, Fase 2, Conciliacion, otros agentes, UI/Ekos) | Cierta actualmente | Alto (release no trazable) | Matriz `matriz-commits-aislados-db-v2.0.csv` y estrategia de pathspecs/hunks; congelar commits aislados antes de GO. |
+| R-24 | Prueba estandar fallida por cambio de otro agente en `BukJobs.cs` (`BukVacationsJobMetricsTests...both_stages_fail`) | Cierta actualmente | Alto para release integrado | Estado Fase 6: 1455 superadas / 1 fallida / 57 omitidas. Responsable del frente debe corregir o excluir del release; no tocar desde DB. |
+| R-25 | Certificacion de endpoints vacacionales del otro frente dictamina NO APTO | Cierta actualmente | Alto para release integrado | `docs/modulos/vacaciones/certificacion-endpoints-y-sincronizacion.md`; resolver aprobacion formal antes de desplegar aplicacion; no bloquea esquema 101. |
+| R-26 | Azure SQL Database no soporta el mismo `RESTORE WITH REPLACE` que SQL Server local | Media si no se prueba | Critico en recuperacion | Restauracion a base nueva Azure SQL (PITR/copia/BACPAC), validacion y reconexion controlada; prueba de restauracion obligatoria antes de GO; no ejecutada aun. |
+| R-27 | Aplicacion incompatible con acceso durante la normalizacion (esquema 101 -> 70 tablas + SchemaMigrations) | Media si no se aísla trafico | Critico (errores/datos) | Secuencia Fase 6: pausar app/sync/Buk y retirar trafico incompatible; desplegar app congelada solo tras 101/adopcion/verificacion. |
+| R-28 | Diagnostico productivo no ejecutado; estado real/colacion/compatibilidad/dependencias/automatizaciones desconocidos | Cierta en Fase 6 | Alto | `db/verification/03_diagnostico_productivo.sql` y `00_version_y_estado.sql` solo lectura; ejecutar con autorizacion y archivar salida antes de aprobar. |
+| R-29 | Manifiesto/hashes pueden desincronizarse si se edita un script sin regenerar `release-manifest.json` | Baja | Medio | `verify-release-hashes.ps1` como gate local; actual Fase 6: `RELEASE HASHES: OK` (12 archivos). Regenerar manifiesto ante cualquier cambio de script. |
+| R-30 | Ediciones concurrentes de otros agentes durante la preparacion del release | Media/alta en worktree actual | Medio | Congelar rama/commit de release; re-ejecutar build/tests/hashes antes de GO; coordinar con responsables de Conciliacion y sincronizacion Buk. |
+| R-31 | Ruta A no incluye identidades/empleados/secretos y deja automatizaciones/conexion externa deshabilitadas | Cierta | Medio operativo | Aprovisionamiento explicito en checklist F/A0; habilitar Buk/automatizaciones solo con aprobacion. |
+
+## Riesgos cerrados durante Fase 4
+
+- **R-C1 - Correo personal en datos de referencia**: `Companies.Email` contenia correo personal corporativo; corregido a `contacto@ibr.com.pe` y baseline revalidado (hash actualizado).
+- **R-C2 - Plantilla incremental sin secuencia estricta ni lock concurrente**: corregida con `sp_getapplock`, revalidacion bajo lock y `MAX(Version)=anterior`; probada con exito.
+- **R-C3 - Pruebas SQL omitidas sin certificar**: las 56 quedaron aprobadas en local; documentadas en matriz.
+- **R-C4 - Cierre de nodos MSBuild**: evitado usando `dotnet vstest` directo por grupos; sin cambios de pruebas.
+- **R-C5 - Fallo inicial de LedgerV2 por cache Azure CLI bloqueada**: resuelto con `AZURE_CONFIG_DIR` aislado; 17/17 aprobadas.
+- **R-C6 - Referencias operativas a rutas antiguas**: actualizadas en README, despliegue, scripts README y cabeceras de preflight/postcheck; remanentes solo historicos/UI.

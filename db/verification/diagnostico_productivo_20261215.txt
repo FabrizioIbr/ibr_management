@@ -1,0 +1,71 @@
+﻿SCRIPT|03_diagnostico_productivo.sql
+RESULT|BaseDatos|Servidor|ProductoVersion|EngineEdition|FechaServidorUtc|ColacionBaseDatos|ColacionEsperada|ColacionCoincide|NivelCompatibilidadActual|NivelCompatibilidadSuficiente|SnapshotIsolationOn|ReadCommittedSnapshotOn
+ROW|sqldb-ibrmanagement|sql-ibrmanagement-prod|12.0.2000.8|5|12/15/2026 04:40:35|SQL_Latin1_General_CP1_CI_AS|SQL_Latin1_General_CP1_CI_AS|1|170|1|0|1
+RESULT|Tabla|FilasEsperadas|Existe|FilasReales|ConteoCoincide
+ROW|Acuerdos_Compra_Temp|64|True|64|1
+ROW|Backup_Corte20261214_Acuerdos_Compra|64|True|64|1
+ROW|Backup_Corte20261214_Acuerdos_Compra_Temp|0|True|0|1
+ROW|Backup_Corte20261214_Convenios_Acumulacion|136|True|136|1
+ROW|Backup_Corte20261214_Convenios_Acumulacion_Temp|0|True|0|1
+ROW|Backup_Corte20261214_Manifest|22|True|22|1
+ROW|Backup_Corte20261214_Planificacion_Vacaciones|315|True|315|1
+ROW|Backup_Corte20261214_Remapeo_Lotes|1692|True|1692|1
+ROW|Backup_Corte20261214_Solicitud_Asignaciones|306|True|306|1
+ROW|Backup_Corte20261214_Solicitud_Asignaciones_Temp|399|True|399|1
+ROW|Backup_Corte20261214_Solicitudes_Vacaciones|5276|True|5276|1
+ROW|Backup_Corte20261214_Vacaciones_Apertura_Reemplazos|0|True|0|1
+ROW|Backup_Corte20261214_Vacaciones_Apertura_Reemplazos_Historico|5099|True|5099|1
+ROW|Backup_Corte20261214_Vacaciones_ApiBuk|2620|True|2620|1
+ROW|Backup_Corte20261214_Vacaciones_Cierres|1216|True|1216|1
+ROW|Backup_Corte20261214_Vacaciones_Consolidacion_Evidencia|584|True|584|1
+ROW|Backup_Corte20261214_Vacaciones_Consolidacion_Seguimiento|67|True|67|1
+ROW|Backup_Corte20261214_Vacaciones_Definitions|7|True|7|1
+ROW|Backup_Corte20261214_Vacaciones_LedgerFinal|2727|True|2727|1
+ROW|Backup_Corte20261214_Vacaciones_LedgerFinal_Historico|4252|True|4252|1
+ROW|Backup_Corte20261214_Vacaciones_LedgerFinal_Temp|4226|True|4226|1
+ROW|Backup_Corte20261214_Vacaciones_Movimientos|12280|True|12280|1
+ROW|Backup_Corte20261214_Vacaciones_Movimientos_Temp|7149|True|7149|1
+ROW|Convenios_Acumulacion_Temp|45|True|45|1
+ROW|Remapeo_Lotes|2647|True|2647|1
+ROW|Solicitud_Asignaciones_Temp|921|True|921|1
+ROW|Vacaciones_Apertura_Reemplazos|0|True|0|1
+ROW|Vacaciones_Apertura_Reemplazos_Historico|5099|True|5099|1
+ROW|Vacaciones_LedgerFinal_Historico|4252|True|4252|1
+ROW|Vacaciones_LedgerFinal_Temp|6515|True|6515|1
+ROW|Vacaciones_Movimientos_Temp|21523|True|21523|1
+RESULT|SchemaMigrationsExiste|SchemaMigrationsColumnasCompletas|TotalVersiones|VersionMinima|VersionMaxima|FilasVersion101|KindVersion101|ChecksumVersion101|Version101Coherente|InicializacionReferenciaCompleta|VersionesInvalidas|ChecksumsInvalidos|SaltosSecuencia
+ROW|False|False|0|NULL|NULL|0|NULL|NULL|False|False|0|0|0
+RESULT|IndicesLoteOrigen|DefaultsLoteOrigen|ChecksLoteOrigen|FkLoteOrigen|ComputadasLoteOrigen|DependenciasSqlLoteOrigen
+ROW|0|0|0|0|0|0
+RESULT|FkDesdeOperativaHaciaCandidata
+ROW|0
+RESULT|ModulosSqlDependientesDeCandidatas
+ROW|0
+RESULT|TipoObjeto|Esquema|Objeto
+RESULT|ConnectionID|ConnectionName|Provider|BaseUrl|NombreClaveSecreto|IsEnabled|AuthType
+ROW|1|BukPeru|Buk|https://ibrlatam.buk.pe/api/v1/peru/|Integrations:Buk:Main:Token|True|ApiKeyHeader
+ROW|2|Sistema (interno)|Internal|internal://snapshots||True|None
+RESULT|EndpointID|ConnectionID|Code|IsEnabled|AllowManualRun|AutoRunEnabled|LastFiredAt|CronExpression|TimeZoneId
+ROW|1|1|companies|True|True|True|12/04/2026 11:13:10|NULL|America/Lima
+ROW|2|1|vacation-employee|False|True|False|12/04/2026 11:13:10|NULL|America/Lima
+ROW|3|1|vacations|True|True|False|12/06/2026 13:50:45|0 3,12,17 * * *|America/Lima
+ROW|4|1|vacation-definitions|True|True|True|12/04/2026 11:13:10|NULL|America/Lima
+ROW|5|2|indicators-snapshot|True|True|False|12/14/2026 22:15:08|0 5 * * *|America/Lima
+ROW|6|1|employees|True|True|False|12/08/2026 06:08:02|0 4 * * *|America/Lima
+ROW|7|1|employees-history|True|True|True|12/04/2026 11:13:10|NULL|America/Lima
+ROW|8|2|vacation-alerts-generate|True|True|False|NULL|0 6 15 * *|America/Lima
+ROW|9|2|vacation-alerts-send|True|False|False|NULL|0 7 * * 1|America/Lima
+ROW|10|2|ceses-autosync|True|True|True|12/14/2026 23:00:00|0 8,13,18 * * *|America/Lima
+ROW|11|1|vacation-consolidation|True|True|True|12/14/2026 22:14:58|0 7 * * *|America/Lima
+ROW|12|2|indicators-opening|True|True|False|12/14/2026 22:15:07|0 5 * * *|America/Lima
+ROW|13|2|cache-refresh|True|True|False|NULL|NULL|America/Lima
+RESULT|FlowID|Name|IsEnabled|AutoRunEnabled|AllowManualRun|LastFiredAt|CronExpression|TimeZoneId
+ROW|1|Sincronización integral Buk|True|True|True|12/14/2026 22:14:42|0 3 * * *|America/Lima
+RESULT|Id|InstanceId|StartedAt|LastTickAt|UpdatedAt
+ROW|1|[instance-id redactado]|12/02/2026 17:25:25|12/14/2026 23:00:00|12/14/2026 23:00:00
+RESULT|TablasUsuario|TablasNegocio|VistaSolicitudesExiste|LoteOrigenPresente|CandidatasPresentes|CandidatasFaltantes|ConteosCandidatasNoCoinciden|SchemaMigrationsExiste|Version101Coherente|InicializacionReferenciaCompleta|HuellaEstructuralActual|HuellaBaseline101Certificada|CoincideEstructuraCertificada
+ROW|101|101|True|True|31|0|0|False|False|False|80c316b979d2274cac050b1fbf1541f7e9d2d49b14b36390e0e36eff43707ec9|c2d60ffdb9ff0ae0df8b6dba57fac971695639ad7256edb5ca473c2c8ef591c7|0
+SCRIPT|00_version_y_estado.sql
+RESULT|BaseDatos|Usuario|FechaServidorUtc|TablasUsuario|TablasNegocio|SchemaMigrationsExiste|SchemaMigrationsColumnasOk|VersionMaximaRegistrada|VersionMinimaRegistrada|TotalVersiones|KindVersion101|ChecksumVersion101|FilasVersion101|Version101Coherente|InicializacionReferenciaCompleta|EstructuraBloque101Compatible|VersionesInvalidas|ChecksumsInvalidos|SaltosSecuencia|RegistroIncoherente|VistaSolicitudesExiste|LoteOrigenPresente|TablasResidualesCorte100|Estado|RutaRecomendada
+ROW|sqldb-ibrmanagement|[identidad Entra redactada]|12/15/2026 04:40:40|101|101|False|False|NULL|NULL|0|NULL|NULL|0|False|False|NULL|0|0|0|False|True|True|31|EXISTENTE_NO_NORMALIZADA_REVISAR|EXISTENTE_NO_NORMALIZADA_REVISAR
+

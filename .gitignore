@@ -24,6 +24,9 @@ mono_crash.*
 [Dd]ebugPublic/
 [Rr]elease/
 [Rr]eleases/
+# El manifiesto de release de base de datos es entregable versionado, no salida de build.
+!db/release/
+!db/release/**
 x64/
 x86/
 [Ww][Ii][Nn]32/
@@ -484,7 +487,7 @@ $RECYCLE.BIN/
 *.swp
 
 
-# Datos locales de la aplicación (config de vacaciones, etc.)
+# Datos locales de la aplicaciï¿½n (config de vacaciones, etc.)
 App_Data/
 
 # Volcados locales de salidas de dotnet (dotnet list package --vulnerable, etc.)

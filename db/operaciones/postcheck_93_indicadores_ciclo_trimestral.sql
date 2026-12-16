@@ -2,7 +2,7 @@ SET QUOTED_IDENTIFIER ON;
 SET ANSI_NULLS ON;
 /* ============================================================================
    POSTCHECK 93+94 - Indicadores ciclo trimestral y job V2 (SOLO LECTURA)
-   Ejecutar manualmente DESPUES de db/migrations/93_2026-12-10_indicadores_ciclo_trimestral.sql y db/migrations/94_2026-12-11_indicadores_job_ciclo.sql
+   Ejecutar manualmente DESPUES de db/migrations/historical/93_2026-12-10_indicadores_ciclo_trimestral.sql y db/migrations/historical/94_2026-12-11_indicadores_job_ciclo.sql
    y DESPUES de desplegar el build que consume el esquema nuevo.
    Comparar la seccion 5 con la huella guardada del preflight.
    ============================================================================ */

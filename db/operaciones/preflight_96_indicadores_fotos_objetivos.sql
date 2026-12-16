@@ -2,7 +2,7 @@ SET QUOTED_IDENTIFIER ON;
 SET ANSI_NULLS ON;
 /* ============================================================================
    PREFLIGHT 96 - Indicadores: fotografías y objetivos (SOLO LECTURA)
-   Ejecutar manualmente ANTES de db/migrations/96_2026-12-12_indicadores_fotos_objetivos.sql.
+   Ejecutar manualmente ANTES de db/migrations/historical/96_2026-12-12_indicadores_fotos_objetivos.sql.
    Requiere que 93 y 94 ya estén aplicadas. No contiene DDL/DML.
    Guardar la sección 7 (huella histórica) y compararla con postcheck_96.
    ============================================================================ */

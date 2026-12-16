@@ -189,22 +189,28 @@ Los nombres de recursos se pueden sobrescribir con `-ResourceGroup`, `-AppName`,
 
 ## 5. Cambios estructurales de base de datos
 
-La aplicación **no migra el esquema**. Los scripts de `db/migrations/` se ejecutan a mano.
+La aplicación **no migra el esquema**. Los scripts se ejecutan a mano con respaldo y validación previa. Desde el baseline v2.0 (corte 101):
+
+- Base nueva: `00_baseline_schema_101.sql` (con `-v BaselineChecksumSha256=<hash>`) -> `01_datos_referencia.sql` -> incrementales `102+`.
+- Base existente: diagnóstico con `db/verification/00_version_y_estado.sql` (READ COMMITTED); ejecutor protegido `db/operaciones/101_..._protegida.sql` en `APLICAR` con huella/hash SHA-256 y lock comun; luego `02_registrar_version_101_existente.sql` con `-v AdoptionChecksumSha256=<hash>`; luego incrementales.
+- Las migraciones históricas `001-101` están en `db/migrations/historical/` y **no se reejecutan** en una base creada por el baseline. El histórico 101 original se conserva; producción usa el ejecutor protegido. Guía completa: `docs/database/LEEME.md` y `22-auditoria-independiente-y-hardening.md`.
 
 1. Publica primero el código solo si el cambio es **retrocompatible**; si la versión nueva
    requiere columnas/tablas nuevas, aplica el SQL **antes** de desplegar.
-2. Identifica scripts nuevos respecto a producción:
+2. Identifica scripts incrementales nuevos (solo la raíz de `db/migrations/`):
    ```powershell
    Get-ChildItem db\migrations\*.sql | Sort-Object Name
    git status --porcelain -- db/migrations
    ```
 3. Ejecútalos **en orden numérico/fecha** con un usuario con permisos DDL, por ejemplo:
    ```powershell
-   sqlcmd -S sql-ibrmanagement-prod.database.windows.net -d sqldb-ibrmanagement -G -C -I -b -i db\migrations\70_2026-11-30_cesado_proceso_expediente.sql
+   $hash = (Get-FileHash .\db\migrations\102_YYYY-MM-DD_tema.sql -Algorithm SHA256).Hash.ToLower()
+   sqlcmd -S sql-ibrmanagement-prod.database.windows.net -d sqldb-ibrmanagement -G -C -I -b -v ChecksumSha256=$hash -i db\migrations\102_YYYY-MM-DD_tema.sql
    ```
-4. Los scripts son idempotentes; repetirlos no debería romper nada.
-5. Verifica objetos:
+4. Los scripts validan versión/nombre/checksum bajo lock, exigen secuencia estricta e inicialización de referencia completa, y registran su versión en `dbo.SchemaMigrations`; repetir el mismo script+checksum es no-op, distinto script/checksum con el mismo número se rechaza (`51405`). `sp_getapplock` no bloquea escritores de aplicación: exigir ventana sin escrituras.
+5. Verifica versión y objetos:
    ```sql
+   SELECT Version, ScriptName, Kind, ChecksumSha256, AppliedAtUtc FROM dbo.SchemaMigrations ORDER BY Version;
    SELECT name FROM sys.tables ORDER BY name;
    ```
 6. Solo entonces ejecuta `deploy.ps1`.

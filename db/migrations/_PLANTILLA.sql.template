@@ -1,72 +1,118 @@
--- =============================================================================
--- Script:     53_YYYY-MM-DD_tema_corto.sql
--- Objetivo:   <qué cambia y por qué>
+﻿-- =============================================================================
+-- Script:     102_YYYY-MM-DD_tema_corto.sql
+-- Objetivo:   <que cambia y por que>
 -- Autor:      <nombre / equipo>
 -- Fecha:      YYYY-MM-DD
 -- Aplica a:   SQL Server / Azure SQL Database
--- Idempotente: sí (IF OBJECT_ID / IF COL_LENGTH / IF NOT EXISTS)
--- Transaccional: sí (SET XACT_ABORT ON + BEGIN TRAN / COMMIT)
+-- Requiere:   Baseline 101 o base existente con SchemaMigrations Version 101
+--             e inicializacion de referencia completada.
+-- Secuencia:  la ultima version registrada debe ser exactamente 101 (sin saltos).
+-- Checksum:   calcular SHA-256 externamente sobre este archivo definitivo y ejecutar:
+--             sqlcmd -b -v ChecksumSha256=<64 hex> -i <archivo.sql>
+--             El hash no se escribe dentro del propio archivo (sin dependencia circular).
+-- Idempotente: si (misma Version+ScriptName+checksum = no-op; distinto = rechazo).
+-- Transaccional: si (SET XACT_ABORT ON + BEGIN TRAN / COMMIT / ROLLBACK).
+-- Concurrencia: si (sp_getapplock exclusivo de transaccion IBR.SchemaMigrations).
 -- -----------------------------------------------------------------------------
 -- Orden de despliegue: ejecutar ANTES del build que necesita este cambio.
 -- La app no aplica migraciones en el arranque.
+-- Para bases nuevas: Baseline 101 -> 01_datos_referencia -> incrementales 102+.
+-- Para bases existentes: adopcion 101 -> incrementales 102+.
+-- No ejecutar el baseline ni historicas sobre una base existente.
 --
--- ROLLBACK (ejecutar a mano solo si hay que revertir):
+-- ROLLBACK (ejecutar a mano solo si hay que revertir; NO revertir versiones
+-- intermedias mientras existan versiones posteriores):
+--   IF EXISTS (SELECT 1 FROM dbo.SchemaMigrations WHERE Version > 102)
+--       THROW 51500, 'No se puede revertir 102 mientras existan versiones posteriores.', 1;
 --   BEGIN TRAN;
+--   EXEC sp_getapplock @Resource=N'IBR.SchemaMigrations', @LockMode='Exclusive',
+--        @LockOwner='Transaction', @LockTimeout=60000;
 --   -- <sentencias inversas, p. ej. DROP CONSTRAINT / DROP COLUMN / DROP TABLE>
+--   DELETE dbo.SchemaMigrations WHERE Version = 102
+--     AND ScriptName = N'102_YYYY-MM-DD_tema_corto.sql';
 --   COMMIT;
 -- =============================================================================
-
 SET NOCOUNT ON;
 SET XACT_ABORT ON;
 SET QUOTED_IDENTIFIER ON;
 
-BEGIN TRANSACTION;
+DECLARE @Version int = 102;
+DECLARE @VersionAnterior int = 101;
+DECLARE @ScriptName nvarchar(260) = N'102_YYYY-MM-DD_tema_corto.sql';
+DECLARE @ChecksumRaw nvarchar(128) = LOWER(LTRIM(RTRIM(N'$(ChecksumSha256)')));
+DECLARE @CambioImplementado bit = 0;         -- Cambiar a 1 solo al implementar el DDL/DML real.
+DECLARE @PostvalidacionImplementada bit = 0; -- Cambiar a 1 solo al implementar la postvalidacion.
 
--- -----------------------------------------------------------------------------
--- 1) Ejemplo: crear tabla si no existe
--- -----------------------------------------------------------------------------
-IF OBJECT_ID(N'dbo.TablaEjemplo', N'U') IS NULL
-BEGIN
-    CREATE TABLE dbo.TablaEjemplo
+IF LEN(@ChecksumRaw) <> 64 OR @ChecksumRaw LIKE N'%[^0-9a-f]%'
+    THROW 51408, 'Debes pasar -v ChecksumSha256=<SHA-256 hexadecimal de 64 caracteres del archivo definitivo>.', 1;
+DECLARE @Checksum char(64) = CONVERT(char(64), @ChecksumRaw);
+IF @CambioImplementado <> 1 OR @PostvalidacionImplementada <> 1
+    THROW 51407, 'Plantilla sin implementar: define el cambio y su postvalidacion reales y marca las banderas antes de ejecutar.', 1;
+IF OBJECT_ID(N'dbo.SchemaMigrations', N'U') IS NULL
+    THROW 51400, 'Falta dbo.SchemaMigrations. Aplique el baseline 101 o la adopcion 101.', 1;
+
+BEGIN TRY
+    BEGIN TRANSACTION;
+
+    DECLARE @LockResult int;
+    EXEC @LockResult = sys.sp_getapplock
+        @Resource = N'IBR.SchemaMigrations',
+        @LockMode = 'Exclusive',
+        @LockOwner = 'Transaction',
+        @LockTimeout = 60000;
+    IF @LockResult < 0
+        THROW 51402, 'No se pudo adquirir el bloqueo exclusivo de SchemaMigrations; reintente la migracion.', 1;
+
+    -- Validaciones bajo lock: version 101 coherente e inicializacion de referencia completa.
+    IF NOT EXISTS (SELECT 1 FROM dbo.SchemaMigrations WHERE Version = 101 AND Kind IN ('BASELINE','ADOPTION'))
+        THROW 51406, 'No existe un registro 101 valido (BASELINE/ADOPTION); estado inconsistente.', 1;
+    IF EXISTS
     (
-        Id        INT           IDENTITY(1,1) NOT NULL,
-        Nombre    NVARCHAR(100) NOT NULL,
-        Activo    BIT           NOT NULL CONSTRAINT DF_TablaEjemplo_Activo DEFAULT (1),
-        CreatedAt DATETIME2(3)  NOT NULL CONSTRAINT DF_TablaEjemplo_CreatedAt DEFAULT (SYSUTCDATETIME()),
-        CONSTRAINT PK_TablaEjemplo PRIMARY KEY (Id)
-    );
-END;
+        SELECT 1 FROM dbo.SchemaMigrations
+        WHERE Version = 101
+          AND (ReferenceDataVersion <> 101
+               OR ReferenceDataInitializedAtUtc IS NULL
+               OR ReferenceDataInitializedBy IS NULL)
+    )
+        THROW 51403, 'La inicializacion de datos de referencia 101 esta incompleta; no se aplican incrementales.', 1;
+    IF EXISTS (SELECT 1 FROM dbo.SchemaMigrations WHERE Version < 101)
+        THROW 51406, 'Existen versiones menores a 101 en SchemaMigrations; estado inconsistente.', 1;
 
--- -----------------------------------------------------------------------------
--- 2) Ejemplo: agregar columna si no existe
--- -----------------------------------------------------------------------------
-IF COL_LENGTH(N'dbo.TablaEjemplo', N'Descripcion') IS NULL
-BEGIN
-    ALTER TABLE dbo.TablaEjemplo ADD Descripcion NVARCHAR(255) NULL;
-END;
+    -- Validar version/nombre/checksum antes de declarar no-op una version existente.
+    IF EXISTS (SELECT 1 FROM dbo.SchemaMigrations WHERE Version = @Version)
+    BEGIN
+        IF NOT EXISTS
+        (
+            SELECT 1 FROM dbo.SchemaMigrations
+            WHERE Version = @Version AND Kind = 'INCREMENTAL'
+              AND ScriptName = @ScriptName AND ChecksumSha256 = @Checksum
+        )
+            THROW 51405, 'La version ya existe con Kind, ScriptName o Checksum incompatibles (posible script distinto con el mismo numero).', 1;
+        ROLLBACK TRANSACTION;
+        PRINT N'La version ya esta registrada con el mismo nombre y checksum; no se reaplica.';
+        RETURN;
+    END;
 
--- -----------------------------------------------------------------------------
--- 3) Ejemplo: índice si no existe
--- -----------------------------------------------------------------------------
-IF NOT EXISTS (
-    SELECT 1 FROM sys.indexes
-    WHERE name = N'IX_TablaEjemplo_Nombre' AND object_id = OBJECT_ID(N'dbo.TablaEjemplo')
-)
-BEGIN
-    CREATE INDEX IX_TablaEjemplo_Nombre ON dbo.TablaEjemplo (Nombre);
-END;
+    -- Secuencialidad estricta: no permite saltos ni aplicaciones fuera de orden.
+    IF ISNULL((SELECT MAX(Version) FROM dbo.SchemaMigrations), 0) <> @VersionAnterior
+        THROW 51401, 'La version requiere que la ultima version registrada sea exactamente la anterior (sin saltos ni desorden).', 1;
 
-COMMIT TRANSACTION;
+    -- -------------------------------------------------------------------------
+    -- 1) DDL/DML idempotente del cambio (implementar y postvalidar)
+    -- -------------------------------------------------------------------------
+
+    -- -------------------------------------------------------------------------
+    -- 2) Postvalidacion del cambio (debe lanzar THROW si el efecto no se cumple)
+    -- -------------------------------------------------------------------------
+
+    INSERT dbo.SchemaMigrations (Version, ScriptName, Kind, ChecksumSha256, Notes)
+    VALUES (@Version, @ScriptName, 'INCREMENTAL', @Checksum, N'<resumen del cambio>');
+
+    COMMIT TRANSACTION;
+    PRINT N'Version incremental aplicada correctamente.';
+END TRY
+BEGIN CATCH
+    IF XACT_STATE() <> 0 ROLLBACK TRANSACTION;
+    THROW;
+END CATCH;
 GO
-
--- =============================================================================
--- ROLLBACK (descomentar y ejecutar solo si se requiere revertir este script)
--- =============================================================================
--- BEGIN TRANSACTION;
--- IF EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IX_TablaEjemplo_Nombre' AND object_id = OBJECT_ID(N'dbo.TablaEjemplo'))
---     DROP INDEX IX_TablaEjemplo_Nombre ON dbo.TablaEjemplo;
--- IF COL_LENGTH(N'dbo.TablaEjemplo', N'Descripcion') IS NOT NULL
---     ALTER TABLE dbo.TablaEjemplo DROP COLUMN Descripcion;
--- IF OBJECT_ID(N'dbo.TablaEjemplo', N'U') IS NOT NULL
---     DROP TABLE dbo.TablaEjemplo;
--- COMMIT TRANSACTION;

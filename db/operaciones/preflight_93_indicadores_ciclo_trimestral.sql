@@ -2,7 +2,7 @@ SET QUOTED_IDENTIFIER ON;
 SET ANSI_NULLS ON;
 /* ============================================================================
    PREFLIGHT 93+94 - Indicadores ciclo trimestral y job V2 (SOLO LECTURA)
-   Ejecutar manualmente ANTES de db/migrations/93_2026-12-10_indicadores_ciclo_trimestral.sql y db/migrations/94_2026-12-11_indicadores_job_ciclo.sql.
+   Ejecutar manualmente ANTES de db/migrations/historical/93_2026-12-10_indicadores_ciclo_trimestral.sql y db/migrations/historical/94_2026-12-11_indicadores_job_ciclo.sql.
    No contiene DML/DDL. Guardar la salida completa: la seccion 7 (huella historica)
    se compara con postcheck_93 para demostrar que no hubo perdida de datos.
    ============================================================================ */

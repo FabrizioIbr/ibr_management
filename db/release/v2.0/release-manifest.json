@@ -1,0 +1,275 @@
+﻿{
+    "manifestVersion":  1,
+    "releaseId":  "db-v2.0-baseline101-20261214-r1",
+    "releaseName":  "Database v2.0 - Baseline 101 integrado con hardening Fases 2-5",
+    "generatedAtUtc":  "2026-12-15T04:44:48Z",
+    "status":  "PREPARADO_CON_DIAGNOSTICO_PRODUCTIVO_Y_ENDPOINTS_GO - NO-GO_PARA_EJECUCION",
+    "application":  {
+                        "name":  "Ibr.Management",
+                        "runtimeFramework":  "net10.0",
+                        "sourceBranch":  "release/gerencial-vacaciones-20261210",
+                        "headCommit":  "6643e90a2b42c71a7ef3d13ea5a52f4308911190",
+                        "headDescribe":  "v2026.12.10-gerencial-r2-6-g6643e90-dirty",
+                        "compatibleVersion":  "Web Release actual compilado para net10.0 contra el runtime/EF vigente: 0 errores, 0 advertencias. Scan de src no encuentra referencias a 31 tablas candidatas ni LoteOrigen. Esta verificacion corresponde al worktree de preparacion; el commit final de DB v2.0 aun no existe.",
+                        "schemaContract":  "EF Core mapea las 70 tablas de negocio normalizadas y la vista vw_Solicitudes_Vacaciones_Limpio; no consulta tablas retiradas (Vacaciones_Conciliacion, Vacaciones_Periodos, staging/backups, LoteOrigen); conserva EarningPeriodId, OpeningRunId, EsVigente y Vencidas.",
+                        "knownOtherWork":  "Los cambios certificados employees→vacations se congelaron en el commit 6643e90a2b42c71a7ef3d13ea5a52f4308911190; dictamen GO con replay local y posting Enabled=true/DryRun=false. No cambia esquema. Cambios de otros frentes siguen fuera de ese commit.",
+                        "notForProduction":  "El worktree completo sigue mixto y sucio (296 entradas luego del commit aislado de endpoints). No desplegar ni tomar este HEAD como release integrado hasta aislar DB/Fase2 y coordinar UI/correos.",
+                        "buildVerification":  "2026-12-15: dotnet build src/Ibr.Web/Ibr.Web.csproj -c Release --no-restore aprobado (0 errores/0 warnings). BukVacationsJobMetricsTests focal: 5/5 aprobadas; CS9124 preexistente en test. No se repitio suite integral ni certificacion de endpoints. Release final aislado aun no compilado como commit limpio."
+                    },
+    "baseline101":  {
+                        "version":  101,
+                        "schema":  "70 tablas de negocio + vista vw_Solicitudes_Vacaciones_Limpio + tabla tecnica SchemaMigrations(10 columnas, 101 BASELINE/ADOPTION)",
+                        "canonicalFingerprint":  "c2d60ffdb9ff0ae0df8b6dba57fac971695639ad7256edb5ca473c2c8ef591c7",
+                        "files":  [
+                                      {
+                                          "path":  "db/baseline/v2.0/00_baseline_schema_101.sql",
+                                          "role":  "schema baseline 101; requiere -v BaselineChecksumSha256",
+                                          "bytes":  192766,
+                                          "sha256":  "7ffb07e6d8fd4b69203c421d8af1db16018abb511f92b4114aeca0b41fac87fd"
+                                      },
+                                      {
+                                          "path":  "db/baseline/v2.0/01_datos_referencia.sql",
+                                          "role":  "inicializacion segura de datos de referencia",
+                                          "bytes":  56527,
+                                          "sha256":  "6d48e7951a139b47462e748fde9f3330677a47deda35eb18c7d79de0b4730f3c"
+                                      },
+                                      {
+                                          "path":  "db/baseline/v2.0/02_registrar_version_101_existente.sql",
+                                          "role":  "adopcion segura 101; requiere -v AdoptionChecksumSha256",
+                                          "bytes":  33911,
+                                          "sha256":  "09acc697150daac3541edc85f6181c8b46fbad1864db0639d35c39a560a7e4fd"
+                                      }
+                                  ],
+                        "manifest":  "db/baseline/v2.0/manifest.json",
+                        "traceability":  "db/baseline/v2.0/traceability.csv",
+                        "readme":  "db/baseline/v2.0/README.md"
+                    },
+    "historical101":  {
+                          "path":  "db/migrations/historical/101_2026-12-14_normalizacion_definitiva_fase2.sql",
+                          "role":  "historico original inmutable; NO usar para ejecutar en produccion",
+                          "bytes":  27750,
+                          "sha256":  "48aaeff91084539c67e8e6c9a39032c53ac2d678b0c1ff0cd14e1f3299c5a4e5",
+                          "status":  "HISTORICAL_PRESERVED_IMMUTABLE"
+                      },
+    "protectedExecutor101":  {
+                                 "path":  "db/operaciones/101_2026-12-14_normalizacion_definitiva_fase2_protegida.sql",
+                                 "role":  "ejecutor protegido 101 con lock comun, revalidacion bajo lock, SHA-256 64 hex y huella de respaldo",
+                                 "bytes":  33123,
+                                 "sha256":  "61b30d012fb2ce3937f0f4d261cdb4b95b9bc2d8084d29e1dbb8907286abeb8c",
+                                 "companionScripts":  [
+                                                          {
+                                                              "path":  "db/operaciones/101_huella_datos_candidatos.sql",
+                                                              "role":  "huella deterministica read-only de las 31 tablas candidatas para correspondencia con respaldo",
+                                                              "bytes":  5194,
+                                                              "sha256":  "93ba764b64c2680f9ce4cab3368e4d3d8f0ed6dc0ae470db34250de6224d677c"
+                                                          }
+                                                      ]
+                             },
+    "operationalScripts":  [
+                               {
+                                   "path":  "db/verification/00_version_y_estado.sql",
+                                   "role":  "diagnostico de version/estado, solo lectura READ COMMITTED",
+                                   "bytes":  18574,
+                                   "sha256":  "a0d0ea2c3b0904f08d26e7a933a440bc99bc003278b7df498026769868d2e3f7"
+                               },
+                               {
+                                   "path":  "db/verification/01_estructura_canonica.sql",
+                                   "role":  "huella estructural canonica normalizada",
+                                   "bytes":  8745,
+                                   "sha256":  "34939318df1bda45f62c0e65b932e9a7ee5a38259649a9994c5681f59af63d25"
+                               },
+                               {
+                                   "path":  "db/verification/compare-structure.ps1",
+                                   "role":  "comparador estructural entre dos bases",
+                                   "bytes":  4455,
+                                   "sha256":  "bf2cf0f6b80cce2661b4ea28e265939e5b1c64ffe37ab5c9991f2cef644dcaff"
+                               },
+                               {
+                                   "path":  "db/verification/03_diagnostico_productivo.sql",
+                                   "role":  "diagnostico productivo solo lectura antes del release",
+                                   "bytes":  22552,
+                                   "sha256":  "c58a7a76abc4fc486c359bd3a448de1e1784fea98a91bb8f33fbc1f0a2787851"
+                               },
+                               {
+                                   "path":  "db/migrations/_PLANTILLA.sql.template",
+                                   "role":  "plantilla incremental 102+ con checksum externo, lock y secuencia",
+                                   "bytes":  6250,
+                                   "sha256":  "d31836c5ebd1e6979ae1a4d8f4f32b68eb9888afa0fa20acf29e50dba3511910"
+                               },
+                               {
+                                   "path":  "db/release/v2.0/verify-release-hashes.ps1",
+                                   "role":  "verificador local de hashes del manifiesto de release",
+                                   "bytes":  2493,
+                                   "sha256":  "59b68337baf9f7e0ebb1aa508070de35c156dc892fa6e95525bf4deaa47da81e"
+                               }
+                           ],
+    "dependencies":  {
+                         "databaseEngine":  "SQL Server 2017+ / Azure SQL Database (local certificado: SQL Server 17.0.1000.7)",
+                         "compatibilityLevelMin":  140,
+                         "expectedDatabaseCollation":  "SQL_Latin1_General_CP1_CI_AS",
+                         "applicationFramework":  ".NET 10 (net10.0)",
+                         "sqlcmd":  "sqlcmd con -b y -f 65001; compatibilidad con -v de variables de scripting",
+                         "permissions":  "Permisos DDL para 00/01/02/102+; EXECUTE sobre sp_getapplock/sp_releaseapplock; el diagnostico productivo solo requiere lectura",
+                         "keyVaultSecret":  "Integrations:Buk:Main:Token (nombre de clave; valor nunca incluido en scripts ni manifiesto)",
+                         "identity":  "Entra ID/AppUsers y empleados no vienen en el baseline; requieren aprovisionamiento/sincronizacion explicita",
+                         "externalSystems":  "Buk/Zoho/notificaciones no se conectan ni certifican en el release de base de datos",
+                         "conciliacionVacacional":  "Sin cambios estructurales posteriores a 101 detectados; cambios de runtime/UI del rediseno deben aislarse en commits propios"
+                     },
+    "executionOrder":  [
+                           {
+                               "step":  0,
+                               "stage":  "PREFLIGHT",
+                               "action":  "Ejecutar verificacion de hashes local: powershell -ExecutionPolicy Bypass -File db/release/v2.0/verify-release-hashes.ps1",
+                               "gate":  "Salida RELEASE HASHES: OK"
+                           },
+                           {
+                               "step":  1,
+                               "stage":  "AUTORIZACION",
+                               "action":  "Aprobar checklist GO/NO-GO, ventana, responsable DBA/negocio y aislamiento de commits",
+                               "gate":  "Checklist firmado; sin commits mezclados"
+                           },
+                           {
+                               "step":  2,
+                               "stage":  "PRODUCCION_SOLO_LECTURA",
+                               "action":  "Ejecutar db/verification/03_diagnostico_productivo.sql y db/verification/00_version_y_estado.sql contra destino con autorizacion explicita",
+                               "gate":  "Estado/diagnostico revisados; colacion/compatibilidad/dependencias/automatizaciones conocidas"
+                           },
+                           {
+                               "step":  3,
+                               "stage":  "RESPALDO",
+                               "action":  "Respaldo PITR/BACPAC + copia externa verificada; probar restauracion en base aislada; obtener hash SHA-256 del respaldo",
+                               "gate":  "Restauracion y hash verificados"
+                           },
+                           {
+                               "step":  4,
+                               "stage":  "HUELLA_RESPALDO",
+                               "action":  "Ejecutar db/operaciones/101_huella_datos_candidatos.sql sobre respaldo restaurado y base origen; comparar huellas",
+                               "gate":  "Huellas coinciden y 31 candidatas/conteos esperados"
+                           },
+                           {
+                               "step":  5,
+                               "stage":  "PAUSA_ESCRITURAS",
+                               "action":  "Pausar sync Buk/automatizaciones y retirar/redirigir trafico de aplicacion incompatible",
+                               "gate":  "Ventana sin escrituras relevantes; aplicacion incompatible sin acceso"
+                           },
+                           {
+                               "step":  6,
+                               "stage":  "RUTA_B_101",
+                               "action":  "Ejecutar 101 protegida en APLICAR con confirmacion, respaldo verificado, hash 64 hex y huella; si no aplica, pasar a ruta A/adopcion segun diagnostico",
+                               "gate":  "APLICAR OK: 70 tablas, 0 residuales, LoteOrigen retirado, conteos protegidos intactos"
+                           },
+                           {
+                               "step":  7,
+                               "stage":  "ADOPCION_101",
+                               "action":  "Ejecutar 02 con -v AdoptionChecksumSha256; en base nueva ejecutar 00/01 y luego incrementales",
+                               "gate":  "ADOPCION 101 OK / BASELINE 101 OK + DATOS DE REFERENCIA 101 OK; SchemaMigrations coherente y referencia inicializada"
+                           },
+                           {
+                               "step":  8,
+                               "stage":  "INCREMENTALES",
+                               "action":  "Solo si existen 102+ autorizadas: verificar secuencia, checksum externo y ejecutar con -v ChecksumSha256",
+                               "gate":  "Version incremental registrada con contrato correcto; sin saltos"
+                           },
+                           {
+                               "step":  9,
+                               "stage":  "APLICACION",
+                               "action":  "Desplegar build de aplicacion/release congelado compatible con esquema 101 e incrementales registrados; validar login/portales/vacaciones/remuneraciones/ceses/integraciones",
+                               "gate":  "Pruebas smoke OK; aplicacion compatible reconectada"
+                           },
+                           {
+                               "step":  10,
+                               "stage":  "REANUDACION",
+                               "action":  "Reactivar automatizaciones/conexiones solo tras aprovisionamiento explicito y validar sync controlada",
+                               "gate":  "Operacion estable y bitacora cerrada"
+                           }
+                       ],
+    "authorizationConditions":  [
+                                    "Checklist GO/NO-GO firmado por DBA y responsable de aplicacion/negocio.",
+                                    "Hashes de baseline, historico 101, ejecutor protegido, helper y plantilla verificados con verify-release-hashes.ps1.",
+                                    "Worktree clasificado y commits aislados creados; sin mezclar Conciliacion Vacacional ni cambios de otros agentes en el commit de release DB.",
+                                    "Respaldo completo y restauracion probada en aislado; hash SHA-256 de 64 hex del respaldo y huella de datos candidatos coincidente.",
+                                    "Ventana sin escrituras relevantes y sync Buk pausado; aplicacion incompatible sin acceso durante la normalizacion.",
+                                    "Estado productivo diagnosticado solo con lectura; sin SchemaMigrations incompatible/parcial; colacion/compatibilidad/permisos confirmados.",
+                                    "Aprobacion explicita para retirar las 31 tablas y LoteOrigen (irreversible tras COMMIT; recuperacion solo por restauracion).",
+                                    "Secretos Buk en Key Vault y usuarios/empleados aprovisionados; Baseline no autosuficiente para operar.",
+                                    "Endpoint employees→vacations certificado GO y congelado en commit 6643e90; incluirlo solo mediante merge/release integrado revisado."
+                                ],
+    "recovery":  {
+                     "transactionalRollback":  "Ante error dentro de la transaccion de 101/02/incremental, TRY/CATCH/XACT_ABORT/SQL Server revierte todo; verificar SchemaMigrations y conteos. No hay version registrada falsa.",
+                     "postCommit":  "Tras COMMIT de 101 el retiro de tablas/columna es irreversible en linea: recuperar unicamente desde respaldo completo verificado (PITR o restauracion en base aislada) y validar antes de reconectar.",
+                     "azureSql":  "No asumir RESTORE WITH REPLACE de SQL Server local en Azure SQL Database. Usar restauracion a una base NUEVA (restauracion a punto en el tiempo/crear base desde copia o importar BACPAC a nueva BD), validar version/objetos/datos en esa base nueva y luego reconectar la aplicacion de forma controlada (connection string/Key Vault) con la anterior aislada; ejecutar prueba de restauracion antes del cambio.",
+                     "rollbackIncremental":  "Solo version maxima; nunca revertir version intermedia con versiones posteriores; usar procedimiento documentado con guarda y lock o restaurar respaldo.",
+                     "evidence":  "docs/database/21-recuperacion-y-contingencia.md y docs/database/22-auditoria-independiente-y-hardening.md"
+                 },
+    "knownBlockers":  [
+                          "El commit aislado de endpoints existe, pero el release integrado DB/Fase2 aun no tiene commit limpio; worktree conserva 297 entradas sin congelar.",
+                          "Diagnostico productivo read-only confirma la ruta de normalizacion in-place: esquema actual no versionado, 101 tablas de negocio, 31 candidatas presentes, LoteOrigen presente; huella estructural distinta a Baseline 101. No ejecutar 101 hasta cumplir gates.",
+                          "Respaldo recuperable: PITR de 7 dias con redundancia Local; LTR semanal/mensual/anual deshabilitado. Falta copia externa completa con SHA-256 y prueba real de restauracion a una nueva base aislada.",
+                          "Huella productiva actual de candidatas calculada, pero falta compararla con huella del respaldo restaurado antes de usarla en el ejecutor protegido.",
+                          "Ventana sin escrituras, pausa de flujos/jobs y aislamiento de aplicaciones incompatibles pendientes de aprobacion/ejecucion.",
+                          "Coordinacion con responsables de correo y UI/UX pendiente: no hay sesiones activas disponibles y sus cambios deben mantenerse fuera del commit DB.",
+                          "Prueba integral final del artefacto de release limpio y smoke tests posteriores pendientes.",
+                          "Aprobacion formal DBA/Negocio para el retiro irreversible de 31 tablas y LoteOrigen pendiente."
+                      ],
+    "references":  [
+                       "docs/database/23-release-integracion-y-preparacion.md",
+                       "docs/database/22-auditoria-independiente-y-hardening.md",
+                       "docs/database/21-recuperacion-y-contingencia.md",
+                       "docs/database/checklist-autorizacion-despliegue.md",
+                       "docs/database/checklist-go-no-go-release-db-v2.0.md",
+                       "docs/database/matriz-commits-aislados-db-v2.0.md",
+                       "docs/database/riesgos-residuales.md",
+                       "db/verification/diagnostico_productivo_20261215.txt",
+                       "db/verification/huella_candidatas_productiva_20261215.txt",
+                       "docs/modulos/vacaciones/certificacion-endpoints-y-sincronizacion.md"
+                   ],
+    "backupRecoveryStatus":  {
+                                 "pitrRetentionDays":  7,
+                                 "earliestRestoreDateUtc":  "2026-12-08T04:38:30.038192Z",
+                                 "backupStorageRedundancy":  "Local",
+                                 "longTermRetentionWeekly":  "PT0S",
+                                 "longTermRetentionMonthly":  "PT0S",
+                                 "longTermRetentionYearly":  "PT0S",
+                                 "restoreTestedToNewDatabase":  false,
+                                 "blocking":  "No se ha demostrado copia externa verificada ni restauracion a una base Azure SQL nueva."
+                             },
+    "coordination":  {
+                         "activeAgentSessions":  0,
+                         "endpointCommit":  "6643e90a2b42c71a7ef3d13ea5a52f4308911190",
+                         "emailAndUiUxIncluded":  false,
+                         "note":  "No hay sesiones de agentes activas en este hilo; cambios de otros frentes deben confirmarse/aislarse por sus responsables antes de integrar.",
+                         "gitWorktrees":  1
+                     },
+    "productionReadOnlyDiagnostic":  {
+                                         "executedAtUtc":  "2026-12-15T04:40:35Z",
+                                         "sqlUserDiagnosticAtUtc":  "2026-12-15T04:40:40Z",
+                                         "target":  "sql-ibrmanagement-prod/sqldb-ibrmanagement",
+                                         "engine":  "Azure SQL Database 12.0.2000.8",
+                                         "state":  "EXISTENTE_NO_NORMALIZADA_REVISAR",
+                                         "userTables":  101,
+                                         "businessTables":  101,
+                                         "schemaMigrationsPresent":  false,
+                                         "candidateTablesPresent":  31,
+                                         "candidateCountMismatches":  0,
+                                         "loteOrigenPresent":  true,
+                                         "collation":  "SQL_Latin1_General_CP1_CI_AS",
+                                         "compatibilityLevel":  170,
+                                         "canonicalFingerprint":  "80c316b979d2274cac050b1fbf1541f7e9d2d49b14b36390e0e36eff43707ec9",
+                                         "baseline101Fingerprint":  "c2d60ffdb9ff0ae0df8b6dba57fac971695639ad7256edb5ca473c2c8ef591c7",
+                                         "matchesBaseline101":  false,
+                                         "candidateDataFingerprint":  "a769cac73b0e449f80e326eb01361ad27532b495c37981984cdc4f9d7637eebf",
+                                         "fkToCandidates":  0,
+                                         "sqlModulesReferencingCandidates":  0,
+                                         "loteOrigenDbDependencies":  0,
+                                         "runtimeSourceReferences":  0,
+                                         "readOnly":  true
+                                     },
+    "endpointCertification":  {
+                                  "status":  "GO",
+                                  "commit":  "6643e90a2b42c71a7ef3d13ea5a52f4308911190",
+                                  "scope":  "employees→vacations",
+                                  "schemaChange":  false,
+                                  "replay":  "Dos corridas reales en copia local normalizada 101; posting Enabled=true, DryRun=false",
+                                  "developmentClosed":  true
+                              }
+}
