@@ -47,6 +47,12 @@ public sealed class BukVacationLedgerPostingService(
         var proposalCache = new Dictionary<(int EmployeeId, int? Exclude), VacationFifoProposalDto?>();
         var employeeCache = new Dictionary<int, EmployeeContext?>();
         var existingGoce = await LoadExistingGoceAsync(db, requests, cancellationToken);
+        var effectiveAssignments = await VacationEffectiveAssignments.LoadAsync(
+            db, requests.Select(request => request.EmployeeId).Distinct().ToArray(),
+            cancellationToken, goceOnly: true);
+        var assignmentsByMovement = effectiveAssignments
+            .GroupBy(row => row.MovementId)
+            .ToDictionary(group => group.Key, group => (IReadOnlyList<VacationEffectiveAssignmentRow>)group.ToList());
         var openingCutoffs = await LoadOpeningCutoffsAsync(
             db, requests.Select(request => request.EmployeeId).Distinct().ToArray(), cancellationToken);
 
@@ -54,7 +60,7 @@ public sealed class BukVacationLedgerPostingService(
         {
             cancellationToken.ThrowIfCancellationRequested();
             var item = await EvaluateAsync(
-                request, today, existingGoce, proposalCache, employeeCache,
+                request, today, existingGoce, assignmentsByMovement, proposalCache, employeeCache,
                 openingCutoffs, cancellationToken);
             items.Add(item);
         }
@@ -76,6 +82,7 @@ public sealed class BukVacationLedgerPostingService(
         VacationRequest request,
         DateOnly today,
         IReadOnlyDictionary<int, VacationMovement> existingGoce,
+        IReadOnlyDictionary<int, IReadOnlyList<VacationEffectiveAssignmentRow>> assignmentsByMovement,
         Dictionary<(int EmployeeId, int? Exclude), VacationFifoProposalDto?> proposalCache,
         Dictionary<int, EmployeeContext?> employeeCache,
         IReadOnlyDictionary<int, DateOnly> openingCutoffs,
@@ -186,36 +193,77 @@ public sealed class BukVacationLedgerPostingService(
 
         var generation = await GetReversalGenerationAsync(request.VacationId, cancellationToken);
         var expectedKey = PostingKey(request, today, generation);
+        var currentAllocations = currentGoce is null
+            ? null
+            : ResolveExistingAllocations(currentGoce, assignmentsByMovement, link.VinculoLaboralId);
         if (currentGoce is not null
-            && string.Equals(currentGoce.PostingKey, expectedKey, StringComparison.OrdinalIgnoreCase))
+            && string.Equals(currentGoce.PostingKey, expectedKey, StringComparison.OrdinalIgnoreCase)
+            && SameLink(currentGoce, link.VinculoLaboralId)
+            && currentAllocations is not null)
         {
             return Item(request, link.VinculoLaboralId, VacationBukPostingAction.Skipped, effectiveDays,
                 period.Label, [], "El goce ya estÃ¡ al dÃ­a.");
+        }
+
+        if (currentGoce is not null
+            && Math.Abs(Math.Abs(currentGoce.Days) - effectiveDays) <= 0.00005m
+            && SameLink(currentGoce, link.VinculoLaboralId)
+            && currentAllocations is not null)
+        {
+            return Item(request, link.VinculoLaboralId, VacationBukPostingAction.Skipped, effectiveDays,
+                period.Label, [], "Los dÃ­as y la identidad contable no cambiaron; se conserva la atribuciÃ³n vigente.");
         }
 
         // Una reasignaciÃ³n/regularizaciÃ³n manual vÃ¡lida de Remuneraciones no se reemplaza por FIFO
         // automÃ¡tico mientras los dÃ­as efectivos no cambien. La sincronizaciÃ³n conserva la decisiÃ³n.
         if (currentGoce is not null
             && currentGoce.PreviousMovementId is not null
-            && Math.Abs(Math.Abs(currentGoce.Days) - effectiveDays) <= 0.01m)
+            && Math.Abs(Math.Abs(currentGoce.Days) - effectiveDays) <= 0.00005m)
         {
+            if (!SameLink(currentGoce, link.VinculoLaboralId) || currentAllocations is null)
+                return Item(request, link.VinculoLaboralId, VacationBukPostingAction.Review,
+                    effectiveDays, period.Label, [],
+                    "La reasignación manual vigente no tiene una identidad completa que permita conservarla.");
             return Item(request, link.VinculoLaboralId, VacationBukPostingAction.Skipped, effectiveDays,
                 period.Label, [], "Se conserva la asignaciÃ³n manual vigente de Remuneraciones.");
         }
 
-        if (options.Value.DryRun)
+        IReadOnlyList<VacationAssignedGoceAllocation> preservedAllocations = [];
+        IReadOnlyDictionary<int, IReadOnlyList<VacationFifoFixedAllocation>>? fixedAllocations = null;
+        if (currentGoce is not null)
         {
-            return Item(request, link.VinculoLaboralId, VacationBukPostingAction.DryRun, effectiveDays,
-                period.Label, [], currentGoce is null
-                    ? "Se publicarÃ­a el goce efectivo."
-                    : "Se revertirÃ­a y republicarÃ­a el goce en una transacciÃ³n.");
+            var existingAllocations = currentAllocations;
+            if (existingAllocations is null)
+            {
+                return Item(request, link.VinculoLaboralId, VacationBukPostingAction.Review,
+                    effectiveDays, period.Label, [],
+                    "El goce vigente no tiene una atribuciÃ³n completa y verificable para conservar.");
+            }
+
+            var daysToPreserve = Math.Min(effectiveDays, Math.Abs(currentGoce.Days));
+            var preserved = TakeAllocations(existingAllocations, daysToPreserve);
+            if (preserved is null)
+            {
+                return Item(request, link.VinculoLaboralId, VacationBukPostingAction.Review,
+                    effectiveDays, period.Label, [], "No se pudo conservar la porciÃ³n ya contabilizada.");
+            }
+            preservedAllocations = preserved;
+            if (preservedAllocations.Count > 0)
+            {
+                fixedAllocations = new Dictionary<int, IReadOnlyList<VacationFifoFixedAllocation>>
+                {
+                    [request.VacationId] = preservedAllocations.Select(item =>
+                        new VacationFifoFixedAllocation(item.Bag, item.Period!, item.Days)).ToList(),
+                };
+            }
         }
 
         var proposal = await GetProposalAsync(
             request.EmployeeId,
             proposalCache,
             cancellationToken,
-            excludeGoceForVacationId: currentGoce is null ? null : request.VacationId);
+            excludeGoceForVacationId: currentGoce is null ? null : request.VacationId,
+            fixedAllocations: fixedAllocations);
         if (proposal is null)
             return Item(request, link.VinculoLaboralId, VacationBukPostingAction.Review, effectiveDays, period.Label, [],
                 "No se pudo calcular la propuesta FIFO.");
@@ -249,6 +297,37 @@ public sealed class BukVacationLedgerPostingService(
                 period.Label, [], "Las asignaciones FIFO no cubren los dÃ­as efectivos.");
         }
 
+        var assignedInput = new VacationAssignedGoceInput(
+            request.EmployeeId,
+            request.VacationId,
+            today,
+            link.VinculoLaboralId,
+            period.Label,
+            expectedKey,
+            effectiveDays,
+            allocations);
+
+        if (options.Value.DryRun)
+        {
+            try
+            {
+                await movements.ValidateGoceAvailabilityAsync(
+                    assignedInput,
+                    excludeMovementId: currentGoce?.Id,
+                    cancellationToken);
+
+                return Item(request, link.VinculoLaboralId, VacationBukPostingAction.DryRun, effectiveDays,
+                    period.Label, allocations, currentGoce is null
+                        ? "Se publicarÃ­a el goce efectivo."
+                        : "Se revertirÃ­a y republicarÃ­a el goce en una transacciÃ³n.");
+            }
+            catch (Exception exception)
+            {
+                return Item(request, link.VinculoLaboralId, VacationBukPostingAction.Review, effectiveDays,
+                    period.Label, allocations, exception.Message);
+            }
+        }
+
         try
         {
             if (currentGoce is not null)
@@ -259,27 +338,12 @@ public sealed class BukVacationLedgerPostingService(
                     "ActualizaciÃ³n de solicitud Buk",
                     "BukLedger",
                     today,
-                    new VacationAssignedGoceInput(
-                        request.EmployeeId,
-                        request.VacationId,
-                        today,
-                        link.VinculoLaboralId,
-                        period.Label,
-                        expectedKey,
-                        effectiveDays,
-                        allocations)), cancellationToken, requireProjection: true);
+                    assignedInput), cancellationToken, requireProjection: true);
             }
             else
             {
-                await movements.RegistrarGoceAsignadoAsync(new VacationAssignedGoceInput(
-                    request.EmployeeId,
-                    request.VacationId,
-                    today,
-                    link.VinculoLaboralId,
-                    period.Label,
-                    expectedKey,
-                    effectiveDays,
-                    allocations), cancellationToken, requireProjection: true);
+                await movements.RegistrarGoceAsignadoAsync(
+                    assignedInput, cancellationToken, requireProjection: true);
             }
 
             return Item(request, link.VinculoLaboralId, VacationBukPostingAction.Posted, effectiveDays,
@@ -340,11 +404,11 @@ public sealed class BukVacationLedgerPostingService(
 
     private static IReadOnlyList<VacationAssignedGoceAllocation>? Allocate(
         VacationProposalRequestDto request,
-        decimal effectiveDays)
+        decimal daysToAllocate)
     {
         var grouped = new Dictionary<(string Bag, string? Period), decimal>();
         var order = new List<(string Bag, string? Period)>();
-        var remaining = effectiveDays;
+        var remaining = daysToAllocate;
 
         foreach (var assignment in request.Assignments.OrderBy(item => item.From))
         {
@@ -363,11 +427,79 @@ public sealed class BukVacationLedgerPostingService(
             remaining -= take;
         }
 
-        return remaining > 0.01m
+        return remaining > 0.00005m
             ? null
             : order.Select(key => new VacationAssignedGoceAllocation(
                 key.Bag, key.Period, grouped[key])).ToList();
     }
+
+    private static IReadOnlyList<VacationAssignedGoceAllocation>? ResolveExistingAllocations(
+        VacationMovement movement,
+        IReadOnlyDictionary<int, IReadOnlyList<VacationEffectiveAssignmentRow>> assignmentsByMovement,
+        string vinculoLaboralId)
+    {
+        IReadOnlyList<VacationEffectiveAssignmentRow> rows = assignmentsByMovement
+            .GetValueOrDefault(movement.Id, []);
+        if (rows.Count == 0)
+        {
+            if (movement.Bag is null || string.IsNullOrWhiteSpace(movement.Period)
+                || !SameKey(movement.VinculoLaboralId, vinculoLaboralId)) return null;
+            return [new VacationAssignedGoceAllocation(movement.Bag, movement.Period, Math.Abs(movement.Days))];
+        }
+
+        if (rows.Any(row => string.IsNullOrWhiteSpace(row.Period)
+                            || !SameKey(row.VinculoLaboralId ?? movement.VinculoLaboralId, vinculoLaboralId)))
+            return null;
+
+        var allocations = rows.Select(row => new VacationAssignedGoceAllocation(
+            row.Bag, row.Period!, row.Days)).ToList();
+        if (Math.Abs(allocations.Sum(item => item.Days) - Math.Abs(movement.Days)) > 0.00005m)
+            return null;
+        return allocations;
+    }
+
+    private static IReadOnlyList<VacationAssignedGoceAllocation>? TakeAllocations(
+        IReadOnlyList<VacationAssignedGoceAllocation> allocations,
+        decimal days)
+    {
+        var remaining = days;
+        var result = new List<VacationAssignedGoceAllocation>();
+        foreach (var allocation in allocations)
+        {
+            if (remaining <= 0m) break;
+            var take = Math.Min(allocation.Days, remaining);
+            if (take > 0m)
+                result.Add(allocation with { Days = take });
+            remaining -= take;
+        }
+        return remaining > 0.00005m ? null : CombineAllocations([], result);
+    }
+
+    private static IReadOnlyList<VacationAssignedGoceAllocation> CombineAllocations(
+        IReadOnlyList<VacationAssignedGoceAllocation> first,
+        IReadOnlyList<VacationAssignedGoceAllocation> second)
+    {
+        var grouped = new Dictionary<(string Bag, string? Period), decimal>();
+        var order = new List<(string Bag, string? Period)>();
+        foreach (var allocation in first.Concat(second))
+        {
+            var key = (allocation.Bag, allocation.Period);
+            if (!grouped.ContainsKey(key))
+            {
+                grouped.Add(key, 0m);
+                order.Add(key);
+            }
+            grouped[key] += allocation.Days;
+        }
+        return order.Select(key => new VacationAssignedGoceAllocation(
+            key.Bag, key.Period, grouped[key])).ToList();
+    }
+
+    private static bool SameLink(VacationMovement movement, string vinculoLaboralId) =>
+        SameKey(movement.VinculoLaboralId, vinculoLaboralId);
+
+    private static bool SameKey(string? left, string? right) =>
+        string.Equals(left?.Trim(), right?.Trim(), StringComparison.OrdinalIgnoreCase);
 
     private async Task<bool> HasOverlapAsync(
         VacationRequest request,
@@ -388,13 +520,33 @@ public sealed class BukVacationLedgerPostingService(
         int employeeId,
         Dictionary<(int EmployeeId, int? Exclude), VacationFifoProposalDto?> cache,
         CancellationToken cancellationToken,
-        int? excludeGoceForVacationId = null)
+        int? excludeGoceForVacationId = null,
+        IReadOnlyDictionary<int, IReadOnlyList<VacationFifoFixedAllocation>>? fixedAllocations = null)
     {
+        if (fixedAllocations is { Count: > 0 })
+        {
+            try
+            {
+                // Una solicitud en curso reserva primero su atribuciÃ³n ya contabilizada y solo
+                // propone FIFO para el incremento. No reutilizar una propuesta previa para este caso.
+                return await fifoProposal.ProposeAsync(
+                    employeeId, cancellationToken, excludeGoceForVacationId, fixedAllocations);
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
         var cacheKey = (employeeId, excludeGoceForVacationId);
         if (cache.TryGetValue(cacheKey, out var cached)) return cached;
 
         try
         {
+            // Cuando excludeGoceForVacationId es null, la propuesta calcula y descuenta en una
+            // sola pasada todas las solicitudes pendientes del empleado, ordenadas por fecha.
+            // Reutilizar ese resultado dentro de esta corrida conserva ese reparto acumulativo;
+            // cada solicitud con goce actual tiene una clave de exclusión propia y se recalcula.
             var proposal = await fifoProposal.ProposeAsync(
                 employeeId, cancellationToken, excludeGoceForVacationId);
             cache[cacheKey] = proposal;
@@ -528,15 +680,23 @@ public sealed class BukVacationLedgerPostingService(
                                && movement.State == VacationMovementState.Vigente)
             .ToListAsync(cancellationToken);
 
-        var reversedIds = rows
+        var reversedDaysByMovement = rows
             .Where(movement => movement.ReversalOfMovementId is not null)
-            .Select(movement => movement.ReversalOfMovementId!.Value)
-            .ToHashSet();
+            .GroupBy(movement => movement.ReversalOfMovementId!.Value)
+            .ToDictionary(group => group.Key, group => group.Sum(item => Math.Abs(item.Days)));
 
         return rows
             .Where(movement => movement.ReversalOfMovementId is null
                                && movement.Days < 0m
-                               && !reversedIds.Contains(movement.Id))
+                               && Math.Abs(movement.Days)
+                                  - reversedDaysByMovement.GetValueOrDefault(movement.Id) > 0.00005m)
+            .Select(movement =>
+            {
+                var effective = Math.Abs(movement.Days)
+                                - reversedDaysByMovement.GetValueOrDefault(movement.Id);
+                movement.Days = -effective;
+                return movement;
+            })
             .GroupBy(movement => movement.ReferenceId!.Value)
             .ToDictionary(group => group.Key, group => group.First());
     }

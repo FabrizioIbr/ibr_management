@@ -122,6 +122,101 @@ public sealed class VacationOfficialLedgerProjectionTests
     }
 
     [Fact]
+    public async Task Reproyeccion_limpia_consumo_huerfano_de_asignacion_multiperiodo_totalmente_revertida()
+    {
+        const int employeeId = 12484;
+        const int vacationId = 37023;
+        const string link = "BUK:12484:2022-02-01";
+        const string periodOld = "2022-2023";
+        const string periodResidual = "2024-2025";
+        await using var connection = new SqliteConnection("DataSource=:memory:");
+        await connection.OpenAsync();
+        SqliteFunctions(connection);
+        var options = new DbContextOptionsBuilder<IbrDbContext>().UseSqlite(connection).Options;
+        await using var db = new IbrDbContext(options);
+        await db.Database.EnsureCreatedAsync();
+
+        var now = new DateTime(2026, 12, 6, 0, 0, 0, DateTimeKind.Utc);
+        db.Companies.Add(new Company { CompanyId = 2, Name = "IBR", IsActive = true, CreatedAt = now, UpdatedAt = now });
+        db.Employees.Add(Employee(employeeId, new DateOnly(2022, 2, 1)));
+        db.VacationRequests.Add(new VacationRequest
+        {
+            VacationId = vacationId,
+            EmployeeId = employeeId,
+            StartDate = new DateOnly(2026, 12, 1),
+            EndDate = new DateOnly(2026, 12, 8),
+            CalendarDays = 8m,
+            WorkingDays = 8m,
+            Status = "approved",
+            RequestedAt = now,
+        });
+        db.VacationMovements.AddRange(
+            Goce(employeeId, vacationId, -8m, link),
+            Goce(employeeId, vacationId, 8m, link),
+            Goce(employeeId, vacationId, -8m, link));
+        db.VacationMovements.Add(new VacationMovement
+        {
+            EmployeeId = employeeId,
+            Type = VacationMovementType.Devengo,
+            Bag = VacationMovementBag.Legales,
+            Period = periodOld,
+            Date = AsOf,
+            Days = 30m,
+            State = VacationMovementState.Vigente,
+            SourceSystem = VacationMovementSource.Ibr,
+            VinculoLaboralId = link,
+            EarningPeriodId = periodOld,
+            PostingKey = $"Test:{employeeId}:{periodOld}:{Guid.NewGuid():N}",
+            CreatedAt = AsOf.ToDateTime(TimeOnly.MinValue),
+        });
+        await db.SaveChangesAsync();
+        var original = await db.VacationMovements.Where(item => item.Type == VacationMovementType.Goce && item.Days == -8m)
+            .OrderBy(item => item.Id).FirstAsync();
+        var reversal = await db.VacationMovements.SingleAsync(item => item.Type == VacationMovementType.Goce && item.Days == 8m);
+        reversal.ReversalOfMovementId = original.Id;
+        var replacement = await db.VacationMovements.Where(item => item.Type == VacationMovementType.Goce && item.Days == -8m)
+            .OrderByDescending(item => item.Id).FirstAsync();
+        await db.SaveChangesAsync();
+
+        db.VacationRequestAssignments.AddRange(
+            Assignment(vacationId, original.Id, periodOld, 6.6666m, link),
+            Assignment(vacationId, original.Id, periodResidual, 1.3334m, link),
+            Assignment(vacationId, replacement.Id, periodOld, 8m, link));
+        db.LedgerFinales.Add(new VacationLedgerFinal
+        {
+            EmployeeId = employeeId,
+            Period = periodResidual,
+            BagType = VacationLedgerCategory.Legales,
+            TakenDays = 1.3334m,
+            PendingBalance = -1.3334m,
+            IsCurrent = true,
+            VinculoLaboralId = link,
+            EarningPeriodId = periodResidual,
+            CalculatedAt = now,
+        });
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        var snapshot = await new OfficialV2PlanningLedgerReader(new FixedClock(new DateTimeOffset(now)))
+            .LoadAsync(db, [employeeId], AsOf);
+        Assert.Contains(snapshot.Rows, row => row.EmployeeId == employeeId
+            && row.Period == periodResidual && row.BagType == VacationLedgerCategory.Legales
+            && row.PendingBalance == 0m);
+
+        await VacationOfficialLedgerProjection.SynchronizeAsync(
+            db, [employeeId], AsOf, new FixedClock(new DateTimeOffset(now)));
+
+        var cleared = await db.LedgerFinales.AsNoTracking().SingleAsync(row => row.EmployeeId == employeeId
+            && row.Period == periodResidual && row.BagType == VacationLedgerCategory.Legales && row.IsCurrent);
+        Assert.Equal(0m, cleared.TakenDays);
+        Assert.Equal(0m, cleared.PendingBalance);
+        var activeGoce = await db.LedgerFinales.AsNoTracking().SingleAsync(row => row.EmployeeId == employeeId
+            && row.Period == periodOld && row.BagType == VacationLedgerCategory.Legales && row.IsCurrent);
+        Assert.Equal(8m, activeGoce.TakenDays);
+        Assert.Equal(22m, activeGoce.PendingBalance);
+    }
+
+    [Fact]
     public async Task Dry_run_informa_diferencias_sin_persistir_ni_proponer_archivos()
     {
         await using var connection = new SqliteConnection("DataSource=:memory:");
@@ -211,6 +306,39 @@ public sealed class VacationOfficialLedgerProjectionTests
             VinculoLaboralId = $"BUK:{employeeId}:{(employeeId == 6887 ? "2021-01-01" : "2020-05-01")}",
             EarningPeriodId = period,
             PostingKey = $"Test:{employeeId}:{period}:{Guid.NewGuid():N}",
+            CreatedAt = AsOf.ToDateTime(TimeOnly.MinValue),
+        };
+
+    private static VacationMovement Goce(int employeeId, int vacationId, decimal days, string link) =>
+        new()
+        {
+            EmployeeId = employeeId,
+            Type = VacationMovementType.Goce,
+            Bag = null,
+            Period = null,
+            Date = AsOf,
+            Days = days,
+            ReferenceType = VacationMovementReference.Solicitud,
+            ReferenceId = vacationId,
+            State = VacationMovementState.Vigente,
+            SourceSystem = VacationMovementSource.Ibr,
+            VinculoLaboralId = link,
+            EarningPeriodId = null,
+            PostingKey = $"Test:{employeeId}:{vacationId}:{Guid.NewGuid():N}",
+            CreatedAt = AsOf.ToDateTime(TimeOnly.MinValue),
+        };
+
+    private static VacationRequestAssignment Assignment(
+        int vacationId, int movementId, string period, decimal days, string link) =>
+        new()
+        {
+            VacationId = vacationId,
+            MovementId = movementId,
+            Bag = VacationMovementBag.Legales,
+            Period = period,
+            Days = days,
+            VinculoLaboralId = link,
+            EarningPeriodId = period,
             CreatedAt = AsOf.ToDateTime(TimeOnly.MinValue),
         };
 }

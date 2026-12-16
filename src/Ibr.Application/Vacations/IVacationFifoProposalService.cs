@@ -9,8 +9,11 @@ public interface IVacationFifoProposalService
     Task<VacationFifoProposalDto> ProposeAsync(
         int employeeId,
         CancellationToken cancellationToken = default,
-        int? excludeGoceForVacationId = null);
+        int? excludeGoceForVacationId = null,
+        IReadOnlyDictionary<int, IReadOnlyList<VacationFifoFixedAllocation>>? fixedAllocations = null);
 }
+
+public sealed record VacationFifoFixedAllocation(string Bag, string Period, decimal Days);
 
 public sealed record VacationFifoProposalDto(
     int EmployeeId,
@@ -26,7 +29,8 @@ public sealed record VacationProposalBagDto(
     string Bag,
     decimal Days,
     DateOnly? ExpiresOn,
-    bool EsAcumulada);
+    bool EsAcumulada,
+    string? VinculoLaboralId = null);
 
 public sealed record VacationProposalRequestDto(
     int VacationId,

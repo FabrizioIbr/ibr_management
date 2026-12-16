@@ -124,6 +124,126 @@ public sealed class BukVacationLedgerPostingServiceTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Erick_solicitudes_posteriores_al_corte_se_publican_aunque_tengan_planes_BukIncorporado()
+    {
+        const int erickEmployeeId = 6887;
+        const int pastRequestId = 34350;
+        const int futureRequestId = 37584;
+        const int openingRunId = 847;
+        const string erickVinculo = "BUK:6887:2024-01-01";
+        _db.Employees.Add(new Employee
+        {
+            EmployeeId = erickEmployeeId, CompanyId = 2, FullName = "Erick",
+            Email = "erick@example.test", DocumentType = "DNI", DocumentNumber = "68870001",
+            HireDate = new DateOnly(2024, 1, 1), Status = "activo",
+        });
+
+        _db.VacationMovements.AddRange(
+            new VacationMovement
+            {
+                EmployeeId = erickEmployeeId, Type = VacationMovementType.Devengo,
+                Bag = VacationMovementBag.Legales, Period = "2025-2026",
+                Date = new DateOnly(2026, 11, 30), Days = 30m,
+                ReferenceType = VacationMovementReference.Apertura, State = VacationMovementState.Vigente,
+                CreatedBy = "opening", CreatedAt = new DateTime(2026, 11, 30, 0, 0, 0, DateTimeKind.Utc),
+                VinculoLaboralId = erickVinculo, EarningPeriodId = "2025-2026",
+                PostingKey = "Opening:847:earned", SourceSystem = VacationMovementSource.Opening,
+                OpeningRunId = openingRunId,
+            },
+            new VacationMovement
+            {
+                EmployeeId = erickEmployeeId, Type = VacationMovementType.Goce,
+                Bag = VacationMovementBag.Legales, Period = "2025-2026",
+                Date = new DateOnly(2026, 10, 10), Days = -8m,
+                ReferenceType = VacationMovementReference.Manual, State = VacationMovementState.Vigente,
+                CreatedBy = "opening", CreatedAt = new DateTime(2026, 11, 30, 0, 0, 0, DateTimeKind.Utc),
+                VinculoLaboralId = erickVinculo, EarningPeriodId = "2025-2026",
+                PostingKey = "Opening:847:historic-goce", SourceSystem = VacationMovementSource.Opening,
+                OpeningRunId = openingRunId,
+            });
+        _db.VacationRequests.AddRange(Enumerable.Range(1, 250).Select(index => new VacationRequest
+            {
+                VacationId = 10_000 + index,
+                EmployeeId = erickEmployeeId,
+                StartDate = new DateOnly(2025, 1, 1).AddDays(index - 1),
+                EndDate = new DateOnly(2025, 1, 1).AddDays(index - 1),
+                CalendarDays = 1m,
+                WorkingDays = 1m,
+                Status = "approved",
+                EstadoMapeo = VacationRequestMapeoEstado.Pendiente,
+                RequiereAuditoria = false,
+            }));
+        _db.VacationRequests.AddRange(
+            new VacationRequest
+            {
+                VacationId = pastRequestId, EmployeeId = erickEmployeeId,
+                StartDate = new DateOnly(2026, 12, 2), EndDate = new DateOnly(2026, 12, 2),
+                CalendarDays = 1m, WorkingDays = 1m, Status = "approved",
+                EstadoMapeo = VacationRequestMapeoEstado.Pendiente, RequiereAuditoria = false,
+                ApprovedAt = new DateTime(2026, 12, 14),
+            },
+            new VacationRequest
+            {
+                VacationId = futureRequestId, EmployeeId = erickEmployeeId,
+                StartDate = new DateOnly(2026, 12, 17), EndDate = new DateOnly(2026, 12, 17),
+                CalendarDays = 1m, WorkingDays = 1m, Status = "approved",
+                EstadoMapeo = VacationRequestMapeoEstado.Pendiente, RequiereAuditoria = false,
+                ApprovedAt = new DateTime(2026, 12, 14),
+            });
+        _db.VacationPlans.AddRange(
+            new VacationPlan
+            {
+                Id = 521, EmployeeId = erickEmployeeId, SolicitudId = pastRequestId,
+                FechaInicioPropuesta = new DateOnly(2026, 12, 2), FechaFinPropuesta = new DateOnly(2026, 12, 2),
+                DiasPropuestos = 1m, Estado = VacationPlanStatus.Confirmado,
+                Origen = VacationPlanOrigin.BukIncorporado, DesgloseBolsas = "[{\"Tipo\":\"Disponible\",\"Dias\":1}]",
+            },
+            new VacationPlan
+            {
+                Id = 892, EmployeeId = erickEmployeeId, SolicitudId = futureRequestId,
+                FechaInicioPropuesta = new DateOnly(2026, 12, 17), FechaFinPropuesta = new DateOnly(2026, 12, 17),
+                DiasPropuestos = 1m, Estado = VacationPlanStatus.Confirmado,
+                Origen = VacationPlanOrigin.BukIncorporado, DesgloseBolsas = "[{\"Tipo\":\"Disponible\",\"Dias\":1}]",
+            });
+        await _db.SaveChangesAsync();
+        _db.ChangeTracker.Clear();
+
+        var result = await CreateService(
+            new DateTimeOffset(2026, 12, 15, 12, 0, 0, TimeSpan.Zero),
+            enabled: true, dryRun: false, maxRequests: 250).ProcessAsync();
+
+        var past = Assert.Single(result.Items, item => item.VacationId == pastRequestId);
+        var future = Assert.Single(result.Items, item => item.VacationId == futureRequestId);
+        Assert.Equal(252, result.Evaluated);
+        Assert.Equal(250, result.Items.Count(item => item.Action == VacationBukPostingAction.Skipped));
+        Assert.Equal(VacationBukPostingAction.Posted, past.Action);
+        Assert.Equal(VacationBukPostingAction.Reserved, future.Action);
+        Assert.Equal(1m, Assert.Single(past.Allocations).Days);
+        Assert.Equal(VacationMovementBag.Legales, Assert.Single(past.Allocations).Bag);
+        Assert.Equal(1, await _db.VacationMovements.CountAsync(row =>
+            row.Type == VacationMovementType.Goce && row.ReferenceId == pastRequestId
+            && row.State == VacationMovementState.Vigente));
+        Assert.Equal(0, await _db.VacationMovements.CountAsync(row =>
+            row.Type == VacationMovementType.Goce && row.ReferenceId == futureRequestId
+            && row.State == VacationMovementState.Vigente));
+
+        var retry = await CreateService(
+            new DateTimeOffset(2026, 12, 15, 12, 0, 0, TimeSpan.Zero),
+            enabled: true, dryRun: false, maxRequests: 250).ProcessAsync();
+        var pastRetry = Assert.Single(retry.Items, item => item.VacationId == pastRequestId);
+        Assert.True(pastRetry.Action == VacationBukPostingAction.Skipped,
+            $"{pastRetry.Detail}; goce=" + await _db.VacationMovements.AsNoTracking()
+                .Where(row => row.ReferenceId == pastRequestId && row.Type == VacationMovementType.Goce)
+                .Select(row => row.PostingKey + "|" + row.Period + "|" + row.VinculoLaboralId + "|" + row.Days)
+                .FirstOrDefaultAsync());
+        Assert.Equal(VacationBukPostingAction.Reserved,
+            Assert.Single(retry.Items, item => item.VacationId == futureRequestId).Action);
+        Assert.Equal(1, await _db.VacationMovements.CountAsync(row =>
+            row.Type == VacationMovementType.Goce && row.ReferenceId == pastRequestId
+            && row.State == VacationMovementState.Vigente));
+    }
+
+    [Fact]
     public async Task Al_transcurrir_los_dias_la_reserva_se_convierte_en_goce()
     {
         await SeedAccrualAsync(20m, "2026-2027");
@@ -153,6 +273,133 @@ public sealed class BukVacationLedgerPostingServiceTests : IAsyncLifetime
             .FirstAsync();
         Assert.Equal(-10m, latest.Days);
         Assert.Equal(1, await _db.VacationMovements.CountAsync(row => row.ReversalOfMovementId != null));
+    }
+
+    [Fact]
+    public async Task Bianco_35604_reprocesada_sin_cambio_conserva_sus_dos_dias_en_2025_2026()
+    {
+        const int biancoId = 13664;
+        const int vacationId = 35604;
+        const string link = "BUK:13664:2023-01-19";
+        var start = new DateOnly(2025, 12, 15);
+        var end = new DateOnly(2025, 12, 16);
+        _db.Employees.Add(new Employee
+        {
+            EmployeeId = biancoId, CompanyId = 2, FullName = "Bianco",
+            Email = "bianco@example.test", DocumentType = "DNI", DocumentNumber = "13664001",
+            HireDate = new DateOnly(2023, 1, 19), Status = "activo",
+        });
+        _db.VacationRequests.Add(new VacationRequest
+        {
+            VacationId = vacationId, EmployeeId = biancoId,
+            StartDate = start, EndDate = end, CalendarDays = 2m, WorkingDays = 2m,
+            Status = "approved", ApprovedAt = new DateTime(2025, 12, 1),
+        });
+        _db.VacationMovements.AddRange(
+            new VacationMovement
+            {
+                EmployeeId = biancoId, Type = VacationMovementType.Devengo,
+                Bag = VacationMovementBag.Legales, Period = "2025-2026",
+                Date = new DateOnly(2025, 1, 19), Days = 30m,
+                ReferenceType = VacationMovementReference.Apertura, State = VacationMovementState.Vigente,
+                VinculoLaboralId = link, EarningPeriodId = "2025-2026",
+            },
+            new VacationMovement
+            {
+                EmployeeId = biancoId, Type = VacationMovementType.Devengo,
+                Bag = VacationMovementBag.Legales, Period = "2024-2025",
+                Date = new DateOnly(2024, 1, 19), Days = 30m,
+                ReferenceType = VacationMovementReference.Apertura, State = VacationMovementState.Vigente,
+                VinculoLaboralId = link, EarningPeriodId = "2024-2025",
+            },
+            new VacationMovement
+            {
+                EmployeeId = biancoId, Type = VacationMovementType.Goce,
+                Bag = VacationMovementBag.Legales, Period = "2025-2026",
+                Date = end, Days = -2m,
+                ReferenceType = VacationMovementReference.Solicitud, ReferenceId = vacationId,
+                State = VacationMovementState.Vigente,
+                VinculoLaboralId = link, EarningPeriodId = "2025-2026",
+                PostingKey = "BukRequest:35604:20251215:20251216:20251216:2:1:0",
+            });
+        await _db.SaveChangesAsync();
+        var goce = await _db.VacationMovements.SingleAsync(row => row.ReferenceId == vacationId);
+        _db.VacationRequestAssignments.Add(new VacationRequestAssignment
+        {
+            VacationId = vacationId, MovementId = goce.Id,
+            Bag = VacationMovementBag.Legales, Period = "2025-2026", Days = 2m,
+            VinculoLaboralId = link, EarningPeriodId = "2025-2026", CreatedAt = DateTime.UtcNow,
+        });
+        await _db.SaveChangesAsync();
+        _db.ChangeTracker.Clear();
+
+        var result = await CreateService(
+            new DateTimeOffset(2026, 12, 16, 12, 0, 0, TimeSpan.Zero),
+            enabled: true, dryRun: false).ProcessAsync(employeeId: biancoId);
+
+        var item = Assert.Single(result.Items);
+        Assert.Equal(VacationBukPostingAction.Skipped, item.Action);
+        _db.ChangeTracker.Clear();
+        var stored = await _db.VacationRequestAssignments.AsNoTracking()
+            .SingleAsync(row => row.VacationId == vacationId);
+        Assert.Equal("2025-2026", stored.Period);
+        Assert.Equal(2m, stored.Days);
+        Assert.Equal(1, await _db.VacationMovements.CountAsync(row =>
+            row.Type == VacationMovementType.Goce && row.ReferenceId == vacationId
+            && row.State == VacationMovementState.Vigente));
+    }
+
+    [Fact]
+    public async Task Goce_en_curso_con_incremento_preserva_dias_contabilizados_y_asigna_solo_incremento()
+    {
+        await SeedAccrualAsync(10m, "2026-2027");
+        await SeedRequestAsync(RequestId, new DateOnly(2026, 2, 1), new DateOnly(2026, 2, 10), 10m);
+        var firstClock = new DateTimeOffset(2026, 2, 5, 12, 0, 0, TimeSpan.Zero);
+
+        var first = await CreateService(firstClock, enabled: true, dryRun: false).ProcessAsync();
+        Assert.Equal(VacationBukPostingAction.Posted, Assert.Single(first.Items).Action);
+        var firstAssignment = await _db.VacationRequestAssignments.AsNoTracking()
+            .SingleAsync(row => row.VacationId == RequestId);
+        Assert.Equal("2026-2027", firstAssignment.Period);
+        Assert.Equal(5m, firstAssignment.Days);
+
+        _db.VacationMovements.Add(new VacationMovement
+        {
+            EmployeeId = EmployeeId, Type = VacationMovementType.Devengo,
+            Bag = VacationMovementBag.Legales, Period = "2025-2026",
+            Date = new DateOnly(2025, 2, 10), Days = 5m,
+            ReferenceType = VacationMovementReference.Manual, State = VacationMovementState.Vigente,
+            VinculoLaboralId = Vinculo, EarningPeriodId = "2025-2026",
+            PostingKey = "Accrual:prior-period:five",
+        });
+        await _db.SaveChangesAsync();
+        _db.ChangeTracker.Clear();
+
+        var second = await CreateService(
+            new DateTimeOffset(2026, 2, 10, 12, 0, 0, TimeSpan.Zero),
+            enabled: true, dryRun: false).ProcessAsync();
+        var secondItem = Assert.Single(second.Items);
+        Assert.True(secondItem.Action == VacationBukPostingAction.Posted, secondItem.Detail);
+
+        _db.ChangeTracker.Clear();
+        var liveGoce = await _db.VacationMovements.AsNoTracking()
+            .Where(row => row.Type == VacationMovementType.Goce && row.ReferenceId == RequestId
+                          && row.State == VacationMovementState.Vigente && row.ReversalOfMovementId == null)
+            .OrderByDescending(row => row.Id).FirstAsync();
+        var assignments = await _db.VacationRequestAssignments.AsNoTracking()
+            .Where(row => row.MovementId == liveGoce.Id).OrderBy(row => row.Period).ToListAsync();
+        Assert.Equal(10m, assignments.Sum(row => row.Days));
+        Assert.Equal(5m, assignments.Single(row => row.Period == "2026-2027").Days);
+        Assert.Equal(5m, assignments.Single(row => row.Period == "2025-2026").Days);
+
+        var retry = await CreateService(
+            new DateTimeOffset(2026, 2, 10, 12, 0, 0, TimeSpan.Zero),
+            enabled: true, dryRun: false).ProcessAsync();
+        var retryItem = Assert.Single(retry.Items);
+        Assert.True(retryItem.Action == VacationBukPostingAction.Skipped, retryItem.Detail);
+        Assert.Equal(3, await _db.VacationMovements.CountAsync(row =>
+            row.Type == VacationMovementType.Goce && row.ReferenceId == RequestId
+            && row.State == VacationMovementState.Vigente));
     }
 
     [Fact]
@@ -346,7 +593,7 @@ public sealed class BukVacationLedgerPostingServiceTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Reasignacion_manual_de_Remuneraciones_se_conserva_en_la_siguiente_sincronizacion()
+    public async Task Movimiento_FIFORepair_se_conserva_en_la_siguiente_sincronizacion()
     {
         await SeedAccrualAsync(10m, "2026-2027");
         await SeedRequestAsync(RequestId, new DateOnly(2026, 2, 1), new DateOnly(2026, 2, 5), 5m);
@@ -358,6 +605,12 @@ public sealed class BukVacationLedgerPostingServiceTests : IAsyncLifetime
         await movementService.ReasignarGoceAsync(RequestId, new VacationReassignmentInput(
             "Reasignación autorizada de Remuneraciones", "tester", new DateOnly(2026, 3, 1),
             [new VacationReassignmentAllocationInput(VacationMovementBag.Legales, "2026-2027", 5m)]));
+        var replacement = await _db.VacationMovements.SingleAsync(row =>
+            row.EmployeeId == EmployeeId && row.Type == VacationMovementType.Goce
+            && row.State == VacationMovementState.Vigente);
+        replacement.PostingKey = $"FIFORepair:20261216:{RequestId}";
+        replacement.SourceRecordKey = replacement.PostingKey;
+        await _db.SaveChangesAsync();
         _db.ChangeTracker.Clear();
 
         var result = await CreateService(clock, enabled: true, dryRun: false).ProcessAsync();
@@ -371,6 +624,7 @@ public sealed class BukVacationLedgerPostingServiceTests : IAsyncLifetime
                           && row.State == VacationMovementState.Vigente)
             .ToListAsync());
         Assert.NotNull(goce.PreviousMovementId);
+        Assert.StartsWith("FIFORepair:20261216:", goce.PostingKey);
     }
 
     [Fact]
@@ -548,6 +802,156 @@ public sealed class BukVacationLedgerPostingServiceTests : IAsyncLifetime
             .Select(row => row.PostingKey)
             .ToListAsync();
         Assert.Equal(keys.Count, keys.Distinct(StringComparer.Ordinal).Count());
+    }
+
+    [Fact]
+    public async Task DryRun_evalua_FIFO_y_reporta_revision_sin_escribir()
+    {
+        await SeedAccrualAsync(0.4m, "2026-2027");
+        await SeedRequestAsync(RequestId, new DateOnly(2026, 2, 1), new DateOnly(2026, 2, 5), 5m);
+
+        var result = await CreateService(new DateTimeOffset(2026, 3, 1, 12, 0, 0, TimeSpan.Zero),
+            enabled: true, dryRun: true).ProcessAsync();
+
+        var item = Assert.Single(result.Items);
+        Assert.Equal(VacationBukPostingAction.Review, item.Action);
+        Assert.Contains("Faltan", item.Detail);
+        Assert.Equal(0, await _db.VacationMovements.CountAsync(row => row.Type == VacationMovementType.Goce));
+    }
+
+    [Fact]
+    public async Task DryRun_evalua_disponibilidad_contable_y_rechaza_sin_escribir()
+    {
+        await SeedAccrualAsync(1m, "2026-2027");
+        await SeedRequestAsync(RequestId, new DateOnly(2026, 2, 1), new DateOnly(2026, 2, 1), 1m);
+        await SeedRequestAsync(RequestId + 1, new DateOnly(2026, 4, 1), new DateOnly(2026, 4, 1), 1m);
+
+        var result = await CreateService(new DateTimeOffset(2026, 3, 1, 12, 0, 0, TimeSpan.Zero),
+            enabled: true, dryRun: true).ProcessAsync();
+
+        var past = Assert.Single(result.Items, item => item.VacationId == RequestId);
+        Assert.Equal(VacationBukPostingAction.Review, past.Action);
+        Assert.Contains("Disponibilidad insuficiente", past.Detail);
+        var future = Assert.Single(result.Items, item => item.VacationId == RequestId + 1);
+        Assert.Equal(VacationBukPostingAction.Reserved, future.Action);
+        Assert.Equal(0, await _db.VacationMovements.CountAsync(row => row.Type == VacationMovementType.Goce));
+    }
+
+    [Fact]
+    public async Task Solicitud_pasada_y_futura_corrigen_FIFO_y_no_duplican_al_pasar_a_goce()
+    {
+        const int pastId = 34350;
+        const int futureId = 37584;
+        _db.VacationMovements.AddRange(
+            new VacationMovement
+            {
+                EmployeeId = EmployeeId, Type = VacationMovementType.Ajuste,
+                Bag = VacationMovementBag.Legales, Period = "2025-2026",
+                Date = new DateOnly(2026, 11, 30), Days = 30m,
+                ReferenceType = VacationMovementReference.Apertura, State = VacationMovementState.Vigente,
+                CreatedBy = "opening", CreatedAt = new DateTime(2026, 11, 30, 0, 0, 0, DateTimeKind.Utc),
+                VinculoLaboralId = Vinculo, EarningPeriodId = "2025-2026",
+                PostingKey = "Opening:test:2025-2026", SourceSystem = VacationMovementSource.Opening,
+                OpeningRunId = 847,
+            },
+            new VacationMovement
+            {
+                EmployeeId = EmployeeId, Type = VacationMovementType.Ajuste,
+                Bag = VacationMovementBag.Legales, Period = "2022-2023",
+                Date = new DateOnly(2026, 11, 30), Days = 30m,
+                ReferenceType = VacationMovementReference.Apertura, State = VacationMovementState.Vigente,
+                CreatedBy = "opening", CreatedAt = new DateTime(2026, 11, 30, 0, 0, 0, DateTimeKind.Utc),
+                VinculoLaboralId = Vinculo, EarningPeriodId = "2022-2023",
+                PostingKey = "Opening:test:2022-2023", SourceSystem = VacationMovementSource.Opening,
+                OpeningRunId = 847,
+            },
+            new VacationMovement
+            {
+                EmployeeId = EmployeeId, Type = VacationMovementType.Ajuste,
+                Bag = VacationMovementBag.Legales, Period = "2022-2023",
+                Date = new DateOnly(2026, 11, 30), Days = -30m,
+                ReferenceType = VacationMovementReference.Apertura, State = VacationMovementState.Vigente,
+                CreatedBy = "opening", CreatedAt = new DateTime(2026, 11, 30, 0, 0, 0, DateTimeKind.Utc),
+                VinculoLaboralId = Vinculo, EarningPeriodId = "2022-2023",
+                PostingKey = "Opening:test:2022-2023:goce", SourceSystem = VacationMovementSource.Opening,
+                OpeningRunId = 847,
+            });
+        _db.VacationRequests.AddRange(
+            new VacationRequest
+            {
+                VacationId = pastId, EmployeeId = EmployeeId,
+                StartDate = new DateOnly(2026, 12, 2), EndDate = new DateOnly(2026, 12, 2),
+                CalendarDays = 1m, WorkingDays = 1m, Status = "approved",
+                EstadoMapeo = VacationRequestMapeoEstado.Pendiente, RequiereAuditoria = false,
+                ApprovedAt = new DateTime(2026, 12, 14),
+            },
+            new VacationRequest
+            {
+                VacationId = futureId, EmployeeId = EmployeeId,
+                StartDate = new DateOnly(2026, 12, 17), EndDate = new DateOnly(2026, 12, 17),
+                CalendarDays = 1m, WorkingDays = 1m, Status = "approved",
+                EstadoMapeo = VacationRequestMapeoEstado.Pendiente, RequiereAuditoria = false,
+                ApprovedAt = new DateTime(2026, 12, 14),
+            });
+        await _db.SaveChangesAsync();
+        _db.ChangeTracker.Clear();
+
+        var firstClock = new DateTimeOffset(2026, 12, 15, 12, 0, 0, TimeSpan.Zero);
+        var first = await CreateService(firstClock, enabled: true, dryRun: false, maxRequests: 250).ProcessAsync();
+        var past = Assert.Single(first.Items, item => item.VacationId == pastId);
+        var future = Assert.Single(first.Items, item => item.VacationId == futureId);
+        Assert.Equal(VacationBukPostingAction.Posted, past.Action);
+        Assert.Equal(VacationBukPostingAction.Reserved, future.Action);
+        Assert.Equal(VacationMovementBag.Legales, Assert.Single(past.Allocations).Bag);
+        Assert.Equal("2025-2026", Assert.Single(past.Allocations).Period);
+
+        _db.ChangeTracker.Clear();
+        Assert.Equal(1, await _db.VacationMovements.CountAsync(row =>
+            row.Type == VacationMovementType.Goce && row.ReferenceId == pastId
+            && row.State == VacationMovementState.Vigente));
+        Assert.Equal(0, await _db.VacationMovements.CountAsync(row =>
+            row.Type == VacationMovementType.Goce && row.ReferenceId == futureId
+            && row.State == VacationMovementState.Vigente));
+        Assert.Equal(1, await _db.VacationRequestAssignments.CountAsync(row => row.VacationId == pastId));
+        Assert.Equal("2025-2026", (await _db.VacationRequestAssignments.AsNoTracking()
+            .SingleAsync(row => row.VacationId == pastId)).Period);
+
+        var retry = await CreateService(firstClock, enabled: true, dryRun: false, maxRequests: 250).ProcessAsync();
+        var retryPast = Assert.Single(retry.Items, item => item.VacationId == pastId);
+        Assert.True(retryPast.Action == VacationBukPostingAction.Skipped, retryPast.Detail);
+        Assert.Equal(VacationBukPostingAction.Reserved,
+            Assert.Single(retry.Items, item => item.VacationId == futureId).Action);
+        _db.ChangeTracker.Clear();
+        Assert.Equal(1, await _db.VacationMovements.CountAsync(row =>
+            row.Type == VacationMovementType.Goce && row.ReferenceId == pastId
+            && row.State == VacationMovementState.Vigente));
+        Assert.Equal(1, await _db.VacationRequestAssignments.CountAsync(row => row.VacationId == pastId));
+
+        var futureClock = new DateTimeOffset(2026, 12, 17, 12, 0, 0, TimeSpan.Zero);
+        var second = await CreateService(futureClock, enabled: true, dryRun: false, maxRequests: 250).ProcessAsync();
+        Assert.Equal(VacationBukPostingAction.Skipped,
+            Assert.Single(second.Items, item => item.VacationId == pastId).Action);
+        var futurePosted = Assert.Single(second.Items, item => item.VacationId == futureId);
+        Assert.Equal(VacationBukPostingAction.Posted, futurePosted.Action);
+        Assert.Equal("2025-2026", Assert.Single(futurePosted.Allocations).Period);
+
+        _db.ChangeTracker.Clear();
+        Assert.Equal(1, await _db.VacationMovements.CountAsync(row =>
+            row.Type == VacationMovementType.Goce && row.ReferenceId == futureId
+            && row.State == VacationMovementState.Vigente));
+        Assert.Equal(1, await _db.VacationRequestAssignments.CountAsync(row => row.VacationId == futureId));
+        Assert.Equal(-2m, await _db.VacationMovements
+            .Where(row => row.Type == VacationMovementType.Goce
+                          && row.State == VacationMovementState.Vigente
+                          && row.ReferenceId != null
+                          && (row.ReferenceId == pastId || row.ReferenceId == futureId))
+            .SumAsync(row => row.Days));
+
+        var finalRetry = await CreateService(futureClock, enabled: true, dryRun: false, maxRequests: 250).ProcessAsync();
+        Assert.Equal(VacationBukPostingAction.Skipped,
+            Assert.Single(finalRetry.Items, item => item.VacationId == pastId).Action);
+        Assert.Equal(VacationBukPostingAction.Skipped,
+            Assert.Single(finalRetry.Items, item => item.VacationId == futureId).Action);
     }
 
     private async Task SeedAccrualAsync(decimal days, string period)

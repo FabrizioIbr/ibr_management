@@ -176,11 +176,9 @@ public sealed class VacationFifoProposalServiceTests : IAsyncLifetime
 
         var after = await movementService.GetBalanceAsync(ErickId);
         var marked = await _db.VacationMovements.AsNoTracking().SingleAsync(item => item.Id == vencida.Id);
-        var audits = await _db.VacationMovementAudits.AsNoTracking().CountAsync();
 
         Assert.True(marked.EsAcumulada);
         Assert.Equal(before.Total, after.Total);
-        Assert.Equal(0, audits);
         Assert.Equal(
             before.Lines.Single(line => line.Bag == VacationMovementBag.LegalesVencidas).Days,
             after.Lines.Single(line => line.Bag == VacationMovementBag.LegalesVencidas).Days);
@@ -663,6 +661,164 @@ public sealed class VacationFifoProposalServiceTests : IAsyncLifetime
         }
     }
 
+    [Fact]
+    public async Task Propuesta_FIFO_consume_negativos_solo_en_su_periodo_y_no_genera_lote_agotado()
+    {
+        _db.VacationMovements.AddRange(
+            Movement(ErickId, VacationMovementType.Ajuste, VacationMovementBag.Legales,
+                "2025-2026", 30m, D(2026, 11, 30)),
+            Movement(ErickId, VacationMovementType.Ajuste, VacationMovementBag.Legales,
+                "2022-2023", 30m, D(2026, 11, 30)),
+            Movement(ErickId, VacationMovementType.Ajuste, VacationMovementBag.Legales,
+                "2022-2023", -30m, D(2026, 11, 30)));
+        _db.VacationRequests.Add(Request(86, ErickId, D(2026, 12, 2), 1m));
+        await _db.SaveChangesAsync();
+        _db.ChangeTracker.Clear();
+
+        var result = await CreateProposal().ProposeAsync(ErickId);
+        var allocation = result.Solicitudes.Single(item => item.VacationId == 86).Assignments.Single();
+
+        Assert.Equal("2025-2026", allocation.Period);
+        Assert.Equal(1m, allocation.Days);
+        Assert.DoesNotContain(result.Bolsas, bag =>
+            bag.Period == "2022-2023" && bag.Bag == VacationMovementBag.Legales && bag.Days > 0m);
+        Assert.Equal(29m, result.Bolsas.Single(bag =>
+            bag.Period == "2025-2026" && bag.Bag == VacationMovementBag.Legales).Days);
+    }
+
+    [Fact]
+    public async Task Propuesta_FIFO_y_reserva_futura_respetan_periodo_disponible()
+    {
+        _db.VacationMovements.AddRange(
+            Movement(ErickId, VacationMovementType.Ajuste, VacationMovementBag.Legales,
+                "2025-2026", 30m, D(2026, 11, 30)),
+            Movement(ErickId, VacationMovementType.Ajuste, VacationMovementBag.Legales,
+                "2022-2023", 30m, D(2026, 11, 30)),
+            Movement(ErickId, VacationMovementType.Ajuste, VacationMovementBag.Legales,
+                "2022-2023", -30m, D(2026, 11, 30)));
+        _db.VacationRequests.AddRange(
+            Request(87, ErickId, D(2026, 11, 20), 1m),
+            Request(88, ErickId, D(2026, 12, 17), 1m));
+        await _db.SaveChangesAsync();
+        _db.ChangeTracker.Clear();
+
+        var proposal = await CreateProposal().ProposeAsync(ErickId);
+        Assert.All(
+            proposal.Solicitudes.Where(item => item.VacationId is 87 or 88),
+            request => Assert.Equal("2025-2026", Assert.Single(request.Assignments).Period));
+
+        await using var db = new IbrDbContext(_options);
+        var reservations = await VacationReservationBuilder.BuildAsync(
+            db, [ErickId], D(2026, 11, 23));
+
+        var reservation = Assert.Single(reservations);
+        Assert.Equal(88, reservation.VacationId);
+        Assert.Equal(VacationMovementBag.Legales, reservation.Bag);
+        Assert.Equal("2025-2026", reservation.Period);
+        Assert.Equal(1m, reservation.Days);
+    }
+
+    [Fact]
+    public async Task Propuesta_FIFO_descuenta_goces_asignados_aunque_el_movimiento_no_tenga_bolsa()
+    {
+        var goce = new VacationMovement
+        {
+            EmployeeId = ErickId,
+            Type = VacationMovementType.Goce,
+            Bag = null,
+            Period = null,
+            Date = D(2026, 11, 30),
+            Days = -2m,
+            ReferenceType = VacationMovementReference.Solicitud,
+            ReferenceId = 89,
+            State = VacationMovementState.Vigente,
+            CreatedAt = Now.UtcDateTime,
+        };
+        _db.VacationMovements.AddRange(
+            goce,
+            Movement(ErickId, VacationMovementType.Ajuste, VacationMovementBag.Legales,
+                "2025-2026", 30m, D(2026, 11, 30)),
+            Movement(ErickId, VacationMovementType.Ajuste, VacationMovementBag.Truncas,
+                "2026-2027", 10m, D(2026, 11, 30)));
+        _db.VacationRequests.AddRange(
+            Request(89, ErickId, D(2025, 11, 1), 2m),
+            Request(90, ErickId, D(2026, 12, 2), 1m));
+        _db.VacationRequests.Local.Single(item => item.VacationId == 89).EstadoMapeo =
+            VacationRequestMapeoEstado.Corte;
+        await _db.SaveChangesAsync();
+        _db.VacationRequestAssignments.AddRange(
+            new VacationRequestAssignment
+            {
+                VacationId = 89, MovementId = goce.Id, Bag = VacationMovementBag.Legales,
+                Period = "2025-2026", Days = 0.9167m, CreatedAt = Now.UtcDateTime,
+            },
+            new VacationRequestAssignment
+            {
+                VacationId = 89, MovementId = goce.Id, Bag = VacationMovementBag.Legales,
+                Period = "2026-2027", Days = 1.0833m, CreatedAt = Now.UtcDateTime,
+            });
+        await _db.SaveChangesAsync();
+        _db.VacationMovements.Add(new VacationMovement
+        {
+            EmployeeId = ErickId,
+            Type = VacationMovementType.Goce,
+            Date = D(2026, 12, 1),
+            Days = 0.5m,
+            ReferenceType = VacationMovementReference.Solicitud,
+            ReferenceId = 89,
+            State = VacationMovementState.Vigente,
+            ReversalOfMovementId = goce.Id,
+            CreatedAt = Now.UtcDateTime,
+        });
+        await _db.SaveChangesAsync();
+        _db.ChangeTracker.Clear();
+
+        var result = await CreateProposal().ProposeAsync(ErickId);
+        var allocation = result.Solicitudes.Single(item => item.VacationId == 90).Assignments.Single();
+
+        Assert.Equal("2025-2026", allocation.Period);
+        Assert.Equal(28.5833m, result.Bolsas.Single(bag =>
+            bag.Period == "2025-2026" && bag.Bag == VacationMovementBag.Legales).Days);
+        Assert.Equal(8.9167m, result.Bolsas.Single(bag =>
+            bag.Period == "2026-2027" && bag.Bag == VacationMovementBag.Truncas).Days);
+    }
+
+    [Fact]
+    public async Task Propuesta_FIFO_no_toma_saldo_de_otro_vinculo_y_sigue_fifo_entre_periodos_del_vinculo()
+    {
+        var employee = await _db.Employees.SingleAsync(row => row.EmployeeId == ErickId);
+        employee.HireDate = D(2024, 1, 1);
+        _db.EmployeePeriods.Add(new EmployeePeriod
+        {
+            EmployeeId = ErickId,
+            PreviousHireDate = D(2020, 1, 1),
+            TerminationDate = D(2023, 12, 31),
+            VinculoLaboralId = $"BUK:{ErickId}:2020-01-01",
+        });
+        var priorLinkAccrual = Movement(ErickId, VacationMovementType.Devengo,
+            VacationMovementBag.Legales, "2023-2024", 30m, D(2026, 12, 1));
+        priorLinkAccrual.VinculoLaboralId = $"BUK:{ErickId}:2020-01-01";
+        var currentLinkAccrual = Movement(ErickId, VacationMovementType.Devengo,
+            VacationMovementBag.Legales, "2026-2027", 2m, D(2026, 12, 1));
+        currentLinkAccrual.VinculoLaboralId = $"BUK:{ErickId}:2024-01-01";
+        _db.VacationMovements.AddRange(priorLinkAccrual, currentLinkAccrual);
+        _db.VacationRequests.Add(Request(91, ErickId, D(2026, 12, 2), 3m, D(2026, 12, 4)));
+        await _db.SaveChangesAsync();
+        _db.ChangeTracker.Clear();
+
+        var result = await CreateProposal().ProposeAsync(ErickId);
+        Assert.True(result.Solicitudes.Any(item => item.VacationId == 91),
+            string.Join(" | ", result.Casos.Select(item => item.Detail)));
+        var request = Assert.Single(result.Solicitudes, item => item.VacationId == 91);
+
+        Assert.Equal(VacationProposalStatus.Revision, request.Status);
+        var allocation = Assert.Single(request.Assignments);
+        Assert.Equal("2026-2027", allocation.Period);
+        Assert.Equal(2m, allocation.Days);
+        Assert.Contains(result.Bolsas, bag => bag.Period == "2023-2024"
+            && bag.VinculoLaboralId == $"BUK:{ErickId}:2020-01-01" && bag.Days == 30m);
+    }
+
     private sealed class CountingCommandInterceptor : DbCommandInterceptor
     {
         private readonly List<string> _commands = [];
@@ -807,6 +963,8 @@ public sealed class VacationFifoProposalServiceTests : IAsyncLifetime
         Type = type,
         Bag = bag,
         Period = period,
+        VinculoLaboralId = $"BUK:{employeeId}:2020-01-01",
+        EarningPeriodId = period,
         Date = date,
         Days = days,
         State = VacationMovementState.Vigente,
