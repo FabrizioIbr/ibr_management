@@ -129,7 +129,7 @@ internal static class VacationAlertEmailBuilder
         }
 
         body.Append($"<p style=\"margin:0 0 10px;color:#52627a\">Ciclo de planificación: {MonthLabel(goal.PlanningStart)} a {MonthLabel(goal.PlanningEnd)}.</p>");
-        body.Append($"<p style=\"margin:0 0 10px;padding:12px 14px;background:#ffffff;border-left:4px solid #173b89;color:#173b89\"><strong style=\"font-size:30px\">{Days(goal.PendingPlanningDays)} días</strong><span style=\"display:block;color:#52627a;font-size:12px\">es lo que necesitas planificar en este ciclo</span></p>");
+        body.Append($"<p style=\"margin:0 0 10px;padding:12px 14px;background:#ffffff;border-left:4px solid #173b89;color:#173b89\"><strong style=\"font-size:30px\">{VacationAlertPresentation.DayCount(goal.PendingPlanningDays)}</strong><span style=\"display:block;color:#52627a;font-size:12px\">es lo que necesitas planificar en este ciclo</span></p>");
         body.Append("<table role=\"presentation\" width=\"100%\" cellspacing=\"0\" cellpadding=\"0\"><tr>");
         foreach (var category in VacationAlertPresentation.RequiredCategories(goal))
         {
@@ -140,7 +140,7 @@ internal static class VacationAlertEmailBuilder
                 "Gestión adicional" => ("Vacaciones adicionales", "Distribuye estos días entre los colaboradores elegibles con saldo disponible para alcanzar el objetivo del equipo."),
                 _ => (category.Label, string.Empty)
             };
-            AppendGoalMetric(body, label, Days(category.Days), explanation);
+            AppendGoalMetric(body, label, VacationAlertPresentation.DayCount(category.Days), explanation);
         }
         body.Append("</tr></table>");
         body.Append("</td></tr></table></td></tr>");
@@ -149,7 +149,7 @@ internal static class VacationAlertEmailBuilder
         body.Append("<h3 style=\"margin:0 0 4px;color:#173b89;font-size:15px\">¿Qué vacaciones ya tengo programadas?</h3>");
         var managedDays = goal.TotalEligibleCoverageDays;
         var pendingDays = goal.PendingPlanningDays;
-        body.Append($"<p style=\"margin:0 0 4px;color:#173b89;font-size:13px\"><strong>Total gestionado: {Days(managedDays)} {(managedDays == 1m ? "día" : "días")}</strong></p>");
+        body.Append($"<p style=\"margin:0 0 4px;color:#173b89;font-size:13px\"><strong>Total gestionado: {VacationAlertPresentation.DayCount(managedDays)}</strong></p>");
         body.Append("<p style=\"margin:0;color:#52627a;font-size:12px\">Tu equipo ya tiene estos días gestionados. No necesitas volver a planificar estos días.</p>");
         var names = collaborators.ToDictionary(item => item.EmployeeId, item => item.FullName);
         var coverageItems = managedCoverage ?? goal.Coverage
@@ -166,19 +166,19 @@ internal static class VacationAlertEmailBuilder
             body.Append("<ul style=\"margin:7px 0 0;padding-left:18px;color:#52627a;font-size:12px\">");
             foreach (var item in coverageByEmployee)
                 body.Append("<li>").Append(WebUtility.HtmlEncode(item.FullName))
-                    .Append(": ").Append(Days(item.Days)).Append(" días</li>");
+                    .Append(": ").Append(VacationAlertPresentation.DayCount(item.Days)).Append("</li>");
             body.Append("</ul>");
         }
         body.Append("<p style=\"margin:8px 0 0;color:#52627a;font-size:12px\"><strong>")
             .Append(pendingDays > 0m
-                ? $"Recuerda: todavía necesitas planificar {Days(pendingDays)} {(pendingDays == 1m ? "día" : "días")} más."
+                ? $"Recuerda: todavía necesitas planificar {VacationAlertPresentation.DayCount(pendingDays)} más."
                 : "Recuerda: ya no necesitas planificar más días en este ciclo.")
             .Append("</strong></p>");
         body.Append("</td></tr></table></td></tr>");
     }
 
     private static void AppendGoalMetric(StringBuilder body, string label, string value, string explanation) =>
-        body.Append($"<td width=\"33%\" style=\"padding:7px 8px;background:#ffffff;border:1px solid #e1e7f1;border-radius:8px;vertical-align:top\"><span style=\"display:block;color:#64748b;font-size:12px\">{WebUtility.HtmlEncode(label)}</span><strong style=\"display:block;color:#173b89;font-size:19px\">{value} días</strong><span style=\"display:block;margin-top:4px;color:#52627a;font-size:11px\">{WebUtility.HtmlEncode(explanation)}</span></td>");
+        body.Append($"<td width=\"33%\" style=\"padding:7px 8px;background:#ffffff;border:1px solid #e1e7f1;border-radius:8px;vertical-align:top\"><span style=\"display:block;color:#64748b;font-size:12px\">{WebUtility.HtmlEncode(label)}</span><strong style=\"display:block;color:#173b89;font-size:19px\">{value}</strong><span style=\"display:block;margin-top:4px;color:#52627a;font-size:11px\">{WebUtility.HtmlEncode(explanation)}</span></td>");
 
     private static void AppendRequiredPlanningTable(StringBuilder body, VacationManagementGoalResult? goal)
     {
@@ -205,7 +205,7 @@ internal static class VacationAlertEmailBuilder
                 .Append(row.DueDate?.ToString("dd/MM/yyyy", Culture) ?? "—").Append("</td></tr>");
         }
         body.Append("<tr style=\"background:#f6f8fc;font-weight:700\"><td colspan=\"2\" style=\"padding:8px\">Total requerido en el ciclo</td><td align=\"right\" style=\"padding:8px\">")
-            .Append(Days(goal.PendingPlanningDays)).Append(" días</td><td></td></tr></table></td></tr>");
+            .Append(VacationAlertPresentation.DayCount(goal.PendingPlanningDays)).Append("</td><td></td></tr></table></td></tr>");
     }
 
     private static bool HasRecommendationFollowUpOverlap(VacationManagementGoalResult goal)
@@ -252,7 +252,7 @@ internal static class VacationAlertEmailBuilder
             return;
         }
 
-        body.Append($"<p style=\"margin:0 0 8px;color:#536784;font-size:12px\">Necesidad crítica del trimestre: <strong>{Days(need)} días</strong> · Cubiertos: <strong>{Days(coverage)} días</strong> · Pendiente del indicador: <strong>{Days(Math.Max(0m, need - coverage))} días</strong></p>");
+        body.Append($"<p style=\"margin:0 0 8px;color:#536784;font-size:12px\">Necesidad crítica del trimestre: <strong>{VacationAlertPresentation.DayCount(need)}</strong> · Cubiertos: <strong>{VacationAlertPresentation.DayCount(coverage)}</strong> · Pendiente del indicador: <strong>{VacationAlertPresentation.DayCount(Math.Max(0m, need - coverage))}</strong></p>");
         AppendQuarterlyProgress(body, "Planificación", planned, need);
         AppendQuarterlyProgress(body, "Registro Buk", requested, need);
         AppendQuarterlyProgress(body, "Goce efectivo", taken, need);
@@ -264,7 +264,7 @@ internal static class VacationAlertEmailBuilder
         var percent = target <= 0m ? 0 : (int)Math.Clamp(decimal.Round(value / target * 100m, 0, MidpointRounding.AwayFromZero), 0m, 100m);
         body.Append("<div style=\"padding:5px 0\"><table role=\"presentation\" width=\"100%\" cellspacing=\"0\" cellpadding=\"0\"><tr><td style=\"font-size:12px;color:#263348\">")
             .Append(WebUtility.HtmlEncode(label)).Append("</td><td align=\"right\" style=\"font-size:12px;color:#536784\">")
-            .Append(Days(value)).Append(" de ").Append(Days(target)).Append(" días · ").Append(percent).Append("%</td></tr></table>");
+            .Append(Days(value)).Append(" de ").Append(VacationAlertPresentation.DayCount(target)).Append(" · ").Append(percent).Append("%</td></tr></table>");
         AppendProgressBar(body, percent);
         body.Append("</div>");
     }
@@ -291,7 +291,7 @@ internal static class VacationAlertEmailBuilder
                 body.Append("<p style=\"margin:8px 0 5px;color:#a15c07;font-size:12px\"><strong>Próximos vencimientos</strong></p><p style=\"margin:0 0 6px;color:#52627a;font-size:12px\">Ten presentes estas vacaciones para los próximos meses. No forman parte de los días que debes planificar en este ciclo.</p><table role=\"presentation\" width=\"100%\" cellspacing=\"0\" cellpadding=\"0\" style=\"border-collapse:collapse\"><tr><th align=\"left\">Colaborador</th><th align=\"right\">Días</th><th align=\"right\">Vencimiento</th></tr>");
                 foreach (var row in followUp)
                     body.Append("<tr><td style=\"padding:6px;border-top:1px solid #eef1f6\">").Append(WebUtility.HtmlEncode(row.Collaborator))
-                        .Append("</td><td align=\"right\" style=\"padding:6px;border-top:1px solid #eef1f6\">").Append(Days(row.Days)).Append(" días")
+                        .Append("</td><td align=\"right\" style=\"padding:6px;border-top:1px solid #eef1f6\">").Append(VacationAlertPresentation.DayCount(row.Days))
                         .Append("</td><td align=\"right\" style=\"padding:6px;border-top:1px solid #eef1f6\">").Append(row.DueDate?.ToString("dd/MM/yyyy", Culture) ?? "—").Append("</td></tr>");
                 body.Append("</table>");
             }
@@ -312,11 +312,12 @@ internal static class VacationAlertEmailBuilder
         body.Append("<table role=\"presentation\" width=\"100%\" cellspacing=\"0\" cellpadding=\"0\" style=\"border-collapse:collapse;margin-top:6px\">");
         foreach (var row in actionable)
         {
-            body.Append("<tr><td style=\"padding:7px 8px;border-top:1px solid #eef1f6;font-size:11px;color:#263348\"><strong>")
+        body.Append("<tr><td style=\"padding:7px 8px;border-top:1px solid #eef1f6;font-size:11px;color:#263348\"><strong>")
                 .Append(WebUtility.HtmlEncode(row.Employee.FullName)).Append("</strong><br>")
                 .Append(row.Action.Inicio.ToString("dd/MM/yyyy", Culture)).Append('–')
                 .Append(row.Action.Fin.ToString("dd/MM/yyyy", Culture)).Append("<br>")
-                .Append(row.Action.DescansoCompletado ? "Aprobada y gozada · "
+                .Append(!string.IsNullOrWhiteSpace(VacationAlertPresentation.ActionStatusLabel(row.Action))
+                    ? WebUtility.HtmlEncode(VacationAlertPresentation.ActionStatusLabel(row.Action)) + " · "
                     : IsPreApproved(row.Action.Estado) ? "Preaprobada en Buk · Pendiente de aprobación · " : string.Empty)
                 .Append(WebUtility.HtmlEncode(ActionInstruction(row.Employee, row.Action))).Append("</td></tr>");
         }
@@ -634,10 +635,10 @@ internal static class VacationAlertEmailBuilder
         var planningState = toPlan <= 0m ? "Cumplido" : "Pendiente";
         var registryState = officialAvailable && (officialNeed <= 0m || officialRequested >= officialNeed) ? "Cumplido" : "Pendiente";
         var planningDetail = officialAvailable
-            ? $"{Days(officialCoverage)} de {Days(officialNeed)} días cubiertos"
-            : $"{Days(toPlan)} días por planificar";
+            ? $"{Days(officialCoverage)} de {VacationAlertPresentation.DayCount(officialNeed)} cubiertos"
+            : $"{VacationAlertPresentation.DayCount(toPlan)} por planificar";
         var registryDetail = officialAvailable
-            ? $"{Days(officialRequested)} de {Days(officialNeed)} días registrados en Buk"
+            ? $"{Days(officialRequested)} de {VacationAlertPresentation.DayCount(officialNeed)} registrados en Buk"
             : "Se muestra cuando el ciclo oficial está disponible";
 
         AppendMilestoneRow(body, $"Día {planningDeadline.Day}", "Completa la planificación", planningDetail,

@@ -175,7 +175,7 @@ internal static class VacationAlertPdfBuilder
             var critical = goal.PriorityNeeds.Where(item => item.Status == VacationManagementPriorityStatus.InPlanningHorizon).Sum(item => item.PendingDays);
             var preventive = goal.PriorityNeeds.Where(item => item.Status == VacationManagementPriorityStatus.Preventive).Sum(item => item.PendingDays);
             var followUp = goal.FollowUpNeeds.Sum(item => item.PendingDays);
-            DrawText(canvas, $"PLANIFICACIÓN REQUERIDA: {Days(goal.PendingPlanningDays)} días",
+            DrawText(canvas, $"PLANIFICACIÓN REQUERIDA: {VacationAlertPresentation.DayCount(goal.PendingPlanningDays)}",
                 Margin, goalTop + 16f, 14f, bold, Navy);
             DrawText(canvas, $"Ciclo: {Month(goal.PlanningStart)}–{Month(goal.PlanningEnd)}   ·   Cobertura ya gestionada: {Days(goal.TotalEligibleCoverageDays)} d",
                 Margin, goalTop + 31f, 8.1f, regular, Ink);
@@ -185,7 +185,7 @@ internal static class VacationAlertPdfBuilder
             for (var index = 0; index < priorityLines.Count; index++)
                 DrawText(canvas, priorityLines[index], Margin, linesTop + index * 11, 8f, regular, Ink);
             var additionalLine = goal.AdditionalNonPriorityDays > 0m
-                ? $"El motor asigna {Days(goal.AdditionalNonPriorityDays)} días adicionales a otros colaboradores para completar la necesidad total."
+                ? $"El motor asigna {VacationAlertPresentation.DayCount(goal.AdditionalNonPriorityDays)} adicionales a otros colaboradores para completar la necesidad total."
                 : $"Meta teórica de consumo: {Days(goal.ConsumptionTargetDays)} d; es una referencia gerencial y no una obligación adicional.";
             var additionalLines = WrapLines(additionalLine, PageWidth - 2 * Margin, 8f, regular);
             for (var index = 0; index < additionalLines.Count; index++)
@@ -223,7 +223,7 @@ internal static class VacationAlertPdfBuilder
         else
         {
             DrawSurfaceCard(canvas, new SKRect(Margin, 178, PageWidth - Margin, 237), PaleBlue, Rule);
-            DrawText(canvas, $"{Days(goal.PendingPlanningDays)} días", Margin + 14, 215, 27, bold, Navy);
+            DrawText(canvas, VacationAlertPresentation.DayCount(goal.PendingPlanningDays), Margin + 14, 215, 27, bold, Navy);
             var categoryText = string.Join("   ·   ", VacationAlertPresentation.RequiredCategories(goal)
                 .Select(category => $"{category.Label} {Days(category.Days)} d"));
             DrawText(canvas, categoryText,
@@ -257,7 +257,7 @@ internal static class VacationAlertPdfBuilder
         }
         if (goal is not null)
         {
-            DrawText(canvas, $"Total requerido en el ciclo: {Days(goal.PendingPlanningDays)} días",
+            DrawText(canvas, $"Total requerido en el ciclo: {VacationAlertPresentation.DayCount(goal.PendingPlanningDays)}",
                 PageWidth - Margin - 8, y + 14, 9.2f, bold, Navy, SKTextAlign.Right);
             y += 22;
         }
@@ -301,7 +301,7 @@ internal static class VacationAlertPdfBuilder
         IReadOnlyList<CoveragePresentationRow> rows, SKTypeface regular, SKTypeface semibold, SKTypeface bold)
     {
         DrawText(canvas, "Cobertura gestionada · continuación", Margin, 166, 14, bold, Navy);
-        var intro = $"El alcance general del responsable ya cuenta con {Days(goal.TotalEligibleCoverageDays)} días de cobertura dentro del ciclo. Esta cobertura ya fue considerada al determinar la planificación adicional requerida; no necesitas volver a planificar estos días. Corresponde al alcance general, no solo a colaboradores prioritarios.";
+        var intro = $"El alcance general del responsable ya cuenta con {VacationAlertPresentation.DayCount(goal.TotalEligibleCoverageDays)} de cobertura dentro del ciclo. Esta cobertura ya fue considerada al determinar la planificación adicional requerida; no necesitas volver a planificar estos días. Corresponde al alcance general, no solo a colaboradores prioritarios.";
         var introLines = WrapLines(intro, PageWidth - 2 * Margin, 8.5f, regular);
         var y = 184f;
         foreach (var line in introLines) { DrawText(canvas, line, Margin, y, 8.5f, regular, Ink); y += 12; }
@@ -310,7 +310,7 @@ internal static class VacationAlertPdfBuilder
         {
             DrawSurfaceCard(canvas, new SKRect(Margin, y, PageWidth - Margin, y + 42), PaleBlue, Rule);
             DrawText(canvas, $"{row.Name} ({row.EmployeeId})", Margin + 10, y + 16, 8.7f, semibold, Navy);
-            DrawText(canvas, $"{Days(row.Days)} días", PageWidth - Margin - 10, y + 16, 8.7f, bold, Navy, SKTextAlign.Right);
+            DrawText(canvas, VacationAlertPresentation.DayCount(row.Days), PageWidth - Margin - 10, y + 16, 8.7f, bold, Navy, SKTextAlign.Right);
             var detail = string.Join(" · ", row.Items.Select(item => $"{item.StartDate:dd/MM}-{item.EndDate:dd/MM} ({Days(item.Days)} d)"));
             var detailLines = WrapLines(detail, PageWidth - 2 * Margin - 20, 7.5f, regular);
             for (var index = 0; index < detailLines.Count && index < 2; index++)
@@ -324,7 +324,7 @@ internal static class VacationAlertPdfBuilder
         SKTypeface regular, SKTypeface semibold, SKTypeface bold)
     {
         if (rows.Count == 0) return;
-        DrawText(canvas, $"¿Cuánto tengo gestionado actualmente? · {Days(goal.TotalEligibleCoverageDays)} días",
+        DrawText(canvas, $"¿Cuánto tengo gestionado actualmente? · {VacationAlertPresentation.DayCount(goal.TotalEligibleCoverageDays)}",
             Margin, top + 10, 10.5f, bold, Navy);
         var note = "Esta cobertura del alcance general ya se consideró en la planificación requerida. No necesitas volver a planificar estos días.";
         var noteLines = WrapLines(note, PageWidth - 2 * Margin, 7.2f, regular);
@@ -449,7 +449,7 @@ internal static class VacationAlertPdfBuilder
         {
             var needed = report.NecesidadTrimestral;
             var covered = report.CoberturaOficialTrimestral;
-            DrawText(canvas, $"Necesidad crítica: {Days(needed)} días   ·   Cubiertos: {Days(covered)}   ·   Pendiente del indicador: {Days(report.PendientePlanificacionTrimestral)}",
+            DrawText(canvas, $"Necesidad crítica: {VacationAlertPresentation.DayCount(needed)}   ·   Cubiertos: {VacationAlertPresentation.DayCount(covered)}   ·   Pendiente del indicador: {VacationAlertPresentation.DayCount(report.PendientePlanificacionTrimestral)}",
                 Margin, y, 8.6f, regular, Ink);
             y += 15;
             y = DrawQuarterBar(canvas, "Planificación", report.DiasPlanificadosTrimestral, needed, y, regular, bold);
@@ -478,11 +478,11 @@ internal static class VacationAlertPdfBuilder
         var rate = goal.RateVersion.Percentage.ToString("P0", Culture);
         var lines = new[]
         {
-            $"Tasa gerencial vigente: {rate}. La meta teórica del ciclo es {Days(goal.ConsumptionTargetDays)} días, según el derecho anual elegible y la ventana de planificación.",
-            $"Días ya gestionados dentro del horizonte: {Days(goal.TotalEligibleCoverageDays)}. La necesidad crítica y preventiva se cubre primero; el faltante prioritario es {Days(goal.PriorityGapDays)} días.",
-            $"La planificación requerida es {Days(goal.PendingPlanningDays)} días: el motor toma el mayor entre la brecha prioritaria ({Days(goal.PriorityGapDays)}) y la brecha de la meta gerencial ({Days(goal.GeneralGapDays)}).",
-            $"El pendiente del indicador trimestral ({Days(report.PendientePlanificacionTrimestral)} días) usa el corte oficial del trimestre. Su ventana y denominador son distintos a los del objetivo dinámico; no se suman entre sí.",
-            $"Seguimiento preventivo fuera del horizonte: {Days(goal.FollowUpNeeds.Sum(item => item.PendingDays))} días. Son monitoreo futuro y no forman parte de la planificación requerida."
+            $"Tasa gerencial vigente: {rate}. La meta teórica del ciclo es {VacationAlertPresentation.DayCount(goal.ConsumptionTargetDays)}, según el derecho anual elegible y la ventana de planificación.",
+            $"Días ya gestionados dentro del horizonte: {VacationAlertPresentation.DayCount(goal.TotalEligibleCoverageDays)}. La necesidad crítica y preventiva se cubre primero; el faltante prioritario es {VacationAlertPresentation.DayCount(goal.PriorityGapDays)}.",
+            $"La planificación requerida es {VacationAlertPresentation.DayCount(goal.PendingPlanningDays)}: el motor toma el mayor entre la brecha prioritaria ({Days(goal.PriorityGapDays)}) y la brecha de la meta gerencial ({Days(goal.GeneralGapDays)}).",
+            $"El pendiente del indicador trimestral ({VacationAlertPresentation.DayCount(report.PendientePlanificacionTrimestral)}) usa el corte oficial del trimestre. Su ventana y denominador son distintos a los del objetivo dinámico; no se suman entre sí.",
+            $"Seguimiento preventivo fuera del horizonte: {VacationAlertPresentation.DayCount(goal.FollowUpNeeds.Sum(item => item.PendingDays))}. Son monitoreo futuro y no forman parte de la planificación requerida."
         };
         foreach (var value in lines)
         {
@@ -617,7 +617,7 @@ internal static class VacationAlertPdfBuilder
                 contentX, y, thirdWidth, regular, semibold);
             var progressX = contentX + thirdWidth;
             var progressWidth = contentWidth - thirdWidth;
-            DrawText(canvas, $"Cobertura {Days(risk.CoberturaUnica)} de {Days(risk.DiasRiesgo)} d\u00EDas",
+            DrawText(canvas, $"Cobertura {Days(risk.CoberturaUnica)} de {VacationAlertPresentation.DayCount(risk.DiasRiesgo)}",
                 progressX, y + 8, 7.7f, regular, Muted);
 
             var progress = (float)Math.Clamp(risk.CoberturaUnica / risk.DiasRiesgo * 100m, 0m, 100m);
@@ -654,7 +654,7 @@ internal static class VacationAlertPdfBuilder
         SKTypeface regular, SKTypeface semibold, float titleSize, float textSize, float lineHeight)
     {
         var (label, color, fill) = ActionStyle(action);
-        var title = $"{label}  \u00B7  {action.Inicio:dd/MM/yyyy}\u2013{action.Fin:dd/MM/yyyy}  \u00B7  {Days(action.Dias)} d\u00EDas";
+        var title = $"{label}  \u00B7  {action.Inicio:dd/MM/yyyy}\u2013{action.Fin:dd/MM/yyyy}  \u00B7  {VacationAlertPresentation.DayCount(action.Dias)}";
         var titleLines = WrapLines(title, width - 22, titleSize, semibold);
         var instructionLines = WrapLines(ActionInstruction(employee, action, registryDeadline),
             width - 22, textSize, regular);
@@ -686,7 +686,7 @@ internal static class VacationAlertPdfBuilder
         float titleSize, float textSize, float lineHeight)
     {
         var (label, _, _) = ActionStyle(action);
-        var title = $"{label}  \u00B7  {action.Inicio:dd/MM/yyyy}\u2013{action.Fin:dd/MM/yyyy}  \u00B7  {Days(action.Dias)} d\u00EDas";
+        var title = $"{label}  \u00B7  {action.Inicio:dd/MM/yyyy}\u2013{action.Fin:dd/MM/yyyy}  \u00B7  {VacationAlertPresentation.DayCount(action.Dias)}";
         return 7f
             + WrapLines(title, width - 22, titleSize, semibold).Count * lineHeight
             + 2f
@@ -769,7 +769,7 @@ internal static class VacationAlertPdfBuilder
         var preventive = goal.PriorityNeeds.Where(item => item.Status == VacationManagementPriorityStatus.Preventive).Sum(item => item.PendingDays);
         var priority = $"Prioridad: vencidos {Days(overdue)} d · críticos {Days(critical)} d · altos preventivos {Days(preventive)} d · altos de seguimiento {Days(goal.FollowUpNeeds.Sum(item => item.PendingDays))} d.";
         var additional = goal.AdditionalNonPriorityDays > 0m
-            ? $"Además, se requieren {Days(goal.AdditionalNonPriorityDays)} días de otros colaboradores con derechos elegibles; revisar en Planificación."
+            ? $"Además, se requieren {VacationAlertPresentation.DayCount(goal.AdditionalNonPriorityDays)} de otros colaboradores con derechos elegibles; revisar en Planificación."
             : "La necesidad prioritaria cubre el objetivo gerencial; no se requieren días adicionales.";
         var named = goal.AdditionalRecommendations.Count == 0 ? string.Empty
             : $"Opciones adicionales: {string.Join(" · ", goal.AdditionalRecommendations.Select(item => $"{item.EmployeeName ?? $"Colaborador {item.EmployeeId}"}: {Days(item.Days)} d"))}";
@@ -900,6 +900,12 @@ internal static class VacationAlertPdfBuilder
 
     private static string ActionInstruction(VacationAlertEmployeeReport employee, VacationAlertActionItem action, DateOnly registryDeadline)
     {
+        if (action.ProgresoSolicitud == VacationAlertRequestProgress.PartiallyAccounted)
+            return $"Goce contabilizado: {VacationAlertPresentation.DayCount(action.DiasGoceEfectivo)} de {VacationAlertPresentation.DayCount(action.DiasSolicitadosAprobados)}. Verifica la contabilizaci\u00F3n del saldo restante.";
+        if (action.ProgresoSolicitud == VacationAlertRequestProgress.InProgress)
+            return "El per\u00EDodo aprobado est\u00E1 en curso. Confirma el registro del goce cuando finalice.";
+        if (action.ProgresoSolicitud == VacationAlertRequestProgress.AwaitingAccounting)
+            return "Las fechas aprobadas ya pasaron y el goce a\u00FAn no aparece contabilizado. Verifica si se disfrut\u00F3 y regulariza el registro.";
         if (action.PendienteFueraFecha && employee.Seccion.EndsWith("vacacional", StringComparison.Ordinal))
             return $"Tu solicitud está pendiente fuera de fecha. Confirma si gozaste las vacaciones y contacta a {employee.ResponsableDirectoNombre ?? "tu responsable"} para regularizar su estado en Buk.";
         if (action.PendienteFueraFecha && employee.Seccion.StartsWith("Equipos", StringComparison.Ordinal))
@@ -910,9 +916,15 @@ internal static class VacationAlertPdfBuilder
         {
             if (action.PendienteFueraFecha)
                 return $"Solicitud pendiente fuera de fecha. Confirma con {employee.ResponsableDirectoNombre ?? "la persona responsable"} si el colaborador disfrutó las vacaciones y pide regularizar su estado en Buk.";
+            if (action.ProgresoSolicitud == VacationAlertRequestProgress.FullyAccounted)
+                return $"El goce de {VacationAlertPresentation.DayCount(action.DiasGoceEfectivo)} está contabilizado; conserva actualizado el registro en Buk.";
             return string.Equals(action.Estado, "approved", StringComparison.OrdinalIgnoreCase)
-                ? action.DescansoCompletado
-                    ? $"El descanso figura aprobado y el período ya pasó; confirma con {employee.ResponsableDirectoNombre ?? "la persona responsable"} que Buk conserve el registro actualizado."
+                ? action.ProgresoSolicitud == VacationAlertRequestProgress.PartiallyAccounted
+                    ? $"Goce contabilizado: {VacationAlertPresentation.DayCount(action.DiasGoceEfectivo)} de {VacationAlertPresentation.DayCount(action.DiasSolicitadosAprobados)}. Confirma el registro del saldo restante."
+                    : action.ProgresoSolicitud == VacationAlertRequestProgress.InProgress
+                        ? "El período aprobado está en curso; confirma el registro del goce cuando finalice."
+                        : action.ProgresoSolicitud == VacationAlertRequestProgress.AwaitingAccounting
+                            ? "Las fechas aprobadas ya pasaron y el goce aún no aparece contabilizado. Verifica y regulariza el registro."
                     : $"El descanso está aprobado para una fecha futura; confirma con {employee.ResponsableDirectoNombre ?? "la persona responsable"} que el período se mantenga vigente."
                 : $"Solicita a {employee.ResponsableDirectoNombre ?? "la persona responsable"} que gestione este período en Buk.";
         }
@@ -926,7 +938,7 @@ internal static class VacationAlertPdfBuilder
         if (action.PlanIds.Count > 0 && action.VacationIds.Count == 0)
             return $"Confirmar el período en Control de Vacaciones y registrar la solicitud en Buk antes del {registryDeadline:dd/MM}.";
         if (action.DescansoCompletado)
-            return "La solicitud está aprobada y el período ya pasó; conserva el registro actualizado en Buk.";
+            return $"La solicitud está aprobada y el goce de {VacationAlertPresentation.DayCount(action.DiasGoceEfectivo)} está contabilizado; conserva el registro actualizado en Buk.";
         if (action.VacationIds.Count > 0 && action.PlanIds.Count > 0)
             return "La solicitud y el plan están vinculados para el mismo período; confirma que se mantengan vigentes.";
         return "Confirmar con la persona la fecha de descanso y registrar la solicitud en Buk.";
@@ -941,9 +953,15 @@ internal static class VacationAlertPdfBuilder
             return (IsPreApproved(action.Estado) ? "Preaprobada en Buk · Pendiente de aprobación" : "Pendiente de aprobación en Buk", Navy, PaleBlue);
         if (action.PlanIds.Count > 0 && action.VacationIds.Count == 0)
             return ("Planificación pendiente", new SKColor(169, 104, 0), new SKColor(255, 247, 230));
-        return action.DescansoCompletado
-            ? ("Aprobada y gozada", new SKColor(22, 128, 74), new SKColor(237, 248, 241))
-            : ("Aprobada, fecha futura", new SKColor(83, 103, 132), new SKColor(242, 244, 247));
+        return action.ProgresoSolicitud switch
+        {
+            VacationAlertRequestProgress.FullyAccounted => (VacationAlertPresentation.ActionStatusLabel(action), new SKColor(22, 128, 74), new SKColor(237, 248, 241)),
+            VacationAlertRequestProgress.PartiallyAccounted => (VacationAlertPresentation.ActionStatusLabel(action), new SKColor(169, 104, 0), new SKColor(255, 247, 230)),
+            VacationAlertRequestProgress.InProgress => (VacationAlertPresentation.ActionStatusLabel(action), new SKColor(29, 78, 216), new SKColor(238, 244, 255)),
+            VacationAlertRequestProgress.AwaitingAccounting => (VacationAlertPresentation.ActionStatusLabel(action), new SKColor(169, 104, 0), new SKColor(255, 247, 230)),
+            _ when action.DescansoCompletado => ("Aprobada y gozada", new SKColor(22, 128, 74), new SKColor(237, 248, 241)),
+            _ => (VacationAlertPresentation.ActionStatusLabel(action), new SKColor(83, 103, 132), new SKColor(242, 244, 247))
+        };
     }
 
     private static bool IsApproved(string? status) =>

@@ -94,6 +94,19 @@ internal sealed record VacationAlertActionItem(
 {
     public bool PendienteFueraFecha { get; init; }
     public bool DescansoCompletado { get; init; }
+    public VacationAlertRequestProgress ProgresoSolicitud { get; init; }
+    public decimal DiasGoceEfectivo { get; init; }
+    public decimal DiasSolicitadosAprobados { get; init; }
+}
+
+internal enum VacationAlertRequestProgress
+{
+    None,
+    Future,
+    InProgress,
+    PartiallyAccounted,
+    FullyAccounted,
+    AwaitingAccounting
 }
 
 internal sealed record VacationAlertCoverageReport(

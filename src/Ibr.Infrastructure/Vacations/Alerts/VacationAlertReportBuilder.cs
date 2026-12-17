@@ -109,6 +109,9 @@ internal sealed class VacationAlertReportBuilder(
             .ToDictionary(group => group.Key, group => (IReadOnlyList<VacationRequest>)group.ToList());
         var effectiveGoce = await VacationEffectiveAssignments.LoadAsync(
             db, employeeIds, cancellationToken, goceOnly: true);
+        var effectiveGoceByEmployee = effectiveGoce
+            .GroupBy(item => item.EmployeeId)
+            .ToDictionary(group => group.Key, group => (IReadOnlyList<VacationEffectiveAssignmentRow>)group.ToList());
         var ledgerPostedGoceRequestIds = effectiveGoce
             .Where(item => item.MovementDate <= asOf)
             .GroupBy(item => (item.EmployeeId, item.VacationId))
@@ -258,7 +261,8 @@ internal sealed class VacationAlertReportBuilder(
                             plansByEmployee.GetValueOrDefault(employee.EmployeeId) ?? [],
                             requestsByEmployee.GetValueOrDefault(employee.EmployeeId) ?? [],
                             asOf,
-                            coverageByEmployee[employee.EmployeeId]),
+                            coverageByEmployee[employee.EmployeeId],
+                            effectiveGoceByEmployee.GetValueOrDefault(employee.EmployeeId) ?? []),
                     };
                 })
                 .OrderBy(item => ScopeRank(item.Seccion))
@@ -619,7 +623,8 @@ internal sealed class VacationAlertReportBuilder(
         IReadOnlyList<VacationPlan> plans,
         IReadOnlyList<VacationRequest> requests,
         DateOnly asOf,
-        PlanningCoverageResult coverage)
+        PlanningCoverageResult coverage,
+        IReadOnlyList<VacationEffectiveAssignmentRow> effectiveGoce)
     {
         var linkedRequestIds = coverage.ConciliatedPlans
             .Where(plan => plan.RequestId is not null)
@@ -661,6 +666,21 @@ internal sealed class VacationAlertReportBuilder(
                 var type = planIds.Length > 0 && dateRequests.Count > 0
                     ? "Plan y solicitud Buk"
                     : dateRequests.Count > 0 ? "Solicitud Buk" : "Plan local";
+                var approvedRequests = dateRequests.Count > 0
+                    && dateRequests.All(request => string.Equals(request.Status, "approved", StringComparison.OrdinalIgnoreCase))
+                    ? dateRequests
+                    : [];
+                var actionGoce = effectiveGoce
+                    .Where(item => approvedRequests.Any(request => request.VacationId == item.VacationId))
+                    .ToList();
+                var progress = VacationAlertPresentation.ClassifyRequestProgress(
+                    approvedRequests, actionGoce, asOf);
+                var approvedDays = approvedRequests.Select(request => Math.Max(0m, request.CalendarDays))
+                    .DefaultIfEmpty(0m).Max();
+                var effectiveDays = actionGoce
+                    .Where(item => item.MovementDate <= asOf)
+                    .Sum(item => Math.Max(0m, item.Days));
+                effectiveDays = Math.Min(effectiveDays, approvedDays);
                 return new VacationAlertActionItem(
                     type,
                     dates.Start,
@@ -673,11 +693,13 @@ internal sealed class VacationAlertReportBuilder(
                     planIds,
                     dateRequests.Select(request => request.VacationId).ToArray())
                 {
+                    ProgresoSolicitud = progress,
+                    DiasGoceEfectivo = effectiveDays,
+                    DiasSolicitadosAprobados = approvedDays,
                     PendienteFueraFecha = dateRequests.Any(request => request.EndDate < asOf
                         && !ClosedStatuses.Contains(request.Status ?? string.Empty, StringComparer.OrdinalIgnoreCase)
                         && !string.Equals(request.Status, "approved", StringComparison.OrdinalIgnoreCase)),
-                    DescansoCompletado = dateRequests.Any(request => request.EndDate < asOf
-                        && string.Equals(request.Status, "approved", StringComparison.OrdinalIgnoreCase))
+                    DescansoCompletado = progress == VacationAlertRequestProgress.FullyAccounted
                 };
             })
             .OrderBy(action => action.Inicio)
