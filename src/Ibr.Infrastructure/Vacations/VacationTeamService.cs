@@ -1274,7 +1274,8 @@ public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContex
 		string? actorEmail,
 		IReadOnlyList<VacationPlanningAllocationLeg> allocation,
 		int? expectedPlanId,
-		CancellationToken cancellationToken)
+		CancellationToken cancellationToken,
+		int? expectedVacationId = null)
 	{
 		var groups = SplitAllocationIntoPlans(allocation, start, end);
 		var committedIds = new List<int>(groups.Count);
@@ -1284,6 +1285,8 @@ public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContex
 			var group = groups[index];
 			var query = db.VacationPlans.AsNoTracking().Where(plan =>
 				plan.FechaInicioPropuesta == group.Start && plan.FechaFinPropuesta == group.End);
+			if (expectedVacationId is { } vacationId)
+				query = query.Where(plan => plan.SolicitudId == vacationId && plan.Estado == VacationPlanStatus.Confirmado);
 			if (index == 0 && expectedPlanId is { } expectedId)
 				query = query.Where(plan => plan.Id == expectedId);
 			else if (expectedPlanId is not null)
@@ -2270,71 +2273,87 @@ public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContex
 		VacationPlanResult result;
 		await using (IbrDbContext db = await dbContextFactory.CreateDbContextAsync(cancellationToken))
 		{
-			VacationPlan plan = await db.VacationPlans.FirstOrDefaultAsync((VacationPlan candidate) => candidate.Id == planId, cancellationToken);
-			if (plan == null)
+			var attempt = 0;
+			result = await db.Database.CreateExecutionStrategy().ExecuteAsync(async () =>
 			{
-				result = new VacationPlanResult(false, null, "El plan ya no existe.");
-			}
-			else
-			{
-				VacationRequest request = await db.VacationRequests.AsNoTracking().FirstOrDefaultAsync((VacationRequest candidate) => candidate.VacationId == vacationId, cancellationToken);
-				if (request == null)
+				var isRetry = attempt++ > 0;
+				if (isRetry) db.ChangeTracker.Clear();
+				VacationPlan plan = await db.VacationPlans.FirstOrDefaultAsync((VacationPlan candidate) => candidate.Id == planId, cancellationToken);
+				VacationRequest? request = await db.VacationRequests.AsNoTracking().FirstOrDefaultAsync((VacationRequest candidate) => candidate.VacationId == vacationId, cancellationToken);
+				if (isRetry
+					&& plan is not null
+					&& request is not null
+					&& allocation is { Count: > 0 }
+					&& await FindCommittedPlanAsync(db, plan.EmployeeId, request.StartDate, request.EndDate,
+						bossEmployeeId, null, allocation, expectedPlanId: planId, cancellationToken,
+						expectedVacationId: vacationId) is { } committedPlanId)
+					return new VacationPlanResult(true, committedPlanId);
+				VacationPlanResult result;
+				if (plan == null)
 				{
-					result = new VacationPlanResult(false, null, "La solicitud ya no existe.");
-				}
-				else if (request.RequiereAuditoria == true)
-				{
-					result = new VacationPlanResult(false, null, "La solicitud fue borrada en Buk: requiere auditoría.");
-				}
-				else if (request.EmployeeId != plan.EmployeeId)
-				{
-					result = new VacationPlanResult(false, null, "La solicitud pertenece a otro colaborador.");
-				}
-				else if (!unrestricted && !(await GetTeamEmployeeIdsAsync(db, bossEmployeeId, cancellationToken)).Contains(plan.EmployeeId))
-				{
-					result = new VacationPlanResult(false, null, "El colaborador no está en tu equipo.");
-				}
-				else if (await db.VacationPlans.AnyAsync((VacationPlan candidate) => candidate.Id != planId && candidate.EmployeeId == plan.EmployeeId && candidate.FechaInicioPropuesta <= request.EndDate && candidate.FechaFinPropuesta >= request.StartDate, cancellationToken))
-				{
-					result = new VacationPlanResult(false, null, "Al ajustar, el plan se cruzaría con otro plan del colaborador.");
+					result = new VacationPlanResult(false, null, "El plan ya no existe.");
 				}
 				else
 				{
-					if (!IsPendingBukRequest(request.Status))
-						return new VacationPlanResult(false, null, "La solicitud no está pendiente en Buk; requiere revisión y trazabilidad antes de modificar el plan.");
-					if (allocation is null || allocation.Count == 0)
-						return new VacationPlanResult(false, null, "Selecciona una distribución válida del motor de fraccionamiento antes de adaptar el plan.");
-					var validated = await ValidateAvailabilityAndResolveAsync(
-						db, plan.EmployeeId, request.StartDate, request.EndDate, allocation, [plan.Id], cancellationToken, request.VacationId);
-					if (validated.Error is not null || validated.Legs is null)
-						return new VacationPlanResult(false, null, validated.Error ?? "La distribución dejó de estar disponible; vuelve a simularla.");
-					if (!IsSingleRequestDistribution(validated.Legs, request.StartDate, request.EndDate))
-						return new VacationPlanResult(false, null, "La solicitud requiere dividirse entre bloques. Permanece pendiente de regularización en Buk; no se incorporó.");
-					if (attributionService is null)
-						return new VacationPlanResult(false, null, "No está disponible la persistencia de la distribución de fraccionamiento.");
-					DateOnly inicioAnterior = plan.FechaInicioPropuesta;
-					DateOnly finAnterior = plan.FechaFinPropuesta;
-					plan.FechaInicioPropuesta = request.StartDate;
-					plan.FechaFinPropuesta = request.EndDate;
-					plan.DiasPropuestos = request.EndDate.DayNumber - request.StartDate.DayNumber + 1;
-					plan.Estado = "Confirmado";
-					plan.SolicitudId = request.VacationId;
-					if (!await VacationFractionationAttributionLifecycle.CopyPlanToRequestAsync(
-							db, plan, request, clock.UtcStamp(), cancellationToken))
-						return new VacationPlanResult(false, null,
-							"La atribución de fraccionamiento no coincide con la solicitud y requiere revisión.");
-					VacationPlan vacationPlan = plan;
-					vacationPlan.DesgloseBolsas = await DesgloseBolsasAsync(db, plan.EmployeeId, request.StartDate, plan.DiasPropuestos, plan.Id, cancellationToken);
-					plan.UpdatedAt = clock.UtcStamp();
-					await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
-					await db.SaveChangesAsync(cancellationToken);
-					await attributionService.ReplacePlanDistributionAsync(
-						db, plan, validated.Legs, bossEmployeeId, null, cancellationToken);
-					await transaction.CommitAsync(cancellationToken);
-					await RefrescarSnapshotAsync(desde: (inicioAnterior < request.StartDate) ? inicioAnterior : request.StartDate, hasta: (finAnterior > request.EndDate) ? finAnterior : request.EndDate, employeeId: plan.EmployeeId);
-					result = new VacationPlanResult(true, plan.Id);
+					if (request == null)
+					{
+						result = new VacationPlanResult(false, null, "La solicitud ya no existe.");
+					}
+					else if (request.RequiereAuditoria == true)
+					{
+						result = new VacationPlanResult(false, null, "La solicitud fue borrada en Buk: requiere auditoría.");
+					}
+					else if (request.EmployeeId != plan.EmployeeId)
+					{
+						result = new VacationPlanResult(false, null, "La solicitud pertenece a otro colaborador.");
+					}
+					else if (!unrestricted && !(await GetTeamEmployeeIdsAsync(db, bossEmployeeId, cancellationToken)).Contains(plan.EmployeeId))
+					{
+						result = new VacationPlanResult(false, null, "El colaborador no está en tu equipo.");
+					}
+					else if (await db.VacationPlans.AnyAsync((VacationPlan candidate) => candidate.Id != planId && candidate.EmployeeId == plan.EmployeeId && candidate.FechaInicioPropuesta <= request.EndDate && candidate.FechaFinPropuesta >= request.StartDate, cancellationToken))
+					{
+						result = new VacationPlanResult(false, null, "Al ajustar, el plan se cruzaría con otro plan del colaborador.");
+					}
+					else
+					{
+						if (!IsPendingBukRequest(request.Status))
+							return new VacationPlanResult(false, null, "La solicitud no está pendiente en Buk; requiere revisión y trazabilidad antes de modificar el plan.");
+						if (allocation is null || allocation.Count == 0)
+							return new VacationPlanResult(false, null, "Selecciona una distribución válida del motor de fraccionamiento antes de adaptar el plan.");
+						var validated = await ValidateAvailabilityAndResolveAsync(
+							db, plan.EmployeeId, request.StartDate, request.EndDate, allocation, [plan.Id], cancellationToken, request.VacationId);
+						if (validated.Error is not null || validated.Legs is null)
+							return new VacationPlanResult(false, null, validated.Error ?? "La distribución dejó de estar disponible; vuelve a simularla.");
+						if (!IsSingleRequestDistribution(validated.Legs, request.StartDate, request.EndDate))
+							return new VacationPlanResult(false, null, "La solicitud requiere dividirse entre bloques. Permanece pendiente de regularización en Buk; no se incorporó.");
+						if (attributionService is null)
+							return new VacationPlanResult(false, null, "No está disponible la persistencia de la distribución de fraccionamiento.");
+						DateOnly inicioAnterior = plan.FechaInicioPropuesta;
+						DateOnly finAnterior = plan.FechaFinPropuesta;
+						plan.FechaInicioPropuesta = request.StartDate;
+						plan.FechaFinPropuesta = request.EndDate;
+						plan.DiasPropuestos = request.EndDate.DayNumber - request.StartDate.DayNumber + 1;
+						plan.Estado = VacationPlanStatus.Confirmado;
+						plan.SolicitudId = request.VacationId;
+						if (!await VacationFractionationAttributionLifecycle.CopyPlanToRequestAsync(
+								db, plan, request, clock.UtcStamp(), cancellationToken))
+							return new VacationPlanResult(false, null,
+								"La atribución de fraccionamiento no coincide con la solicitud y requiere revisión.");
+						VacationPlan vacationPlan = plan;
+						vacationPlan.DesgloseBolsas = await DesgloseBolsasAsync(db, plan.EmployeeId, request.StartDate, plan.DiasPropuestos, plan.Id, cancellationToken);
+						plan.UpdatedAt = clock.UtcStamp();
+						await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+						await db.SaveChangesAsync(cancellationToken);
+						await attributionService.ReplacePlanDistributionAsync(
+							db, plan, validated.Legs, bossEmployeeId, null, cancellationToken);
+						await transaction.CommitAsync(cancellationToken);
+						await RefrescarSnapshotAsync(desde: (inicioAnterior < request.StartDate) ? inicioAnterior : request.StartDate, hasta: (finAnterior > request.EndDate) ? finAnterior : request.EndDate, employeeId: plan.EmployeeId);
+						result = new VacationPlanResult(true, plan.Id);
+					}
 				}
-			}
+				return result;
+			});
 		}
 		if (result.Succeeded) InvalidateBalances(bossEmployeeId, unrestricted);
 		return result;
@@ -2380,111 +2399,149 @@ public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContex
 		VacationPlanResult result;
 		await using (IbrDbContext db = await dbContextFactory.CreateDbContextAsync(cancellationToken))
 		{
-			VacationRequest request = await db.VacationRequests.AsNoTracking().FirstOrDefaultAsync((VacationRequest candidate) => candidate.VacationId == vacationId, cancellationToken);
-			if (request == null)
+			var attempt = 0;
+			result = await db.Database.CreateExecutionStrategy().ExecuteAsync(async () =>
 			{
-				result = new VacationPlanResult(false, null, "La solicitud ya no existe.");
-			}
-			else if (request.RequiereAuditoria == true)
-			{
-				result = new VacationPlanResult(false, null, "La solicitud fue borrada en Buk: requiere auditoría.");
-			}
-			else if (!IsPendingBukRequest(request.Status))
-			{
-				result = new VacationPlanResult(false, null, "La solicitud aprobada o con estado no pendiente requiere revisión y trazabilidad; no se incorporó automáticamente.");
-			}
-			else if (!unrestricted && !(await GetTeamEmployeeIdsAsync(db, bossEmployeeId, cancellationToken)).Contains(request.EmployeeId))
-			{
-				result = new VacationPlanResult(false, null, "El colaborador no está en tu equipo.");
-			}
-			else if (allocation is null || allocation.Count == 0)
-			{
-				result = new VacationPlanResult(false, null, "Selecciona una distribución válida del motor de fraccionamiento antes de incorporar la solicitud.");
-			}
-			else if (fractionationService is null || attributionService is null)
-			{
-				result = new VacationPlanResult(false, null, "No está disponible la validación y persistencia del motor de fraccionamiento.");
-			}
-			else if (await db.VacationPlans.AnyAsync(candidate => candidate.EmployeeId == request.EmployeeId
-				&& candidate.SolicitudId == request.VacationId
-				&& (candidate.Origen != VacationPlanOrigin.BukEspejo
-					|| candidate.FechaInicioPropuesta != request.StartDate
-					|| candidate.FechaFinPropuesta != request.EndDate), cancellationToken))
-			{
-				result = new VacationPlanResult(false, null, "La solicitud ya tiene una planificación formal asociada o una asociación con fechas distintas.");
-			}
-			else
-			{
-				VacationPlan? exactPlan = await db.VacationPlans.FirstOrDefaultAsync(
-					(VacationPlan candidate) => candidate.EmployeeId == request.EmployeeId
-						&& candidate.FechaInicioPropuesta == request.StartDate
-						&& candidate.FechaFinPropuesta == request.EndDate,
-					cancellationToken);
-				DateTime now = clock.UtcStamp();
-
-				if (exactPlan is not null && !VacationPlanOrigin.IsAutoGenerated(exactPlan))
+				var isRetry = attempt++ > 0;
+				if (isRetry) db.ChangeTracker.Clear();
+				VacationRequest? request = await db.VacationRequests.AsNoTracking().FirstOrDefaultAsync((VacationRequest candidate) => candidate.VacationId == vacationId, cancellationToken);
+				if (isRetry
+					&& request is not null
+					&& allocation is { Count: > 0 }
+					&& await FindCommittedIncorporationAsync(db, request, allocation, cancellationToken) is { } committedPlanId)
+					return new VacationPlanResult(true, committedPlanId);
+				VacationPlanResult result;
+				if (request == null)
 				{
-					result = new VacationPlanResult(false, null, "Ya existe un plan local con las mismas fechas de esa solicitud.");
+					result = new VacationPlanResult(false, null, "La solicitud ya no existe.");
 				}
-				else if (exactPlan is not null)
+				else if (request.RequiereAuditoria == true)
 				{
-					var validated = await ValidateAvailabilityAndResolveAsync(
-						db, request.EmployeeId, request.StartDate, request.EndDate, allocation, [exactPlan.Id], cancellationToken, request.VacationId);
-					if (validated.Error is not null || validated.Legs is null)
-						return new VacationPlanResult(false, null, validated.Error ?? "La distribución dejó de estar disponible; vuelve a simularla.");
-					await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
-					// El plan espejo de Buk se reconoce como planificación incorporada sin tocar fechas.
-					exactPlan.Estado = "Confirmado";
-					exactPlan.Origen = VacationPlanOrigin.BukIncorporado;
-					exactPlan.SolicitudId = request.VacationId;
-					exactPlan.Observaciones = $"{VacationPlanOrigin.IncorporadoPrefix} - Solicitud #{request.VacationId}";
-					exactPlan.UpdatedAt = now;
-					exactPlan.CreatedByEmail = string.IsNullOrWhiteSpace(createdByEmail) ? exactPlan.CreatedByEmail : createdByEmail.Trim();
-					exactPlan.CreatedByEmployeeId = bossEmployeeId > 0 ? bossEmployeeId : exactPlan.CreatedByEmployeeId;
-					await db.SaveChangesAsync(cancellationToken);
-					await attributionService.ReplacePlanDistributionAsync(db, exactPlan, validated.Legs, bossEmployeeId, createdByEmail, cancellationToken);
-					await transaction.CommitAsync(cancellationToken);
-					await RefrescarSnapshotAsync(request.EmployeeId, request.StartDate, request.EndDate);
-					result = new VacationPlanResult(true, exactPlan.Id);
+					result = new VacationPlanResult(false, null, "La solicitud fue borrada en Buk: requiere auditoría.");
+				}
+				else if (!IsPendingBukRequest(request.Status))
+				{
+					result = new VacationPlanResult(false, null, "La solicitud aprobada o con estado no pendiente requiere revisión y trazabilidad; no se incorporó automáticamente.");
+				}
+				else if (!unrestricted && !(await GetTeamEmployeeIdsAsync(db, bossEmployeeId, cancellationToken)).Contains(request.EmployeeId))
+				{
+					result = new VacationPlanResult(false, null, "El colaborador no está en tu equipo.");
+				}
+				else if (allocation is null || allocation.Count == 0)
+				{
+					result = new VacationPlanResult(false, null, "Selecciona una distribución válida del motor de fraccionamiento antes de incorporar la solicitud.");
+				}
+				else if (fractionationService is null || attributionService is null)
+				{
+					result = new VacationPlanResult(false, null, "No está disponible la validación y persistencia del motor de fraccionamiento.");
+				}
+				else if (await db.VacationPlans.AnyAsync(candidate => candidate.EmployeeId == request.EmployeeId
+					&& candidate.SolicitudId == request.VacationId
+					&& (candidate.Origen != VacationPlanOrigin.BukEspejo
+						|| candidate.FechaInicioPropuesta != request.StartDate
+						|| candidate.FechaFinPropuesta != request.EndDate), cancellationToken))
+				{
+					result = new VacationPlanResult(false, null, "La solicitud ya tiene una planificación formal asociada o una asociación con fechas distintas.");
 				}
 				else
 				{
-					var validated = await ValidateAvailabilityAndResolveAsync(
-						db, request.EmployeeId, request.StartDate, request.EndDate, allocation, [], cancellationToken, request.VacationId);
-					if (validated.Error is not null || validated.Legs is null)
-						return new VacationPlanResult(false, null, validated.Error ?? "La distribución dejó de estar disponible; vuelve a simularla.");
-					if (!IsSingleRequestDistribution(validated.Legs, request.StartDate, request.EndDate))
-						return new VacationPlanResult(false, null, "La solicitud requiere dividirse entre bloques. Permanece pendiente de regularización en Buk; no se incorporó.");
-					int dias = request.EndDate.DayNumber - request.StartDate.DayNumber + 1;
-					VacationPlan vacationPlan = new VacationPlan
+					VacationPlan? exactPlan = await db.VacationPlans.FirstOrDefaultAsync(
+						(VacationPlan candidate) => candidate.EmployeeId == request.EmployeeId
+							&& candidate.FechaInicioPropuesta == request.StartDate
+							&& candidate.FechaFinPropuesta == request.EndDate,
+						cancellationToken);
+					DateTime now = clock.UtcStamp();
+
+					if (exactPlan is not null && !VacationPlanOrigin.IsAutoGenerated(exactPlan))
 					{
-						EmployeeId = request.EmployeeId,
-						FechaInicioPropuesta = request.StartDate,
-						FechaFinPropuesta = request.EndDate,
-						DiasPropuestos = dias,
-						Estado = "Confirmado",
-						Origen = VacationPlanOrigin.BukIncorporado,
-						SolicitudId = request.VacationId
-					};
-					VacationPlan vacationPlan2 = vacationPlan;
-					vacationPlan2.DesgloseBolsas = await DesgloseBolsasAsync(db, request.EmployeeId, request.StartDate, dias, null, cancellationToken);
-					vacationPlan.CreatedAt = now;
-					vacationPlan.UpdatedAt = now;
-					vacationPlan.CreatedByEmail = (string.IsNullOrWhiteSpace(createdByEmail) ? null : createdByEmail.Trim());
-					vacationPlan.CreatedByEmployeeId = ((bossEmployeeId > 0) ? new int?(bossEmployeeId) : ((int?)null));
-					VacationPlan plan = vacationPlan;
-					await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
-					db.VacationPlans.Add(plan);
-					await db.SaveChangesAsync(cancellationToken);
-					await attributionService.ReplacePlanDistributionAsync(db, plan, validated.Legs, bossEmployeeId, createdByEmail, cancellationToken);
-					await transaction.CommitAsync(cancellationToken);
-					await RefrescarSnapshotAsync(request.EmployeeId, request.StartDate, request.EndDate);
-					result = new VacationPlanResult(true, plan.Id);
+						result = new VacationPlanResult(false, null, "Ya existe un plan local con las mismas fechas de esa solicitud.");
+					}
+					else if (exactPlan is not null)
+					{
+						var validated = await ValidateAvailabilityAndResolveAsync(
+							db, request.EmployeeId, request.StartDate, request.EndDate, allocation, [exactPlan.Id], cancellationToken, request.VacationId);
+						if (validated.Error is not null || validated.Legs is null)
+							return new VacationPlanResult(false, null, validated.Error ?? "La distribución dejó de estar disponible; vuelve a simularla.");
+						await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+						// El plan espejo de Buk se reconoce como planificación incorporada sin tocar fechas.
+						exactPlan.Estado = VacationPlanStatus.Confirmado;
+						exactPlan.Origen = VacationPlanOrigin.BukIncorporado;
+						exactPlan.SolicitudId = request.VacationId;
+						exactPlan.Observaciones = $"{VacationPlanOrigin.IncorporadoPrefix} - Solicitud #{request.VacationId}";
+						exactPlan.UpdatedAt = now;
+						exactPlan.CreatedByEmail = string.IsNullOrWhiteSpace(createdByEmail) ? exactPlan.CreatedByEmail : createdByEmail.Trim();
+						exactPlan.CreatedByEmployeeId = bossEmployeeId > 0 ? bossEmployeeId : exactPlan.CreatedByEmployeeId;
+						await db.SaveChangesAsync(cancellationToken);
+						await attributionService.ReplacePlanDistributionAsync(db, exactPlan, validated.Legs, bossEmployeeId, createdByEmail, cancellationToken);
+						await transaction.CommitAsync(cancellationToken);
+						await RefrescarSnapshotAsync(request.EmployeeId, request.StartDate, request.EndDate);
+						result = new VacationPlanResult(true, exactPlan.Id);
+					}
+					else
+					{
+						var validated = await ValidateAvailabilityAndResolveAsync(
+							db, request.EmployeeId, request.StartDate, request.EndDate, allocation, [], cancellationToken, request.VacationId);
+						if (validated.Error is not null || validated.Legs is null)
+							return new VacationPlanResult(false, null, validated.Error ?? "La distribución dejó de estar disponible; vuelve a simularla.");
+						if (!IsSingleRequestDistribution(validated.Legs, request.StartDate, request.EndDate))
+							return new VacationPlanResult(false, null, "La solicitud requiere dividirse entre bloques. Permanece pendiente de regularización en Buk; no se incorporó.");
+						int dias = request.EndDate.DayNumber - request.StartDate.DayNumber + 1;
+						VacationPlan vacationPlan = new VacationPlan
+						{
+							EmployeeId = request.EmployeeId,
+							FechaInicioPropuesta = request.StartDate,
+							FechaFinPropuesta = request.EndDate,
+							DiasPropuestos = dias,
+							Estado = VacationPlanStatus.Confirmado,
+							Origen = VacationPlanOrigin.BukIncorporado,
+							SolicitudId = request.VacationId
+						};
+						VacationPlan vacationPlan2 = vacationPlan;
+						vacationPlan2.DesgloseBolsas = await DesgloseBolsasAsync(db, request.EmployeeId, request.StartDate, dias, null, cancellationToken);
+						vacationPlan.CreatedAt = now;
+						vacationPlan.UpdatedAt = now;
+						vacationPlan.CreatedByEmail = (string.IsNullOrWhiteSpace(createdByEmail) ? null : createdByEmail.Trim());
+						vacationPlan.CreatedByEmployeeId = ((bossEmployeeId > 0) ? new int?(bossEmployeeId) : ((int?)null));
+						VacationPlan plan = vacationPlan;
+						await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+						db.VacationPlans.Add(plan);
+						await db.SaveChangesAsync(cancellationToken);
+						await attributionService.ReplacePlanDistributionAsync(db, plan, validated.Legs, bossEmployeeId, createdByEmail, cancellationToken);
+						await transaction.CommitAsync(cancellationToken);
+						await RefrescarSnapshotAsync(request.EmployeeId, request.StartDate, request.EndDate);
+						result = new VacationPlanResult(true, plan.Id);
+					}
 				}
-			}
+				return result;
+			});
 		}
 		if (result.Succeeded) InvalidateBalances(bossEmployeeId, unrestricted);
 		return result;
+	}
+
+	private async Task<int?> FindCommittedIncorporationAsync(
+		IbrDbContext db,
+		VacationRequest request,
+		IReadOnlyList<VacationPlanningAllocationLeg> allocation,
+		CancellationToken cancellationToken)
+	{
+		var plans = await db.VacationPlans.AsNoTracking()
+			.Where(plan => plan.EmployeeId == request.EmployeeId
+				&& plan.SolicitudId == request.VacationId
+				&& plan.FechaInicioPropuesta == request.StartDate
+				&& plan.FechaFinPropuesta == request.EndDate
+				&& plan.Estado == VacationPlanStatus.Confirmado
+				&& plan.Origen == VacationPlanOrigin.BukIncorporado)
+			.OrderBy(plan => plan.Id)
+			.Take(2)
+			.ToListAsync(cancellationToken);
+		if (plans.Count != 1) return null;
+		var rows = await db.VacationFractionationAttributions.AsNoTracking()
+			.Where(row => row.EmployeeId == plans[0].EmployeeId
+				&& row.OriginType == VacationFractionationOriginType.Plan
+				&& row.OriginId == plans[0].Id)
+			.ToListAsync(cancellationToken);
+		return AllocationMatchesPersistedRows(allocation, rows) ? plans[0].Id : null;
 	}
 
 	private static bool IsPendingBukRequest(string? status) =>

@@ -394,14 +394,13 @@
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
+            var reference = Guid.NewGuid().ToString("N")[..10];
             Logger.LogError(exception,
-                "No se pudo registrar la conciliación {Decision} del empleado {EmployeeId} (solicitud {VacationId}, plan {PlanId}).",
-                Decision, EmployeeId, Item.VacationId, Item.PlanId);
-
-            var detail = exception.GetBaseException().Message;
-            error = string.IsNullOrWhiteSpace(detail)
-                ? "No se pudo registrar la decisión. Intenta nuevamente."
-                : $"No se pudo registrar la decisión: {detail}";
+                "No se pudo registrar la conciliación {Decision} del empleado {EmployeeId} (solicitud {VacationId}, plan {PlanId}). Referencia={Reference}.",
+                Decision, EmployeeId, Item.VacationId, Item.PlanId, reference);
+            error = Decision == PlanificacionConciliacionDecision.Incorporar
+                ? "No pudimos confirmar la incorporación de la solicitud. Actualiza la información antes de volver a intentarlo."
+                : "No pudimos registrar la decisión. Actualiza la información antes de volver a intentarlo.";
         }
         finally
         {

@@ -30,6 +30,7 @@ internal static class VacationFractionationSqlServerFixture
         "Planificacion_Vacaciones",
         "Planificacion_Envios",
         "Planificacion_Envios_Detalle",
+        "Planificacion_Conciliacion_Log",
         "Usuarios",
         "Acuerdos_Compra",
         "Indicadores_PoliticaVencidos",

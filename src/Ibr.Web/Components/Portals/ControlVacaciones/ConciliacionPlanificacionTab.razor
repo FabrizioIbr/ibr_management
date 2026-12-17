@@ -492,7 +492,8 @@
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
-            Logger.LogError(exception, "No se pudo abrir o actualizar la conciliación {Decision} del empleado {EmployeeId} (solicitud {VacationId}).", decision, EmployeeId, item.VacationId);
+            var reference = Guid.NewGuid().ToString("N")[..10];
+            Logger.LogError(exception, "No se pudo abrir o actualizar la conciliación {Decision} del empleado {EmployeeId} (solicitud {VacationId}). Referencia={Reference}.", decision, EmployeeId, item.VacationId, reference);
             NotificationService.Notify(NotificationSeverity.Error, "No se pudo abrir la conciliación", "Intenta nuevamente. Si el problema continúa, informa a soporte.");
         }
         finally
