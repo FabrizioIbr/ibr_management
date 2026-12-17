@@ -191,6 +191,23 @@ internal sealed class BukVacationsJob(IVacationSyncService sync) : IIntegrationJ
         if (result.EmptyValidFeeds > 0)
             notes.Add($"Feeds earned_vacations vacíos válidos sin historial: {result.EmptyValidFeeds}; sin cambios.");
 
+        var onboardingTotal = result.OnboardingGenerated + result.OnboardingAlreadyIncorporated
+                              + result.OnboardingWithoutValidEvidence + result.OnboardingPeriodMismatch
+                              + result.OnboardingRequiresReview;
+        if (onboardingTotal > 0)
+        {
+            var summary = $"Onboarding: generadas {result.OnboardingGenerated}, ya incorporados {result.OnboardingAlreadyIncorporated}, " +
+                          $"sin evidencia {result.OnboardingWithoutValidEvidence}, incompatibilidad período {result.OnboardingPeriodMismatch}, " +
+                          $"requieren revisión {result.OnboardingRequiresReview}, normalizados {result.OnboardingNormalized}.";
+            if (!string.IsNullOrWhiteSpace(result.OnboardingNormalizedIds))
+                summary += $" Normalizados IDs: {result.OnboardingNormalizedIds}.";
+            if (!string.IsNullOrWhiteSpace(result.OnboardingPeriodMismatchIds))
+                summary += $" Incompatibilidad período IDs: {result.OnboardingPeriodMismatchIds}.";
+            if (!string.IsNullOrWhiteSpace(result.OnboardingRequiresReviewIds))
+                summary += $" Revisión onboarding IDs: {result.OnboardingRequiresReviewIds}.";
+            notes.Add(summary);
+        }
+
         if (result.BalancesFailed > 0)
         {
             notes.Add($"Fallidos saldos Buk: {result.BalancesFailed}. IDs: {result.BalancesFailedIds}");
@@ -225,6 +242,8 @@ internal sealed class BukVacationsJob(IVacationSyncService sync) : IIntegrationJ
 
         var reviewIds = ParseIds(result.AmbiguousEmployeeIds)
             .Concat(ParseIds(result.EmptyFeedsWithHistoryIds))
+            .Concat(ParseIds(result.OnboardingPeriodMismatchIds))
+            .Concat(ParseIds(result.OnboardingRequiresReviewIds))
             .Distinct()
             .OrderBy(id => id)
             .ToList();
@@ -306,10 +325,21 @@ internal sealed class BukVacationEmployeeJob(IVacationSyncService sync) : IInteg
 
     public async Task<IntegrationJobResult> RunAsync(IntegrationJobContext context, CancellationToken cancellationToken)
     {
-        var employeeId = ReadEmployeeId(context.SettingsJson);
+        var employeeId = context.EmployeeId is { } requestedEmployeeId
+            ? requestedEmployeeId > 0
+                ? requestedEmployeeId
+                : throw new InvalidOperationException("El EmployeeID explícito de la ejecución debe ser mayor que 0.")
+            : ReadEmployeeId(context.SettingsJson);
         var result = await sync.SyncEmployeeWithRunAsync(context.ConnectionId, employeeId, context.IntegrationRunId, cancellationToken);
 
-        var notes = new List<string>();
+        var notes = new List<string> { $"EmployeeID={employeeId}." };
+        if (!string.IsNullOrWhiteSpace(result.OnboardingOutcome))
+        {
+            var onboardingDetail = string.IsNullOrWhiteSpace(result.OnboardingDetail)
+                ? null
+                : $" {result.OnboardingDetail}";
+            notes.Add($"Onboarding: {result.OnboardingOutcome}.{onboardingDetail}");
+        }
         if (result.AmbiguousEmployees > 0)
         {
             notes.Add(
@@ -330,8 +360,14 @@ internal sealed class BukVacationEmployeeJob(IVacationSyncService sync) : IInteg
             Fetched: result.Periods + result.Requests,
             Updated: result.Periods + result.Requests + result.LedgerUpdated,
             Missing: result.Missing,
-            Failed: result.BalancesFailed > 0 || result.AmbiguousEmployees > 0 || result.EmptyFeedsWithHistory > 0 ? 1 : 0,
-            Notes: notes.Count == 0 ? null : string.Join(" ", notes));
+            Failed: result.BalancesFailed > 0
+                    || result.AmbiguousEmployees > 0
+                    || result.EmptyFeedsWithHistory > 0
+                    || result.OnboardingPeriodMismatch > 0
+                    || result.OnboardingRequiresReview > 0
+                ? 1
+                : 0,
+            Notes: string.Join(" ", notes));
     }
 
     private static int ReadEmployeeId(string? settingsJson)

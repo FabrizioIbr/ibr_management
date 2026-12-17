@@ -323,7 +323,16 @@ internal sealed class VacationSyncService(
             EmployeesFailed: employeeSync.FailedIds.Count,
             EmployeeFailedIds: employeeSync.FailedIds.Count == 0 ? null : string.Join(", ", employeeSync.FailedIds.Order()),
             ProjectionBlocked: projectionBlockedIds.Count,
-            ProjectionBlockedIds: projectionBlockedIds.Count == 0 ? null : string.Join(", ", projectionBlockedIds.Order()));
+            ProjectionBlockedIds: projectionBlockedIds.Count == 0 ? null : string.Join(", ", projectionBlockedIds.Order()),
+            OnboardingGenerated: employeeSync.OnboardingGenerated,
+            OnboardingAlreadyIncorporated: employeeSync.OnboardingAlreadyIncorporated,
+            OnboardingWithoutValidEvidence: employeeSync.OnboardingWithoutValidEvidence,
+            OnboardingPeriodMismatch: employeeSync.OnboardingPeriodMismatch,
+            OnboardingRequiresReview: employeeSync.OnboardingRequiresReview,
+            OnboardingNormalized: employeeSync.OnboardingNormalized,
+            OnboardingNormalizedIds: JoinIds(employeeSync.OnboardingNormalizedIds),
+            OnboardingPeriodMismatchIds: JoinIds(employeeSync.OnboardingPeriodMismatchIds),
+            OnboardingRequiresReviewIds: JoinIds(employeeSync.OnboardingRequiresReviewIds));
     }
 
     private async Task<EmployeeSyncOutcome> SyncEmployeesAsync(
@@ -352,6 +361,15 @@ internal sealed class VacationSyncService(
         var newAmbiguousGroups = 0;
         var changedAmbiguousGroups = 0;
         var independentGroupsUpdated = 0;
+        var onboardingGenerated = 0;
+        var onboardingAlreadyIncorporated = 0;
+        var onboardingWithoutValidEvidence = 0;
+        var onboardingPeriodMismatch = 0;
+        var onboardingRequiresReview = 0;
+        var onboardingNormalized = 0;
+        var onboardingNormalizedIds = new ConcurrentBag<int>();
+        var onboardingPeriodMismatchIds = new ConcurrentBag<int>();
+        var onboardingRequiresReviewIds = new ConcurrentBag<int>();
         var projectionIds = new ConcurrentDictionary<int, byte>();
         var concurrency = Math.Clamp(options.Value.MaxDegreeOfParallelism, 1, 16);
         var definitions = await LoadVacationDefinitionsAsync(cancellationToken);
@@ -409,12 +427,15 @@ internal sealed class VacationSyncService(
                             if (stagedPeriods.EmptyWithoutHistory)
                             {
                                 Interlocked.Increment(ref emptyValid);
+                                Interlocked.Increment(ref onboardingWithoutValidEvidence);
                                 await PersistFeedAndEvidenceAsync(worker, employeeId, earned!,
                                     VacationConsolidationEvidenceResult.Empty, true, integrationRunId, null, null, token);
                             }
                             else if (stagedPeriods.EmptyWithHistory)
                             {
                                 emptyWithHistory.TryAdd(employeeId, 0);
+                                Interlocked.Increment(ref onboardingRequiresReview);
+                                onboardingRequiresReviewIds.Add(employeeId);
                                 await PersistFeedAndEvidenceAsync(worker, employeeId, earned!,
                                     VacationConsolidationEvidenceResult.Empty, false, integrationRunId,
                                     "Feed vacío inesperado; se conserva la evidencia local y se omiten los motores contables.", null, token);
@@ -422,6 +443,8 @@ internal sealed class VacationSyncService(
                             else if (stagedPeriods.AmbiguousGroups > 0)
                             {
                                 ambiguousEmployees.TryAdd(employeeId, 0);
+                                Interlocked.Increment(ref onboardingRequiresReview);
+                                onboardingRequiresReviewIds.Add(employeeId);
                                 Interlocked.Add(ref ambiguousGroupsPreserved, stagedPeriods.AmbiguousGroups);
                                 Interlocked.Add(ref newAmbiguousGroups, stagedPeriods.NewAmbiguousGroups);
                                 Interlocked.Add(ref changedAmbiguousGroups, stagedPeriods.ChangedAmbiguousGroups);
@@ -456,6 +479,31 @@ internal sealed class VacationSyncService(
                                     worker, closeService, employeeId, onboardingEvidence,
                                     today, clock.UtcStamp(), token);
                                 LogOnboardingResult(employeeId, onboarding);
+                                switch (onboarding.Outcome)
+                                {
+                                    case VacationEmployeeOnboardingOutcome.AperturaGenerada:
+                                        Interlocked.Increment(ref onboardingGenerated);
+                                        break;
+                                    case VacationEmployeeOnboardingOutcome.YaIncorporado:
+                                        Interlocked.Increment(ref onboardingAlreadyIncorporated);
+                                        break;
+                                    case VacationEmployeeOnboardingOutcome.SinEvidenciaValida:
+                                        Interlocked.Increment(ref onboardingWithoutValidEvidence);
+                                        break;
+                                    case VacationEmployeeOnboardingOutcome.IncompatibilidadPeriodo:
+                                        Interlocked.Increment(ref onboardingPeriodMismatch);
+                                        onboardingPeriodMismatchIds.Add(employeeId);
+                                        break;
+                                    case VacationEmployeeOnboardingOutcome.RequiereRevision:
+                                        Interlocked.Increment(ref onboardingRequiresReview);
+                                        onboardingRequiresReviewIds.Add(employeeId);
+                                        break;
+                                }
+                                if (!string.IsNullOrWhiteSpace(onboarding.NormalizationDetail))
+                                {
+                                    Interlocked.Increment(ref onboardingNormalized);
+                                    onboardingNormalizedIds.Add(employeeId);
+                                }
 
                                 var close = await VacationPeriodCloseV2.ApplyAsync(
                                     worker, closeService, employeeId, today, clock.UtcStamp(), token);
@@ -546,7 +594,11 @@ internal sealed class VacationSyncService(
             periods, processed, ledgerUpdated, failed.ToArray(), projectionIds.Keys.ToArray(),
             ambiguousEmployees.Keys.ToArray(), emptyWithHistory.Keys.ToArray(),
             newAmbiguousGroups, changedAmbiguousGroups, independentGroupsUpdated, emptyValid,
-            ambiguousGroupsPreserved);
+            ambiguousGroupsPreserved,
+            onboardingGenerated, onboardingAlreadyIncorporated, onboardingWithoutValidEvidence,
+            onboardingPeriodMismatch, onboardingRequiresReview, onboardingNormalized,
+            onboardingNormalizedIds.ToArray(), onboardingPeriodMismatchIds.ToArray(),
+            onboardingRequiresReviewIds.ToArray());
     }
 
     private StageTimer BeginStage(string name)
@@ -577,7 +629,16 @@ internal sealed class VacationSyncService(
         int ChangedAmbiguousGroups,
         int IndependentGroupsUpdated,
         int EmptyValidFeeds,
-        int AmbiguousGroupsPreserved);
+        int AmbiguousGroupsPreserved,
+        int OnboardingGenerated = 0,
+        int OnboardingAlreadyIncorporated = 0,
+        int OnboardingWithoutValidEvidence = 0,
+        int OnboardingPeriodMismatch = 0,
+        int OnboardingRequiresReview = 0,
+        int OnboardingNormalized = 0,
+        IReadOnlyCollection<int>? OnboardingNormalizedIds = null,
+        IReadOnlyCollection<int>? OnboardingPeriodMismatchIds = null,
+        IReadOnlyCollection<int>? OnboardingRequiresReviewIds = null);
 
     private async Task<ActiveEmployeesEligibility> LoadLocalEligibilityAsync(
         IbrDbContext db,
@@ -892,7 +953,18 @@ internal sealed class VacationSyncService(
                 BalancesUpdated: partialBalanceApplied ? 1 : 0,
                 BalancesFailed: partialBalanceApplied ? 0 : 1,
                 BalancesFailedIds: partialBalanceApplied ? null : employeeId.ToString(),
-                EmployeesProcessed: 1);
+                EmployeesProcessed: 1,
+                OnboardingWithoutValidEvidence: !isAmbiguous && apiPeriods.EmptyWithoutHistory ? 1 : 0,
+                OnboardingRequiresReview: isAmbiguous || apiPeriods.EmptyWithHistory ? 1 : 0,
+                OnboardingRequiresReviewIds: isAmbiguous || apiPeriods.EmptyWithHistory ? employeeId.ToString() : null,
+                OnboardingOutcome: isAmbiguous || apiPeriods.EmptyWithHistory
+                    ? VacationEmployeeOnboardingOutcome.RequiereRevision
+                    : VacationEmployeeOnboardingOutcome.SinEvidenciaValida,
+                OnboardingDetail: isAmbiguous
+                    ? "Feed earned_vacations ambiguo; onboarding omitido."
+                    : apiPeriods.EmptyWithHistory
+                        ? "Feed earned_vacations vacío con historial local; onboarding omitido."
+                        : "Feed earned_vacations vacío válido sin historial; sin evidencia para apertura.");
         }
         await PersistFeedAndEvidenceAsync(db, employeeId, earned,
             earned.Count == 0 ? VacationConsolidationEvidenceResult.Empty : VacationConsolidationEvidenceResult.CompleteValid,
@@ -982,7 +1054,18 @@ internal sealed class VacationSyncService(
             BalancesSkipped: 0,
             BalancesFailed: balanceApplied ? 0 : 1,
             BalancesFailedIds: balanceApplied ? null : employeeId.ToString(),
-            EmployeesProcessed: 1);
+            EmployeesProcessed: 1,
+            OnboardingGenerated: onboarding.Outcome == VacationEmployeeOnboardingOutcome.AperturaGenerada ? 1 : 0,
+            OnboardingAlreadyIncorporated: onboarding.Outcome == VacationEmployeeOnboardingOutcome.YaIncorporado ? 1 : 0,
+            OnboardingWithoutValidEvidence: onboarding.Outcome == VacationEmployeeOnboardingOutcome.SinEvidenciaValida ? 1 : 0,
+            OnboardingPeriodMismatch: onboarding.Outcome == VacationEmployeeOnboardingOutcome.IncompatibilidadPeriodo ? 1 : 0,
+            OnboardingRequiresReview: onboarding.Outcome == VacationEmployeeOnboardingOutcome.RequiereRevision ? 1 : 0,
+            OnboardingNormalized: string.IsNullOrWhiteSpace(onboarding.NormalizationDetail) ? 0 : 1,
+            OnboardingNormalizedIds: string.IsNullOrWhiteSpace(onboarding.NormalizationDetail) ? null : employeeId.ToString(),
+            OnboardingPeriodMismatchIds: onboarding.Outcome == VacationEmployeeOnboardingOutcome.IncompatibilidadPeriodo ? employeeId.ToString() : null,
+            OnboardingRequiresReviewIds: onboarding.Outcome == VacationEmployeeOnboardingOutcome.RequiereRevision ? employeeId.ToString() : null,
+            OnboardingOutcome: onboarding.Outcome,
+            OnboardingDetail: onboarding.NormalizationDetail ?? onboarding.Reason);
     }
 
     /// <summary>
@@ -1993,21 +2076,43 @@ internal sealed class VacationSyncService(
     {
         if (!result.Onboarded)
         {
-            logger.LogDebug(
-                "EmployeeID {EmployeeId}: incorporación V2 omitida ({Reason}).",
-                employeeId,
-                result.Kind);
+            if (result.Outcome is VacationEmployeeOnboardingOutcome.IncompatibilidadPeriodo
+                or VacationEmployeeOnboardingOutcome.RequiereRevision)
+            {
+                logger.LogWarning(
+                    "EmployeeID {EmployeeId}: onboarding V2 omitido ({Outcome}): {Reason}",
+                    employeeId,
+                    result.Outcome,
+                    result.Reason ?? result.Kind);
+            }
+            else
+            {
+                logger.LogInformation(
+                    "EmployeeID {EmployeeId}: onboarding V2 no generado ({Outcome}): {Reason}",
+                    employeeId,
+                    result.Outcome,
+                    result.Reason ?? result.Kind);
+            }
             return;
         }
 
         logger.LogInformation(
-            "EmployeeID {EmployeeId}: incorporado al Ledger V2 ({Kind}, vínculo {Vinculo}, " +
+            "EmployeeID {EmployeeId}: onboarding V2 generado ({Outcome}, {Kind}, vínculo {Vinculo}, " +
             "períodos {Periods}, devengos {Movements}).",
             employeeId,
+            result.Outcome,
             result.Kind,
             result.VinculoLaboralId,
             result.PeriodsCreated,
             result.MovementsCreated);
+
+        if (!string.IsNullOrWhiteSpace(result.NormalizationDetail))
+        {
+            logger.LogWarning(
+                "EmployeeID {EmployeeId}: normalización de período aplicada en onboarding V2: {Detail}",
+                employeeId,
+                result.NormalizationDetail);
+        }
 
         foreach (var warning in result.Warnings)
         {
@@ -2017,6 +2122,9 @@ internal sealed class VacationSyncService(
                 warning);
         }
     }
+
+    private static string? JoinIds(IReadOnlyCollection<int>? ids) =>
+        ids is { Count: > 0 } ? string.Join(", ", ids.Order()) : null;
 
     private void LogTruncasResult(int employeeId, VacationBukTruncasResult result)
     {

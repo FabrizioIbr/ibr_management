@@ -41,4 +41,15 @@ public sealed record VacationSyncResult(
     int EmployeesFailed = 0,
     string? EmployeeFailedIds = null,
     int ProjectionBlocked = 0,
-    string? ProjectionBlockedIds = null);
+    string? ProjectionBlockedIds = null,
+    int OnboardingGenerated = 0,
+    int OnboardingAlreadyIncorporated = 0,
+    int OnboardingWithoutValidEvidence = 0,
+    int OnboardingPeriodMismatch = 0,
+    int OnboardingRequiresReview = 0,
+    int OnboardingNormalized = 0,
+    string? OnboardingNormalizedIds = null,
+    string? OnboardingPeriodMismatchIds = null,
+    string? OnboardingRequiresReviewIds = null,
+    string? OnboardingOutcome = null,
+    string? OnboardingDetail = null);

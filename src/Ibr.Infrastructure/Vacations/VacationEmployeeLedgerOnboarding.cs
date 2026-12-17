@@ -32,14 +32,15 @@ internal static class VacationEmployeeLedgerOnboarding
             .AsNoTracking()
             .FirstOrDefaultAsync(item => item.EmployeeId == employeeId, cancellationToken);
         if (employee is null || employee.HireDate is null)
-            return VacationEmployeeLedgerOnboardingResult.Skipped("Sin fecha de ingreso");
+            return VacationEmployeeLedgerOnboardingResult.Skipped("Sin fecha de ingreso", VacationEmployeeOnboardingOutcome.SinEvidenciaValida);
 
         var hireDate = employee.HireDate.Value;
         if (hireDate > today)
-            return VacationEmployeeLedgerOnboardingResult.Skipped("Ingreso futuro");
+            return VacationEmployeeLedgerOnboardingResult.Skipped("Ingreso futuro", VacationEmployeeOnboardingOutcome.SinEvidenciaValida);
 
         if (await VacationOpeningReviewPolicy.HasPendingReviewAsync(db, employeeId, cancellationToken: cancellationToken))
-            return VacationEmployeeLedgerOnboardingResult.Skipped("Incidencia contable concreta en revisión");
+            return VacationEmployeeLedgerOnboardingResult.Skipped(
+                "Incidencia contable concreta en revisión", VacationEmployeeOnboardingOutcome.RequiereRevision);
 
         var vinculo = CesesClaves.VinculoLaboralId(employeeId, hireDate);
         var movements = await db.VacationMovements
@@ -53,11 +54,14 @@ internal static class VacationEmployeeLedgerOnboarding
 
         // La apertura promocionada y cualquier Ledger ajeno mandan: no se reescriben.
         if (current.Count > 0 && current.Any(movement => !IsOnboardingMovement(movement)))
-            return VacationEmployeeLedgerOnboardingResult.Skipped("Ya tiene Ledger para el vínculo");
+            return VacationEmployeeLedgerOnboardingResult.Skipped(
+                "Ya tiene Ledger para el vínculo", VacationEmployeeOnboardingOutcome.YaIncorporado);
 
-        var hasPeriods = await db.EmployeePeriods
+        var employeePeriods = await db.EmployeePeriods
             .AsNoTracking()
-            .AnyAsync(period => period.EmployeeId == employeeId, cancellationToken);
+            .Where(period => period.EmployeeId == employeeId)
+            .ToListAsync(cancellationToken);
+        var hasPeriods = employeePeriods.Count > 0;
         var hasOtherVinculo = movements.Any(movement =>
             !SameVinculo(movement.VinculoLaboralId, vinculo));
 
@@ -74,23 +78,37 @@ internal static class VacationEmployeeLedgerOnboarding
             .AsNoTracking()
             .ToDictionaryAsync(definition => definition.DefinitionId, cancellationToken);
 
-        var rows = BuildEvidenceRows(evidence, hireDate, today, definitions);
-        if (rows.Count == 0)
+        var build = BuildEvidenceRows(evidence, employee, hireDate, today, definitions, employeePeriods);
+        if (build.IdentityFailureReason is not null)
             return VacationEmployeeLedgerOnboardingResult.Skipped(
-                "Sin evidencia earned_vacations válida para el vínculo actual");
+                $"No se pudo validar el vínculo actual para normalizar el período: {build.IdentityFailureReason}",
+                VacationEmployeeOnboardingOutcome.RequiereRevision);
 
-        var periodsToCreate = rows
+        if (build.Rows.Count == 0)
+        {
+            if (build.MismatchReasons.Count > 0)
+                return VacationEmployeeLedgerOnboardingResult.Skipped(
+                    "Sin evidencia earned_vacations válida para el vínculo actual (incompatibilidad de período): " +
+                    string.Join("; ", build.MismatchReasons.Distinct(StringComparer.Ordinal)),
+                    VacationEmployeeOnboardingOutcome.IncompatibilidadPeriodo);
+
+            return VacationEmployeeLedgerOnboardingResult.Skipped(
+                "Sin evidencia earned_vacations válida para el vínculo actual",
+                VacationEmployeeOnboardingOutcome.SinEvidenciaValida);
+        }
+
+        var periodsToCreate = build.Rows
             .Select(row => row.Period)
             .Append(firstPeriod.Label)
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
         var created = 0;
-        var warnings = new List<string>();
+        var warnings = new List<string>(build.MismatchReasons);
 
-        foreach (var row in rows)
+        foreach (var row in build.Rows)
         {
-            var recordKey = $"{SourceRecordPrefix}{row.DefinitionId}:{row.Start:yyyy-MM-dd}:" +
+            var recordKey = $"{SourceRecordPrefix}{row.DefinitionId}:{row.OriginalStart:yyyy-MM-dd}:" +
                             $"{row.Proportional}:{row.Compensated}";
             var postingKey = $"{SourceRecordPrefix}{employeeId}:{row.Period}:{recordKey}";
 
@@ -149,27 +167,122 @@ internal static class VacationEmployeeLedgerOnboarding
 
         await EnsurePeriodRowsAsync(db, employeeId, periodsToCreate, hireDate, now, vinculo, cancellationToken);
 
+        var normalizationDetail = build.NormalizationDetails.Count == 0
+            ? null
+            : string.Join(" ", build.NormalizationDetails);
         return new VacationEmployeeLedgerOnboardingResult(
             Onboarded: true,
             Kind: kind,
             VinculoLaboralId: vinculo,
             PeriodsCreated: periodsToCreate.Count,
             MovementsCreated: created,
-            Warnings: warnings);
+            Warnings: warnings,
+            Outcome: VacationEmployeeOnboardingOutcome.AperturaGenerada,
+            Reason: null,
+            NormalizationDetail: normalizationDetail);
     }
 
-    private static List<EvidenceRow> BuildEvidenceRows(
+    private static EvidenceBuildOutcome BuildEvidenceRows(
         IReadOnlyList<BukEarnedVacation> evidence,
+        Employee employee,
         DateOnly hireDate,
         DateOnly today,
-        IReadOnlyDictionary<int, VacationDefinition> definitions)
+        IReadOnlyDictionary<int, VacationDefinition> definitions,
+        IReadOnlyList<EmployeePeriod> employeePeriods)
     {
         var rows = new List<EvidenceRow>();
+        var mismatchReasons = new List<string>();
+        var normalizationDetails = new List<string>();
+        string? identityFailure = null;
+        IReadOnlyList<VacationLaborLink>? links = null;
+        var linksResolved = false;
+        var expectedVinculo = CesesClaves.VinculoLaboralId(employee.EmployeeId, hireDate);
+
+        bool EnsureCurrentLink()
+        {
+            if (linksResolved) return identityFailure is null;
+            linksResolved = true;
+            try
+            {
+                links = VacationLaborLinkResolver.Resolve(employee, employeePeriods);
+            }
+            catch (InvalidOperationException exception)
+            {
+                identityFailure = exception.Message;
+                return false;
+            }
+
+            var current = VacationLaborLinkResolver.Current(links);
+            if (current is null
+                || !current.IsCurrent
+                || current.HireDate != hireDate
+                || !string.Equals(current.VinculoLaboralId, expectedVinculo, StringComparison.OrdinalIgnoreCase))
+            {
+                identityFailure =
+                    $"El vínculo vigente no coincide con HireDate {hireDate:yyyy-MM-dd} y clave {expectedVinculo}.";
+                return false;
+            }
+
+            return true;
+        }
+
         foreach (var item in evidence)
         {
-            if (!DateOnly.TryParse(item.PeriodStartDate, out var start)) continue;
-            if (start < hireDate || start > today) continue;
+            if (!DateOnly.TryParse(item.PeriodStartDate, out var start))
+            {
+                mismatchReasons.Add($"PeriodStartDate inválido '{item.PeriodStartDate}'");
+                continue;
+            }
             if (item.EarnedDays <= 0m) continue;
+
+            var normalized = false;
+            var effectiveStart = start;
+            if (start < hireDate)
+            {
+                var canNormalize = start == hireDate.AddYears(-1)
+                                   && item.Proportional == true
+                                   && item.Compensated != true;
+                if (!canNormalize)
+                {
+                    mismatchReasons.Add(
+                        $"PeriodStartDate {start:yyyy-MM-dd} anterior a HireDate {hireDate:yyyy-MM-dd}");
+                    continue;
+                }
+
+                if (!EnsureCurrentLink() || links is null)
+                    continue;
+
+                VacationLaborLink? priorLink;
+                try
+                {
+                    priorLink = VacationLaborLinkResolver.ResolveForDate(links, start);
+                }
+                catch (InvalidOperationException exception)
+                {
+                    identityFailure ??= exception.Message;
+                    continue;
+                }
+
+                if (priorLink is not null)
+                {
+                    mismatchReasons.Add(
+                        $"PeriodStartDate {start:yyyy-MM-dd} corresponde al vínculo anterior " +
+                        $"{priorLink.VinculoLaboralId}, no al vínculo actual {expectedVinculo}; no se normaliza.");
+                    continue;
+                }
+
+                effectiveStart = hireDate;
+                normalized = true;
+                normalizationDetails.Add(
+                    $"PeriodStartDate {start:yyyy-MM-dd} normalizado a {hireDate:yyyy-MM-dd} para el vínculo actual " +
+                    $"{expectedVinculo} (truncas proporcionales con desfase exacto de un año; evidencia original Buk conservada).");
+            }
+            else if (start > today)
+            {
+                mismatchReasons.Add(
+                    $"PeriodStartDate {start:yyyy-MM-dd} posterior a hoy {today:yyyy-MM-dd}");
+                continue;
+            }
 
             var bagKind = BukDefinitionBag.Of(
                 item.VacationDefinitionId,
@@ -183,12 +296,22 @@ internal static class VacationEmployeeLedgerOnboarding
                 _ => VacationMovementBag.Legales,
             };
 
-            var period = VacationPeriodResolver.Resolve(start, hireDate);
-            if (period is null) continue;
+            var period = VacationPeriodResolver.Resolve(effectiveStart, hireDate);
+            if (period is null)
+            {
+                mismatchReasons.Add($"No se pudo resolver el período para {effectiveStart:yyyy-MM-dd}");
+                continue;
+            }
 
-            var earnedAt = DateOnly.TryParse(item.EarnedAt, out var earned) ? earned : start;
+            var earnedAt = DateOnly.TryParse(item.EarnedAt, out var earned)
+                ? earned
+                : (normalized ? effectiveStart : start);
+            if (normalized && earnedAt < hireDate)
+                earnedAt = effectiveStart;
+
             rows.Add(new EvidenceRow(
                 item.VacationDefinitionId,
+                effectiveStart,
                 start,
                 period.Label,
                 bag,
@@ -198,7 +321,7 @@ internal static class VacationEmployeeLedgerOnboarding
                 item.Compensated == true));
         }
 
-        return rows;
+        return new EvidenceBuildOutcome(rows, normalizationDetails, mismatchReasons, identityFailure);
     }
 
     private static async Task EnsurePeriodRowsAsync(
@@ -283,12 +406,28 @@ internal static class VacationEmployeeLedgerOnboarding
     private sealed record EvidenceRow(
         int? DefinitionId,
         DateOnly Start,
+        DateOnly OriginalStart,
         string Period,
         string Bag,
         decimal Days,
         DateOnly Date,
         bool Proportional,
         bool Compensated);
+
+    private sealed record EvidenceBuildOutcome(
+        List<EvidenceRow> Rows,
+        List<string> NormalizationDetails,
+        List<string> MismatchReasons,
+        string? IdentityFailureReason);
+}
+
+internal static class VacationEmployeeOnboardingOutcome
+{
+    public const string AperturaGenerada = "Apertura generada";
+    public const string YaIncorporado = "Colaborador ya incorporado";
+    public const string SinEvidenciaValida = "Sin evidencia válida";
+    public const string IncompatibilidadPeriodo = "Incompatibilidad de período";
+    public const string RequiereRevision = "Requiere revisión";
 }
 
 internal sealed record VacationEmployeeLedgerOnboardingResult(
@@ -297,8 +436,13 @@ internal sealed record VacationEmployeeLedgerOnboardingResult(
     string? VinculoLaboralId,
     int PeriodsCreated,
     int MovementsCreated,
-    IReadOnlyList<string> Warnings)
+    IReadOnlyList<string> Warnings,
+    string Outcome = VacationEmployeeOnboardingOutcome.SinEvidenciaValida,
+    string? Reason = null,
+    string? NormalizationDetail = null)
 {
-    public static VacationEmployeeLedgerOnboardingResult Skipped(string reason) =>
-        new(false, reason, null, 0, 0, []);
+    public static VacationEmployeeLedgerOnboardingResult Skipped(
+        string reason,
+        string outcome = VacationEmployeeOnboardingOutcome.SinEvidenciaValida) =>
+        new(false, reason, null, 0, 0, [], outcome, reason);
 }
