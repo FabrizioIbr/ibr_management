@@ -20,7 +20,10 @@ public sealed record VacationEffectiveAssignmentRow(
     decimal Days,
     string? VinculoLaboralId,
     string? EarningPeriodId,
-    bool IdentidadCompleta);
+    bool IdentidadCompleta)
+{
+    public DateOnly MovementDate { get; init; }
+}
 
 /// <summary>
 /// Fuente única del goce efectivo por asignación. El reverso se identifica por
@@ -76,6 +79,7 @@ public static class VacationEffectiveAssignments
                 assignment.VinculoLaboralId,
                 assignment.EarningPeriodId,
                 MovementDays = assignment.Movement.Days,
+                MovementDate = assignment.Movement.Date,
             })
             .ToListAsync(cancellationToken);
 
@@ -133,7 +137,10 @@ public static class VacationEffectiveAssignments
                     row.EarningPeriodId,
                     IdentidadCompleta: !string.IsNullOrWhiteSpace(row.VinculoLaboralId)
                                         && !string.IsNullOrWhiteSpace(row.EarningPeriodId)
-                                        && !string.IsNullOrWhiteSpace(row.Period)));
+                                        && !string.IsNullOrWhiteSpace(row.Period))
+                {
+                    MovementDate = row.MovementDate
+                });
             }
         }
 

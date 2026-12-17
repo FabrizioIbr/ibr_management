@@ -98,6 +98,57 @@ public sealed class IndicatorFunnelTests
     }
 
     [Fact]
+    public void Ejecutado_v2_usa_fecha_contable_y_no_reincorpora_reservas_sin_movimiento()
+    {
+        var effectiveGoce = new FunnelAllocation(
+            34350, new DateOnly(2026, 12, 2), new DateOnly(2026, 12, 2),
+            new DateOnly(2026, 12, 31), 1m, LedgerId: 1, BagType: "Legales",
+            EffectiveMovementDate: new DateOnly(2026, 12, 2), AlwaysRisk: false,
+            Period: "2025-2026", VinculoLaboralId: "link", EarningPeriodId: "2025-2026");
+
+        var entry = IndicatorFunnelCalculator.Compute(new FunnelInput(
+            new YearMonth(2026, 12), new DateOnly(2026, 12, 17),
+            [new FifoSlice(21m, new DateOnly(2026, 12, 31), Period: "2025-2026", BagType: "Legales", LedgerId: 1)],
+            [], [Request(37584, new DateOnly(2026, 12, 17), new DateOnly(2026, 12, 17), "approved")],
+            HorizonMonths: 3, Allocations: [effectiveGoce]));
+
+        Assert.Equal(1m, entry.Ejecutado);
+        Assert.Equal(1m, entry.Registrado);
+    }
+
+    [Fact]
+    public void Ciclo_v2_mantiene_categorias_mutuamente_excluyentes_en_el_escenario_de_23_dias()
+    {
+        var start = new DateOnly(2027, 1, 1);
+        var firstBooking = new DateOnly(2027, 1, 1);
+        var entry = IndicatorFunnelCalculator.Compute(new FunnelInput(
+            new YearMonth(2027, 1), new DateOnly(2027, 1, 31),
+            [new FifoSlice(23m, new DateOnly(2027, 1, 31), Period: "2025-2026", BagType: "Legales", LedgerId: 77)],
+            [
+                new FunnelPlan(10, new DateOnly(2027, 1, 12), new DateOnly(2027, 1, 14), DateTime.UtcNow),
+                new FunnelPlan(11, new DateOnly(2027, 1, 15), new DateOnly(2027, 1, 15), DateTime.UtcNow)
+            ],
+            [
+                Request(1, firstBooking, new DateOnly(2027, 1, 4), "approved"),
+                Request(2, new DateOnly(2027, 1, 5), new DateOnly(2027, 1, 11), "approved"),
+                Request(3, new DateOnly(2027, 1, 12), new DateOnly(2027, 1, 14), "submitted", matchedExact: false, matchedPlanId: 10)
+            ],
+            HorizonMonths: 3,
+            Allocations: Enumerable.Range(1, 4).Select(day => new FunnelAllocation(
+                1, new DateOnly(2027, 1, day), new DateOnly(2027, 1, day), new DateOnly(2027, 1, 31),
+                1m, LedgerId: 77, BagType: "Legales", EffectiveMovementDate: new DateOnly(2027, 1, day),
+                Period: "2025-2026", VinculoLaboralId: "link", EarningPeriodId: "2025-2026")).ToList()));
+
+        Assert.Equal(23m, entry.Necesario);
+        Assert.Equal(15m, entry.CoberturaRiesgo);
+        Assert.Equal(8m, entry.Remanente);
+        Assert.Equal(11m, entry.RegistradoTotal);
+        Assert.Equal(4m, entry.EjecutadoTotal);
+        Assert.Equal(12m, entry.Necesario - entry.RegistradoTotal);
+        Assert.Equal(19m, entry.Necesario - entry.EjecutadoTotal);
+    }
+
+    [Fact]
     public void Bianco_enero_2027()
     {
         var planA = new FunnelPlan(11, new DateOnly(2027, 1, 13), new DateOnly(2027, 1, 14), new DateTime(2026, 12, 1, 0, 0, 0, DateTimeKind.Utc));

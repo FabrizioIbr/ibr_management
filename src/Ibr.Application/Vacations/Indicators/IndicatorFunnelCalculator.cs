@@ -72,7 +72,7 @@ public static class IndicatorFunnelCalculator
             .ToList();
 
         decimal ejecutadoRiesgo, ejecutadoTotal, cortado;
-        if (input.Allocations is { Count: > 0 } allocations)
+        if (input.Allocations is { } allocations)
         {
             // Fuente única de verdad: las asignaciones reales del motor FIFO.
             (ejecutadoRiesgo, ejecutadoTotal) = ExecutedFromTrace(allocations, reportStart, activityEnd, input.Today, horizonEnd);
@@ -231,6 +231,22 @@ public static class IndicatorFunnelCalculator
 
         foreach (var allocation in allocations)
         {
+            if (allocation.EffectiveMovementDate is { } movementDate)
+            {
+                if (movementDate < reportStart || movementDate > today || movementDate > reportEnd) continue;
+                var effectiveDays = Math.Max(0m, allocation.Days);
+                if (effectiveDays <= 0m) continue;
+
+                total += effectiveDays;
+                if (!allocation.IsProtectedAccumulation
+                    && (allocation.AlwaysRisk
+                        || allocation.Expiration is { } effectiveExpiration
+                           && effectiveExpiration >= reportStart
+                           && effectiveExpiration <= horizonEnd))
+                    risk += effectiveDays;
+                continue;
+            }
+
             var start = allocation.AllocationStart > reportStart ? allocation.AllocationStart : reportStart;
             var end = allocation.AllocationEnd < today ? allocation.AllocationEnd : today;
             if (end > reportEnd) end = reportEnd;

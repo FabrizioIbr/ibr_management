@@ -107,6 +107,18 @@ internal sealed class VacationAlertReportBuilder(
         var requestsByEmployee = requests
             .GroupBy(request => request.EmployeeId)
             .ToDictionary(group => group.Key, group => (IReadOnlyList<VacationRequest>)group.ToList());
+        var effectiveGoce = await VacationEffectiveAssignments.LoadAsync(
+            db, employeeIds, cancellationToken, goceOnly: true);
+        var ledgerPostedGoceRequestIds = effectiveGoce
+            .Where(item => item.MovementDate <= asOf)
+            .GroupBy(item => (item.EmployeeId, item.VacationId))
+            .Where(group => requestsByEmployee.GetValueOrDefault(group.Key.EmployeeId, [])
+                .FirstOrDefault(request => request.VacationId == group.Key.VacationId) is { } request
+                && group.Sum(item => item.Days) >= request.CalendarDays)
+            .GroupBy(group => group.Key.EmployeeId)
+            .ToDictionary(
+                group => group.Key,
+                group => (IReadOnlySet<int>)group.Select(item => item.Key.VacationId).ToHashSet());
         var ledgerByEmployee = ledger.Rows
             .GroupBy(row => row.EmployeeId)
             .ToDictionary(group => group.Key, group => (IReadOnlyList<VacationLedgerFinal>)group.ToList());
@@ -143,6 +155,10 @@ internal sealed class VacationAlertReportBuilder(
                 PlanningCoverageReader.MapRequests(employeeRequests),
                 HistoricalRegularizationStart: planningControlOptions?.Value.FechaInicioControlPlanificacion
                     ?? PlanificacionControlOptions.DefaultStart));
+            coverage = ExcludeLedgerPostedGoceCoverage(
+                coverage,
+                ledgerPostedGoceRequestIds.GetValueOrDefault(employee.EmployeeId)
+                    ?? (IReadOnlySet<int>)new HashSet<int>());
             coverageByEmployee[employee.EmployeeId] = coverage;
             var risk = VacationAlertRiskCalculator.Calculate(
                 employee.EmployeeId,
@@ -569,6 +585,27 @@ internal sealed class VacationAlertReportBuilder(
             }
         }
         return result;
+    }
+
+    private static PlanningCoverageResult ExcludeLedgerPostedGoceCoverage(
+        PlanningCoverageResult coverage,
+        IReadOnlySet<int> postedGoceRequestIds)
+    {
+        if (postedGoceRequestIds.Count == 0) return coverage;
+        var items = coverage.CoverageItems
+            .Where(item => item.RequestId is not { } requestId || !postedGoceRequestIds.Contains(requestId))
+            .ToList();
+        var localDays = items.Where(item => item.Kind == PlanningCoverageKind.Local).Sum(item => item.Days);
+        var conciliatedDays = items.Where(item => item.Kind == PlanningCoverageKind.Conciliated).Sum(item => item.Days);
+        var totalDays = localDays + conciliatedDays;
+        return coverage with
+        {
+            CoverageItems = items,
+            LocalUnconciliatedDays = localDays,
+            ConciliatedBukDays = conciliatedDays,
+            TotalPlanningCoverageDays = totalDays,
+            PendingPlanningDays = Math.Max(0m, coverage.TargetDays - totalDays)
+        };
     }
 
     private static int ScopeRank(string section) => section switch

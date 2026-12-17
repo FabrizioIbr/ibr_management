@@ -1,3 +1,4 @@
+using Ibr.Application.Auth;
 using Ibr.Application.Vacations;
 using Ibr.Application.Vacations.Indicators;
 using Ibr.Application.Vacations.Planning;
@@ -8,6 +9,7 @@ using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using System.Data.Common;
+using Xunit.Abstractions;
 using Xunit;
 
 namespace Ibr.Tests;
@@ -16,7 +18,7 @@ namespace Ibr.Tests;
 /// El refresco operativo de snapshots (guardar/cancelar plan, sync BUK) no debe reescribir un mes
 /// cerrado; solo un recÃ¡lculo histÃ³rico explÃ­cito puede hacerlo.
 /// </summary>
-public sealed class IndicatorSnapshotRefreshTests : IAsyncLifetime
+public sealed class IndicatorSnapshotRefreshTests(ITestOutputHelper output) : IAsyncLifetime
 {
     private SqliteConnection _connection = null!;
     private DbContextOptions<IbrDbContext> _options = null!;
@@ -107,6 +109,15 @@ public sealed class IndicatorSnapshotRefreshTests : IAsyncLifetime
                     Anio = 2027, Mes = 1, CicloHito = "operativo", VersionCalculo = 1,
                     EmployeeId = 50002, DiasNecesarios = 99m
                 });
+            seed.IndicatorCaptureManifests.Add(new IndicatorCaptureManifest
+            {
+                Anio = 2026, Mes = 12, CicloHito = "apertura", VersionCalculo = 2,
+                InicioHorizonte = new DateOnly(2026, 12, 1), FinHorizonte = new DateOnly(2027, 2, 28),
+                FechaProgramada = new DateOnly(2026, 12, 5), FechaReferencia = new DateOnly(2026, 12, 5),
+                FechaCapturaUtc = new DateTime(2026, 12, 5, 5, 0, 0, DateTimeKind.Utc),
+                Estado = "Capturada", UniversoEsperado = 3, FilasCapturadas = 3,
+                UniversoEvaluado = 3, Finalizada = true
+            });
             await seed.SaveChangesAsync();
         }
 
@@ -123,6 +134,69 @@ public sealed class IndicatorSnapshotRefreshTests : IAsyncLifetime
         var future = Assert.Single(result.FutureRisk);
         Assert.Equal(50003, future.EmployeeId);
         Assert.Equal(2m, future.Dias);
+    }
+
+    [Fact]
+    public async Task Lectura_de_resumen_usa_solo_el_snapshot_y_sus_detalles_de_necesidad()
+    {
+        await using (var seed = new IbrDbContext(_options))
+        {
+            var ledger = new VacationLedgerFinal
+            {
+                EmployeeId = 50000, Period = "2025-2026", BagType = VacationLedgerCategory.Legales,
+                PendingBalance = 5m, MaxUseDate = new DateOnly(2027, 1, 31), IsCurrent = true,
+                CalculatedAt = new DateTime(2026, 12, 5, 0, 0, 0, DateTimeKind.Utc)
+            };
+            seed.LedgerFinales.Add(ledger);
+            seed.IndicatorSnapshots.Add(new IndicatorSnapshot
+            {
+                Anio = 2026, Mes = 12, CicloHito = "apertura", VersionCalculo = 2,
+                EmployeeId = 50000, DiasNecesarios = 5m, DiasPlanificados = 3m,
+                DiasRegistrados = 2m, DiasEjecutados = 1m,
+                ActualizadoEn = new DateTime(2026, 12, 5, 0, 0, 0, DateTimeKind.Utc)
+            });
+            seed.IndicatorCaptureManifests.Add(new IndicatorCaptureManifest
+            {
+                Anio = 2026, Mes = 12, CicloHito = "apertura", VersionCalculo = 2,
+                InicioHorizonte = new DateOnly(2026, 12, 1), FinHorizonte = new DateOnly(2027, 2, 28),
+                FechaProgramada = new DateOnly(2026, 12, 5), FechaReferencia = new DateOnly(2026, 12, 5),
+                Estado = "Capturada", UniversoEsperado = 1, FilasCapturadas = 1,
+                UniversoEvaluado = 1, Finalizada = true
+            });
+            await seed.SaveChangesAsync();
+            var snapshot = await seed.IndicatorSnapshots.SingleAsync(row => row.EmployeeId == 50000 && row.Mes == 12);
+            seed.IndicatorSnapshotNeedDetails.Add(new IndicatorSnapshotNeedDetail
+            {
+                SnapshotId = snapshot.SnapshotId, EmployeeId = snapshot.EmployeeId, LedgerId = ledger.Id,
+                Periodo = "2025-2026", EarningPeriodId = "2025-2026", Bolsa = VacationLedgerCategory.Legales,
+                FechaVencimiento = new DateOnly(2027, 1, 31), Clasificacion = "por-vencer", DiasNecesarios = 5m,
+                InicioHorizonte = new DateOnly(2026, 12, 1), FinHorizonte = new DateOnly(2027, 2, 28),
+                NeedKey = IndicatorNeedProjector.BuildKey(50000, null, "2025-2026", "2025-2026",
+                    VacationLedgerCategory.Legales, new DateOnly(2027, 1, 31))
+            });
+            await seed.SaveChangesAsync();
+        }
+
+        var service = new IndicatorSnapshotService(new TestDbContextFactory(_options),
+            new FixedClock(new DateTimeOffset(2026, 12, 17, 12, 0, 0, TimeSpan.Zero)), new FakeSettings());
+        _interceptor.Reset();
+        var summaryTimer = System.Diagnostics.Stopwatch.StartNew();
+        var result = await service.GetAsync(new IndicatorQuery(2026, 12, "ciclo"), 0,
+            unrestricted: true, summaryOnly: true);
+        summaryTimer.Stop();
+        output.WriteLine($"Resumen snapshot SQLite sintético: {summaryTimer.Elapsed.TotalMilliseconds:0.##} ms; consultas SQL={_interceptor.TotalCount}; filas={result.Rows.Count}.");
+
+        Assert.Single(result.Rows);
+        Assert.Equal(5m, result.Totales.Necesario);
+        var dueMonth = Assert.Single(result.FutureRisk);
+        Assert.Equal(2027, dueMonth.Anio);
+        Assert.Equal(1, dueMonth.Mes);
+        Assert.Equal(5m, dueMonth.Dias);
+        Assert.Empty(result.CycleHistory);
+        Assert.Empty(result.CycleMilestones);
+        Assert.Equal(0, _interceptor.CountContaining("Vacaciones_LedgerFinal"));
+        Assert.Equal(0, _interceptor.CountContaining("Solicitudes_Vacaciones"));
+        Assert.Equal(0, _interceptor.CountContaining("Planificacion_Vacaciones"));
     }
 
     [Fact]
@@ -186,9 +260,9 @@ public sealed class IndicatorSnapshotRefreshTests : IAsyncLifetime
         await using var db = new IbrDbContext(_options);
         var snapshot = await db.IndicatorSnapshots.AsNoTracking()
             .SingleAsync(item => item.EmployeeId == 50000 && item.Anio == 2026 && item.Mes == 12);
-        // Abajo: 3 vencidos + 22 por vencer, menos 5 truncos = 20 elegibles. El goce de 8
-        // reconstruye la apertura: riesgo 3 + 22 + 8 = 33; saldo elegible actual = 20.
-        Assert.Equal(33m, snapshot.DiasNecesarios);
+        // El embudo reconoce 8 días por las fechas aprobadas, pero sin asignaciones contables
+        // efectivas no se reincorporan a la apertura operativa.
+        Assert.Equal(25m, snapshot.DiasNecesarios);
         Assert.Equal(25m, snapshot.DiasSaldoRiesgo);
         Assert.Equal(8m, snapshot.DiasPlanificados);
         Assert.Equal(8m, snapshot.DiasRegistrados);
@@ -209,10 +283,379 @@ public sealed class IndicatorSnapshotRefreshTests : IAsyncLifetime
         await using var laterDb = new IbrDbContext(_options);
         var laterSnapshot = await laterDb.IndicatorSnapshots.AsNoTracking()
             .SingleAsync(item => item.EmployeeId == 50000 && item.Anio == 2026 && item.Mes == 12);
-        Assert.Equal(33m, laterSnapshot.DiasNecesarios);
+        Assert.Equal(25m, laterSnapshot.DiasNecesarios);
         Assert.Equal(33m, laterSnapshot.DiasNecesariosDevengo);
         Assert.Equal(25m, laterSnapshot.DiasSaldoRiesgo);
         Assert.Equal(25m, laterSnapshot.DiasSaldoDevengo);
+    }
+
+    [Fact]
+    public async Task Solicitud_aprobada_que_empieza_hoy_sin_movimiento_no_se_reincorpora()
+    {
+        const string period = "2024-2025";
+        const string link = "BUK:50000:2024-01-01";
+        await SeedAccountAsync(30m, 21m, new DateOnly(2026, 12, 31), period, link);
+        await AddRequestAsync(37584, new DateOnly(2026, 12, 17), new DateOnly(2026, 12, 17), 1m);
+
+        var snapshot = await RecalculateAsync(2026, 12, new DateOnly(2026, 12, 17));
+
+        Assert.Equal(1m, snapshot.DiasEjecutados);
+        Assert.Equal(21m, snapshot.DiasNecesarios);
+    }
+
+    [Fact]
+    public async Task Erick_reincorpora_consumo_contable_y_no_la_reserva_aprobada()
+    {
+        await using var db = new IbrDbContext(_options);
+        const string period = "2024-2025";
+        const string link = "BUK:50000:2024-01-01";
+        await SeedAccountAsync(30m, 21m, new DateOnly(2026, 12, 31), period, link);
+        var accrued = NewMovement(VacationMovementType.Devengo, 30m, new DateOnly(2024, 1, 1), period, link, 100);
+        var november = NewMovement(VacationMovementType.Goce, -8m, new DateOnly(2026, 11, 20), period, link, 101, 34349);
+        var december = NewMovement(VacationMovementType.Goce, -1m, new DateOnly(2026, 12, 2), period, link, 102, 34350);
+        db.VacationMovements.AddRange(accrued, november, december);
+        await db.SaveChangesAsync();
+        db.VacationRequestAssignments.AddRange(
+            Assignment(34349, november.Id, 8m, period, link),
+            Assignment(34350, december.Id, 1m, period, link));
+        await AddRequestAsync(34349, new DateOnly(2026, 11, 20), new DateOnly(2026, 11, 27), 8m);
+        await AddRequestAsync(34350, new DateOnly(2026, 12, 2), new DateOnly(2026, 12, 2), 1m);
+        await AddRequestAsync(37584, new DateOnly(2026, 12, 17), new DateOnly(2026, 12, 17), 1m);
+        await db.SaveChangesAsync();
+
+        var snapshot = await RecalculateAsync(2026, 12, new DateOnly(2026, 12, 17));
+
+        Assert.Equal(2m, snapshot.DiasEjecutados); // El embudo también reconoce la reserva que empieza hoy.
+        Assert.Equal(22m, snapshot.DiasNecesarios); // 21 de saldo + solo 1 ya contabilizado.
+    }
+
+    [Fact]
+    public async Task Apertura_v2_congela_necesidad_original_y_separa_goce_de_reserva()
+    {
+        const string period = "2025-2026";
+        const string link = "BUK:50000:2025-01-01";
+        await SeedAccountAsync(30m, 21m, new DateOnly(2026, 12, 31), period, link);
+        int consumedMovementId;
+        int novemberMovementId;
+        await using (var db = new IbrDbContext(_options))
+        {
+            db.VacationMovements.Add(NewMovement(VacationMovementType.Devengo, 30m, new DateOnly(2025, 1, 1), period, link, 499));
+            var november = NewMovement(VacationMovementType.Goce, -8m, new DateOnly(2026, 11, 20), period, link, 498, 34349);
+            var consumed = NewMovement(VacationMovementType.Goce, -1m, new DateOnly(2026, 12, 2), period, link, 500, 34350);
+            db.VacationMovements.AddRange(november, consumed);
+            await db.SaveChangesAsync();
+            novemberMovementId = november.Id;
+            consumedMovementId = consumed.Id;
+        }
+        Assert.True(consumedMovementId > 0);
+        await AddRequestAsync(34349, new DateOnly(2026, 11, 20), new DateOnly(2026, 11, 27), 8m);
+        await AddRequestAsync(34350, new DateOnly(2026, 12, 2), new DateOnly(2026, 12, 2), 1m);
+        await AddRequestAsync(37584, new DateOnly(2026, 12, 17), new DateOnly(2026, 12, 17), 1m);
+        await using (var db = new IbrDbContext(_options))
+        {
+            db.VacationRequestAssignments.Add(Assignment(34349, novemberMovementId, 8m, period, link));
+            db.VacationRequestAssignments.Add(Assignment(34350, consumedMovementId, 1m, period, link));
+            await db.SaveChangesAsync();
+        }
+
+        var service = new IndicatorSnapshotService(new TestDbContextFactory(_options),
+            new FixedClock(new DateTimeOffset(2026, 12, 17, 12, 0, 0, TimeSpan.Zero)), new FakeSettings());
+        var result = await service.CaptureAsync(2026, 12, SnapshotMode.Apertura,
+            captureDate: new DateOnly(2026, 12, 17), allowOffSchedule: true);
+
+        Assert.Equal(1, result.Empleados);
+        await using var verify = new IbrDbContext(_options);
+        var snapshot = await verify.IndicatorSnapshots.AsNoTracking()
+            .SingleAsync(row => row.EmployeeId == 50000 && row.Anio == 2026 && row.Mes == 12
+                && row.CicloHito == "apertura" && row.VersionCalculo == 2);
+        Assert.Equal(22m, snapshot.DiasNecesarios);
+        Assert.Equal(1m, snapshot.DiasEjecutados);
+        Assert.Equal(2m, snapshot.DiasRegistrados);
+    }
+
+    [Fact]
+    public async Task Versionado_de_apertura_preserva_la_captura_y_rechaza_reintento_con_version_previa()
+    {
+        const string period = "2025-2026";
+        const string link = "BUK:50000:2025-01-01";
+        await SeedAccountAsync(30m, 21m, new DateOnly(2026, 12, 31), period, link);
+        int novemberMovementId;
+        int consumedMovementId;
+        await using (var db = new IbrDbContext(_options))
+        {
+            db.VacationMovements.Add(NewMovement(VacationMovementType.Devengo, 30m, new DateOnly(2025, 1, 1), period, link, 599));
+            var novemberConsumed = NewMovement(VacationMovementType.Goce, -8m, new DateOnly(2026, 11, 20), period, link, 598, 39000);
+            var consumed = NewMovement(VacationMovementType.Goce, -1m, new DateOnly(2026, 12, 2), period, link, 600, 39001);
+            db.VacationMovements.AddRange(novemberConsumed, consumed);
+            await db.SaveChangesAsync();
+            novemberMovementId = novemberConsumed.Id;
+            consumedMovementId = consumed.Id;
+        }
+        await AddRequestAsync(39000, new DateOnly(2026, 11, 20), new DateOnly(2026, 11, 27), 8m);
+        await AddRequestAsync(39001, new DateOnly(2026, 12, 2), new DateOnly(2026, 12, 2), 1m);
+        await AddRequestAsync(39002, new DateOnly(2026, 12, 17), new DateOnly(2026, 12, 17), 1m);
+        await using (var db = new IbrDbContext(_options))
+        {
+            db.VacationRequestAssignments.Add(Assignment(39000, novemberMovementId, 8m, period, link));
+            db.VacationRequestAssignments.Add(Assignment(39001, consumedMovementId, 1m, period, link));
+            await db.SaveChangesAsync();
+        }
+
+        var clock = new FixedClock(new DateTimeOffset(2026, 12, 17, 12, 0, 0, TimeSpan.Zero));
+        var snapshotService = new IndicatorSnapshotService(new TestDbContextFactory(_options), clock, new FakeSettings());
+        await snapshotService.CaptureAsync(2026, 12, SnapshotMode.Apertura,
+            captureDate: new DateOnly(2026, 12, 17), allowOffSchedule: true, captureVersion: 5);
+        var versioning = new IndicatorOpeningVersionService(new TestDbContextFactory(_options), snapshotService,
+            clock, new AllowWritesGuard());
+
+        var attempts = await Task.WhenAll(
+            TryVersionAsync(versioning),
+            TryVersionAsync(versioning));
+
+        Assert.Single(attempts, result => result is not null);
+        Assert.Single(attempts, result => result is null);
+        await using var verify = new IbrDbContext(_options);
+        var versions = await verify.IndicatorSnapshots.AsNoTracking()
+            .Where(row => row.Anio == 2026 && row.Mes == 12 && row.EmployeeId == 50000
+                && row.CicloHito == "apertura" && row.VersionCalculo == 2)
+            .OrderBy(row => row.CapturaVersion)
+            .ToListAsync();
+        Assert.Equal(new short[] { 5, 6 }, versions.Select(row => row.CapturaVersion));
+        Assert.All(versions, row => Assert.Equal(22m, row.DiasNecesarios));
+        Assert.All(versions, row => Assert.Equal(1m, row.DiasEjecutados));
+
+        await using (var seedInvalid = new IbrDbContext(_options))
+        {
+            seedInvalid.IndicatorSnapshots.Add(new IndicatorSnapshot
+            {
+                Anio = 2026, Mes = 12, CicloHito = "apertura", VersionCalculo = 2,
+                CapturaVersion = 7, EmployeeId = 50000, DiasNecesarios = 999m
+            });
+            seedInvalid.IndicatorCaptureManifests.Add(new IndicatorCaptureManifest
+            {
+                Anio = 2026, Mes = 12, CicloHito = "apertura", VersionCalculo = 2,
+                CapturaVersion = 7, InicioHorizonte = new DateOnly(2026, 12, 1),
+                FinHorizonte = new DateOnly(2027, 2, 28), FechaProgramada = new DateOnly(2026, 12, 5),
+                FechaReferencia = new DateOnly(2026, 12, 17), Estado = "Incompleta",
+                UniversoEsperado = 1, FilasCapturadas = 0, Finalizada = false
+            });
+            await seedInvalid.SaveChangesAsync();
+        }
+
+        var officialView = await snapshotService.GetAsync(new IndicatorQuery(2026, 12, "ciclo"),
+            0, unrestricted: true, summaryOnly: true);
+        Assert.Equal(22m, officialView.Totales.Necesario);
+        Assert.Equal(2m, officialView.Totales.Registrado);
+        Assert.Equal(1m, officialView.Totales.Ejecutado);
+        var controlView = await snapshotService.GetAsync(new IndicatorQuery(2026, 12, "ciclo"),
+            0, unrestricted: true);
+        Assert.Equal(22m, controlView.Totales.Necesario);
+        Assert.Equal(2m, controlView.Totales.Registrado);
+        Assert.Equal(1m, controlView.Totales.Ejecutado);
+
+        async Task<IndicatorOpeningVersionResult?> TryVersionAsync(IIndicatorOpeningVersionService service)
+        {
+            try
+            {
+                return await service.CaptureNextOpeningVersionAsync(2026, 12, 5, allowOffSchedule: true);
+            }
+            catch (IndicatorOpeningVersionConflictException)
+            {
+                return null;
+            }
+        }
+    }
+
+    private sealed class AllowWritesGuard : IImpersonationWriteGuard
+    {
+        public Task<bool> CanWriteAsync(CancellationToken cancellationToken = default) => Task.FromResult(true);
+        public Task EnsureCanWriteAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
+    }
+
+    [Fact]
+    public async Task Consumo_parcial_reincorpora_solo_los_dias_efectivos_asignados()
+    {
+        await using var db = new IbrDbContext(_options);
+        const string period = "2024-2025";
+        const string link = "BUK:50000:2024-01-01";
+        await SeedAccountAsync(30m, 28m, new DateOnly(2026, 12, 31), period, link);
+        var accrued = NewMovement(VacationMovementType.Devengo, 30m, new DateOnly(2024, 1, 1), period, link, 200);
+        var consumed = NewMovement(VacationMovementType.Goce, -2m, new DateOnly(2026, 12, 15), period, link, 201, 37601);
+        db.VacationMovements.AddRange(accrued, consumed);
+        await db.SaveChangesAsync();
+        db.VacationRequestAssignments.Add(Assignment(37601, consumed.Id, 2m, period, link));
+        await AddRequestAsync(37601, new DateOnly(2026, 12, 15), new DateOnly(2026, 12, 17), 3m);
+        await db.SaveChangesAsync();
+
+        var snapshot = await RecalculateAsync(2026, 12, new DateOnly(2026, 12, 17));
+
+        Assert.Equal(3m, snapshot.DiasEjecutados);
+        Assert.Equal(30m, snapshot.DiasNecesarios);
+    }
+
+    [Fact]
+    public async Task Goce_completamente_revertido_no_se_reincorpora()
+    {
+        await using var db = new IbrDbContext(_options);
+        const string period = "2024-2025";
+        const string link = "BUK:50000:2024-01-01";
+        await SeedAccountAsync(30m, 30m, new DateOnly(2026, 12, 31), period, link);
+        var accrued = NewMovement(VacationMovementType.Devengo, 30m, new DateOnly(2024, 1, 1), period, link, 300);
+        var consumed = NewMovement(VacationMovementType.Goce, -2m, new DateOnly(2026, 12, 15), period, link, 301, 37602);
+        db.VacationMovements.AddRange(accrued, consumed);
+        await db.SaveChangesAsync();
+        var reversal = NewMovement(VacationMovementType.Goce, 2m, new DateOnly(2026, 12, 16), period, link, 302);
+        reversal.ReversalOfMovementId = consumed.Id;
+        db.VacationMovements.Add(reversal);
+        db.VacationRequestAssignments.Add(Assignment(37602, consumed.Id, 2m, period, link));
+        await AddRequestAsync(37602, new DateOnly(2026, 12, 15), new DateOnly(2026, 12, 16), 2m);
+        await db.SaveChangesAsync();
+
+        var snapshot = await RecalculateAsync(2026, 12, new DateOnly(2026, 12, 17));
+
+        Assert.Equal(2m, snapshot.DiasEjecutados);
+        Assert.Equal(30m, snapshot.DiasNecesarios);
+    }
+
+    [Fact]
+    public async Task Consumo_total_se_reincorpora_aunque_el_saldo_actual_sea_cero()
+    {
+        await using var db = new IbrDbContext(_options);
+        const string period = "2024-2025";
+        const string link = "BUK:50000:2024-01-01";
+        await SeedAccountAsync(1m, 0m, new DateOnly(2026, 12, 31), period, link);
+        var accrued = NewMovement(VacationMovementType.Devengo, 1m, new DateOnly(2024, 1, 1), period, link, 400);
+        var consumed = NewMovement(VacationMovementType.Goce, -1m, new DateOnly(2026, 12, 16), period, link, 401, 37603);
+        db.VacationMovements.AddRange(accrued, consumed);
+        await db.SaveChangesAsync();
+        db.VacationRequestAssignments.Add(Assignment(37603, consumed.Id, 1m, period, link));
+        await AddRequestAsync(37603, new DateOnly(2026, 12, 16), new DateOnly(2026, 12, 16), 1m);
+        await db.SaveChangesAsync();
+
+        var snapshot = await RecalculateAsync(2026, 12, new DateOnly(2026, 12, 17));
+
+        Assert.Equal(0m, snapshot.DiasSaldoRiesgo);
+        Assert.Equal(1m, snapshot.DiasNecesarios);
+    }
+
+    [Fact]
+    public async Task Apertura_seguimiento_y_versionado_incluyen_cumplimiento_total_con_saldo_cero()
+    {
+        const string period = "2024-2025";
+        const string link = "BUK:50000:2024-01-01";
+        await SeedAccountAsync(2m, 0m, new DateOnly(2027, 1, 31), period, link);
+
+        await using (var db = new IbrDbContext(_options))
+        {
+            var accrued = NewMovement(VacationMovementType.Devengo, 2m,
+                new DateOnly(2024, 1, 1), period, link, 410);
+            var consumed = NewMovement(VacationMovementType.Goce, -2m,
+                new DateOnly(2026, 12, 2), period, link, 411, 37610);
+            db.VacationMovements.AddRange(accrued, consumed);
+            await db.SaveChangesAsync();
+            db.VacationRequestAssignments.Add(Assignment(37610, consumed.Id, 2m, period, link));
+            db.VacationRequests.Add(new VacationRequest
+            {
+                VacationId = 37610,
+                EmployeeId = 50000,
+                StartDate = new DateOnly(2026, 12, 2),
+                EndDate = new DateOnly(2026, 12, 3),
+                CalendarDays = 2m,
+                WorkingDays = 2m,
+                Status = "approved",
+                RequiereAuditoria = false
+            });
+            db.VacationPlans.Add(new VacationPlan
+            {
+                EmployeeId = 50000,
+                FechaInicioPropuesta = new DateOnly(2026, 12, 2),
+                FechaFinPropuesta = new DateOnly(2026, 12, 3),
+                DiasPropuestos = 2m,
+                Estado = VacationPlanStatus.Confirmado,
+                Origen = VacationPlanOrigin.BukIncorporado,
+                SolicitudId = 37610
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var clock = new FixedClock(new DateTimeOffset(2026, 12, 5, 12, 0, 0, TimeSpan.Zero));
+        var service = new IndicatorSnapshotService(new TestDbContextFactory(_options), clock, new FakeSettings());
+        var opening = await service.CaptureAsync(2026, 12, SnapshotMode.Apertura,
+            captureDate: new DateOnly(2026, 12, 5));
+
+        Assert.Equal(1, opening.Empleados);
+        await using (var verifyOpening = new IbrDbContext(_options))
+        {
+            var snapshot = await verifyOpening.IndicatorSnapshots.AsNoTracking().SingleAsync(row =>
+                row.EmployeeId == 50000 && row.Anio == 2026 && row.Mes == 12
+                && row.CicloHito == "apertura" && row.CapturaVersion == 1);
+            Assert.Equal(2m, snapshot.DiasNecesarios);
+            Assert.Equal(2m, snapshot.DiasPlanificados);
+            Assert.Equal(2m, snapshot.DiasRegistrados);
+            Assert.Equal(2m, snapshot.DiasEjecutados);
+        }
+
+        var followup = await service.CaptureAsync(2026, 12, SnapshotMode.SeguimientoCiclo,
+            captureDate: new DateOnly(2027, 1, 5), photoDate: new DateOnly(2027, 1, 5));
+        Assert.Equal(1, followup.Empleados);
+        await using (var verifyFollowup = new IbrDbContext(_options))
+        {
+            var snapshot = await verifyFollowup.IndicatorSnapshots.AsNoTracking().SingleAsync(row =>
+                row.EmployeeId == 50000 && row.Anio == 2026 && row.Mes == 12
+                && row.CicloHito == "seguimiento" && row.CapturaVersion == 1);
+            Assert.Equal(2m, snapshot.DiasNecesarios);
+            Assert.Equal(2m, snapshot.DiasPlanificados);
+            Assert.Equal(2m, snapshot.DiasRegistrados);
+            Assert.Equal(2m, snapshot.DiasEjecutados);
+        }
+
+        var versioning = new IndicatorOpeningVersionService(new TestDbContextFactory(_options), service,
+            clock, new AllowWritesGuard());
+        var versioned = await versioning.CaptureNextOpeningVersionAsync(
+            2026, 12, expectedCurrentVersion: 1, allowOffSchedule: true);
+        Assert.Equal(2, versioned.CaptureVersion);
+
+        var controlView = await service.GetAsync(new IndicatorQuery(2026, 12, "ciclo"),
+            0, unrestricted: true);
+        var remunerationView = await service.GetAsync(new IndicatorQuery(2026, 12, "ciclo"),
+            0, unrestricted: true, summaryOnly: true);
+        Assert.Contains(controlView.Rows, row => row.EmployeeId == 50000);
+        Assert.Equal(2m, controlView.Totales.Necesario);
+        Assert.Equal(2m, controlView.Totales.CoberturaRiesgo);
+        Assert.Equal(2m, controlView.Totales.Registrado);
+        Assert.Equal(2m, controlView.Totales.Ejecutado);
+        Assert.Equal(2m, remunerationView.Totales.Necesario);
+        Assert.Equal(2m, remunerationView.Totales.CoberturaRiesgo);
+        Assert.Equal(2m, remunerationView.Totales.Registrado);
+        Assert.Equal(2m, remunerationView.Totales.Ejecutado);
+
+        await using var verifyVersions = new IbrDbContext(_options);
+        var versions = await verifyVersions.IndicatorSnapshots.AsNoTracking()
+            .Where(row => row.EmployeeId == 50000 && row.Anio == 2026 && row.Mes == 12
+                && row.CicloHito == "apertura" && row.VersionCalculo == 2)
+            .OrderBy(row => row.CapturaVersion).ToListAsync();
+        Assert.Equal(new short[] { 1, 2 }, versions.Select(row => row.CapturaVersion));
+        Assert.All(versions, row => Assert.Equal(2m, row.DiasNecesarios));
+    }
+
+    [Fact]
+    public async Task Consumo_atribuido_a_periodo_fuera_del_horizonte_no_se_reincorpora()
+    {
+        await using var db = new IbrDbContext(_options);
+        const string period = "2024-2025";
+        const string link = "BUK:50000:2024-01-01";
+        await SeedAccountAsync(30m, 29m, new DateOnly(2027, 5, 31), period, link);
+        var accrued = NewMovement(VacationMovementType.Devengo, 30m, new DateOnly(2024, 1, 1), period, link, 500);
+        var consumed = NewMovement(VacationMovementType.Goce, -1m, new DateOnly(2026, 12, 16), period, link, 501, 37604);
+        db.VacationMovements.AddRange(accrued, consumed);
+        await db.SaveChangesAsync();
+        db.VacationRequestAssignments.Add(Assignment(37604, consumed.Id, 1m, period, link));
+        await AddRequestAsync(37604, new DateOnly(2026, 12, 16), new DateOnly(2026, 12, 16), 1m);
+        await db.SaveChangesAsync();
+
+        var snapshot = await RecalculateAsync(2026, 12, new DateOnly(2026, 12, 17));
+
+        Assert.Equal(0m, snapshot.DiasNecesarios);
     }
 
     [Fact]
@@ -667,6 +1110,94 @@ public sealed class IndicatorSnapshotRefreshTests : IAsyncLifetime
                 _commands.Add(command.CommandText);
             }
         }
+    }
+
+    private async Task SeedAccountAsync(decimal earned, decimal pending, DateOnly maxUse, string period, string link)
+    {
+        await using var db = new IbrDbContext(_options);
+        db.LedgerFinales.Add(new VacationLedgerFinal
+        {
+            EmployeeId = 50000,
+            Period = period,
+            PeriodStartDate = new DateOnly(2024, 1, 1),
+            PeriodEndDate = new DateOnly(2024, 12, 31),
+            BagType = VacationLedgerCategory.Legales,
+            EarnedDays = earned,
+            TakenDays = earned - pending,
+            PendingBalance = pending,
+            MaxUseDate = maxUse,
+            VinculoLaboralId = link,
+            EarningPeriodId = period,
+            IsCurrent = true,
+            CalculatedAt = new DateTime(2026, 12, 1, 0, 0, 0, DateTimeKind.Utc)
+        });
+        await db.SaveChangesAsync();
+    }
+
+    private Task AddRequestAsync(int vacationId, DateOnly start, DateOnly end, decimal days)
+    {
+        return AddRequestCoreAsync(vacationId, start, end, days);
+    }
+
+    private async Task AddRequestCoreAsync(int vacationId, DateOnly start, DateOnly end, decimal days)
+    {
+        await using var db = new IbrDbContext(_options);
+        db.VacationRequests.Add(new VacationRequest
+        {
+            VacationId = vacationId,
+            EmployeeId = 50000,
+            StartDate = start,
+            EndDate = end,
+            CalendarDays = days,
+            WorkingDays = days,
+            Status = "approved",
+            RequiereAuditoria = false
+        });
+        await db.SaveChangesAsync();
+    }
+
+    private static VacationMovement NewMovement(
+        string type, decimal days, DateOnly date, string period, string link, int key,
+        int? vacationId = null) => new()
+    {
+        EmployeeId = 50000,
+        Type = type,
+        Bag = VacationMovementBag.Legales,
+        Period = period,
+        EarningPeriodId = period,
+        VinculoLaboralId = link,
+        Date = date,
+        Days = days,
+        State = VacationMovementState.Vigente,
+        ReferenceType = vacationId.HasValue ? "Vacation" : "Test",
+        ReferenceId = vacationId,
+        CreatedAt = new DateTime(2026, 12, 17, 0, 0, 0, DateTimeKind.Utc),
+        PostingKey = $"IndicatorTest:50000:{key}"
+    };
+
+    private static VacationRequestAssignment Assignment(
+        int vacationId, int movementId, decimal days, string period, string link) => new()
+    {
+        VacationId = vacationId,
+        MovementId = movementId,
+        Bag = VacationMovementBag.Legales,
+        Period = period,
+        EarningPeriodId = period,
+        VinculoLaboralId = link,
+        Days = days,
+        CreatedAt = new DateTime(2026, 12, 17, 0, 0, 0, DateTimeKind.Utc)
+    };
+
+    private async Task<IndicatorSnapshot> RecalculateAsync(int year, int month, DateOnly today)
+    {
+        var service = new IndicatorSnapshotService(
+            new TestDbContextFactory(_options),
+            new FixedClock(new DateTimeOffset(today.ToDateTime(new TimeOnly(12, 0)), TimeSpan.Zero)),
+            new FakeSettings());
+        Assert.True(await service.RecalcularEmpleadoAsync(50000, year, month, overwriteClosed: true));
+        await using var db = new IbrDbContext(_options);
+        return await db.IndicatorSnapshots.AsNoTracking()
+            .SingleAsync(item => item.EmployeeId == 50000 && item.Anio == year && item.Mes == month);
     }
 
     private sealed class FakePolicyService(ExpiredDaysPolicy policy) : IExpiredDaysPolicyService

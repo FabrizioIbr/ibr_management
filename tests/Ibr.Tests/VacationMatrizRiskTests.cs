@@ -7,6 +7,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
+using Xunit.Abstractions;
 
 namespace Ibr.Tests;
 
@@ -16,7 +17,7 @@ namespace Ibr.Tests;
 /// solicitud posterior a la fecha de vencimiento del tramo no cubre el riesgo
 /// (hay que terminar el goce a más tardar ese día).
 /// </summary>
-public sealed class VacationMatrizRiskTests : IAsyncLifetime
+public sealed class VacationMatrizRiskTests(ITestOutputHelper output) : IAsyncLifetime
 {
     // Hoy = 19-nov-2026 · ventana Nov 2026 – Feb 2027 · tope crítico = 19-feb-2027 (3 meses).
     private static readonly DateTimeOffset Now = new(2026, 11, 19, 15, 0, 0, TimeSpan.Zero);
@@ -173,6 +174,51 @@ public sealed class VacationMatrizRiskTests : IAsyncLifetime
 
         Assert.Equal(4m, row.DiasEnRiesgo);
         Assert.Equal(4m, row.PendientesPorPlanificar);
+    }
+
+    [Fact]
+    public async Task Consulta_operativa_usa_la_matriz_oficial_sin_reconciliar_planes()
+    {
+        var matriz = await _service.GetMatrizConsultaAsync(1, unrestricted: false);
+        var row = matriz.Rows.Single(item => item.EmployeeId == 10);
+
+        Assert.Equal(4m, row.PendingPlanningDays);
+        Assert.Equal(4m, row.DiasEnRiesgo);
+        Assert.Equal(VacationPlanStatus.Pendiente,
+            (await _db.VacationPlans.SingleAsync(plan => plan.EmployeeId == 12)).Estado);
+        Assert.Equal(3, await _db.VacationPlans.CountAsync());
+    }
+
+    [Fact]
+    public async Task Consulta_operativa_limita_el_calculo_a_los_empleados_del_snapshot()
+    {
+        var matriz = await _service.GetMatrizConsultaAsync(1, unrestricted: false,
+            includedEmployeeIds: [10]);
+
+        Assert.Equal(10, Assert.Single(matriz.Rows).EmployeeId);
+        Assert.Equal(3, await _db.VacationPlans.CountAsync());
+    }
+
+    [Fact]
+    public async Task Consulta_operativa_mide_cargas_pequena_y_grande_sin_reconciliar()
+    {
+        var ids = Enumerable.Range(1000, 100).ToArray();
+        _db.Employees.AddRange(ids.Select(id => Employee(id, $"Carga {id}")));
+        _db.LedgerFinales.AddRange(ids.Select(id => Ledger(id, "2026-2027", VacationLedgerCategory.Legales,
+            pending: 10m, start: new DateOnly(2026, 1, 1), expires: new DateOnly(2027, 12, 31))));
+        await _db.SaveChangesAsync();
+
+        var smallTimer = System.Diagnostics.Stopwatch.StartNew();
+        var small = await _service.GetMatrizConsultaAsync(1, unrestricted: false, includedEmployeeIds: [ids[0]]);
+        smallTimer.Stop();
+        var largeTimer = System.Diagnostics.Stopwatch.StartNew();
+        var large = await _service.GetMatrizConsultaAsync(1, unrestricted: false, includedEmployeeIds: ids);
+        largeTimer.Stop();
+
+        output.WriteLine($"Matriz solo lectura SQLite sintética: 1 empleado={smallTimer.Elapsed.TotalMilliseconds:0.##} ms ({small.Rows.Count} filas); 100 empleados={largeTimer.Elapsed.TotalMilliseconds:0.##} ms ({large.Rows.Count} filas).");
+        Assert.Single(small.Rows);
+        Assert.Equal(100, large.Rows.Count);
+        Assert.Equal(3, await _db.VacationPlans.CountAsync());
     }
 
     [Fact]

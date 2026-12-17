@@ -277,6 +277,7 @@ public static class DependencyInjection
         services.Configure<IndicatorCaptureOptions>(configuration.GetSection("Indicators:Capture"));
         services.AddScoped<IndicatorsVacationCaptureGate>();
         services.AddScoped<IIndicatorSnapshotService, IndicatorSnapshotService>();
+        services.AddScoped<IIndicatorOpeningVersionService, IndicatorOpeningVersionService>();
         services.AddScoped<IIndicatorGoalsService, IndicatorGoalsService>();
         services.AddSingleton<IVacationManagementGoalCalculator, VacationManagementGoalCalculator>();
         services.AddScoped<IIntegrationJob, IndicatorsSnapshotJob>();

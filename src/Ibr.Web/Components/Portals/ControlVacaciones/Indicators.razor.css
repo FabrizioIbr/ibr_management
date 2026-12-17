@@ -269,9 +269,9 @@
     position: sticky;
     left: 0;
     z-index: 3;
-    width: 280px;
-    min-width: 280px;
-    max-width: 280px;
+    width: 230px;
+    min-width: 230px;
+    max-width: 230px;
     background: #FFFFFF;
     box-shadow: 6px 0 10px -8px rgba(16, 24, 40, .18);
 }
@@ -1235,11 +1235,9 @@
 .ibr-cycle-timeline__step{display:grid;gap:.25rem;padding:.75rem;border-left:3px solid var(--rz-base-400);border-radius:8px;background:var(--rz-base-100);font-size:.84rem}
 .ibr-cycle-timeline__step.is-done{border-color:var(--rz-success);background:color-mix(in srgb,var(--rz-success) 8%,white)}
 .ibr-cycle-timeline__step span,.ibr-cycle-timeline__step small{color:var(--rz-text-secondary-color)}
-.ibr-indicators-total-row{display:grid;grid-template-columns:minmax(240px,2.8fr) repeat(6,minmax(75px,1fr));gap:.5rem;padding:.8rem 1rem;border-top:2px solid var(--rz-base-400);background:var(--rz-base-100);text-align:right;font-size:.84rem}
-.ibr-indicators-total-row strong:first-child{text-align:left}
 @media(max-width:700px){.ibr-cycle-heading{align-items:flex-start;flex-direction:column}.ibr-cycle-heading>div{gap:.25rem;flex-direction:column}}
 @media(max-width:700px){.ibr-cycle-timeline{grid-template-columns:repeat(2,minmax(0,1fr))}}
-@media(max-width:900px){.ibr-indicators-total-row{min-width:820px}.ibr-table-grid{overflow-x:auto}}
+@media(max-width:900px){.ibr-table-grid{overflow-x:auto}}
 
 .ibr-cycle-history__list { display: flex; flex-wrap: wrap; gap: .5rem; padding: .85rem 1rem 1rem; }
 .ibr-cycle-history__item { display: grid; gap: .1rem; min-width: 130px; padding: .55rem .7rem; border: 1px solid var(--ibr-border); border-radius: 10px; background: var(--ibr-surface); color: var(--ibr-text); text-align: left; cursor: pointer; }
@@ -1263,7 +1261,7 @@
 .ibr-cycle-heading > div:last-child { justify-content: flex-end; }
 
 .ibr-cycle-stats {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: repeat(4, minmax(0, 1fr));
     grid-auto-rows: minmax(8.5rem, auto);
     align-items: stretch;
 }
@@ -1271,6 +1269,8 @@
 .ibr-cycle-stats ::deep .ibr-stat { height: 100%; }
 
 .ibr-cycle-timeline { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.ibr-cycle-picker{display:grid;gap:.3rem;min-width:min(380px,80vw)}
+.ibr-cycle-picker>span{font-size:.72rem;color:var(--ibr-text-muted);font-weight:700}
 
 .ibr-future-risk-table { display: grid; gap: .65rem; }
 .ibr-future-risk-table .ibr-card__head { margin: 0; }

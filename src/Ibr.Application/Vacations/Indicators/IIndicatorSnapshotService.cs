@@ -53,6 +53,21 @@ public sealed record SnapshotResult(
     int UniversoExcluidoJustificado = 0,
     bool EsProvisional = false);
 
+public sealed record IndicatorOpeningVersionResult(
+    short PreviousCaptureVersion,
+    short CaptureVersion,
+    SnapshotResult Capture);
+
+public interface IIndicatorOpeningVersionService
+{
+    Task<IndicatorOpeningVersionResult> CaptureNextOpeningVersionAsync(
+        int anio,
+        int mes,
+        short expectedCurrentVersion,
+        bool allowOffSchedule,
+        CancellationToken cancellationToken = default);
+}
+
 /// <summary>
 /// Captura y persiste el embudo mensual de vacaciones. Es idempotente: la misma foto se puede
 /// recalcular y un mes cerrado queda inmutable salvo rec�lculo expl�cito.
@@ -122,7 +137,8 @@ public interface IIndicatorSnapshotService
         IndicatorQuery query,
         int bossEmployeeId,
         bool unrestricted,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        bool summaryOnly = false);
 
     /// <summary>
     /// Proyecci�n ejecutiva del rango: lee todos los snapshots del rango en una sola consulta

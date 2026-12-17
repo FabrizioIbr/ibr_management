@@ -1,5 +1,19 @@
 namespace Ibr.Application.Vacations.Indicators;
 
+/// <summary>Opción de agrupación tipada para componentes Radzen.</summary>
+public sealed record IndicatorGroupOptionDto(string Key, string Label);
+
+/// <summary>
+/// Pendiente operativo calculado desde disponibilidad vigente. La cobertura aprobada ya está
+/// descontada del saldo disponible; solo se resta la planificación local aún no incorporada.
+/// La brecha del ciclo no participa porque incluye coberturas que pueden ser consumos contables.
+/// </summary>
+public static class IndicatorOperationalPending
+{
+    public static decimal Calculate(decimal saldoDisponible, decimal planificacionLocalVigente) =>
+        Math.Max(0m, Math.Max(0m, saldoDisponible) - Math.Max(0m, planificacionLocalVigente));
+}
+
 /// <summary>Mes que se quiere ver: es el <b>mes de vencimiento</b> de los días analizados.</summary>
 public sealed record IndicatorQuery(int Anio, int Mes, string CicloHito = "operativo", DateOnly? FechaFotografia = null);
 
@@ -64,6 +78,12 @@ public sealed record IndicatorEmployeeRowDto(
     decimal CoberturaPorVencer = 0,
     decimal NecesarioOperativoCarry = 0)
 {
+    /// <summary>Estructura vigente del maestro consultada por EmployeeID.</summary>
+    public string? Empresa { get; init; }
+    public string? Departamento { get; init; }
+    public string? Jefe { get; init; }
+    public int? JefeEmployeeId { get; init; }
+
     /// <summary>Riesgo remanente del mes: vence y no tiene cobertura única.</summary>
     public decimal Remanente => Math.Max(0, Necesario - CoberturaRiesgo);
 

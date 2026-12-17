@@ -340,9 +340,8 @@ public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContex
 		IReadOnlyList<VacationBalanceDto> result;
 		await using (IbrDbContext db = await dbContextFactory.CreateDbContextAsync(cancellationToken))
 		{
-			List<Employee> team = await GetTeamEmployeesAsync(db, bossEmployeeId, unrestricted, cancellationToken, targetEmployeeId, targetScopeAlreadyValidated);
-			if (includedEmployeeIds is not null)
-				team = team.Where(employee => includedEmployeeIds.Contains(employee.EmployeeId)).ToList();
+			List<Employee> team = await GetTeamEmployeesAsync(db, bossEmployeeId, unrestricted, cancellationToken,
+				targetEmployeeId, targetScopeAlreadyValidated, includedEmployeeIds);
 			if (team.Count == 0)
 			{
 				result = Array.Empty<VacationBalanceDto>();
@@ -2579,6 +2578,16 @@ public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContex
 		return result;
 	}
 
+	public async Task<VacationMatrizDto> GetMatrizConsultaAsync(int bossEmployeeId, bool unrestricted, int horizonMonths = 4, CancellationToken cancellationToken = default, int? targetEmployeeId = null, IReadOnlyCollection<int>? includedEmployeeIds = null)
+	{
+		var timer = System.Diagnostics.Stopwatch.StartNew();
+		var result = await GetMatrizCoreAsync(bossEmployeeId, unrestricted, horizonMonths, reconcilePlanning: false,
+			cancellationToken, targetEmployeeId, includedEmployeeIds: includedEmployeeIds);
+		logger.LogInformation("Matriz lectura completa: filas={Rows}; empleados_solicitados={RequestedEmployees}; irrestricto={Unrestricted}; ms={ElapsedMs}; reconciliation=false.",
+			result.Rows.Count, includedEmployeeIds?.Count, unrestricted, timer.ElapsedMilliseconds);
+		return result;
+	}
+
 	private async Task<VacationMatrizDto> GetMatrizCoreAsync(
 		int bossEmployeeId,
 		bool unrestricted,
@@ -2587,11 +2596,18 @@ public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContex
 		CancellationToken cancellationToken,
 		int? targetEmployeeId = null,
 		IReadOnlyList<VacationBalanceDto>? balanceSnapshot = null,
-		PlanningLedgerSnapshot? planningLedgerSnapshot = null)
+		PlanningLedgerSnapshot? planningLedgerSnapshot = null,
+		IReadOnlyCollection<int>? includedEmployeeIds = null)
 	{
+		var matrixTimer = System.Diagnostics.Stopwatch.StartNew();
+		var balanceTimer = System.Diagnostics.Stopwatch.StartNew();
 		IReadOnlyList<VacationBalanceDto> balances = balanceSnapshot ?? (targetEmployeeId is { } target
 			? await ComputeBalancesAsync(bossEmployeeId, unrestricted, cancellationToken, target)
-			: await GetBalancesAsync(bossEmployeeId, unrestricted, cancellationToken));
+			: includedEmployeeIds is { } included
+				? await ComputeBalancesAsync(bossEmployeeId, unrestricted, cancellationToken,
+					includedEmployeeIds: included.ToHashSet())
+				: await GetBalancesAsync(bossEmployeeId, unrestricted, cancellationToken));
+		logger.LogInformation("Matriz lectura: saldos_ms={ElapsedMs}; empleados={Employees}; irrestricto={Unrestricted}.", balanceTimer.ElapsedMilliseconds, balances.Count, unrestricted);
 		DateOnly now = clock.PeruToday();
 		DateOnly firstMonth = new DateOnly(now.Year, now.Month, 1);
 		int horizon = Math.Max(1, horizonMonths);
@@ -2611,7 +2627,8 @@ public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContex
 		await using (IbrDbContext db = await dbContextFactory.CreateDbContextAsync(cancellationToken))
 		{
 			int[] employeeIds = balances.Select((VacationBalanceDto vacationBalanceDto) => vacationBalanceDto.EmployeeId).ToArray();
-			Dictionary<int, Employee> accrualEmployees = (await GetTeamEmployeesAsync(db, bossEmployeeId, unrestricted, cancellationToken, targetEmployeeId)).ToDictionary((Employee employee) => employee.EmployeeId);
+			Dictionary<int, Employee> accrualEmployees = (await GetTeamEmployeesAsync(db, bossEmployeeId, unrestricted, cancellationToken, targetEmployeeId,
+				includedEmployeeIds: includedEmployeeIds?.ToHashSet())).ToDictionary((Employee employee) => employee.EmployeeId);
 			IReadOnlyDictionary<int, decimal?> confirmedAnnualDays = await LoadConfirmedAnnualDaysAsync(
 				db, accrualEmployees.Values, now, cancellationToken);
 			logger.LogInformation("[DIAG-COVERAGE] GetMatriz: {EmployeeCount} colaboradores; inicio reconciliación.", employeeIds.Length);
@@ -2653,11 +2670,18 @@ public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContex
 			}
 			logger.LogInformation("[DIAG-COVERAGE] GetMatriz: {PlanCount} planes cargados. Mes inicial={FirstMonth}.", plans.Count, firstMonth);			DateOnly criticalLimit = now.AddMonths(3);
 			DateOnly alertLimit = now.AddMonths(6);
+			var ledgerLoadTimer = System.Diagnostics.Stopwatch.StartNew();
 			var planningLedger = planningLedgerSnapshot
 				?? await LoadPlanningLedgerAsync(db, employeeIds, now, cancellationToken);
+			logger.LogInformation("Matriz lectura: ledger_cargado_ms={ElapsedMs}; ledger={LedgerRows}; cuentas={Accounts}; reservas={Reservations}; retenciones={Holds}.", ledgerLoadTimer.ElapsedMilliseconds, planningLedger.Rows.Count, planningLedger.Accounts.Count, planningLedger.Reservations.Count, planningLedger.Holds.Count);
+			var indexTimer = System.Diagnostics.Stopwatch.StartNew();
 			var requestsByEmployee = requests.ToLookup(request => request.EmployeeId);
 			var plansByEmployee = plans.ToLookup(plan => plan.EmployeeId);
 			var ledgerByEmployee = planningLedger.Rows.ToLookup(row => row.EmployeeId);
+			var accountsByEmployee = planningLedger.Accounts.ToLookup(row => row.EmployeeId);
+			var reservationsByEmployee = planningLedger.Reservations.ToLookup(row => row.EmployeeId);
+			var holdsByEmployee = planningLedger.Holds.ToLookup(row => row.EmployeeId);
+			logger.LogInformation("Matriz lectura: indices_ms={ElapsedMs}; empleados={Employees}.", indexTimer.ElapsedMilliseconds, employeeIds.Length);
 			Dictionary<int, List<(DateOnly Expiration, decimal Days, string Level)>> c4RiskTranches =
 				planningLedger.Rows
 					.Where(row => row.BagType == "Legales" && row.PendingBalance > 0m && row.MaxUseDate != null
@@ -2819,8 +2843,10 @@ public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContex
 					localPeriodItems,
 					now);
 				var (approvedReservations, saldoDisponible) = ComputeOfficialAvailability(
-					planningLedger,
-					balance.EmployeeId,
+					ledgerByEmployee[balance.EmployeeId],
+					accountsByEmployee[balance.EmployeeId],
+					reservationsByEmployee[balance.EmployeeId],
+					holdsByEmployee[balance.EmployeeId],
 					Math.Max(0m, balance.DaysPending + balance.DaysVencido + balance.DiasAcumulados));
 				rows.Add(new VacationMatrizRowDto(BossName: balance.BossName, DaysPlanned: Math.Max(0m, coberturaMeta - alertPlanned), CoberturaMeta: Math.Min(riskTotal, planningCoverage.TotalPlanningCoverageDays), PlanCoveredDays: planCoveredTotal, BukCoveredDays: bukCoveredTotal, RemainingDays: remainingCoverage, PeriodCoverage: periodCoverage, PlanningCoveredDays: planningCoverage.TotalPlanningCoverageDays, LocalUnconciliatedDays: planningCoverage.LocalUnconciliatedDays, ConciliatedBukDays: planningCoverage.ConciliatedBukDays, PendingPlanningDays: planningCoverage.PendingPlanningDays, Risks: months.Select((VacationMatrizMonthDto month) =>
 				{
@@ -2883,6 +2909,7 @@ public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContex
 			result = new VacationMatrizDto(months, rows, accrualRows, adelantoRows);
 			logger.LogInformation("[DIAG-COVERAGE] GetMatriz completado. Filas={RowCount}; devengo={AccrualCount}; adelantos={AdvanceCount}.", rows.Count, accrualRows.Count, adelantoRows.Count);
 		}
+		logger.LogInformation("Matriz de consulta calculada. Jefe={BossEmployeeId}; filas={RowCount}; horizonteMeses={HorizonMonths}; irrestricto={Unrestricted}; duraciónMs={ElapsedMilliseconds}.", bossEmployeeId, result.Rows.Count, horizonMonths, unrestricted, matrixTimer.ElapsedMilliseconds);
 		return result;
 	}
 
@@ -3457,7 +3484,7 @@ public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContex
 		return new VacationMatrizBlockDto(kind, plan.FechaInicioPropuesta, plan.FechaFinPropuesta, source?.CalendarDays ?? ((decimal)num), source?.CalendarDays ?? ((decimal)num), source?.VacationId, source?.Status, source?.RequestedAt, source?.ApprovedAt, RequiresAudit: false, plan.Id, plan.Estado, plan.Observaciones, plan.CreatedByEmployee?.FullName ?? plan.CreatedByEmail, (source == null) ? null : "exacto", match?.VacationId, match?.StartDate, match?.EndDate, ConnectId: plan.ConnectId, SolicitudId: plan.SolicitudId);
 	}
 
-	private async Task<List<Employee>> GetTeamEmployeesAsync(IbrDbContext db, int bossEmployeeId, bool unrestricted, CancellationToken cancellationToken, int? targetEmployeeId = null, bool targetScopeAlreadyValidated = false)
+	private async Task<List<Employee>> GetTeamEmployeesAsync(IbrDbContext db, int bossEmployeeId, bool unrestricted, CancellationToken cancellationToken, int? targetEmployeeId = null, bool targetScopeAlreadyValidated = false, IReadOnlySet<int>? includedEmployeeIds = null)
 	{
 		if (targetEmployeeId is { } target)
 		{
@@ -3465,6 +3492,17 @@ public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContex
 				return [];
 			return await db.Employees.AsNoTracking()
 				.Where(employee => employee.EmployeeId == target && employee.CompanyId == 2 && employee.Status == "activo")
+				.ToListAsync(cancellationToken);
+		}
+		if (includedEmployeeIds is not null)
+		{
+			var includedIds = unrestricted
+				? includedEmployeeIds.ToArray()
+				: includedEmployeeIds.Intersect(await GetTeamEmployeeIdsAsync(db, bossEmployeeId, cancellationToken)).ToArray();
+			if (includedIds.Length == 0) return [];
+			return await db.Employees.AsNoTracking()
+				.Where(employee => includedIds.Contains(employee.EmployeeId)
+					&& employee.CompanyId == 2 && employee.Status == "activo")
 				.ToListAsync(cancellationToken);
 		}
 		string cacheKey = "vacations:team:" + TeamScopeKey(bossEmployeeId, unrestricted);
@@ -3531,23 +3569,35 @@ public sealed class VacationTeamService(IDbContextFactory<IbrDbContext> dbContex
 		int employeeId,
 		decimal fallbackTotal)
 	{
-		var currentLinks = planningLedger.Rows
-			.Where(row => row.EmployeeId == employeeId && !string.IsNullOrWhiteSpace(row.VinculoLaboralId))
+		return ComputeOfficialAvailability(
+			planningLedger.Rows.Where(row => row.EmployeeId == employeeId),
+			planningLedger.Accounts.Where(account => account.EmployeeId == employeeId),
+			planningLedger.Reservations.Where(reservation => reservation.EmployeeId == employeeId),
+			planningLedger.Holds.Where(hold => hold.EmployeeId == employeeId),
+			fallbackTotal);
+	}
+
+	private static (decimal ReservasAprobadas, decimal SaldoDisponible) ComputeOfficialAvailability(
+		IEnumerable<VacationLedgerFinal> employeeRows,
+		IEnumerable<VacationLedgerAccountRow> employeeAccounts,
+		IEnumerable<VacationReservationDay> employeeReservations,
+		IEnumerable<VacationVinculoHold> employeeHolds,
+		decimal fallbackTotal)
+	{
+		var currentLinks = employeeRows
+			.Where(row => !string.IsNullOrWhiteSpace(row.VinculoLaboralId))
 			.Select(row => row.VinculoLaboralId!.Trim())
 			.ToHashSet(StringComparer.OrdinalIgnoreCase);
-		var accountRows = planningLedger.Accounts
-			.Where(account => account.EmployeeId == employeeId
-				&& account.EsOperativa
+		var accountRows = employeeAccounts
+			.Where(account => account.EsOperativa
 				&& account.BagType != "Suspense"
 				&& (currentLinks.Count == 0 || currentLinks.Contains(account.VinculoLaboralId?.Trim() ?? string.Empty)))
 			.ToList();
-		var approvedReservations = planningLedger.Reservations
-			.Where(reservation => reservation.EmployeeId == employeeId
-				&& (currentLinks.Count == 0 || currentLinks.Contains(reservation.VinculoLaboralId?.Trim() ?? string.Empty)))
+		var approvedReservations = employeeReservations
+			.Where(reservation => currentLinks.Count == 0 || currentLinks.Contains(reservation.VinculoLaboralId?.Trim() ?? string.Empty))
 			.Sum(reservation => reservation.Days);
-		var holds = planningLedger.Holds
-			.Where(hold => hold.EmployeeId == employeeId
-				&& (currentLinks.Count == 0 || currentLinks.Contains(hold.VinculoLaboralId.Trim())))
+		var holds = employeeHolds
+			.Where(hold => currentLinks.Count == 0 || currentLinks.Contains(hold.VinculoLaboralId.Trim()))
 			.Sum(hold => hold.ReservasSinAsignar + hold.Suspense);
 		var saldoDisponible = accountRows.Count == 0
 			? Math.Max(0m, fallbackTotal - approvedReservations)

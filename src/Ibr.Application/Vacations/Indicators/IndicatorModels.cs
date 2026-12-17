@@ -91,7 +91,12 @@ public sealed record FunnelAllocation(
     decimal Days,
     int? LedgerId = null,
     string? BagType = null,
-    bool IsProtectedAccumulation = false);
+    bool IsProtectedAccumulation = false,
+    DateOnly? EffectiveMovementDate = null,
+    bool AlwaysRisk = false,
+    string? Period = null,
+    string? VinculoLaboralId = null,
+    string? EarningPeriodId = null);
 
 /// <summary>Porción asignada por FIFO con su bolsa y período de origen.</summary>
 public sealed record FifoSliceAllocation(FifoSlice Slice, decimal Days);

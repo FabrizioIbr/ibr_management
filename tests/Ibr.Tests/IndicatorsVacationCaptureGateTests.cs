@@ -546,7 +546,7 @@ public sealed class IndicatorsVacationCaptureGateTests : IAsyncLifetime
         }
 
         public Task<VacationIndicatorsDto> GetAsync(IndicatorQuery query, int bossEmployeeId,
-            bool unrestricted, CancellationToken cancellationToken = default) =>
+            bool unrestricted, CancellationToken cancellationToken = default, bool summaryOnly = false) =>
             throw new NotSupportedException();
 
         public Task<IndicatorProjectionDto> GetProjectionAsync(IndicatorRangeQuery query,

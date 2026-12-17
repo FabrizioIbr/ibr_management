@@ -953,6 +953,9 @@ public interface IVacationTeamService
     /// </param>
     Task<VacationMatrizDto> GetMatrizAsync(int bossEmployeeId, bool unrestricted, int horizonMonths = 4, CancellationToken cancellationToken = default, int? targetEmployeeId = null);
 
+    /// <summary>Consulta la misma matriz oficial sin ejecutar la reconciliación de planes.</summary>
+    Task<VacationMatrizDto> GetMatrizConsultaAsync(int bossEmployeeId, bool unrestricted, int horizonMonths = 4, CancellationToken cancellationToken = default, int? targetEmployeeId = null, IReadOnlyCollection<int>? includedEmployeeIds = null);
+
     /// <summary>
     /// Desglose FIFO (solo lectura sobre C4) de <paramref name="dias"/> días que se planificarían para
     /// el colaborador: cuántos caerían en Vencidas, Acumuladas, Por Vencer (&lt; 3 meses) y

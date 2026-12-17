@@ -5,6 +5,7 @@ using Ibr.Application.Portals;
 using Ibr.Application.Vacations;
 using Ibr.Application.Vacations.Alerts;
 using Ibr.Application.Vacations.Indicators;
+using Ibr.Application.Vacations.ManagementGoals;
 using Ibr.Application.Vacations.Planning;
 using Ibr.Domain.Entities;
 using Ibr.Infrastructure.Persistence;
@@ -873,6 +874,87 @@ public sealed class VacationAlertGenerationServiceTests : IAsyncLifetime
         Assert.False(indirect.PuedeAprobar);
         Assert.Contains("Solicita a Charlotte responsable", erick.CuerpoHtml, StringComparison.Ordinal);
         Assert.DoesNotContain("completa su aprobación en Buk", erick.CuerpoHtml, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task Management_goal_does_not_discount_a_goce_already_posted_to_the_ledger()
+    {
+        var asOf = new DateOnly(2026, 11, 25);
+        await _db.VacationPlans
+            .Where(item => item.EmployeeId == 10 && item.DeletedAt == null)
+            .ExecuteUpdateAsync(update => update.SetProperty(item => item.DeletedAt, Now.UtcDateTime));
+        var request = Request(104, 10, asOf, asOf, "approved");
+        var plan = Plan(10, asOf, asOf);
+        plan.Estado = VacationPlanStatus.Confirmado;
+        plan.SolicitudId = request.VacationId;
+
+        _db.VacationDefinitions.Add(new VacationDefinition
+        {
+            DefinitionId = 8,
+            Code = "general",
+            Name = "Vacaciones generales",
+            VacationTypeCode = VacationDefinition.TipoLegales
+        });
+        foreach (var employeeId in new[] { 2, 10, 11, 14 })
+        {
+            _db.PeriodosApiBuk.Add(new VacationApiBuk
+            {
+                EmployeeId = employeeId,
+                VacationDefinitionId = 8,
+                PeriodStartDate = new DateOnly(2026, 1, 1),
+                EarnedDays = 30m,
+                ExpirationDate = new DateOnly(2027, 12, 31)
+            });
+        }
+        _db.VacationRequests.Add(request);
+        _db.VacationPlans.Add(plan);
+        var movement = new VacationMovement
+        {
+            EmployeeId = 10,
+            Type = VacationMovementType.Goce,
+            Bag = VacationMovementBag.Legales,
+            Period = "2026-2027",
+            Date = asOf,
+            Days = -1m,
+            State = VacationMovementState.Vigente
+        };
+        _db.VacationMovements.Add(movement);
+        await _db.SaveChangesAsync();
+        _db.VacationRequestAssignments.Add(new VacationRequestAssignment
+        {
+            VacationId = request.VacationId,
+            MovementId = movement.Id,
+            Bag = VacationMovementBag.Legales,
+            Period = "2026-2027",
+            Days = 1m
+        });
+        await _db.SaveChangesAsync();
+
+        var builder = new VacationAlertReportBuilder(
+            _factory,
+            _clock,
+            new AllowAllPortalAccess(),
+            new StubLedgerReader(
+                [Ledger(10, VacationLedgerCategory.Legales, 20m, new DateOnly(2027, 1, 15)),
+                 Ledger(11, VacationLedgerCategory.Legales, 10m, new DateOnly(2027, 4, 15))],
+                new HashSet<int> { 14 }),
+            new CarryPolicyService());
+
+        var report = await builder.BuildAsync(
+            Periodo,
+            new[] { 2 },
+            scenarioRate: new VacationManagementGoalRateVersion(
+                "test", new DateOnly(2026, 11, 15), 0.55m));
+        var goal = Assert.Single(report.Aprobadores).ObjetivoGestion!;
+        var employeeRisk = Assert.Single(report.Aprobadores[0].Colaboradores, item => item.EmployeeId == 10).Risk;
+
+        Assert.Equal(20m, employeeRisk.DiasRiesgo);
+        Assert.Equal(0m, employeeRisk.CoberturaUnica);
+        Assert.Equal(20m, employeeRisk.DiasPendientes);
+        Assert.Equal(20m, goal.PriorityGrossDays);
+        Assert.Equal(0m, goal.PriorityCoveredDays);
+        Assert.Equal(20m, goal.PriorityGapDays);
+        Assert.Equal(20m, goal.PendingPlanningDays);
     }
 
     private VacationAlertNotificationDispatcher Dispatcher() =>
