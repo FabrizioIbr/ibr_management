@@ -1,0 +1,505 @@
+﻿@page "/remuneraciones/indicadores-vacaciones"
+@layout PortalLayout
+@attribute [Authorize(Policy = PortalPolicies.RemuneracionesAdmin)]
+@using System.Globalization
+@using ClosedXML.Excel
+@using Ibr.Application.Time
+@using Ibr.Application.Vacations
+@using Ibr.Application.Vacations.Indicators
+@using Ibr.Web.Components.Shared
+@inject IIndicatorSnapshotService Snapshots
+@inject IVacationTeamService TeamService
+@inject ILogger<RemuneracionesIndicadoresVacaciones> Logger
+@inject TimeProvider Clock
+@inject IJSRuntime JS
+
+<PageTitle>Indicadores de vacaciones</PageTitle>
+<PageHeader Eyebrow="Remuneraciones IBR" Title="Indicadores de vacaciones"
+            Subtitle="Cumplimiento vacacional consolidado de la organización." />
+
+@if (loading)
+{
+    <div class="ibr-stats"><div class="ibr-skeleton"></div><div class="ibr-skeleton"></div><div class="ibr-skeleton"></div><div class="ibr-skeleton"></div><div class="ibr-skeleton"></div></div>
+}
+else if (data is null || !data.HasData)
+{
+    <div class="ibr-card ibr-empty"><RadzenIcon Icon="insights" /><strong>No hay indicadores para mostrar</strong><span>Selecciona un ciclo con captura oficial disponible.</span></div>
+}
+else
+{
+    <section class="ibr-card iv-cycle">
+        <label><span>Ciclo trimestral</span>
+            <RadzenDropDown TValue="string" Data="@cycleOptions" TextProperty="Label" ValueProperty="Key" Value="@selectedCycle" Change="@CycleChanged" />
+        </label>
+        <span class="iv-note">Estructura organizacional vigente del maestro</span>
+        <span class="iv-note">Evaluados @data.UniversoEvaluado / @data.UniversoEsperado · Indeterminados @data.UniversoIndeterminado · Exclusiones justificadas @data.UniversoExcluidoJustificado</span>
+    </section>
+
+    <section class="ibr-card iv-filters" aria-label="Filtros organizacionales">
+        <label><span>Empresa</span><RadzenDropDown TValue="string" Data="@companyOptions" @bind-Value="company" @bind-Value:after="FiltersChanged" AllowClear="true" Placeholder="Todas" /></label>
+        <label><span>Departamento</span><RadzenDropDown TValue="string" Data="@departmentOptions" @bind-Value="department" @bind-Value:after="FiltersChanged" AllowClear="true" Placeholder="Todos" /></label>
+        <label><span>Área</span><RadzenDropDown TValue="string" Data="@areaOptions" @bind-Value="area" @bind-Value:after="FiltersChanged" AllowClear="true" Placeholder="Todas" /></label>
+        <label><span>Jefe</span><RadzenDropDown TValue="string" Data="@bossOptions" @bind-Value="boss" @bind-Value:after="FiltersChanged" AllowClear="true" Placeholder="Todos" /></label>
+        <label><span>Agrupar por</span><RadzenDropDown TValue="string" Data="@groupOptions" TextProperty="Label" ValueProperty="Key" @bind-Value="groupBy" @bind-Value:after="FiltersChanged" /></label>
+        <RadzenButton Text="@(exporting ? "Preparando Excel…" : "Exportar Excel")" Icon="download" ButtonStyle="ButtonStyle.Primary" Click="@ExportAsync" Disabled="@exporting" />
+    </section>
+    @if (exportError is not null)
+    {
+        <div class="iv-team-error" role="alert">@exportError</div>
+    }
+
+    <div class="ibr-stats iv-stats">
+        <StatCard Title="Necesidad trimestral" Value="@Days(totals.Need)" Label="Necesidad congelada del ciclo" Icon="event_upcoming" Tone="danger" />
+        <StatCard Title="Pendiente operativo" Value="@OperationalTotalLabel" Label="@OperationalTotalHint" Icon="pending_actions" Tone="warning" />
+        <StatCard Title="Cumplimiento de planificación" Value="@Percent(totals.Coverage, totals.Need)" Label="Cobertura sobre necesidad" Icon="task_alt" Tone="success" />
+        <StatCard Title="Cumplimiento de registro Buk" Value="@Percent(totals.Registered, totals.Need)" Label="Días registrados sobre necesidad" Icon="fact_check" Tone="success" />
+        <StatCard Title="Goce efectivo" Value="@Percent(totals.Taken, totals.Need)" Label="Días gozados sobre necesidad" Icon="beach_access" Tone="success" />
+    </div>
+
+    <section class="ibr-card iv-due">
+        <div><h2 class="ibr-section-title">Próximos vencimientos</h2><p class="ibr-card__hint">Consolidado por mes · población filtrada</p></div>
+        <div class="iv-months">@foreach (var month in dueMonths) { <div><strong>@month.Label</strong><span>@Days(month.Days)</span></div> }</div>
+    </section>
+
+    @foreach (var group in groupSummaries)
+    {
+        <section class="ibr-card iv-group">
+            <button type="button" class="iv-group__toggle" aria-expanded="@(expandedGroupKey == group.Key)" @onclick="() => ToggleGroupAsync(group)">
+                <span class="iv-group__title"><RadzenIcon Icon="@(expandedGroupKey == group.Key ? "expand_less" : "expand_more")" /><span><strong>@group.Label</strong><small>@group.Rows.Count colaborador(es)</small></span></span>
+                <span class="iv-group__metrics"><span>Necesidad <strong>@Days(group.Need)</strong></span><span>Planificado <strong>@Days(group.Coverage)</strong><small>@Percent(group.Coverage, group.Need)</small></span><span>Buk <strong>@Days(group.Registered)</strong><small>@Percent(group.Registered, group.Need)</small></span><span>Goce <strong>@Days(group.Taken)</strong><small>@Percent(group.Taken, group.Need)</small></span></span>
+            </button>
+            @if (expandedGroupKey == group.Key)
+            {
+                @if (loadingGroupKey == group.Key)
+                {
+                    <div class="iv-team-loading" role="status" aria-live="polite"><span class="ibr-skeleton"></span><span class="ibr-skeleton"></span><span class="ibr-skeleton"></span><span class="ibr-skeleton"></span><span class="ibr-skeleton"></span><small>Cargando detalle de @group.Label…</small></div>
+                }
+                else if (detailError is not null)
+                {
+                    <div class="iv-team-error"><span>@detailError</span><RadzenButton Text="Reintentar" Icon="refresh" Click="@(() => LoadGroupDetailsAsync(group, retry: true))" /></div>
+                }
+                else
+                {
+                    <div class="iv-team-detail">
+                        <div class="iv-team-toolbar"><RadzenTextBox @bind-Value="detailSearch" Immediate="true" Placeholder="Buscar colaborador…" aria-label="Buscar en este equipo" /><span>@DetailRows(group).Count de @group.Rows.Count colaboradores</span></div>
+                        <RadzenDataGrid TItem="IndicatorEmployeeRowDto" Data="@DetailRows(group)" AllowSorting="true" AllowPaging="true" PageSize="12">
+                            <Columns>
+                                <RadzenDataGridColumn TItem="IndicatorEmployeeRowDto" Title="Colaborador" Property="FullName" />
+                                <RadzenDataGridColumn TItem="IndicatorEmployeeRowDto" Title="Necesidad" TextAlign="TextAlign.Right"><Template Context="r">@Days(r.Necesario)</Template></RadzenDataGridColumn>
+                                <RadzenDataGridColumn TItem="IndicatorEmployeeRowDto" Title="Planificado" TextAlign="TextAlign.Right"><Template Context="r">@Days(r.CoberturaRiesgo)</Template></RadzenDataGridColumn>
+                                <RadzenDataGridColumn TItem="IndicatorEmployeeRowDto" Title="% Plan." TextAlign="TextAlign.Right"><Template Context="r">@Percent(r.CoberturaRiesgo, r.Necesario)</Template></RadzenDataGridColumn>
+                                <RadzenDataGridColumn TItem="IndicatorEmployeeRowDto" Title="Buk" TextAlign="TextAlign.Right"><Template Context="r">@Days(r.Registrado)</Template></RadzenDataGridColumn>
+                                <RadzenDataGridColumn TItem="IndicatorEmployeeRowDto" Title="% Buk" TextAlign="TextAlign.Right"><Template Context="r">@Percent(r.Registrado, r.Necesario)</Template></RadzenDataGridColumn>
+                                <RadzenDataGridColumn TItem="IndicatorEmployeeRowDto" Title="Pendiente" TextAlign="TextAlign.Right"><Template Context="r">@(OperationalPending(group, r) is { } value ? Days(value) : "—")</Template></RadzenDataGridColumn>
+                            </Columns>
+                        </RadzenDataGrid>
+                    </div>
+                }
+            }
+        </section>
+    }
+}
+
+<style>
+    .iv-cycle,.iv-filters{display:flex;align-items:end;gap:.8rem;flex-wrap:wrap;margin-bottom:1rem}.iv-cycle{align-items:center;justify-content:space-between}.iv-cycle label,.iv-filters label{display:grid;gap:.3rem;min-width:155px}.iv-cycle label span,.iv-filters label span{font-size:.72rem;color:var(--ibr-text-muted);font-weight:700}.iv-note{font-size:.76rem;color:var(--ibr-text-muted)}.iv-stats{margin-bottom:1rem}.iv-operational-note{display:flex;gap:.4rem 1rem;flex-wrap:wrap;align-items:center;margin:.55rem 0 1rem}.iv-due,.iv-group{margin-top:1rem}.iv-months{display:flex;gap:.6rem;flex-wrap:wrap;margin-top:.8rem}.iv-months>div{display:grid;gap:.2rem;background:#f8fafc;border:1px solid var(--ibr-border);border-radius:10px;padding:.65rem .8rem}.iv-months span{font-size:.78rem;color:var(--ibr-text-muted)}
+    .iv-group__toggle{display:flex;width:100%;align-items:center;justify-content:space-between;gap:1rem;border:0;background:transparent;text-align:left;padding:.2rem;cursor:pointer;color:inherit}.iv-group__title{display:flex;align-items:center;gap:.6rem;min-width:180px}.iv-group__title>span{display:grid;gap:.2rem}.iv-group__title small,.iv-group__metrics small{display:block;font-size:.72rem;color:var(--ibr-text-muted);font-weight:400}.iv-group__metrics{display:flex;align-items:center;gap:1rem}.iv-group__metrics>span{display:grid;gap:.2rem;font-size:.7rem;color:var(--ibr-text-muted);text-align:right}.iv-group__metrics strong{font-size:.88rem;color:var(--ibr-text)}.iv-team-loading{display:grid;grid-template-columns:repeat(5,minmax(50px,1fr));gap:.5rem;margin:1rem 0}.iv-team-loading .ibr-skeleton{height:34px}.iv-team-loading small{grid-column:1/-1;color:var(--ibr-text-muted)}.iv-team-detail{margin-top:1rem}.iv-team-toolbar{display:flex;justify-content:space-between;align-items:center;gap:1rem;margin-bottom:.75rem}.iv-team-toolbar>span{font-size:.75rem;color:var(--ibr-text-muted)}.iv-team-error{display:flex;justify-content:space-between;align-items:center;margin-top:1rem;color:var(--ibr-text-muted)}
+    @@media(max-width:900px){.iv-group__toggle{align-items:flex-start;flex-direction:column}.iv-group__metrics{width:100%;justify-content:space-between;flex-wrap:wrap}.iv-group__metrics>span{text-align:left}}
+    @@media(max-width:700px){.iv-cycle,.iv-filters{align-items:stretch}.iv-cycle label,.iv-filters label{width:100%}.iv-team-toolbar{align-items:stretch;flex-direction:column}.iv-team-loading{grid-template-columns:repeat(2,minmax(50px,1fr))}}
+</style>
+
+@code {
+    private static readonly CultureInfo Culture = CultureInfo.GetCultureInfo("es-PE");
+    private static readonly IndicatorGroupOptionDto[] groupOptions = [new("Jefe", "Jefe"), new("Departamento", "Departamento"), new("Colaborador", "Colaborador")];
+    private VacationIndicatorsDto? data;
+    private IReadOnlyList<IndicatorMonthOption> cycleOptions = [];
+    private IReadOnlyList<string> companyOptions = [], departmentOptions = [], areaOptions = [], bossOptions = [];
+    private List<IndicatorEmployeeRowDto> filteredRows = [];
+    private List<GroupSummary> groupSummaries = [];
+    private List<(string Label, decimal Days)> dueMonths = [];
+    private Dictionary<int, string> groupKeyByEmployee = [];
+    private (decimal Need, decimal Coverage, decimal Registered, decimal Taken) totals;
+    private readonly Dictionary<int, VacationMatrizRowDto> operationalRows = [];
+    private readonly HashSet<int> resolvedOperationalIds = [];
+    private CancellationTokenSource? pageLoadCts;
+    private CancellationTokenSource? detailLoadCts;
+    private CancellationTokenSource? exportCts;
+    private bool loading = true;
+    private bool exporting;
+    private int pageLoadGeneration, detailLoadGeneration;
+    private int year, month;
+    private string selectedCycle = "";
+    private string company = "", department = "", area = "", boss = "", groupBy = "Jefe", detailSearch = "";
+    private string? expandedGroupKey, loadingGroupKey, detailError, pendingDetailRenderKey;
+    private string? exportError;
+    private int viewModelGeneration;
+    private long? pendingInitialRenderTimestamp, pendingDetailRenderTimestamp;
+
+    private string OperationalTotalLabel
+    {
+        get
+        {
+            if (groupSummaries.Count == 0) return Days(0m);
+            if (filteredRows.All(row => resolvedOperationalIds.Contains(row.EmployeeId)))
+            {
+                var pending = filteredRows.Select(row => OperationalPendingForLoadedGroups(row)).ToList();
+                return pending.Any(value => value is null) ? "—" : Days(pending.Sum(value => value ?? 0m));
+            }
+            var loaded = filteredRows.Count(row => resolvedOperationalIds.Contains(row.EmployeeId));
+            return loaded == 0 ? "A demanda" : $"{loaded} / {filteredRows.Count} colaboradores";
+        }
+    }
+
+    private string OperationalTotalHint => filteredRows.Count > 0 && filteredRows.All(row => resolvedOperationalIds.Contains(row.EmployeeId))
+        ? "Saldo disponible menos planes locales vigentes"
+        : "Se completa al abrir los responsables; los demás indicadores ya están disponibles";
+
+    protected override async Task OnInitializedAsync()
+    {
+        var today = Clock.PeruToday();
+        year = today.Year;
+        month = today.Month;
+        await LoadAsync(year, month);
+    }
+
+    protected override Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (pendingInitialRenderTimestamp is { } initialStart)
+        {
+            pendingInitialRenderTimestamp = null;
+            Logger.LogInformation("Indicadores Remuneraciones: render_inicial_ms={ElapsedMs}; grupos={Groups}; filas={Rows}.",
+                System.Diagnostics.Stopwatch.GetElapsedTime(initialStart).TotalMilliseconds, groupSummaries.Count, filteredRows.Count);
+        }
+        if (pendingDetailRenderTimestamp is { } detailStart && pendingDetailRenderKey is { } renderedGroup)
+        {
+            pendingDetailRenderTimestamp = null;
+            pendingDetailRenderKey = null;
+            Logger.LogInformation("Indicadores Remuneraciones: render_detalle_ms={ElapsedMs}; grupo={Group}; empleados={Employees}.",
+                System.Diagnostics.Stopwatch.GetElapsedTime(detailStart).TotalMilliseconds,
+                groupSummaries.FirstOrDefault(group => group.Key == renderedGroup)?.Label, DetailRowsForKey(renderedGroup).Count);
+        }
+        return Task.CompletedTask;
+    }
+
+    private async Task LoadAsync(int y, int m)
+    {
+        pageLoadCts?.Cancel();
+        pageLoadCts?.Dispose();
+        var cts = new CancellationTokenSource();
+        pageLoadCts = cts;
+        var generation = ++pageLoadGeneration;
+        ClearDetailScope();
+        loading = true;
+        try
+        {
+            var snapshotTimer = System.Diagnostics.Stopwatch.StartNew();
+            data = await Snapshots.GetAsync(new IndicatorQuery(y, m, "ciclo"), 0, unrestricted: true,
+                cancellationToken: cts.Token, summaryOnly: true);
+            Logger.LogInformation("Indicadores Remuneraciones: lectura_resumen_ms={ElapsedMs}; empleados={Employees}; ciclo={Cycle}.",
+                snapshotTimer.ElapsedMilliseconds, data.Rows.Count, $"{data.Anio:D4}-{data.Mes:D2}");
+            year = data.Anio;
+            month = data.Mes;
+            selectedCycle = $"{year:D4}-{month:D2}";
+            cycleOptions = data.Months.Select(option => option with { Label = CycleLabel(option) }).ToList();
+            RefreshViewModel();
+            pendingInitialRenderTimestamp = System.Diagnostics.Stopwatch.GetTimestamp();
+        }
+        catch (OperationCanceledException) when (cts.IsCancellationRequested)
+        {
+        }
+        finally
+        {
+            if (generation == pageLoadGeneration)
+            {
+                loading = false;
+                pageLoadCts = null;
+                await InvokeAsync(StateHasChanged);
+            }
+            cts.Dispose();
+        }
+    }
+
+    private async Task CycleChanged(object value)
+    {
+        var parts = Convert.ToString(value, CultureInfo.InvariantCulture)!.Split('-');
+        if (parts.Length == 2 && int.TryParse(parts[0], out var y) && int.TryParse(parts[1], out var m))
+            await LoadAsync(y, m);
+    }
+
+    private Task FiltersChanged()
+    {
+        ClearDetailScope();
+        RefreshViewModel();
+        pendingInitialRenderTimestamp = System.Diagnostics.Stopwatch.GetTimestamp();
+        StateHasChanged();
+        return Task.CompletedTask;
+    }
+
+    private void RefreshViewModel()
+    {
+        var timer = System.Diagnostics.Stopwatch.StartNew();
+        ++viewModelGeneration;
+        var rows = data?.Rows ?? [];
+        companyOptions = Options(rows, row => row.Empresa);
+        departmentOptions = Options(rows, row => row.Departamento);
+        areaOptions = Options(rows, row => row.Area);
+        bossOptions = Options(rows, row => row.Jefe);
+        filteredRows = rows.Where(row => Match(row.Empresa, company)
+            && Match(row.Departamento, department) && Match(row.Area, area) && Match(row.Jefe, boss)).ToList();
+        totals = (filteredRows.Sum(row => row.Necesario), filteredRows.Sum(row => row.CoberturaRiesgo),
+            filteredRows.Sum(row => row.Registrado), filteredRows.Sum(row => row.Ejecutado));
+        var employeeIds = filteredRows.Select(row => row.EmployeeId).ToHashSet();
+        dueMonths = (data?.FutureRisk ?? []).Where(item => employeeIds.Contains(item.EmployeeId))
+            .GroupBy(item => (item.Anio, item.Mes)).OrderBy(group => group.Key.Anio).ThenBy(group => group.Key.Mes)
+            .Select(group => ($"{Culture.DateTimeFormat.GetMonthName(group.Key.Mes)} {group.Key.Anio}", group.Sum(item => item.Dias)))
+            .ToList();
+        groupSummaries = filteredRows
+            .GroupBy(GroupIdentity)
+            .OrderBy(group => group.Key.Label, StringComparer.CurrentCultureIgnoreCase)
+            .Select(group =>
+            {
+                var members = group.OrderBy(row => row.FullName, StringComparer.CurrentCultureIgnoreCase).ToList();
+                return new GroupSummary(group.Key.Key, group.Key.Label, members,
+                    members.Select(row => row.EmployeeId).Distinct().ToArray(),
+                    members.Sum(row => row.Necesario), members.Sum(row => row.CoberturaRiesgo),
+                    members.Sum(row => row.Registrado), members.Sum(row => row.Ejecutado));
+            })
+            .ToList();
+        groupKeyByEmployee = groupSummaries.SelectMany(group => group.EmployeeIds.Select(employeeId => (employeeId, group.Key)))
+            .ToDictionary(item => item.employeeId, item => item.Key);
+        Logger.LogInformation("Indicadores Remuneraciones: filtros_agrupacion_ms={ElapsedMs}; grupos={Groups}; filas={Rows}.",
+            timer.ElapsedMilliseconds, groupSummaries.Count, filteredRows.Count);
+    }
+
+    private (string Key, string Label) GroupIdentity(IndicatorEmployeeRowDto row)
+    {
+        if (groupBy == "Departamento")
+        {
+            var label = row.Departamento ?? "Sin departamento";
+            return ($"departamento:{Normalize(label)}", label);
+        }
+        if (groupBy == "Colaborador") return ($"empleado:{row.EmployeeId}", row.FullName);
+        return row.JefeEmployeeId is { } bossId
+            ? ($"jefe:{bossId}", row.Jefe ?? "Jefe sin nombre")
+            : ($"jefe:sin-asignar:{Normalize(row.Jefe)}", row.Jefe ?? "Sin jefe asignado");
+    }
+
+    private async Task ToggleGroupAsync(GroupSummary group)
+    {
+        if (expandedGroupKey == group.Key)
+        {
+            if (loadingGroupKey == group.Key) return;
+            expandedGroupKey = null;
+            detailSearch = "";
+            await InvokeAsync(StateHasChanged);
+            return;
+        }
+
+        CancelDetailLoad();
+        expandedGroupKey = group.Key;
+        detailSearch = "";
+        detailError = null;
+        if (group.EmployeeIds.All(resolvedOperationalIds.Contains))
+        {
+            var cachedStart = System.Diagnostics.Stopwatch.GetTimestamp();
+            pendingDetailRenderKey = group.Key;
+            pendingDetailRenderTimestamp = cachedStart;
+            await InvokeAsync(StateHasChanged);
+            return;
+        }
+        await LoadGroupDetailsAsync(group);
+    }
+
+    private async Task LoadGroupDetailsAsync(GroupSummary group, bool retry = false)
+    {
+        if (loadingGroupKey == group.Key || (!retry && group.EmployeeIds.All(resolvedOperationalIds.Contains))) return;
+        CancelDetailLoad();
+        var cts = new CancellationTokenSource();
+        detailLoadCts = cts;
+        var generation = ++detailLoadGeneration;
+        loadingGroupKey = group.Key;
+        expandedGroupKey = group.Key;
+        detailError = null;
+        var queryTimer = System.Diagnostics.Stopwatch.StartNew();
+        await InvokeAsync(StateHasChanged);
+        try
+        {
+            var missingIds = group.EmployeeIds.Where(employeeId => !resolvedOperationalIds.Contains(employeeId)).ToArray();
+            var matrix = await TeamService.GetMatrizConsultaAsync(0, unrestricted: true,
+                cancellationToken: cts.Token, includedEmployeeIds: missingIds);
+            if (cts.IsCancellationRequested || generation != detailLoadGeneration || expandedGroupKey != group.Key) return;
+            foreach (var row in matrix.Rows) operationalRows[row.EmployeeId] = row;
+            resolvedOperationalIds.UnionWith(missingIds);
+            Logger.LogInformation("Indicadores Remuneraciones: apertura_equipo_ms={ElapsedMs}; responsable={Group}; empleados_solicitados={Requested}; filas={Rows}.",
+                queryTimer.ElapsedMilliseconds, group.Label, group.EmployeeIds.Length, matrix.Rows.Count);
+        }
+        catch (OperationCanceledException) when (cts.IsCancellationRequested)
+        {
+        }
+        catch (Exception exception)
+        {
+            if (generation == detailLoadGeneration && expandedGroupKey == group.Key)
+            {
+                detailError = "No se pudo cargar el estado operativo de este equipo.";
+                Logger.LogWarning(exception, "Error al abrir detalle operativo de Indicadores Remuneraciones. Responsable={Group}; empleados={Employees}.",
+                    group.Label, group.EmployeeIds.Length);
+            }
+        }
+        finally
+        {
+            if (generation == detailLoadGeneration)
+            {
+                loadingGroupKey = null;
+                detailLoadCts = null;
+                pendingDetailRenderKey = group.Key;
+                pendingDetailRenderTimestamp = System.Diagnostics.Stopwatch.GetTimestamp();
+                await InvokeAsync(StateHasChanged);
+            }
+            cts.Dispose();
+        }
+    }
+
+    private void CancelDetailLoad()
+    {
+        ++detailLoadGeneration;
+        detailLoadCts?.Cancel();
+        detailLoadCts?.Dispose();
+        detailLoadCts = null;
+        loadingGroupKey = null;
+    }
+
+    private void ClearDetailScope()
+    {
+        CancelDetailLoad();
+        exportCts?.Cancel();
+        exportCts?.Dispose();
+        exportCts = null;
+        exporting = false;
+        operationalRows.Clear();
+        resolvedOperationalIds.Clear();
+        expandedGroupKey = null;
+        detailSearch = "";
+        detailError = null;
+        exportError = null;
+    }
+
+    private IReadOnlyList<IndicatorEmployeeRowDto> DetailRows(GroupSummary group) =>
+        group.Rows.Where(row => string.IsNullOrWhiteSpace(detailSearch)
+            || row.FullName.Contains(detailSearch, StringComparison.CurrentCultureIgnoreCase)).ToList();
+
+    private IReadOnlyList<IndicatorEmployeeRowDto> DetailRowsForKey(string key) =>
+        groupSummaries.FirstOrDefault(group => group.Key == key) is { } group ? DetailRows(group) : [];
+
+    private decimal? OperationalPending(GroupSummary group, IndicatorEmployeeRowDto row) =>
+        resolvedOperationalIds.Contains(row.EmployeeId) && operationalRows.TryGetValue(row.EmployeeId, out var current)
+            ? IndicatorOperationalPending.Calculate(current.SaldoDisponible, current.LocalUnconciliatedDays)
+            : null;
+
+    private decimal? OperationalPendingForLoadedGroups(IndicatorEmployeeRowDto row)
+    {
+        if (!groupKeyByEmployee.TryGetValue(row.EmployeeId, out var groupKey)) return null;
+        return resolvedOperationalIds.Contains(row.EmployeeId) && operationalRows.TryGetValue(row.EmployeeId, out var current)
+            ? IndicatorOperationalPending.Calculate(current.SaldoDisponible, current.LocalUnconciliatedDays)
+            : null;
+    }
+
+    private static IReadOnlyList<string> Options(IEnumerable<IndicatorEmployeeRowDto> rows,
+        Func<IndicatorEmployeeRowDto, string?> pick) => rows.Select(pick)
+        .Where(value => !string.IsNullOrWhiteSpace(value)).Select(value => value!)
+        .Distinct(StringComparer.CurrentCultureIgnoreCase).OrderBy(value => value, StringComparer.CurrentCultureIgnoreCase).ToArray();
+
+    private static bool Match(string? value, string filter) => string.IsNullOrEmpty(filter)
+        || string.Equals(value, filter, StringComparison.CurrentCultureIgnoreCase);
+    private static string Normalize(string? value) => (value ?? "").Trim().ToUpperInvariant();
+    private static string Days(decimal value) => value.ToString("0.#", Culture) + " d";
+    private static string Percent(decimal part, decimal total) => (total <= 0 ? 0 : decimal.Round(part / total * 100, 2)).ToString("0.##", Culture) + "%";
+
+    private static string CycleLabel(IndicatorMonthOption option)
+    {
+        var start = new DateOnly(option.Anio, option.Mes, 1);
+        var end = start.AddMonths(2);
+        return $"Primer ciclo · {Culture.DateTimeFormat.GetMonthName(start.Month)} {start.Year} – {Culture.DateTimeFormat.GetMonthName(end.Month)} {end.Year}";
+    }
+
+    private async Task ExportAsync()
+    {
+        if (filteredRows.Count == 0) return;
+        if (loadingGroupKey is not null)
+        {
+            CancelDetailLoad();
+            expandedGroupKey = null;
+        }
+        exportCts?.Cancel();
+        exportCts?.Dispose();
+        var cts = new CancellationTokenSource();
+        exportCts = cts;
+        var generation = viewModelGeneration;
+        exporting = true;
+        exportError = null;
+        await InvokeAsync(StateHasChanged);
+        try
+        {
+            var missingIds = filteredRows.Select(row => row.EmployeeId).Distinct()
+                .Where(employeeId => !resolvedOperationalIds.Contains(employeeId)).ToArray();
+            if (missingIds.Length > 0)
+            {
+                var matrixTimer = System.Diagnostics.Stopwatch.StartNew();
+                var matrix = await TeamService.GetMatrizConsultaAsync(0, unrestricted: true,
+                    cancellationToken: cts.Token, includedEmployeeIds: missingIds);
+                if (cts.IsCancellationRequested || generation != viewModelGeneration) return;
+                foreach (var row in matrix.Rows) operationalRows[row.EmployeeId] = row;
+                resolvedOperationalIds.UnionWith(missingIds);
+                Logger.LogInformation("Indicadores Remuneraciones: export_matriz_ms={ElapsedMs}; empleados_solicitados={Requested}; filas={Rows}.",
+                    matrixTimer.ElapsedMilliseconds, missingIds.Length, matrix.Rows.Count);
+            }
+
+            using var workbook = new XLWorkbook();
+            var sheet = workbook.Worksheets.Add("Indicadores");
+            var headers = new[] { "Colaborador", "Necesidad", "Planificado", "% Plan.", "Buk", "% Buk", "Pendiente" };
+            for (var column = 0; column < headers.Length; column++) sheet.Cell(1, column + 1).Value = headers[column];
+            var rowIndex = 2;
+            foreach (var row in filteredRows)
+            {
+                var pending = OperationalPendingForLoadedGroups(row);
+                var values = new object?[] { row.FullName, row.Necesario, row.CoberturaRiesgo,
+                    RatioValue(row.CoberturaRiesgo, row.Necesario), row.Registrado,
+                    RatioValue(row.Registrado, row.Necesario), pending };
+                for (var column = 0; column < values.Length; column++) sheet.Cell(rowIndex, column + 1).Value = XLCellValue.FromObject(values[column]);
+                rowIndex++;
+            }
+            sheet.Row(1).Style.Font.Bold = true;
+            sheet.SheetView.FreezeRows(1);
+            sheet.Columns().AdjustToContents();
+            using var stream = new MemoryStream();
+            workbook.SaveAs(stream);
+            await JS.InvokeVoidAsync("ibrExport.binary", $"Indicadores_Vacaciones_{year:D4}-{month:D2}.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", Convert.ToBase64String(stream.ToArray()));
+        }
+        catch (OperationCanceledException) when (cts.IsCancellationRequested)
+        {
+        }
+        catch (Exception exception)
+        {
+            Logger.LogWarning(exception, "No se pudo preparar la exportación de indicadores. Ciclo={Cycle}.", $"{year:D4}-{month:D2}");
+            exportError = "No se pudo preparar Excel con el pendiente operativo actualizado. Inténtalo otra vez.";
+        }
+        finally
+        {
+            if (ReferenceEquals(exportCts, cts))
+            {
+                exportCts = null;
+                exporting = false;
+                await InvokeAsync(StateHasChanged);
+            }
+            cts.Dispose();
+        }
+    }
+    private static decimal RatioValue(decimal part, decimal total) => total <= 0 ? 0 : decimal.Round(part / total * 100, 2);
+    private sealed record GroupSummary(string Key, string Label, List<IndicatorEmployeeRowDto> Rows,
+        int[] EmployeeIds, decimal Need, decimal Coverage, decimal Registered, decimal Taken);
+
+}
+
+
+
+
+
+
