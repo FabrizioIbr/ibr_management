@@ -1,0 +1,221 @@
+@page "/admin/empleados"
+@implements IDisposable
+@layout PortalLayout
+@attribute [Authorize(Policy = PortalPolicies.GestionMaestros)]
+@attribute [Authorize(Policy = PortalPolicies.EffectiveStaff)]
+@using System.Globalization
+@using Ibr.Application.Maestros
+@using Ibr.Application.Auth
+@using Ibr.Application.Portals
+@using Ibr.Application.Vacations
+@using Ibr.Web.Components.Layout
+@inject IEmployeeDirectoryQueryService Directory
+@inject IVacationTeamService VacationTeam
+@inject IAuthorizationService Authorization
+@inject AuthenticationStateProvider AuthenticationStateProvider
+@inject ILogger<EmployeesDirectory> Logger
+
+<PageTitle>Empleados · Gestión Maestros</PageTitle>
+
+@if (!authorized)
+{
+    <main class="employee-access-denied"><h1>No se pudo cargar el directorio</h1></main>
+}
+else
+{
+    <main class="employee-directory">
+        <nav class="ibr-breadcrumb" aria-label="Ruta"><a href="@(Portal?.Href ?? "/dashboard")">@(Portal?.Name ?? "Gestión Maestros")</a><RadzenIcon Icon="chevron_right" /><strong>Empleados</strong></nav>
+        <header class="employee-directory__hero">
+            <h1>Empleados</h1>
+            <div class="employee-counts" aria-live="polite">
+                <span><strong>@(result?.TotalEmployees.ToString("N0", CultureInfo.InvariantCulture) ?? "—")</strong> empleados</span>
+                <span><strong>@(result?.Total.ToString("N0", CultureInfo.InvariantCulture) ?? "—")</strong> resultados</span>
+            </div>
+        </header>
+
+        <section class="employee-search-panel" aria-label="Buscar y filtrar empleados">
+            <div class="employee-search-row">
+                <SearchBox Value="@search" ValueChanged="ScheduleSearchAsync" Placeholder="Nombre, correo o EmployeeID" AriaLabel="Buscar por nombre, correo o EmployeeID" />
+                <button class="employee-filter-toggle" type="button" aria-expanded="@filtersExpanded" @onclick="ToggleFilters"><RadzenIcon Icon="tune" /> Filtros @if (HasAdvancedFilters) { <span class="employee-filter-count">@ActiveAdvancedFilterCount</span> }</button>
+            </div>
+            @if (filtersExpanded)
+            {
+                <div class="employee-filter-row">
+                    <label><span>Empresa</span><select value="@companyId" @onchange="CompanyChanged"><option value="">Todas</option>@foreach (var option in result?.Filters.Companies ?? []) { <option value="@option.Id">@option.Label</option> }</select></label>
+                    <label><span>Estado laboral</span><select value="@employmentStatus" @onchange="StatusChanged"><option value="">Todos</option>@foreach (var option in result?.Filters.EmploymentStatuses ?? []) { <option value="@option">@option</option> }</select></label>
+                    <label><span>Departamento</span><select value="@department" @onchange="DepartmentChanged"><option value="">Todos</option>@foreach (var option in result?.Filters.Departments ?? []) { <option value="@option">@option</option> }</select></label>
+                    <label><span>Área</span><select value="@area" @onchange="AreaChanged"><option value="">Todas</option>@foreach (var option in result?.Filters.Areas ?? []) { <option value="@option">@option</option> }</select></label>
+                    <label><span>Cargo</span><select value="@cargoId" @onchange="CargoChanged"><option value="">Todos</option>@foreach (var option in result?.Filters.Cargos ?? []) { <option value="@option.Id">@option.Label</option> }</select></label>
+                    <label><span>Jefe</span><select value="@bossEmployeeId" @onchange="BossChanged"><option value="">Todos</option>@foreach (var option in result?.Filters.Bosses ?? []) { <option value="@option.Id">@option.Label</option> }</select></label>
+                    <label><span>Ingreso desde</span><input type="date" @bind="hireFrom" @bind:after="ReloadFirstPageAsync" /></label>
+                    <label><span>Ingreso hasta</span><input type="date" @bind="hireTo" @bind:after="ReloadFirstPageAsync" /></label>
+                    @if (HasFilters)
+                    {
+                        <button class="employee-clear-filters" type="button" @onclick="ClearFiltersAsync">Limpiar filtros</button>
+                    }
+                </div>
+            }
+        </section>
+
+        <section class="employee-directory__results" aria-label="Resultados de empleados">
+            @if (loading)
+            {
+                <div class="employee-grid-loading" aria-busy="true"><span class="employee-spinner"></span><span>Buscando empleados…</span></div>
+            }
+            else if (error is not null)
+            {
+                <div class="employee-empty employee-empty--error"><strong>No se pudo cargar el directorio</strong><span>@error</span><button type="button" @onclick="LoadAsync">Reintentar</button></div>
+            }
+            else if (result?.Items.Count == 0)
+            {
+                <div class="employee-empty"><strong>No encontramos coincidencias</strong><span>Ajusta la búsqueda o los filtros.</span><button type="button" @onclick="ClearFiltersAsync">Limpiar búsqueda y filtros</button></div>
+            }
+            else
+            {
+                <div class="employee-grid-wrap">
+                    <RadzenDataGrid TItem="EmployeeDirectoryRow" Data="@(result?.Items ?? [])" RowSelect="OpenProfileAsync" AllowRowSelectOnRowClick="true" SelectionMode="DataGridSelectionMode.Single" AllowSorting="false" AllowPaging="false" GridLines="DataGridGridLines.None" class="employee-grid">
+                        <Columns>
+                            <RadzenDataGridColumn TItem="EmployeeDirectoryRow" Title="Colaborador" Width="25rem"><Template Context="employee"><div class="employee-cell-person"><span class="employee-cell-person__text"><strong>@employee.FullName</strong><small>@employee.Email</small></span><span class="employee-id">#@employee.EmployeeId</span></div></Template></RadzenDataGridColumn>
+                            <RadzenDataGridColumn TItem="EmployeeDirectoryRow" Title="Cargo / área" Width="18rem"><Template Context="employee"><div class="employee-cell-stack"><strong>@Display(employee.Cargo)</strong><span>@Display(employee.Area)</span></div></Template></RadzenDataGridColumn>
+                            <RadzenDataGridColumn TItem="EmployeeDirectoryRow" Title="Departamento" Width="14rem"><Template Context="employee"><div class="employee-cell-stack"><strong>@Display(employee.Department)</strong>@if (!string.IsNullOrWhiteSpace(employee.BukDepartment) && employee.BukDepartment != employee.Department) { <span>Buk: @employee.BukDepartment</span> }</div></Template></RadzenDataGridColumn>
+                            <RadzenDataGridColumn TItem="EmployeeDirectoryRow" Title="Jefe" Width="16rem"><Template Context="employee"><div class="employee-cell-stack"><strong>@Display(employee.InternalBoss ?? employee.BukBoss)</strong><span>@(employee.InternalBoss is not null ? "Jefe interno" : employee.BukBoss is not null ? "Jefe Buk" : "Sin asignar")</span></div></Template></RadzenDataGridColumn>
+                            <RadzenDataGridColumn TItem="EmployeeDirectoryRow" Title="Ingreso" Width="9rem"><Template Context="employee"><span class="employee-cell-text">@Date(employee.HireDate)</span></Template></RadzenDataGridColumn>
+                            <RadzenDataGridColumn TItem="EmployeeDirectoryRow" Title="Estado" Width="9rem"><Template Context="employee"><span class="employee-status @StatusTone(employee.Status)">@Display(employee.Status)</span></Template></RadzenDataGridColumn>
+                            <RadzenDataGridColumn TItem="EmployeeDirectoryRow" Title="" Width="3rem"><Template><span class="employee-open-icon" aria-hidden="true"><RadzenIcon Icon="arrow_forward" /></span></Template></RadzenDataGridColumn>
+                        </Columns>
+                    </RadzenDataGrid>
+                </div>
+                <footer class="employee-pagination"><span>Mostrando @ShowingLabel</span><div><button type="button" disabled="@(currentPage <= 1)" @onclick="PreviousPageAsync" aria-label="Página anterior">‹</button><span>Página <strong>@currentPage</strong> de <strong>@TotalPages</strong></span><button type="button" disabled="@(currentPage >= TotalPages)" @onclick="NextPageAsync" aria-label="Página siguiente">›</button></div></footer>
+            }
+        </section>
+    </main>
+    @if (profile is not null)
+    {
+        <EmployeeProfileDrawer Profile="@profile" Vacation="@vacation" VacationLoaded="@vacationLoaded" VacationLoading="@vacationLoading" VacationError="@vacationError" OnLoadVacation="@LoadVacationAsync" OnClose="@CloseProfile" />
+    }
+}
+
+@code {
+    [CascadingParameter] private PortalDto? Portal { get; set; }
+    [CascadingParameter] private Task<AuthenticationState>? AuthenticationState { get; set; }
+    private const int PageSize = 25;
+    private bool authorized, loading, filtersExpanded;
+    private string? error, employmentStatus, department, area;
+    private string search = string.Empty;
+    private int? companyId, cargoId, bossEmployeeId;
+    private DateOnly? hireFrom, hireTo;
+    private int currentPage = 1;
+    private EmployeeDirectoryPage? result;
+    private EmployeeProfile? profile;
+    private VacationColaboradorResumenDto? vacation;
+    private bool vacationLoaded, vacationLoading;
+    private string? vacationError;
+    private CancellationTokenSource? searchDelay;
+    private long loadVersion;
+    private int TotalPages => Math.Max(1, (int)Math.Ceiling((result?.Total ?? 0) / (double)PageSize));
+    private bool HasAdvancedFilters => companyId.HasValue || !string.IsNullOrWhiteSpace(employmentStatus) || !string.IsNullOrWhiteSpace(department) || !string.IsNullOrWhiteSpace(area) || cargoId.HasValue || bossEmployeeId.HasValue || hireFrom.HasValue || hireTo.HasValue;
+    private int ActiveAdvancedFilterCount => new[] { companyId.HasValue, !string.IsNullOrWhiteSpace(employmentStatus), !string.IsNullOrWhiteSpace(department), !string.IsNullOrWhiteSpace(area), cargoId.HasValue, bossEmployeeId.HasValue, hireFrom.HasValue, hireTo.HasValue }.Count(active => active);
+    private bool HasFilters => HasAdvancedFilters || !string.IsNullOrWhiteSpace(search);
+    private string ShowingLabel => result is null || result.Total == 0 ? "0" : $"{((currentPage - 1) * PageSize) + 1:N0}–{Math.Min(currentPage * PageSize, result.Total):N0} de {result.Total:N0}";
+
+    protected override async Task OnInitializedAsync()
+    {
+        var auth = AuthenticationState is null ? await AuthenticationStateProvider.GetAuthenticationStateAsync() : await AuthenticationState;
+        authorized = !auth.User.IsImpersonating()
+            && (await Authorization.AuthorizeAsync(auth.User, PortalPolicies.GestionMaestros)).Succeeded
+            && (await Authorization.AuthorizeAsync(auth.User, PortalPolicies.EffectiveStaff)).Succeeded;
+        if (authorized) await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        if (!await EnsureAuthorizedAsync()) return;
+        var version = Interlocked.Increment(ref loadVersion);
+        loading = true; error = null;
+        try
+        {
+            var page = await Directory.SearchAsync(new EmployeeDirectoryQuery(
+                Search: search, CompanyId: companyId, EmploymentStatus: employmentStatus,
+                Department: department, Area: area, CargoId: cargoId, BossEmployeeId: bossEmployeeId,
+                HireFrom: hireFrom, HireTo: hireTo, Page: currentPage, PageSize: PageSize));
+            if (version == Volatile.Read(ref loadVersion)) result = page;
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "No se pudo cargar el directorio de empleados");
+            if (version == Volatile.Read(ref loadVersion)) error = "Intenta nuevamente en unos momentos.";
+        }
+        finally { if (version == Volatile.Read(ref loadVersion)) loading = false; }
+    }
+
+    private async Task<bool> EnsureAuthorizedAsync()
+    {
+        var auth = await AuthenticationStateProvider.GetAuthenticationStateAsync();
+        authorized = !auth.User.IsImpersonating()
+            && (await Authorization.AuthorizeAsync(auth.User, PortalPolicies.GestionMaestros)).Succeeded
+            && (await Authorization.AuthorizeAsync(auth.User, PortalPolicies.EffectiveStaff)).Succeeded;
+        return authorized;
+    }
+
+    private async Task ScheduleSearchAsync(string value)
+    {
+        search = value; currentPage = 1;
+        searchDelay?.Cancel(); searchDelay?.Dispose();
+        var delay = searchDelay = new CancellationTokenSource();
+        try { await Task.Delay(250, delay.Token); await LoadAsync(); }
+        catch (OperationCanceledException) { }
+    }
+    private void ToggleFilters() => filtersExpanded = !filtersExpanded;
+    private async Task ReloadFirstPageAsync() { currentPage = 1; await LoadAsync(); }
+    private async Task PreviousPageAsync() { if (currentPage > 1) { currentPage--; await LoadAsync(); } }
+    private async Task NextPageAsync() { if (currentPage < TotalPages) { currentPage++; await LoadAsync(); } }
+    private async Task CompanyChanged(ChangeEventArgs args) { companyId = ParseInt(args.Value); await ReloadFirstPageAsync(); }
+    private async Task CargoChanged(ChangeEventArgs args) { cargoId = ParseInt(args.Value); await ReloadFirstPageAsync(); }
+    private async Task BossChanged(ChangeEventArgs args) { bossEmployeeId = ParseInt(args.Value); await ReloadFirstPageAsync(); }
+    private async Task StatusChanged(ChangeEventArgs args) { employmentStatus = ParseString(args.Value); await ReloadFirstPageAsync(); }
+    private async Task DepartmentChanged(ChangeEventArgs args) { department = ParseString(args.Value); await ReloadFirstPageAsync(); }
+    private async Task AreaChanged(ChangeEventArgs args) { area = ParseString(args.Value); await ReloadFirstPageAsync(); }
+    private static int? ParseInt(object? value) => int.TryParse(Convert.ToString(value, CultureInfo.InvariantCulture), out var parsed) ? parsed : null;
+    private static string? ParseString(object? value) => string.IsNullOrWhiteSpace(Convert.ToString(value, CultureInfo.InvariantCulture)) ? null : Convert.ToString(value, CultureInfo.InvariantCulture);
+
+    private async Task ClearFiltersAsync()
+    {
+        search = string.Empty; companyId = cargoId = bossEmployeeId = null;
+        employmentStatus = department = area = null; hireFrom = hireTo = null; currentPage = 1;
+        await LoadAsync();
+    }
+    private async Task OpenProfileAsync(EmployeeDirectoryRow row)
+    {
+        if (!await EnsureAuthorizedAsync()) return;
+        try
+        {
+            profile = await Directory.GetProfileAsync(row.EmployeeId);
+            vacation = null; vacationLoaded = false; vacationLoading = false; vacationError = null;
+        }
+        catch (Exception ex) { Logger.LogError(ex, "No se pudo cargar ficha del empleado {EmployeeId}", row.EmployeeId); error = "No se pudo abrir la ficha. Intenta nuevamente."; }
+    }
+    private async Task LoadVacationAsync()
+    {
+        if (profile is null || vacationLoaded || vacationLoading || !await EnsureAuthorizedAsync()) return;
+        if (profile.CompanyId != 2) { vacationLoaded = true; vacationError = "La consulta de vacaciones no está disponible para esta empresa."; return; }
+        vacationLoading = true; vacationError = null;
+        try
+        {
+            var auth = await AuthenticationStateProvider.GetAuthenticationStateAsync();
+            vacation = await VacationTeam.GetColaboradorResumenAsync(
+                auth.User.GetRealEmployeeId() ?? 0, profile.EmployeeId, unrestricted: true, includeAudit: true);
+            vacationLoaded = true;
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Error al consultar saldo oficial del colaborador {EmployeeId}", profile.EmployeeId);
+            vacationError = "No se pudo consultar el estado actual. Intenta nuevamente.";
+        }
+        finally { vacationLoading = false; }
+    }
+    private Task CloseProfile() { profile = null; vacation = null; vacationLoaded = false; vacationLoading = false; vacationError = null; return Task.CompletedTask; }
+    private static string Display(string? value) => string.IsNullOrWhiteSpace(value) ? "Sin dato" : value;
+    private static string Date(DateOnly? value) => value?.ToString("dd/MM/yyyy", CultureInfo.InvariantCulture) ?? "—";
+    private static string StatusTone(string? status) => status?.ToLowerInvariant() switch { "activo" => "is-active", "cesado" or "inactivo" => "is-muted", _ => "is-unknown" };
+    public void Dispose() { searchDelay?.Cancel(); searchDelay?.Dispose(); }
+}

@@ -1,0 +1,30 @@
+.employee-drawer-scrim { position: fixed; z-index: 1200; inset: 0; background: rgb(12 25 46 / 42%); animation: employee-fade-in .16s ease-out; }
+.employee-drawer { --employee-ink: #17253b; --employee-muted: #68778d; --employee-line: #e3e9f1; position: fixed; z-index: 1201; inset: 0 0 0 auto; display: flex; width: min(760px, 96vw); height: 100dvh; flex-direction: column; overflow: hidden; background: #fff; color: var(--employee-ink); box-shadow: -14px 0 42px rgb(9 28 59 / 17%); animation: employee-drawer-in .2s ease-out; outline: none; }
+.employee-drawer__header { display: flex; align-items: center; justify-content: space-between; gap: 1rem; min-height: 82px; padding: .85rem 1.25rem; border-bottom: 1px solid var(--employee-line); }
+.employee-drawer__identity { min-width: 0; }
+.employee-drawer__identity h2 { overflow: hidden; margin: 0; font-size: 1.1rem; letter-spacing: -.025em; text-overflow: ellipsis; white-space: nowrap; }
+.employee-drawer__identity p { display: flex; flex-wrap: wrap; gap: .3rem .9rem; margin: .28rem 0 0; color: var(--employee-muted); font-size: .76rem; }
+.employee-icon-button { display: grid; flex: 0 0 34px; width: 34px; height: 34px; place-items: center; border: 1px solid #dce3ed; border-radius: 8px; background: #fff; color: #50617a; cursor: pointer; }
+.employee-icon-button:hover { background: #f4f7fb; color: var(--ibr-blue); }
+.employee-tabs { display: flex; gap: 1.15rem; padding: 0 1.25rem; border-bottom: 1px solid var(--employee-line); background: #fff; }
+.employee-tabs__tab { position: relative; min-height: 42px; padding: 0 .1rem; border: 0; background: transparent; color: #68778d; cursor: pointer; font: inherit; font-size: .8rem; font-weight: 650; }
+.employee-tabs__tab:after { position: absolute; right: 0; bottom: -1px; left: 0; height: 2px; background: transparent; content: ""; }
+.employee-tabs__tab.is-active { color: var(--ibr-blue); }
+.employee-tabs__tab.is-active:after { background: var(--ibr-pink); }
+.employee-drawer__body { flex: 1; overflow: auto; padding: 1rem 1.25rem 1.5rem; scrollbar-gutter: stable; }
+.employee-profile-section { margin: 0 0 1rem; }
+.employee-profile-section h3 { margin: 0 0 .65rem; font-size: .86rem; letter-spacing: -.01em; }
+.employee-facts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 1rem; margin: 0; border-top: 1px solid #edf0f5; }
+.employee-facts ::deep > div { min-width: 0; padding: .65rem .2rem .6rem 0; border-bottom: 1px solid #edf0f5; }
+.employee-facts ::deep dt { margin-bottom: .2rem; color: var(--employee-muted); font-size: .69rem; }
+.employee-facts ::deep dd { overflow-wrap: anywhere; margin: 0; color: #26364e; font-size: .8rem; font-weight: 600; }
+.employee-vacation-loading { display: flex; align-items: center; justify-content: center; gap: .6rem; min-height: 150px; color: var(--employee-muted); font-size: .8rem; }
+.employee-spinner { width: 22px; height: 22px; border: 2.5px solid #dce7f6; border-top-color: var(--ibr-blue); border-radius: 50%; animation: employee-spin .8s linear infinite; }
+.employee-vacation-error { display: flex; align-items: center; gap: .5rem; margin: 1rem 0; padding: .75rem; border: 1px solid #f0d5df; border-radius: 8px; background: #fff8fa; color: #8b3a53; font-size: .8rem; }
+.employee-vacation-error span { flex: 1; }
+.employee-vacation-error button { padding: .35rem .55rem; border: 1px solid #e6c4d0; border-radius: 6px; background: #fff; color: #7b3150; cursor: pointer; font: inherit; font-size: .74rem; }
+@keyframes employee-fade-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes employee-drawer-in { from { transform: translateX(18px); opacity: .8; } to { transform: translateX(0); opacity: 1; } }
+@keyframes employee-spin { to { transform: rotate(360deg); } }
+@media (max-width: 600px) { .employee-drawer { width: 100vw; } .employee-drawer__header { min-height: 72px; padding: .7rem .8rem; } .employee-drawer__identity h2 { font-size: .98rem; } .employee-tabs { justify-content: space-around; gap: .4rem; padding-inline: .5rem; } .employee-drawer__body { padding: .8rem .75rem 1.2rem; } .employee-facts { grid-template-columns: 1fr; } }
+@media (prefers-reduced-motion: reduce) { .employee-drawer-scrim,.employee-drawer { animation: none; } }

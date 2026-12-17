@@ -78,81 +78,7 @@
         <RadzenTabs @bind-SelectedIndex="tabIndex">
             <Tabs>
                 <RadzenTabsItem Text="Resumen">
-                    @if (resumen.ComposicionOficial is { } oficial)
-                    {
-                    var vencidas = OfficialBucket(oficial, "vencidas");
-                    var acumuladas = OfficialBucket(oficial, "acumuladas");
-                    var porVencer = OfficialBucket(oficial, "por_vencer");
-                    var seisMeses = OfficialBucket(oficial, "alto");
-                    var disponibles = OfficialBucket(oficial, "disponibles");
-                    var truncas = OfficialBucket(oficial, "truncas");
-                    <section class="ibr-current-status" aria-label="Estado actual">
-                        <h3 class="ibr-current-status__title">Estado actual</h3>
-                        <div class="ibr-status-metrics">
-                            <div class="ibr-status-metric ibr-status-metric--official">
-                                <span class="ibr-status-metric__label">Saldo oficial iBr EKOS</span>
-                                <strong class="ibr-status-metric__value">@Days(oficial.TotalBalance) <small>días</small></strong>
-                            </div>
-                            <div class="ibr-status-metric ibr-status-metric--reserved">
-                                <span class="ibr-status-metric__label">Vacaciones reservadas</span>
-                                <strong class="ibr-status-metric__value">@Days(resumen.ReservasAprobadas) <small>días</small></strong>
-                            </div>
-                            <div class="ibr-status-metric ibr-status-metric--buk">
-                                <span class="ibr-status-metric__label">Saldo disponible</span>
-                                <strong class="ibr-status-metric__value">@Days(resumen.SaldoDisponible) <small>días</small></strong>
-                            </div>
-                        </div>
-                        <div class="ibr-buckets">
-                        <div class="ibr-bucket ibr-bucket--vencido">
-                            <span class="ibr-bucket__label">Días Vencidos (Regularización)</span>
-                            <strong class="ibr-bucket__value">@Days(vencidas?.AvailableDays ?? 0m)</strong>
-                            <span class="ibr-bucket__hint">Ya vencieron: se consumen primero.</span>
-                        </div>
-                        <div class="ibr-bucket ibr-bucket--acumulado">
-                            <span class="ibr-bucket__label">Días Acumulados (Última oportunidad)</span>
-                            <strong class="ibr-bucket__value">@Days(acumuladas?.AvailableDays ?? 0m)</strong>
-                            <span class="ibr-bucket__hint">Convenio de acumulación vigente.</span>
-                        </div>
-                        <div class="ibr-bucket @(((porVencer?.AvailableDays ?? 0m) > 0 || (seisMeses?.AvailableDays ?? 0m) > 0) ? "ibr-bucket--por-vencer" : "ibr-bucket--disponible")">
-                            <span class="ibr-bucket__label">@(((porVencer?.AvailableDays ?? 0m) > 0 || (seisMeses?.AvailableDays ?? 0m) > 0) ? "Días por vencer" : "Días ganados disponibles")</span>
-                            @if (((porVencer?.AvailableDays ?? 0m) > 0 || (seisMeses?.AvailableDays ?? 0m) > 0) && (disponibles?.AvailableDays ?? 0m) > 0)
-                            {
-                                <div class="ibr-earned-split">
-                                    @if ((porVencer?.AvailableDays ?? 0m) > 0) { <span><strong class="ibr-bucket__value">@Days(porVencer!.AvailableDays)</strong><small>Hasta 3 meses</small></span> }
-                                    @if ((seisMeses?.AvailableDays ?? 0m) > 0) { <span><strong class="ibr-bucket__value">@Days(seisMeses!.AvailableDays)</strong><small>3 a 6 meses</small></span> }
-                                    <span><strong class="ibr-bucket__value ibr-bucket__value--success">@Days(disponibles!.AvailableDays)</strong><small>Disponibles</small></span>
-                                </div>
-                            }
-                            else if ((porVencer?.AvailableDays ?? 0m) > 0 || (seisMeses?.AvailableDays ?? 0m) > 0)
-                            {
-                                @if ((porVencer?.AvailableDays ?? 0m) > 0) { <strong class="ibr-bucket__value">@Days(porVencer!.AvailableDays)</strong><span class="ibr-bucket__hint">Hasta 3 meses</span> }
-                                @if ((seisMeses?.AvailableDays ?? 0m) > 0) { <strong class="ibr-bucket__value">@Days(seisMeses!.AvailableDays)</strong><span class="ibr-bucket__hint">3 a 6 meses</span> }
-                                <span class="ibr-bucket__hint">Por vencer en los próximos 6 meses.</span>
-                            }
-                            @if (porVencer?.Expiration is { } fecha) { <span class="ibr-bucket__hint">Vence: @Format(fecha)</span> }
-                            else if (seisMeses?.Expiration is { } fechaAlta) { <span class="ibr-bucket__hint">Vence: @Format(fechaAlta)</span> }
-                            else
-                            {
-                                <strong class="ibr-bucket__value ibr-bucket__value--success">@Days(disponibles?.AvailableDays ?? 0m)</strong>
-                                <span class="ibr-bucket__hint">Disponibles; vencen en más de 6 meses.</span>
-                            }
-                        </div>
-                        <div class="ibr-bucket ibr-bucket--truncas">
-                            <span class="ibr-bucket__label">Días proporcionales (truncas)</span>
-                            <strong class="ibr-bucket__value">@Days(truncas?.AvailableDays ?? 0m)</strong>
-                            <span class="ibr-bucket__hint">Derecho proporcional, separado de los días ganados.</span>
-                        </div>
-                        </div>
-                        <details class="ibr-balance-help">
-                            <summary>¿Por qué mi saldo es diferente al de Buk?</summary>
-                            <p>Buk descuenta las vacaciones desde su aprobación. iBr EKOS las mantiene como reservas hasta que se hacen efectivas. Si una solicitud se anula en Buk, la reserva se libera después de la sincronización.</p>
-                        </details>
-                    </section>
-                    }
-                    else
-                    {
-                        <div class="ibr-empty"><RadzenIcon Icon="sync_problem" /><strong>Composición oficial V2 no disponible</strong><span>El saldo requiere revisión o aún no cuenta con evidencia oficial completa.</span></div>
-                    }
+                    <VacationCurrentStatus Summary="resumen" />
                     <div class="ibr-fifo-note">
                         <RadzenIcon Icon="info" />
                         <span>
@@ -363,10 +289,7 @@
         _ => ("neutral", status)
     };
 
-    private static string Days(decimal value) => value.ToString("0.##", CultureInfo.InvariantCulture);
-
-    private static VacationPlanBucketDto? OfficialBucket(VacationPlanContextDto composition, string kind) =>
-        composition.Buckets.FirstOrDefault(bucket => string.Equals(bucket.Kind, kind, StringComparison.Ordinal));
+    private static string Days(decimal value) => VacationUi.Days(value);
 
     private static string Format(DateOnly value) => value.ToString("dd/MM/yyyy", CultureInfo.InvariantCulture);
 }

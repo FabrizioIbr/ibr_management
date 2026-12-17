@@ -129,6 +129,7 @@ public static class DependencyInjection
         services.AddScoped<ICurrentUserAccessor, CurrentUserAccessor>();
         services.AddScoped<IImpersonationService, ImpersonationService>();
         services.AddScoped<IMaestrosService, MaestrosService>();
+        services.AddScoped<IEmployeeDirectoryQueryService, EmployeeDirectoryQueryService>();
         services.AddScoped<IPortalService, PortalService>();
         services.AddScoped<IPortalAccessService, PortalAccessService>();
 

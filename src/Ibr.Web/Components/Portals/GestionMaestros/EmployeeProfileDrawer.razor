@@ -1,0 +1,104 @@
+@* Ficha lateral de empleado con lectura diferida del estado vacacional oficial. *@
+@using System.Globalization
+@using Ibr.Application.Maestros
+@using Ibr.Application.Vacations
+
+<div class="employee-drawer-scrim" @onclick="CloseAsync" aria-hidden="true"></div>
+<aside class="employee-drawer" role="dialog" aria-modal="true" aria-labelledby="employee-profile-title">
+    <header class="employee-drawer__header">
+        <div class="employee-drawer__identity">
+            <div>
+                <h2 id="employee-profile-title">@Profile.FullName</h2>
+                <p><span>@Profile.Email</span><span>EmployeeID @Profile.EmployeeId</span></p>
+            </div>
+        </div>
+        <button class="employee-icon-button" type="button" @onclick="CloseAsync" aria-label="Cerrar ficha"><RadzenIcon Icon="close" /></button>
+    </header>
+    <nav class="employee-tabs" aria-label="Secciones de ficha">
+        <button type="button" class="employee-tabs__tab @(activeTab == ProfileTab.General ? "is-active" : null)" aria-current="@(activeTab == ProfileTab.General ? "page" : null)" @onclick="() => SelectTab(ProfileTab.General)">General</button>
+        <button type="button" class="employee-tabs__tab @(activeTab == ProfileTab.Organization ? "is-active" : null)" aria-current="@(activeTab == ProfileTab.Organization ? "page" : null)" @onclick="() => SelectTab(ProfileTab.Organization)">Organización</button>
+        <button type="button" class="employee-tabs__tab @(activeTab == ProfileTab.Vacations ? "is-active" : null)" aria-current="@(activeTab == ProfileTab.Vacations ? "page" : null)" @onclick="SelectVacations">Vacaciones</button>
+    </nav>
+    <div class="employee-drawer__body">
+        @if (activeTab == ProfileTab.General)
+        {
+            <section class="employee-profile-section">
+                <h3>Información personal</h3>
+                <dl class="employee-facts">
+                    <EmployeeProfileFact Label="Correo" Value="@Profile.Email" />
+                    <EmployeeProfileFact Label="Documento" Value="@Document" />
+                    <EmployeeProfileFact Label="Estado laboral" Value="@Display(Profile.Status)" />
+                    <EmployeeProfileFact Label="Fecha de ingreso" Value="@Date(Profile.HireDate)" />
+                    <EmployeeProfileFact Label="Fecha de cese" Value="@Date(Profile.TerminationDate)" />
+                    <EmployeeProfileFact Label="Motivo de cese" Value="@Display(Profile.TerminationReason)" />
+                </dl>
+            </section>
+            <section class="employee-profile-section">
+                <h3>Información contractual</h3>
+                <dl class="employee-facts">
+                    <EmployeeProfileFact Label="Tipo de contrato" Value="@Display(Profile.ContractType)" />
+                    <EmployeeProfileFact Label="Régimen laboral" Value="@Display(Profile.LaborRegime)" />
+                    <EmployeeProfileFact Label="Jornada semanal" Value="@Hours" />
+                    <EmployeeProfileFact Label="Días laborables por semana" Value="@Display(Profile.WorkingDaysPerWeek?.ToString(CultureInfo.InvariantCulture))" />
+                    <EmployeeProfileFact Label="Detalle de días laborables" Value="@Display(Profile.WorkingDaysDetail)" />
+                    <EmployeeProfileFact Label="Vacaciones anuales" Value="@AnnualVacation" />
+                </dl>
+            </section>
+        }
+        else if (activeTab == ProfileTab.Organization)
+        {
+            <section class="employee-profile-section">
+                <h3>Organización</h3>
+                <dl class="employee-facts">
+                    <EmployeeProfileFact Label="Empresa" Value="@Display(Profile.Company)" />
+                    <EmployeeProfileFact Label="Departamento" Value="@Display(Profile.Department)" />
+                    <EmployeeProfileFact Label="Departamento Buk" Value="@Display(Profile.BukDepartment)" />
+                    <EmployeeProfileFact Label="Área" Value="@Display(Profile.Area)" />
+                    <EmployeeProfileFact Label="Cargo" Value="@Display(Profile.Cargo)" />
+                    <EmployeeProfileFact Label="Jefe Buk" Value="@Display(Profile.BukBoss)" />
+                    <EmployeeProfileFact Label="Jefe interno" Value="@Display(Profile.InternalBoss)" />
+                </dl>
+            </section>
+        }
+        else
+        {
+            @if (VacationLoading)
+            {
+                <div class="employee-vacation-loading" aria-live="polite"><span class="employee-spinner"></span><span>Cargando estado actual…</span></div>
+            }
+            else if (VacationError is not null)
+            {
+                <div class="employee-vacation-error" role="alert"><RadzenIcon Icon="error_outline" /><span>@VacationError</span><button type="button" @onclick="RetryVacation">Reintentar</button></div>
+            }
+            else if (VacationLoaded)
+            {
+                <VacationCurrentStatus Summary="@Vacation" />
+            }
+            else
+            {
+                <div class="employee-vacation-loading"><span class="employee-spinner"></span><span>Preparando estado actual…</span></div>
+            }
+        }
+    </div>
+</aside>
+
+@code {
+    [Parameter, EditorRequired] public EmployeeProfile Profile { get; set; } = null!;
+    [Parameter] public VacationColaboradorResumenDto? Vacation { get; set; }
+    [Parameter] public bool VacationLoaded { get; set; }
+    [Parameter] public bool VacationLoading { get; set; }
+    [Parameter] public string? VacationError { get; set; }
+    [Parameter] public EventCallback OnLoadVacation { get; set; }
+    [Parameter] public EventCallback OnClose { get; set; }
+    private ProfileTab activeTab;
+    private string Document => string.Join(" ", new[] { Profile.DocumentType, Profile.DocumentNumber }.Where(value => !string.IsNullOrWhiteSpace(value)));
+    private string Hours => Profile.WeeklyHours is { } hours ? $"{hours} horas" : "Sin dato";
+    private string AnnualVacation => Profile.AnnualVacationDays is { } days ? $"{VacationUi.Days(days)} días" : "Sin dato";
+    private static string Display(string? value) => string.IsNullOrWhiteSpace(value) ? "Sin dato" : value;
+    private static string Date(DateOnly? value) => value?.ToString("dd/MM/yyyy", CultureInfo.InvariantCulture) ?? "Sin dato";
+    private void SelectTab(ProfileTab tab) => activeTab = tab;
+    private async Task SelectVacations() { activeTab = ProfileTab.Vacations; if (!VacationLoaded && !VacationLoading) await OnLoadVacation.InvokeAsync(); }
+    private async Task RetryVacation() { if (!VacationLoading) await OnLoadVacation.InvokeAsync(); }
+    private Task CloseAsync() => OnClose.InvokeAsync();
+    private enum ProfileTab { General, Organization, Vacations }
+}
