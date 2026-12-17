@@ -459,7 +459,7 @@ else
     private static string Fecha(DateOnly? value) =>
         value is { } date ? date.ToString("dd/MM/yyyy", Peru) : "Sin documento";
 
-    private static string Dias(decimal? value) => value is { } days ? days.ToString("0.##", Peru) : "—";
+    private static string Dias(decimal? value) => VacationUi.Days(value);
 
     private static string Monto(decimal? value) => value is { } monto ? $"S/ {monto.ToString("N2", Peru)}" : "—";
 

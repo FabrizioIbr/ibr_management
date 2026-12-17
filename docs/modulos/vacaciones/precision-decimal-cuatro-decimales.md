@@ -31,6 +31,14 @@ La fuente autoritativa del inventario es `db/migrations/90_2026-12-07_precision_
 
 Los parámetros ADO.NET usados por los escritores de staging asignan `DbParameter.Value` sin escala fija; el proveedor deriva precisión/escala del valor decimal. EF configura la escala para las entidades mapeadas. No se encontró `SqlDbType.Decimal` con `Scale` explícito en las rutas vacacionales revisadas.
 
+## Presentación y conciliación visual
+
+- Los formateadores visuales de días vacacionales se centralizan en `VacationUi.Days`: mantiene el redondeo matemático a máximo dos decimales (`0.##`) y no trunca valores.
+- `VacationUi.ExactDays` y `VacationUi.ExactDaysTitle` conservan hasta cuatro decimales (`0.####`) para diagnóstico administrativo; las vistas de expediente muestran el valor habitual y permiten consultar el valor exacto mediante un tooltip discreto.
+- El saldo oficial iBr es el resultante del Ledger V2 (saldo pendiente contable). El saldo técnico Buk es la suma de las bolsas recibidas de `vacations_available` (`SaldoActualBuk`, `SaldoLegalesBuk`, `SaldoLegalesVencidasBuk`) y su fecha es `SaldosBukSyncAt`. No es el saldo mostrado por el portal Buk ni un saldo contable reconocido.
+- La diferencia recurrente de aproximadamente `1.17` días entre el saldo técnico Buk y el saldo oficial corresponde a un corte técnico de `vacations_available` (544 colaboradores con `1.17` y 247 con `1.16` en el corte analizado); se documenta como referencia técnica y no como incidencia.
+- Diferencias de presentación observadas: `25.6667` se muestra en iBr como `25.67` (Buk `25.66`); `11.9967` se redondea a `12` (o `12.00` con formato fijo; Buk `11.99`); `9.5900` se muestra como `9.59` (Buk `9.58`). Las dos primeras coinciden con truncamiento a dos decimales; la tercera no se explica por los períodos almacenados en iBr y no se corrige con tolerancias ni truncamientos globales.
+
 ## Redondeos y tolerancias
 
 Se elevó a cuatro decimales el redondeo de distribución FIFO, prorrateo de apertura, derechos de cierre, truncas Buk, reconstrucción C4, movimientos/cierres y reparaciones/recuperaciones que generan valores contables. La proyección ya no descarta expiraciones acumuladas menores o iguales a `0.01`; solo excluye cero. `VacationBukTruncasPosting` ignora únicamente diferencias menores que `0.00005`, y el key usa formato opcional `0.####`: importes históricos representables a dos decimales conservan el mismo texto del key `0.##`; valores con precisión adicional tienen un sufijo distinto y estable.

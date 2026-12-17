@@ -260,7 +260,7 @@
     private string BalanceMessage =>
         $"El plan excede el saldo total por {FormatDays(DayCount - (context?.TotalBalance ?? 0m))} {DayWord(DayCount - (context?.TotalBalance ?? 0m))}.";
 
-    private static string FormatDays(decimal value) => value.ToString("0.##", CultureInfo.InvariantCulture);
+    private static string FormatDays(decimal value) => VacationUi.Days(value);
 
     private static string DayWord(decimal value) => value == 1m ? "día" : "días";
 

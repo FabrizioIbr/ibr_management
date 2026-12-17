@@ -61,7 +61,7 @@
                         {
                             <article class="rem-resolved-row">
                                 <span class="rem-resolved-row__person"><Avatar Name="@pending.EmployeeName" /><span><strong>@pending.EmployeeName</strong><small>@pending.DocumentNumber</small></span></span>
-                                <span class="rem-resolved-row__result"><strong>@pending.Title</strong><small>@pending.Period · @pending.Days?.ToString("0.####") d</small></span>
+                                <span class="rem-resolved-row__result"><strong>@pending.Title</strong><small>@pending.Period · @VacationUi.Days(pending.Days) d</small></span>
                                 <span class="rem-resolved-row__status">@pending.Status</span>
                                 <details class="rem-resolved-row__trace"><summary>Auditoría</summary><p>@VacationUi.FunctionalText(pending.Recommendation) · @VacationUi.FunctionalText(pending.Detail)</p></details>
                                 @if (pending.Status == "Consistencia pendiente")
@@ -102,28 +102,29 @@ else
                     </div>
                     <p class="rem-case-header__org">@(caseFile.AreaName ?? "Área no informada") · @(caseFile.Department ?? "Departamento no informado") · Ingreso @(caseFile.HireDate?.ToString("dd/MM/yyyy") ?? "no informado")</p>
                     <div class="rem-case-header__balances">
-                        <span>Vacaciones disponibles <b>@caseFile.ConsolidatedBalance.ToString("0.####") días</b></span>
-                        <span>Días reservados <b>@caseFile.ReservedDays.ToString("0.####") días</b></span>
-                        <span>Disponible para planificar <b>@(caseFile.AvailableAfterReservations is { } availableAfterReservations ? $"{availableAfterReservations:0.####} días" : "No disponible")</b></span>
+                        <span>Vacaciones disponibles (saldo oficial iBr) <b title="@VacationUi.ExactDaysTitle(caseFile.ConsolidatedBalance)">@VacationUi.Days(caseFile.ConsolidatedBalance) días</b></span>
+                        <span>Días reservados <b title="@VacationUi.ExactDaysTitle(caseFile.ReservedDays)">@VacationUi.Days(caseFile.ReservedDays) días</b></span>
+                        <span>Disponible para planificar <b title="@VacationUi.ExactDaysTitle(caseFile.AvailableAfterReservations)">@(caseFile.AvailableAfterReservations is { } availableAfterReservations ? $"{VacationUi.Days(availableAfterReservations)} días" : "No disponible")</b></span>
                     </div>
                     <details class="rem-case-header__technical">
                         <summary>Ver detalle de conciliación</summary>
                         <div class="rem-case-header__technical-groups">
                             <section>
-                                <h4>Saldos informados por Buk</h4>
+                                <h4>Saldo técnico Buk · vacations_available</h4>
+                                <p>Sincronización: @PeruTimestamp(caseFile.BukObservedAt)</p>
+                                <p>Valor técnico recibido de Buk; no es el saldo oficial iBr ni el saldo mostrado en el portal Buk.</p>
                                 <dl>
-                                    <div><dt>Saldo total</dt><dd>@(caseFile.BukBalance?.ToString("0.####") ?? "No informado") días</dd></div>
-                                    <div><dt>Diferencia frente al saldo vacacional disponible</dt><dd>@(caseFile.BukBalanceDifference?.ToString("0.####") ?? "No determinada") días</dd></div>
-                                    <div><dt>Saldo legal</dt><dd>@(caseFile.BukLegalBalance?.ToString("0.####") ?? "No informado") días</dd></div>
-                                    <div><dt>Saldo vencido</dt><dd>@(caseFile.BukExpiredBalance?.ToString("0.####") ?? "No informado") días</dd></div>
+                                    <div><dt>Saldo técnico total</dt><dd title="@VacationUi.ExactDaysTitle(caseFile.BukBalance)">@(caseFile.BukBalance is { } bukTotal ? $"{VacationUi.Days(bukTotal)} días" : "No informado")</dd></div>
+                                    <div><dt>Diferencia frente al saldo oficial iBr</dt><dd title="@VacationUi.ExactDaysTitle(caseFile.BukBalanceDifference)">@(caseFile.BukBalanceDifference is { } bukDifference ? $"{VacationUi.Days(bukDifference)} días" : "No determinada")</dd></div>
+                                    <div><dt>Saldo legal</dt><dd title="@VacationUi.ExactDaysTitle(caseFile.BukLegalBalance)">@(caseFile.BukLegalBalance is { } bukLegal ? $"{VacationUi.Days(bukLegal)} días" : "No informado")</dd></div>
+                                    <div><dt>Saldo vencido</dt><dd title="@VacationUi.ExactDaysTitle(caseFile.BukExpiredBalance)">@(caseFile.BukExpiredBalance is { } bukExpired ? $"{VacationUi.Days(bukExpired)} días" : "No informado")</dd></div>
                                 </dl>
                             </section>
                             <section>
-                                <h4>Atribución y actualización</h4>
+                                <h4>Saldo oficial iBr y actualización</h4>
                                 <dl>
-                                    <div><dt>Saldo pendiente de clasificación</dt><dd>@caseFile.SuspenseBalance.ToString("0.####") días</dd></div>
-                                    <div><dt>Última consulta a Buk</dt><dd>@PeruTimestamp(caseFile.BukObservedAt)</dd></div>
-                                    <div><dt>Última actualización del saldo</dt><dd>@PeruTimestamp(caseFile.LedgerCalculatedAt)</dd></div>
+                                    <div><dt>Saldo pendiente de clasificación</dt><dd title="@VacationUi.ExactDaysTitle(caseFile.SuspenseBalance)">@VacationUi.Days(caseFile.SuspenseBalance) días</dd></div>
+                                    <div><dt>Última actualización del saldo oficial</dt><dd>@PeruTimestamp(caseFile.LedgerCalculatedAt)</dd></div>
                                 </dl>
                             </section>
                         </div>
@@ -153,7 +154,7 @@ else
                                 @if (rightSimulation is not null)
                                 {
                                     <EkosAlert AlertStyle="@(rightSimulation.CanApply ? AlertStyle.Info : AlertStyle.Warning)" class="rem-simulation-result">
-                                        Devengado @rightSimulation.CurrentEarnedDays.ToString("0.####") → @rightSimulation.TargetEarnedDays.ToString("0.####") (@rightSimulation.DeltaDays.ToString("+0.####;-0.####;0")); saldo global @rightSimulation.GlobalBefore.ToString("0.####") → @rightSimulation.GlobalAfter.ToString("0.####"); período @rightSimulation.PeriodBalanceBefore.ToString("0.####") → @rightSimulation.PeriodBalanceAfter.ToString("0.####"). @rightSimulation.Detail
+                                        Devengado @VacationUi.ExactDays(rightSimulation.CurrentEarnedDays) → @VacationUi.ExactDays(rightSimulation.TargetEarnedDays) (@rightSimulation.DeltaDays.ToString("+0.####;-0.####;0")); saldo global @VacationUi.ExactDays(rightSimulation.GlobalBefore) → @VacationUi.ExactDays(rightSimulation.GlobalAfter); período @VacationUi.ExactDays(rightSimulation.PeriodBalanceBefore) → @VacationUi.ExactDays(rightSimulation.PeriodBalanceAfter). @rightSimulation.Detail
                                     </EkosAlert>
                                     <AuthorizeView Policy="@PortalPolicies.RemuneracionesHistoricalWrite">
                                         <Authorized><EkosButton Text="Confirmar, recalcular y verificar" Icon="task_alt" Click="ConfirmRightAsync" Disabled="@(!rightSimulation.CanApply || busy)" /></Authorized>
@@ -178,7 +179,7 @@ else
                                                 <strong>@row.StartDate.ToString("dd/MM/yyyy") – @row.EndDate.ToString("dd/MM/yyyy")</strong>
                                                 <span>@(row.Assignments.FirstOrDefault(item => item.IsValid)?.Period ?? (row.AccountingStatus == "Reconocida en el corte histórico" ? "Reconocida en el corte histórico" : "Período sin identificar"))</span>
                                             </div>
-                                            <span class="rem-request-row__days">@(row.RecognizedDays?.ToString("0.####") ?? row.WorkingDays.ToString("0.####")) días</span>
+                                            <span class="rem-request-row__days">@VacationUi.ExactDays(row.RecognizedDays ?? row.WorkingDays) días</span>
                                             <span class="ibr-badge ibr-badge--@bukStatus.BadgeClass">@bukStatus.Label</span>
                                             <span class="ibr-badge ibr-badge--@RequestAccountingTone(row.AccountingStatus)">@row.AccountingStatus</span>
                                             @if (row.HasEffectiveReservation)
@@ -188,17 +189,17 @@ else
                                             <details class="rem-request-row__details">
                                                 <summary>Detalle</summary>
                                                 <div>
-                                                    <p>Días solicitados reconocidos: @(row.RecognizedDays?.ToString("0.####") ?? row.WorkingDays.ToString("0.####"))</p>
+                                                    <p>Días solicitados reconocidos: @VacationUi.ExactDays(row.RecognizedDays ?? row.WorkingDays)</p>
                                                     @if (row.CalendarDays != row.WorkingDays)
                                                     {
-                                                        <p>Días calendario: @row.CalendarDays.ToString("0.####") · Días hábiles: @row.WorkingDays.ToString("0.####")</p>
+                                                        <p>Días calendario: @VacationUi.ExactDays(row.CalendarDays) · Días hábiles: @VacationUi.ExactDays(row.WorkingDays)</p>
                                                     }
                                                     @if (row.Assignments.Count > 0)
                                                     {
                                                         <ul>
                                                             @foreach (var assignment in row.Assignments)
                                                             {
-                                                            <li>@assignment.Days.ToString("0.####") días · @(assignment.Period ?? "Período sin identificar") · @(assignment.IsValid ? "Asignación reconocida" : "Asignación por revisar") · @VacationUi.MovementCategory(assignment.Bag)</li>
+                                                            <li>@VacationUi.ExactDays(assignment.Days) días · @(assignment.Period ?? "Período sin identificar") · @(assignment.IsValid ? "Asignación reconocida" : "Asignación por revisar") · @VacationUi.MovementCategory(assignment.Bag)</li>
                                                             }
                                                         </ul>
                                                     }
@@ -251,9 +252,9 @@ else
                                         </div>
                                         @if (simulation?.MovementId == movementId)
                                         {
-                                            <div class="rem-simulation-result"><b>Antes / después:</b> saldo global @simulation.GlobalBefore.ToString("0.##") → @simulation.GlobalAfter.ToString("0.##");
-                                                período @simulation.PeriodBefore.ToString("0.##") → @simulation.PeriodAfter.ToString("0.##");
-                                                saldo pendiente de clasificación @simulation.SuspenseBefore.ToString("0.##") → @simulation.SuspenseAfter.ToString("0.##").</div>
+                                            <div class="rem-simulation-result"><b>Antes / después:</b> saldo global @VacationUi.Days(simulation.GlobalBefore) → @VacationUi.Days(simulation.GlobalAfter);
+                                                período @VacationUi.Days(simulation.PeriodBefore) → @VacationUi.Days(simulation.PeriodAfter);
+                                                saldo pendiente de clasificación @VacationUi.Days(simulation.SuspenseBefore) → @VacationUi.Days(simulation.SuspenseAfter).</div>
                                             <p>@VacationUi.FunctionalText(simulation.Detail)</p>
                                             @if (!string.IsNullOrWhiteSpace(simulation.RecommendationBasis))
                                             {
@@ -294,7 +295,7 @@ else
             </div>
             <dl class="rem-issue-drawer__facts">
                 <div><dt>Estado</dt><dd>@activeFinding.Status</dd></div>
-                <div><dt>Días afectados</dt><dd>@(activeFinding.Days is { } affected ? $"{affected:0.####} días" : "No determinado")</dd></div>
+                <div><dt>Días afectados</dt><dd title="@VacationUi.ExactDaysTitle(activeFinding.Days)">@(activeFinding.Days is { } affected ? $"{VacationUi.Days(affected)} días" : "No determinado")</dd></div>
                 <div><dt>Período identificado</dt><dd>@(string.IsNullOrWhiteSpace(activeFinding.Period) ? "Pendiente de atribución" : activeFinding.Period)</dd></div>
             </dl>
             <section class="rem-issue-drawer__section"><h3>Evidencia y diagnóstico</h3><p>@VacationUi.FunctionalText(activeFinding.Detail)</p>
@@ -323,7 +324,7 @@ else
                     </div>
                     @if (simulation?.MovementId == selectedMovementId)
                     {
-                        <div class="rem-drawer-simulation"><strong>Antes / después</strong><span>Saldo global @simulation.GlobalBefore.ToString("0.####") → @simulation.GlobalAfter.ToString("0.####")</span><span>Período @simulation.PeriodBefore.ToString("0.####") → @simulation.PeriodAfter.ToString("0.####")</span><span>Saldo pendiente de clasificación @simulation.SuspenseBefore.ToString("0.####") → @simulation.SuspenseAfter.ToString("0.####")</span><p>@VacationUi.FunctionalText(simulation.Detail)</p>
+                        <div class="rem-drawer-simulation"><strong>Antes / después</strong><span>Saldo global @VacationUi.ExactDays(simulation.GlobalBefore) → @VacationUi.ExactDays(simulation.GlobalAfter)</span><span>Período @VacationUi.ExactDays(simulation.PeriodBefore) → @VacationUi.ExactDays(simulation.PeriodAfter)</span><span>Saldo pendiente de clasificación @VacationUi.ExactDays(simulation.SuspenseBefore) → @VacationUi.ExactDays(simulation.SuspenseAfter)</span><p>@VacationUi.FunctionalText(simulation.Detail)</p>
                             @if (!string.IsNullOrWhiteSpace(simulation.RecommendationBasis)) { <p>Calidad de evidencia (@VacationUi.MovementEvidenceConfidence(simulation.Confidence)): @VacationUi.FunctionalText(simulation.RecommendationBasis)</p> }
                         </div>
                         @foreach (var warning in simulation.Warnings) { <EkosAlert AlertStyle="AlertStyle.Warning" Variant="Variant.Flat">@VacationUi.FunctionalText(warning)</EkosAlert> }
@@ -349,7 +350,7 @@ else
                     </div>
                     @if (rightSimulation is not null)
                     {
-                        <div class="rem-drawer-simulation"><strong>Antes / después</strong><span>Derecho reconocido @rightSimulation.CurrentEarnedDays.ToString("0.####") → @rightSimulation.TargetEarnedDays.ToString("0.####") (@rightSimulation.DeltaDays.ToString("+0.####;-0.####;0") días)</span><span>Saldo global @rightSimulation.GlobalBefore.ToString("0.####") → @rightSimulation.GlobalAfter.ToString("0.####")</span><span>Período @rightSimulation.PeriodBalanceBefore.ToString("0.####") → @rightSimulation.PeriodBalanceAfter.ToString("0.####")</span><p>@VacationUi.FunctionalText(rightSimulation.Detail)</p></div>
+                        <div class="rem-drawer-simulation"><strong>Antes / después</strong><span>Derecho reconocido @VacationUi.ExactDays(rightSimulation.CurrentEarnedDays) → @VacationUi.ExactDays(rightSimulation.TargetEarnedDays) (@rightSimulation.DeltaDays.ToString("+0.####;-0.####;0") días)</span><span>Saldo global @VacationUi.ExactDays(rightSimulation.GlobalBefore) → @VacationUi.ExactDays(rightSimulation.GlobalAfter)</span><span>Período @VacationUi.ExactDays(rightSimulation.PeriodBalanceBefore) → @VacationUi.ExactDays(rightSimulation.PeriodBalanceAfter)</span><p>@VacationUi.FunctionalText(rightSimulation.Detail)</p></div>
                         <AuthorizeView Policy="@PortalPolicies.RemuneracionesHistoricalWrite">
                             <Authorized><EkosButton Text="Confirmar, recalcular y verificar" Icon="task_alt" Click="ConfirmRightAsync" Disabled="@(!rightSimulation.CanApply || busy)" /></Authorized>
                             <NotAuthorized><EkosAlert AlertStyle="AlertStyle.Warning">La corrección de derechos requiere rol efectivo RRHH o System_Admin.</EkosAlert></NotAuthorized>

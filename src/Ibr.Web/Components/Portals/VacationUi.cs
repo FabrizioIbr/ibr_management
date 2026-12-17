@@ -95,7 +95,17 @@ public static class VacationUi
         _ => ("neutral", status ?? "—")
     };
 
+    /// <summary>Formato visual vigente: redondeo matemático a máximo dos decimales, sin truncar.</summary>
     public static string Days(decimal value) => value.ToString("0.##", CultureInfo.InvariantCulture);
+
+    public static string Days(decimal? value) => value is { } days ? Days(days) : "—";
+
+    /// <summary>Valor técnico con precisión contable de hasta cuatro decimales para diagnóstico.</summary>
+    public static string ExactDays(decimal value) => value.ToString("0.####", CultureInfo.InvariantCulture);
+
+    public static string ExactDaysTitle(decimal value) => $"Valor exacto: {ExactDays(value)} días";
+
+    public static string? ExactDaysTitle(decimal? value) => value is { } days ? ExactDaysTitle(days) : null;
 
     public static string Date(DateOnly? value) => value?.ToString("dd/MM/yyyy", CultureInfo.InvariantCulture) ?? "—";
 

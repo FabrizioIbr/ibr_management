@@ -175,7 +175,7 @@
                                 <div class="ibri-mpav__metrics">
                                     <div><span>Días propuestos</span><strong>@Days(scenario.DaysProposed)</strong></div>
                                     <div><span>Días restantes</span><strong>@Days(scenario.DaysRemaining)</strong></div>
-                                    <div><span>Ritmo posterior</span><strong>@scenario.SubsequentReferencePace.ToString("0.##") / mes</strong></div>
+                                    <div><span>Ritmo posterior</span><strong>@VacationUi.Days(scenario.SubsequentReferencePace) / mes</strong></div>
                                     <div><span>Meses después</span><strong>@scenario.MonthsAfter</strong></div>
                                 </div>
                                 <IbriTutorialVisualView Visual="ScenarioBars(scenario)" />
@@ -473,8 +473,7 @@
     private static string Key(VacationFractionationDiagnostic period) =>
         $"{period.VinculoLaboralId}|{period.EarningPeriodId}";
 
-    private static string Days(decimal value) =>
-        value.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture) + " d";
+    private static string Days(decimal value) => $"{VacationUi.Days(value)} d";
 
     public void Dispose()
     {

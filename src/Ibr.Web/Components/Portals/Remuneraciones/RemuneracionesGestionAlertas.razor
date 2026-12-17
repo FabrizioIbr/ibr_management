@@ -1048,7 +1048,7 @@ else if (selectedTab == 3)
     private static string PeriodText(VacationAlertPeriodFollowUpDto period) =>
         $"{period.Periodo} · {period.Bolsa} · {Days(period.Dias)} d · {period.ClasificacionLabel} · {PeriodDate(period.VenceEl)}";
 
-    private static string Days(decimal value) => value.ToString("0.##", Culture);
+    private static string Days(decimal value) => VacationUi.Days(value);
 
     private static string Initials(string name) => string.Join("", name.Split(' ', StringSplitOptions.RemoveEmptyEntries)
         .Take(2).Select(part => part[0])).ToUpperInvariant();

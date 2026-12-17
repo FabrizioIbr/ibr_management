@@ -358,8 +358,7 @@ else
         _ => "info"
     };
 
-    private static string Days(decimal value) =>
-        value.ToString("0.##", CultureInfo.GetCultureInfo("es-PE"));
+    private static string Days(decimal value) => VacationUi.Days(value);
 
     private static int Progress(decimal part, decimal total) =>
         total <= 0 ? 0 : Math.Clamp((int)Math.Round(part / total * 100), 0, 100);

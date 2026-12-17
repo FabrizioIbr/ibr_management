@@ -96,7 +96,7 @@
 
     private decimal TotalDays => Allocations.Sum(allocation => allocation.Days);
 
-    private static string Days(decimal value) => value.ToString("0.##", CultureInfo.InvariantCulture);
+    private static string Days(decimal value) => VacationUi.Days(value);
 
     private static string Format(DateOnly value) => value.ToString("dd/MM/yyyy", CultureInfo.InvariantCulture);
 

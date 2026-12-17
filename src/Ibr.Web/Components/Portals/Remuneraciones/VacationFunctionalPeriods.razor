@@ -161,7 +161,7 @@ else
 
     private DateOnly Today => Clock.PeruToday();
     private static readonly CultureInfo Peru = CultureInfo.GetCultureInfo("es-PE");
-    private static string Days(decimal value) => value.ToString("0.####", Peru);
+    private static string Days(decimal value) => VacationUi.ExactDays(value);
     private static string SignedDays(decimal value) => $"{(value > 0m ? "+" : string.Empty)}{Days(value)} días";
     private bool IsCurrent(VacationManagementFunctionalPeriodDto period) =>
         period.Start <= Today && period.End >= Today;

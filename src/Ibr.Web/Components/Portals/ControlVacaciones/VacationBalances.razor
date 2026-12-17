@@ -697,8 +697,8 @@
         {
             builder.AppendLine(string.Join(';',
                 Csv(row.FullName), Csv(row.Email),
-                row.DaysPending.ToString("0.##", CultureInfo.InvariantCulture),
-                row.UpcomingExpirationDays.ToString("0.##", CultureInfo.InvariantCulture),
+                VacationUi.Days(row.DaysPending),
+                VacationUi.Days(row.UpcomingExpirationDays),
                 VacationUi.Date(row.NextExpiration),
                 VacationUi.Priority(row.Priority).Label,
                 row.HasActiveRequests ? "Sí" : "No"));

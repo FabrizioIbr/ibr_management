@@ -75,6 +75,6 @@
         finally { loading = false; }
     }
 
-    private static string Days(decimal value) => value.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture) + " días";
+    private static string Days(decimal value) => $"{VacationUi.Days(value)} días";
     public void Dispose() { cts?.Cancel(); cts?.Dispose(); }
 }

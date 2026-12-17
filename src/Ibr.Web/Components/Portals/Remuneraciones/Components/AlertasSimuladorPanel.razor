@@ -394,7 +394,7 @@ else
         }
     }
 
-    private static string Days(decimal value) => value.ToString("0.##", Culture);
+    private static string Days(decimal value) => VacationUi.Days(value);
 
     private static string Date(DateOnly value) => value.ToString("dd/MM/yyyy", Culture);
 
