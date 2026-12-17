@@ -50,36 +50,25 @@ public sealed class VacationHistoryService(
         if (movements.Count == 0)
             throw new InvalidOperationException("No hay movimientos para superponer.");
 
+        var asOf = clock.PeruToday();
         var allocations = (await VacationEffectiveAssignments
                 .LoadAsync(db, [employeeId], cancellationToken))
             .ToAllocations();
-
-        await EnsureRequestsAreAssignedAsync(db, employeeId, movements, allocations, cancellationToken);
+        await EnsureRequestsAreAssignedAsync(db, employeeId, asOf, movements, allocations, cancellationToken);
 
         var currentRows = await db.LedgerFinales
             .Where(row => row.EmployeeId == employeeId && row.IsCurrent)
             .ToListAsync(cancellationToken);
 
-        var asOf = clock.PeruToday();
-        var enrichedEntries = VacationOpeningClassificationEvidence.EnrichEntries(movements, currentRows, asOf);
-        var enrichedAllocations = VacationOpeningClassificationEvidence.EnrichAllocations(
-            allocations, movements, currentRows, asOf);
-        var projection = VacationLedgerProjector.Build(enrichedEntries, enrichedAllocations);
-        if (projection.Count == 0)
-            throw new InvalidOperationException("Los movimientos no generan filas de Histórico para superponer.");
-
-        if (projection.Any(row => string.IsNullOrWhiteSpace(row.Period)))
-            throw new InvalidOperationException("Hay movimientos sin periodo; corrige el periodo antes de superponer.");
-
-        EnsureProjectionHasSense(projection);
-
-        var now = clock.UtcStamp();
         var before = currentRows
             .Select(row => (row.Period, row.BagType))
             .ToHashSet();
 
+        // La proyección oficial es la única autoridad para resolver asignaciones efectivas,
+        // reversiones, identidades heredadas de apertura 847 y el corte 100. La validación
+        // histórica local no debe volver a interpretar movimientos anulados ni goces agrupados.
         var projectionResult = await VacationOfficialLedgerProjection.SynchronizeAsync(
-            db, [employeeId], asOf, clock, cancellationToken);
+            db, [employeeId], asOf, clock, cancellationToken, throwOnBlocked: true);
         foreach (var (blockedEmployeeId, reason) in projectionResult.BlockedEmployees)
             logger.LogWarning("No se actualizó LedgerFinal para EmployeeID {EmployeeId}: {Reason}", blockedEmployeeId, reason);
 
@@ -113,6 +102,7 @@ public sealed class VacationHistoryService(
     private static async Task EnsureRequestsAreAssignedAsync(
         IbrDbContext db,
         int employeeId,
+        DateOnly asOf,
         IReadOnlyList<VacationMovement> movements,
         IReadOnlyList<VacationMovementAllocation> allocations,
         CancellationToken cancellationToken)
@@ -121,20 +111,27 @@ public sealed class VacationHistoryService(
             .AsNoTracking()
             .Where(request => request.EmployeeId == employeeId
                               && request.Status == "approved"
+                              && request.StartDate <= asOf
                               && request.EstadoMapeo != VacationRequestMapeoEstado.Corte
                               && request.EstadoMapeo != VacationRequestMapeoEstado.MapeadaTemp
                               && request.RequiereAuditoria != true)
             .Select(request => request.VacationId)
             .ToListAsync(cancellationToken);
 
-        var goceIds = movements
+        var reversalsByMovement = movements
+            .Where(movement => movement.ReversalOfMovementId is not null)
+            .GroupBy(movement => movement.ReversalOfMovementId!.Value)
+            .ToDictionary(group => group.Key, group => group.Sum(movement => Math.Abs(movement.Days)));
+        var effectiveGoce = movements
             .Where(movement => (movement.Type == VacationMovementType.Goce || movement.Type == VacationMovementType.Tomadas)
+                               && movement.ReversalOfMovementId is null
                                && movement.ReferenceType == VacationMovementReference.Solicitud
-                               && movement.ReferenceId is not null)
+                               && movement.ReferenceId is not null
+                               && Math.Abs(movement.Days) - reversalsByMovement.GetValueOrDefault(movement.Id) > 0.00005m)
             .Select(movement => movement.ReferenceId!.Value)
             .ToHashSet();
 
-        var pending = approved.Where(vacationId => !goceIds.Contains(vacationId)).ToList();
+        var pending = approved.Where(vacationId => !effectiveGoce.Contains(vacationId)).ToList();
         if (pending.Count > 0)
         {
             var sample = string.Join(", ", pending.Take(3).Select(id => $"#{id}"));
@@ -143,27 +140,25 @@ public sealed class VacationHistoryService(
                 "Asigna todas las solicitudes antes de superponer.");
         }
 
+        // La validación de dimensiones y días efectivos pertenece al lector oficial. Una
+        // asignación histórica puede no ser efectiva si su goce fue revertido, y un goce
+        // multidimensional puede tener Bolsa/Periodo nulos en el movimiento padre. Validarlo
+        // aquí con solo las asignaciones efectivas rechaza precisamente esos casos válidos.
         var allocationsByMovement = allocations
             .GroupBy(allocation => allocation.MovementId)
-            .ToDictionary(group => group.Key, group => group.ToList());
-
-        foreach (var goce in movements.Where(movement => (movement.Type == VacationMovementType.Goce || movement.Type == VacationMovementType.Tomadas)))
+            .ToDictionary(group => group.Key, group => group.Sum(allocation => allocation.Days));
+        foreach (var goce in movements.Where(movement =>
+                     (movement.Type == VacationMovementType.Goce || movement.Type == VacationMovementType.Tomadas)
+                     && movement.ReversalOfMovementId is null))
         {
-            var own = allocationsByMovement.GetValueOrDefault(goce.Id, []);
-            if (own.Count == 0)
-            {
-                if (goce.Bag is null)
-                    throw new InvalidOperationException(
-                        $"El Goce #{goce.Id} no tiene bolsa ni asignaciones; no se puede repartir.");
+            var netDays = Math.Max(0m, Math.Abs(goce.Days) - reversalsByMovement.GetValueOrDefault(goce.Id));
+            if (netDays <= 0.00005m || !allocationsByMovement.TryGetValue(goce.Id, out var assignedDays))
                 continue;
-            }
 
-            var assigned = own.Sum(allocation => allocation.Days);
-            var movementDays = Math.Abs(goce.Days);
-            if (Math.Abs(assigned - movementDays) > 0.00005m)
+            if (Math.Abs(assignedDays - netDays) > 0.00005m)
                 throw new InvalidOperationException(
-                    $"El Goce #{goce.Id} tiene {movementDays:0.##} días y sus asignaciones suman " +
-                    $"{assigned:0.##}. Corrige la asignación antes de superponer.");
+                    $"El Goce #{goce.Id} tiene {netDays:0.##} días efectivos y sus asignaciones suman " +
+                    $"{assignedDays:0.##}. Corrige la asignación antes de superponer.");
         }
     }
 
