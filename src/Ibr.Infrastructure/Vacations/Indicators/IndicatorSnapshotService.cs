@@ -2127,7 +2127,9 @@ internal sealed class IndicatorSnapshotService(
         var newEarnedRisk = newEarnedRiskSlices.Sum(slice => slice.Days);
         var newEarnedTotal = prepared.NewEarnedSlices.Sum(slice => slice.Days);
 
-        var effectiveAllocations = BuildEffectiveAllocations(reportMonth, today, prepared.Slices, effectiveGoce ?? []);
+        var effectiveAllocations = BuildEffectiveAllocations(
+            reportMonth, today, prepared.Slices, effectiveGoce ?? [], normalRequests,
+            useRequestDates: useEffectiveGoceForExecution);
         var accountedGoceRisk = AccountedRiskGoce(reportMonth, today, effectiveAllocations);
 
         return new PreparedInput(
@@ -2142,13 +2144,17 @@ internal sealed class IndicatorSnapshotService(
             accountedGoceRisk);
     }
 
-    private static IReadOnlyList<FunnelAllocation> BuildEffectiveAllocations(
+    internal static IReadOnlyList<FunnelAllocation> BuildEffectiveAllocations(
         YearMonth reportMonth,
         DateOnly today,
         IReadOnlyList<FifoSlice> slices,
-        IReadOnlyList<VacationEffectiveAssignmentRow> effectiveGoce)
+        IReadOnlyList<VacationEffectiveAssignmentRow> effectiveGoce,
+        IReadOnlyList<VacationRequest> requests,
+        bool useRequestDates = true)
     {
         var reportStart = reportMonth.FirstDay;
+        var cycleEnd = reportStart.AddMonths(3).AddDays(-1);
+        var requestsById = requests.ToDictionary(request => request.VacationId);
         var slicesByAccount = slices
             .Where(slice => slice.LedgerId is not null)
             .GroupBy(AccountKey)
@@ -2162,28 +2168,59 @@ internal sealed class IndicatorSnapshotService(
         foreach (var assignment in effectiveGoce)
         {
             if (!assignment.IdentidadCompleta
-                || assignment.MovementDate < reportStart
-                || assignment.MovementDate > today
                 || assignment.Days <= 0m
                 || !slicesByAccount.TryGetValue(AccountKey(assignment), out var matchingSlices))
                 continue;
+
+            DateOnly allocationStart;
+            DateOnly allocationEnd;
+            decimal attributedDays;
+            DateOnly? effectiveMovementDate;
+            if (useRequestDates)
+            {
+                // Fecha es la fecha contable del asiento, no la fecha de disfrute. La solicitud
+                // aporta el intervalo real; solo se atribuye la fracción de asignación que cae desde
+                // el inicio del ciclo hasta hoy. Un reprocesamiento tardío no cambia el mes de goce.
+                if (!requestsById.TryGetValue(assignment.VacationId, out var request)) continue;
+                var requestDays = request.EndDate.DayNumber - request.StartDate.DayNumber + 1m;
+                if (requestDays <= 0m || request.EndDate < reportStart || request.StartDate > today
+                    || request.StartDate > cycleEnd) continue;
+                allocationStart = request.StartDate > reportStart ? request.StartDate : reportStart;
+                allocationEnd = request.EndDate < today ? request.EndDate : today;
+                if (allocationEnd > cycleEnd) allocationEnd = cycleEnd;
+                if (allocationEnd < allocationStart) continue;
+                var daysInCycle = allocationEnd.DayNumber - allocationStart.DayNumber + 1m;
+                attributedDays = assignment.Days * daysInCycle / requestDays;
+                if (attributedDays <= 0m) continue;
+                effectiveMovementDate = null;
+            }
+            else
+            {
+                // Compatibilidad deliberada con snapshots V1: conservan la atribución histórica
+                // por fecha contable. El cambio temporal aplica a la reconstrucción V2.
+                if (assignment.MovementDate < reportStart || assignment.MovementDate > today) continue;
+                allocationStart = assignment.MovementDate;
+                allocationEnd = assignment.MovementDate;
+                attributedDays = assignment.Days;
+                effectiveMovementDate = assignment.MovementDate;
+            }
 
             var slice = matchingSlices.FirstOrDefault();
             if (slice is null) continue;
             allocations.Add(new FunnelAllocation(
                 assignment.VacationId,
-                assignment.MovementDate,
-                assignment.MovementDate,
+                allocationStart,
+                allocationEnd,
                 slice.Expiration,
-                assignment.Days,
+                attributedDays,
                 slice.LedgerId,
                 slice.BagType,
                 slice.IsProtectedAccumulation,
-                assignment.MovementDate,
-                slice.AlwaysRisk,
-                slice.Period,
-                slice.EmploymentLinkId,
-                slice.EarningPeriodId));
+                effectiveMovementDate,
+                AlwaysRisk: slice.AlwaysRisk,
+                Period: slice.Period,
+                VinculoLaboralId: slice.EmploymentLinkId,
+                EarningPeriodId: slice.EarningPeriodId));
         }
         return allocations;
     }
